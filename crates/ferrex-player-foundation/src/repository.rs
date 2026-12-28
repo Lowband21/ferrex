@@ -19,6 +19,16 @@ pub enum RepositoryError {
         id: String,
     },
 
+    /// This device holds no more than a part, so it cannot say what the whole
+    /// contains. That is not [`Self::NotFound`]: loading it can still answer.
+    #[error("Not loaded: {entity_type} with id {id}")]
+    NotLoaded {
+        /// Human-readable entity kind.
+        entity_type: String,
+        /// Stable identifier used in the lookup.
+        id: String,
+    },
+
     /// A read/query operation failed.
     #[error("Query failed: {0}")]
     QueryFailed(String),

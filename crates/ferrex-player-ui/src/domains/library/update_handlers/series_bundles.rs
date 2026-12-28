@@ -11,11 +11,19 @@ pub fn handle_fetch_series_bundle(
     series_id: SeriesID,
 ) -> Task<LibraryMessage> {
     Task::perform(
-        async move { api_service.fetch_series_bundle(library_id, series_id).await },
+        async move {
+            crate::domains::library::series::fetch(
+                api_service,
+                library_id,
+                series_id,
+            )
+            .await
+            .map(|bundle| bundle.into_bytes())
+        },
         move |result| LibraryMessage::SeriesBundleLoaded {
             library_id,
             series_id,
-            result: result.map_err(|e| e.to_string()),
+            result,
         },
     )
 }

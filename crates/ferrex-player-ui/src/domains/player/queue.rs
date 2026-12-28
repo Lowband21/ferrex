@@ -154,21 +154,21 @@ pub(crate) fn refresh(state: &mut State) {
         Ok(Media::Episode(episode)) => Some(episode),
         _ => None,
     };
+    // G owns this selector's ordering and Specials policy.
+    let rows = episode.as_ref().map(|episode| {
+        crate::domains::media::selectors::series_episode_rows_with_repo(
+            repo,
+            watch.as_ref(),
+            episode.series_id,
+        )
+    });
     if let Some(episode) = episode.as_ref()
-        && series == Some(SeriesStatus::Loaded)
-    {
-        if let Ok(Media::Series(series)) =
+        && let Ok(Media::Series(series)) =
             repo.get(&MediaID::Series(episode.series_id))
-        {
-            title = series.title.to_string();
-        }
-        // G owns this selector's ordering and Specials policy.
-        let rows =
-            crate::domains::media::selectors::series_episode_rows_with_repo(
-                repo,
-                watch.as_ref(),
-                episode.series_id,
-            );
+    {
+        title = series.title.to_string();
+    }
+    if let Some(Ok(rows)) = &rows {
         for row in rows {
             let id = EpisodeID(row.media.0);
             let Ok(Media::Episode(entry)) = repo.get(&MediaID::Episode(id))
@@ -187,13 +187,15 @@ pub(crate) fn refresh(state: &mut State) {
             items.clear();
         }
     }
-    if let Some(episode) = episode.as_ref()
-        && matches!(series, Some(status) if status != SeriesStatus::Loaded)
-    {
+    if matches!(current, MediaID::Episode(_)) && !matches!(rows, Some(Ok(_))) {
         // An episode is never a single film. Its neighbours follow when the
         // series arrives, which changes the catalogue generation.
         source = QueueSource::Series;
-        items.push(episode_item(episode, watch.as_ref(), false));
+        items.extend(
+            episode
+                .as_ref()
+                .map(|episode| episode_item(episode, watch.as_ref(), false)),
+        );
     }
     if items.is_empty() {
         items.push(QueueItem {
@@ -642,18 +644,12 @@ mod tests {
             Some(MediaID::Episode(episodes[256]));
         state.domains.player.state.playback_attempt = 1;
         refresh(&mut state);
-        assert_eq!(
-            state
-                .domains
-                .player
-                .state
-                .queue
-                .as_ref()
-                .unwrap()
-                .facts
-                .source,
-            QueueSource::OneOff
-        );
+        // Not even the episode is known yet, which does not make it a film.
+        let player = &state.domains.player.state;
+        let unknown = player.queue.as_ref().unwrap();
+        assert_eq!(unknown.facts.source, QueueSource::Series);
+        assert!(!unknown.can_previous && !unknown.can_next);
+        assert_eq!(player.series_episodes, SeriesEpisodes::Loading);
         *state.media_repo.write() = Some(repo);
         refresh(&mut state);
         let recovered = state.domains.player.state.queue.as_ref().unwrap();

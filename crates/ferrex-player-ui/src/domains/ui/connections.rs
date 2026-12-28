@@ -8,10 +8,11 @@ use crate::{
         input_focus::{self, RevealMeasurement},
         messages::{ContentTaskAuthority, DomainMessage, DomainUpdateResult},
     },
+    domains::library::series::{self, SeriesBundle},
     state::State,
 };
 use ferrex_core::api::types::connections::*;
-use ferrex_model::{LibraryId, MediaID, SeriesID};
+use ferrex_model::{LibraryId, MediaID};
 use ferrex_player_api::{
     content_access::now,
     media_references::{
@@ -21,7 +22,6 @@ use ferrex_player_api::{
 use ferrex_presentation::navigation::CallerToken;
 use iced::{Task, widget::Id};
 use page::{Command, Navigation, Page};
-use rkyv::util::AlignedVec;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ const KEYS: [&str; 40] = [
 pub struct Detail {
     request: ReferenceHydrationRequest,
     response: ReferenceHydrationResponse,
-    series: Option<(SeriesID, AlignedVec)>,
+    series: Option<SeriesBundle>,
     link: ConnectionLink,
 }
 
@@ -471,25 +471,16 @@ impl Panel {
                     _ => return None,
                 };
                 let series = if let Some(id) = series {
-                    let bytes =
-                        api.fetch_series_bundle(library, id).await.ok()?;
-                    super::home_rows::actions::validate_bundle_owner(
-                        library, id, &bytes,
-                    )
-                    .ok()?;
-                    if let MediaID::Episode(episode) = link.media_id {
-                        let bundle=rkyv::access::<
-                        rkyv::Archived<ferrex_core::player_prelude::SeriesBundleResponse>,
-                        rkyv::rancor::Error,
-                    >(&bytes).ok()?;
-                        if !bundle.episodes.iter().any(|e| {
+                    let bundle = series::fetch(api, library, id).await.ok()?;
+                    if let MediaID::Episode(episode) = link.media_id
+                        && !bundle.archived().episodes.iter().any(|e| {
                             e.id.to_uuid() == episode.0
                                 && Some(e.season_id.to_uuid()) == link.season_id
-                        }) {
-                            return None;
-                        }
+                        })
+                    {
+                        return None;
                     }
-                    Some((id, bytes))
+                    Some(bundle)
                 } else {
                     None
                 };
@@ -604,20 +595,10 @@ fn prepare_details(
         }
         _ => return None,
     };
-    let accessor = &state.domains.library.state.repo_accessor;
-    if let Some((series, bytes)) = &detail.series {
-        let installed = accessor
-            .install_series_bundle(library, *series, bytes.clone())
-            .ok()?;
-        let ui = &mut state.domains.ui.state;
-        ui.series_yoke_cache.remove(&installed.series_id);
-        for id in installed.season_ids {
-            ui.season_yoke_cache.remove(&id);
-        }
-        for id in installed.episode_ids {
-            ui.episode_yoke_cache.remove(&id);
-        }
+    if let Some(bundle) = &detail.series {
+        series::install(state, bundle.clone()).ok()?;
     } else if let MediaID::Movie(id) = item.media_id {
+        let accessor = &state.domains.library.state.repo_accessor;
         accessor.upsert(media.clone(), &library).ok()?;
         state.domains.ui.state.movie_yoke_cache.remove(&id.0);
     } else {

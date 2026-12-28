@@ -463,6 +463,13 @@ async fn fixture() -> (State, SeriesBundleResponse, Media) {
     }];
     (s, bundle, media)
 }
+fn checked(
+    media: &Media,
+    bytes: rkyv::util::AlignedVec,
+) -> Result<crate::domains::library::series::SeriesBundle, String> {
+    let (library, series) = series_parent(media).unwrap();
+    crate::domains::library::series::SeriesBundle::check(library, series, bytes)
+}
 fn finish(
     s: &mut State,
     media: Media,
@@ -479,6 +486,7 @@ fn finish(
         .id;
     let session = s.domains.ui.state.search_sessions.active;
     let generation = s.domains.search.state.generation;
+    let result = result.and_then(|bytes| checked(&media, bytes));
     drop(detail_loaded(
         s, request, session, generation, media, result,
     ));
@@ -701,13 +709,10 @@ async fn stale_search_detail_callbacks_cannot_install_or_navigate() {
                 "revoked loading status must clear even if ContentScoped drops the callback"
             );
         }
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap();
+        let answer = checked(&media, bytes);
         drop(detail_loaded(
-            &mut s,
-            request,
-            session,
-            generation,
-            media,
-            Ok(rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap()),
+            &mut s, request, session, generation, media, answer,
         ));
         assert!(
             !s.domains

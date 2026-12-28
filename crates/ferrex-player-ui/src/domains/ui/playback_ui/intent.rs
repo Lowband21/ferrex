@@ -212,14 +212,16 @@ pub(crate) fn activate(state: &mut State, request: Request) -> Outcome {
             let rows = crate::domains::media::selectors::series_episode_rows(
                 state, series,
             );
+            // Without the series only the server can name the next episode.
             let fallback =
-                next_episode(&rows, None).map(|media| EpisodeChoice {
-                    media,
-                    progress: start::progress_fact(
-                        watch,
-                        MediaID::Episode(EpisodeID(media.0)),
-                    ),
-                });
+                rows.and_then(|rows| next_episode(&rows, None))
+                    .map(|media| EpisodeChoice {
+                        media,
+                        progress: start::progress_fact(
+                            watch,
+                            MediaID::Episode(EpisodeID(media.0)),
+                        ),
+                    });
             (
                 PlayTarget::SeriesNext {
                     series: MediaKey(series.to_uuid()),

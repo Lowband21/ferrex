@@ -11,13 +11,18 @@
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use ferrex_core::player_prelude::{
-    EpisodeID, LibraryId, MediaID, SeriesBundleResponse, SeriesID,
+    EpisodeID, LibraryId, Media, MediaID, SeasonID, SeriesBundleResponse,
+    SeriesID,
 };
-use ferrex_player_api::media_references::ReferenceHydrationRequest;
+use ferrex_player_api::{
+    media_references::{HydratedReference, ReferenceHydrationRequest},
+    services::api::ApiService,
+};
 use ferrex_player_playback::{
     channel_mode::PlaybackContext, messages::PlayerMessage,
     update::PlaybackUiShell,
@@ -28,12 +33,17 @@ use uuid::Uuid;
 
 use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
-    domains::{player::queue, ui::types::ViewState},
+    domains::{
+        player::{queue, update::name_title},
+        ui::{
+            types::ViewState,
+            update_handlers::navigation_updates::prepare_series_selection,
+            views::virtual_carousel::types::CarouselKey,
+        },
+    },
     state::State,
 };
 
-/// An answer that takes longer counts as lost.
-const TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the end of an episode waits to learn what follows it.
 const END_WAIT: Duration = Duration::from_secs(8);
 
@@ -48,9 +58,28 @@ pub enum SeriesStatus {
     NotLoaded,
 }
 
+/// What a load starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Wanted {
+    Series(SeriesID),
+    /// An episode that this device does not hold, so only the server can say
+    /// which series it belongs to. The companion app starts such a one, and
+    /// the library forgets what plays whenever it is read again.
+    SeriesOf(EpisodeID),
+}
+
+impl Wanted {
+    fn title(self) -> MediaID {
+        match self {
+            Self::Series(id) => MediaID::Series(id),
+            Self::SeriesOf(id) => MediaID::Episode(id),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct SeriesLoads {
-    loads: HashMap<SeriesID, Load>,
+    loads: HashMap<Wanted, Load>,
     ended: Option<Ended>,
     /// The episode whose series never arrived. Its end is the end.
     unknown_end: Option<EpisodeID>,
@@ -81,8 +110,8 @@ struct Ended {
 pub enum Message {
     Loaded {
         request: Uuid,
-        series: SeriesID,
-        result: Result<(LibraryId, AlignedVec), String>,
+        wanted: Wanted,
+        result: Result<SeriesBundle, String>,
     },
     /// The player reached the end of an episode and cannot tell what follows.
     Ended { episode: EpisodeID, attempt: u64 },
@@ -93,9 +122,8 @@ pub enum Message {
 impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Loaded { series, result, .. } => {
-                let bytes = result.as_ref().map(|(_, bytes)| bytes.len());
-                write!(f, "Loaded({series:?}, {bytes:?})")
+            Self::Loaded { wanted, result, .. } => {
+                write!(f, "Loaded({wanted:?}, {result:?})")
             }
             Self::Ended { episode, attempt } => {
                 write!(f, "Ended({episode:?}, {attempt})")
@@ -117,7 +145,12 @@ pub fn status(state: &State, series: SeriesID) -> SeriesStatus {
     if repo.is_series_backed_by_bundle(&series).unwrap_or(false) {
         return SeriesStatus::Loaded;
     }
-    match loads(state).loads.get(&series) {
+    progress(state, Wanted::Series(series))
+}
+
+/// How far the load of a series is that this device does not hold whole.
+fn progress(state: &State, wanted: Wanted) -> SeriesStatus {
+    match loads(state).loads.get(&wanted) {
         Some(load) if load.authority.is_current(state) => match load.phase {
             Phase::Pending(_) => SeriesStatus::Loading,
             Phase::Failed(_) => SeriesStatus::Failed,
@@ -137,9 +170,19 @@ fn parent(state: &State, episode: EpisodeID) -> Option<(LibraryId, SeriesID)> {
     ))
 }
 
+/// What to load for an episode, and from which library if that is known.
+fn series_of(state: &State, episode: EpisodeID) -> (Option<LibraryId>, Wanted) {
+    match parent(state, episode) {
+        Some((library, series)) => (Some(library), Wanted::Series(series)),
+        None => (None, Wanted::SeriesOf(episode)),
+    }
+}
+
 pub fn status_of_episode(state: &State, episode: EpisodeID) -> SeriesStatus {
-    parent(state, episode)
-        .map_or(SeriesStatus::NotLoaded, |(_, series)| status(state, series))
+    match series_of(state, episode) {
+        (_, Wanted::Series(series)) => status(state, series),
+        (_, unknown) => progress(state, unknown),
+    }
 }
 
 /// The series of the episode that plays. A film has none, and in a channel the
@@ -158,47 +201,107 @@ pub(crate) fn unknown_end(state: &State) -> Option<EpisodeID> {
     loads(state).unknown_end
 }
 
-pub(crate) fn validate_bundle_owner(
-    library: LibraryId,
-    series: SeriesID,
-    bytes: &AlignedVec,
-) -> Result<(), String> {
-    let bundle = rkyv::access::<
-        rkyv::Archived<SeriesBundleResponse>,
-        rkyv::rancor::Error,
-    >(bytes)
-    .map_err(|e| e.to_string())?;
-    let library = library.0;
-    let seasons = bundle
-        .seasons
-        .iter()
-        .map(|s| s.id.to_uuid())
-        .collect::<std::collections::HashSet<_>>();
-    if bundle.library_id.as_uuid() != library
-        || bundle.series_id.to_uuid() != series.0
-        || bundle.series.library_id.as_uuid() != library
-        || bundle.series.id.to_uuid() != series.0
-        || bundle.seasons.iter().any(|s| {
-            s.library_id.as_uuid() != library
-                || s.series_id.to_uuid() != series.0
-        })
-        || bundle.episodes.iter().any(|e| {
-            e.library_id.as_uuid() != library
-                || e.series_id.to_uuid() != series.0
-                || !seasons.contains(&e.season_id.to_uuid())
-        })
-    {
-        return Err("Series ownership changed".into());
-    }
-    Ok(())
-}
-
-fn install(
-    state: &mut State,
+/// A whole series, checked against the library and series it was asked for.
+/// There is no other way to hold one, so nothing unchecked gets installed.
+#[derive(Clone)]
+pub struct SeriesBundle {
     library: LibraryId,
     series: SeriesID,
     bytes: AlignedVec,
+}
+
+impl std::fmt::Debug for SeriesBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SeriesBundle({:?}, {} B)", self.series, self.bytes.len())
+    }
+}
+
+impl SeriesBundle {
+    pub(crate) fn check(
+        library: LibraryId,
+        series: SeriesID,
+        bytes: AlignedVec,
+    ) -> Result<Self, String> {
+        let bundle = rkyv::access::<
+            rkyv::Archived<SeriesBundleResponse>,
+            rkyv::rancor::Error,
+        >(&bytes)
+        .map_err(|e| e.to_string())?;
+        let seasons = bundle
+            .seasons
+            .iter()
+            .map(|s| s.id.to_uuid())
+            .collect::<std::collections::HashSet<_>>();
+        if bundle.library_id.as_uuid() != library.0
+            || bundle.series_id.to_uuid() != series.0
+            || bundle.series.library_id.as_uuid() != library.0
+            || bundle.series.id.to_uuid() != series.0
+            || bundle.seasons.iter().any(|s| {
+                s.library_id.as_uuid() != library.0
+                    || s.series_id.to_uuid() != series.0
+            })
+            || bundle.episodes.iter().any(|e| {
+                e.library_id.as_uuid() != library.0
+                    || e.series_id.to_uuid() != series.0
+                    || !seasons.contains(&e.season_id.to_uuid())
+            })
+        {
+            return Err("Series ownership changed".into());
+        }
+        Ok(Self {
+            library,
+            series,
+            bytes,
+        })
+    }
+
+    pub(crate) fn library(&self) -> LibraryId {
+        self.library
+    }
+
+    pub(crate) fn archived(&self) -> &rkyv::Archived<SeriesBundleResponse> {
+        rkyv::access::<
+            rkyv::Archived<SeriesBundleResponse>,
+            rkyv::rancor::Error,
+        >(&self.bytes)
+        .expect("a bundle is checked when it arrives")
+    }
+
+    pub(crate) fn model(&self) -> Result<SeriesBundleResponse, String> {
+        rkyv::from_bytes::<SeriesBundleResponse, rkyv::rancor::Error>(
+            &self.bytes,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn into_bytes(self) -> AlignedVec {
+        self.bytes
+    }
+}
+
+/// The one request for a whole series.
+pub(crate) async fn fetch(
+    api: Arc<dyn ApiService>,
+    library: LibraryId,
+    series: SeriesID,
+) -> Result<SeriesBundle, String> {
+    let bytes = api
+        .fetch_series_bundle(library, series)
+        .await
+        .map_err(|e| e.to_string())?;
+    SeriesBundle::check(library, series, bytes)
+}
+
+/// Replace what the library holds of a series with the whole of it.
+pub(crate) fn install(
+    state: &mut State,
+    bundle: SeriesBundle,
 ) -> Result<(), String> {
+    let SeriesBundle {
+        library,
+        series,
+        bytes,
+    } = bundle;
     let permitted = state
         .content_access
         .as_ref()
@@ -206,7 +309,6 @@ fn install(
     if !permitted {
         return Err("The library is not available to this account".into());
     }
-    validate_bundle_owner(library, series, &bytes)?;
     let outcome = state
         .domains
         .library
@@ -222,7 +324,44 @@ fn install(
     for episode in &outcome.episode_ids {
         ui.episode_yoke_cache.remove(episode);
     }
+    recount_rows(state, series, &outcome.season_ids);
     Ok(())
+}
+
+/// A page can be open before its series arrives, and its rows were counted when
+/// it opened.
+fn recount_rows(state: &mut State, series: SeriesID, seasons: &[Uuid]) {
+    let ui = &mut state.domains.ui.state;
+    let mut filled = false;
+    for key in ui.carousel_registry.keys() {
+        let total = match key {
+            CarouselKey::ShowSeasons(id) if id == series.0 => ui
+                .repo_accessor
+                .get_series_seasons(&series)
+                .map(|seasons| seasons.len()),
+            CarouselKey::SeasonEpisodes(id)
+            | CarouselKey::DetailEpisodeSiblings(id)
+                if seasons.contains(&id) =>
+            {
+                ui.repo_accessor
+                    .get_season_episodes(&SeasonID(id))
+                    .map(|episodes| episodes.len())
+            }
+            _ => continue,
+        };
+        if let Ok(total) = total
+            && let Some(row) = ui.carousel_registry.get_mut(&key)
+            && row.total_items != total
+        {
+            filled |= row.total_items == 0;
+            row.set_total_items(total);
+        }
+    }
+    if filled {
+        // As if the page had opened just now, the selected episode shows.
+        let top = ui.navigation.view().top.clone();
+        prepare_series_selection(state, &top);
+    }
 }
 
 fn retry_delay(failures: u32) -> Duration {
@@ -239,14 +378,16 @@ fn due_after(delay: Duration) -> Task<DomainMessage> {
     })
 }
 
-/// Load `series` unless it is here, on its way or failed a moment ago.
+/// Load a series unless it is here, on its way or failed a moment ago.
 fn ensure(
     state: &mut State,
     library: Option<LibraryId>,
-    series: SeriesID,
+    wanted: Wanted,
 ) -> Task<DomainMessage> {
-    if status(state, series) == SeriesStatus::Loaded {
-        loads_mut(state).loads.remove(&series);
+    if let Wanted::Series(series) = wanted
+        && status(state, series) == SeriesStatus::Loaded
+    {
+        loads_mut(state).loads.remove(&wanted);
         return Task::none();
     }
     let Some(authority) =
@@ -261,7 +402,7 @@ fn ensure(
     if !repo.is_initialized() {
         return Task::none();
     }
-    let failures = match loads(state).loads.get(&series) {
+    let failures = match loads(state).loads.get(&wanted) {
         None => 0,
         Some(load) => match load.phase {
             Phase::Pending(_) => return Task::none(),
@@ -273,27 +414,30 @@ fn ensure(
             Phase::Failed(_) => load.failures,
         },
     };
-    let library = library.or_else(|| {
-        let yoke = repo.get_series_yoke(&MediaID::Series(series)).ok()?;
-        Some(LibraryId(yoke.get().library_id.as_uuid()))
-    });
-    let request = Uuid::new_v4();
-    let lookup = ReferenceHydrationRequest {
-        request_id: request,
-        authority: grant,
-        media_ids: vec![MediaID::Series(series)],
+    let known = match wanted {
+        Wanted::Series(series) => library
+            .or_else(|| {
+                let id = MediaID::Series(series);
+                let yoke = repo.get_series_yoke(&id).ok()?;
+                Some(LibraryId(yoke.get().library_id.as_uuid()))
+            })
+            .map(|library| (library, series)),
+        Wanted::SeriesOf(_) => None,
     };
+    let request = Uuid::new_v4();
+    let api = state.api_service.clone();
     // A page can outlast the library it was opened from. Then only the server
     // knows which library holds its series.
-    let owner = library.is_none().then(|| {
-        (
-            state.api_service.hydrate_media_references(lookup.clone()),
-            lookup,
-        )
+    let owner = known.is_none().then(|| {
+        let lookup = ReferenceHydrationRequest {
+            request_id: request,
+            authority: grant,
+            media_ids: vec![wanted.title()],
+        };
+        (api.hydrate_media_references(lookup.clone()), lookup)
     });
-    let api = state.api_service.clone();
     loads_mut(state).loads.insert(
-        series,
+        wanted,
         Load {
             authority,
             failures,
@@ -302,40 +446,45 @@ fn ensure(
     );
     Task::perform(
         async move {
-            let load = async move {
-                let library = match (library, owner) {
-                    (Some(library), _) => Some(library),
-                    (None, Some((read, lookup))) => {
-                        let found = read.await.map_err(|e| e.to_string())?;
-                        lookup
-                            .validate_response(&found)
-                            .map_err(|e| e.to_string())?;
-                        found
-                            .items
-                            .into_iter()
-                            .find(|i| i.media_id == MediaID::Series(series))
-                            .and_then(|i| i.library_id)
-                    }
-                    (None, None) => None,
-                };
-                let library = library.ok_or("The series no longer exists")?;
-                api.fetch_series_bundle(library, series)
-                    .await
-                    .map(|bytes| (library, bytes))
-                    .map_err(|e| e.to_string())
+            let found = match owner {
+                Some((read, lookup)) => {
+                    let found = read.await.map_err(|e| e.to_string())?;
+                    lookup
+                        .validate_response(&found)
+                        .map_err(|e| e.to_string())?;
+                    found.items.into_iter().find_map(|i| belongs(wanted, i))
+                }
+                None => known,
             };
-            tokio::time::timeout(TIMEOUT, load)
-                .await
-                .unwrap_or_else(|_| Err("The server did not answer".into()))
+            let (library, series) = found.ok_or("It no longer exists")?;
+            fetch(api, library, series).await
         },
         move |result| {
             DomainMessage::LibrarySeries(Message::Loaded {
                 request,
-                series,
+                wanted,
                 result,
             })
         },
     )
+}
+
+/// The library and series that the server names for a title.
+fn belongs(
+    wanted: Wanted,
+    found: HydratedReference,
+) -> Option<(LibraryId, SeriesID)> {
+    if found.media_id != wanted.title() {
+        return None;
+    }
+    let series = match (wanted, found.media) {
+        (Wanted::Series(series), _) => series,
+        (Wanted::SeriesOf(_), Some(Media::Episode(episode))) => {
+            episode.series_id
+        }
+        _ => return None,
+    };
+    Some((found.library_id?, series))
 }
 
 pub(crate) fn update(
@@ -345,27 +494,34 @@ pub(crate) fn update(
     match message {
         Message::Loaded {
             request,
-            series,
+            wanted,
             result,
         } => {
-            let pending = loads(state).loads.get(&series).is_some_and(|load| {
+            let pending = loads(state).loads.get(&wanted).is_some_and(|load| {
                 matches!(load.phase, Phase::Pending(id) if id == request)
                     && load.authority.is_current(state)
             });
             if !pending {
                 return Task::none();
             }
-            let installed = result.and_then(|(library, bytes)| {
-                install(state, library, series, bytes)
-            });
+            let installed = result
+                .and_then(|bundle| install(state, bundle))
+                .and_then(|()| match wanted {
+                    // Asking again at once would never end.
+                    Wanted::SeriesOf(id) if parent(state, id).is_none() => {
+                        Err("The series does not list the episode".into())
+                    }
+                    _ => Ok(()),
+                });
             let Err(error) = installed else {
-                loads_mut(state).loads.remove(&series);
-                // A paused player says nothing that would refresh its queue.
+                loads_mut(state).loads.remove(&wanted);
+                // A paused player says nothing that would refresh these.
                 queue::refresh(state);
+                name_title(state);
                 return Task::none();
             };
-            log::warn!("[Library] Series {series} did not load: {error}");
-            let Some(load) = loads_mut(state).loads.get_mut(&series) else {
+            log::warn!("[Library] {wanted:?} did not load: {error}");
+            let Some(load) = loads_mut(state).loads.get_mut(&wanted) else {
                 return Task::none();
             };
             load.failures += 1;
@@ -378,11 +534,10 @@ pub(crate) fn update(
             if !still_playing(state, episode, attempt) {
                 return Task::none();
             }
-            if let Some((_, series)) = parent(state, episode)
-                && status(state, series) == SeriesStatus::Failed
-            {
+            if status_of_episode(state, episode) == SeriesStatus::Failed {
                 // Whoever waits here does not wait out a retry delay.
-                loads_mut(state).loads.remove(&series);
+                let (_, wanted) = series_of(state, episode);
+                loads_mut(state).loads.remove(&wanted);
             }
             loads_mut(state).ended = Some(Ended {
                 episode,
@@ -426,25 +581,21 @@ fn finish_ended(state: &mut State) -> Task<DomainMessage> {
 }
 
 /// The series that the player and the page on screen need now.
-fn wanted(state: &State) -> Vec<(Option<LibraryId>, SeriesID)> {
+fn wanted(state: &State) -> Vec<(Option<LibraryId>, Wanted)> {
     let mut wanted = Vec::new();
     let player = &state.domains.player.state;
     if let Some(MediaID::Episode(episode)) = player.current_media_id
         && matches!(player.playback_context, PlaybackContext::Ordinary)
-        && let Some((library, series)) = parent(state, episode)
     {
-        wanted.push((Some(library), series));
+        wanted.push(series_of(state, episode));
     }
     match state.domains.ui.state.view {
         ViewState::SeriesDetail { series_id }
         | ViewState::SeasonDetail { series_id, .. } => {
-            wanted.push((None, series_id));
+            wanted.push((None, Wanted::Series(series_id)));
         }
         ViewState::EpisodeDetail { episode_id } => {
-            wanted.extend(
-                parent(state, episode_id)
-                    .map(|(library, series)| (Some(library), series)),
-            );
+            wanted.push(series_of(state, episode_id));
         }
         _ => {}
     }
@@ -465,8 +616,8 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
         loads_mut(state).unknown_end = None;
     }
     let mut tasks = Vec::new();
-    for (library, series) in wanted(state) {
-        tasks.push(ensure(state, library, series));
+    for (library, wanted) in wanted(state) {
+        tasks.push(ensure(state, library, wanted));
     }
     tasks.push(finish_ended(state));
     Task::batch(tasks)

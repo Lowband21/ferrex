@@ -7,6 +7,7 @@ use super::view::Metrics;
 use crate::{
     common::messages::DomainMessage,
     domains::{
+        library::series::{self, SeriesStatus},
         media::selectors,
         ui::{
             messages::UiMessage,
@@ -374,8 +375,7 @@ impl Page {
             }
             _ => None,
         };
-        let mut page =
-            page.unwrap_or_else(|| Self::unavailable("Details unavailable"));
+        let mut page = page.unwrap_or_else(|| Self::absent(state));
         let metrics = Metrics::new(state);
         page.bar.fit(&metrics, metrics.hero(&page.art).words);
         page
@@ -423,6 +423,30 @@ impl Page {
 
     pub(super) fn rail(&self, kind: SectionKind) -> Option<&Rail> {
         self.rails.iter().find(|rail| rail.kind == kind)
+    }
+
+    /// The page of a title that this device does not hold, or not yet.
+    fn absent(state: &State) -> Self {
+        let series = match state.domains.ui.state.view {
+            ViewState::SeriesDetail { series_id }
+            | ViewState::SeasonDetail { series_id, .. } => {
+                series::status(state, series_id)
+            }
+            ViewState::EpisodeDetail { episode_id } => {
+                series::status_of_episode(state, episode_id)
+            }
+            // A film has no series to wait for.
+            _ => SeriesStatus::Loaded,
+        };
+        match series {
+            SeriesStatus::Loading | SeriesStatus::NotLoaded => Self {
+                notices: Vec::new(),
+                ..Self::unavailable("Loading the series…")
+            },
+            SeriesStatus::Loaded | SeriesStatus::Failed => {
+                Self::unavailable("Details unavailable")
+            }
+        }
     }
 
     fn unavailable(title: &str) -> Self {
@@ -772,8 +796,16 @@ impl Page {
         .filter(|status| !status.is_empty());
         page.set_bar(controls, BarScope::Episodes);
         if walk.failed {
+            let title = match series::status(state, id) {
+                SeriesStatus::Loading | SeriesStatus::NotLoaded => {
+                    "Loading episodes…"
+                }
+                SeriesStatus::Loaded | SeriesStatus::Failed => {
+                    "Some episodes can’t be read right now."
+                }
+            };
             page.notices.push(Notice {
-                title: "Some episodes can’t be read right now.".into(),
+                title: title.into(),
                 message: None,
                 retry: None,
             });

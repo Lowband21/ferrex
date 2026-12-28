@@ -17,7 +17,7 @@ use crate::{
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
 };
-use ferrex_core::player_prelude::{Media, MediaID, SeriesBundleResponse};
+use ferrex_core::player_prelude::{Media, MediaID};
 use ferrex_player_api::media_references::{
     ReferenceHydrationRequest, ReferenceHydrationResponse,
 };
@@ -132,8 +132,6 @@ fn failure(state: &mut State) -> DomainUpdateResult {
         Some("Could not load this title.".into());
     DomainUpdateResult::task(Task::none())
 }
-pub(crate) use crate::domains::library::series::validate_bundle_owner;
-
 pub fn update(state: &mut State, value: Message) -> DomainUpdateResult {
     match value {
         Message::StartLayout(selection) => {

@@ -1610,14 +1610,15 @@ impl MediaRepo {
             return Ok(out);
         }
 
-        // Determine which library this series belongs to
-        let &library_id =
-            self.media_id_index.get(series_uuid).ok_or_else(|| {
-                RepositoryError::NotFound {
-                    entity_type: "Series".to_string(),
-                    id: series_uuid.to_string(),
-                }
-            })?;
+        // Without its bundle a series is held in single pieces at most.
+        let not_loaded = || RepositoryError::NotLoaded {
+            entity_type: "Series".to_string(),
+            id: series_uuid.to_string(),
+        };
+        let &library_id = self
+            .media_id_index
+            .get(series_uuid)
+            .ok_or_else(not_loaded)?;
 
         let mut results: Vec<SeasonReference> = Vec::new();
 
@@ -1628,39 +1629,39 @@ impl MediaRepo {
             )
         };
 
-        if let Some(library) = archived_libraries
+        // Only a library that carries its own media is complete by itself.
+        let media_list = archived_libraries
             .iter()
             .find(|l| l.get_id().as_uuid() == library_id)
-            && let Some(media_list) = library.media()
-        {
-            for media_ref in media_list.iter() {
-                // Skip if deleted via runtime overlay
-                let media_uuid = media_ref.archived_media_id().to_uuid();
-                if self.modifications.is_deleted(&media_uuid) {
-                    continue;
-                }
+            .and_then(|library| library.media())
+            .ok_or_else(not_loaded)?;
+        for media_ref in media_list.iter() {
+            // Skip if deleted via runtime overlay
+            let media_uuid = media_ref.archived_media_id().to_uuid();
+            if self.modifications.is_deleted(&media_uuid) {
+                continue;
+            }
 
-                if let ArchivedMedia::Season(season) = media_ref {
-                    // Match parent series
-                    if season.series_id.as_uuid() == series_uuid {
-                        // Prefer runtime modified version if present
-                        if let Some(modified) =
-                            self.modifications.get_entry(&media_uuid)
+            if let ArchivedMedia::Season(season) = media_ref {
+                // Match parent series
+                if season.series_id.as_uuid() == series_uuid {
+                    // Prefer runtime modified version if present
+                    if let Some(modified) =
+                        self.modifications.get_entry(&media_uuid)
+                    {
+                        if let Some(season) =
+                            modified.deserialize()?.to_season()
                         {
-                            if let Some(season) =
-                                modified.deserialize()?.to_season()
-                            {
-                                results.push(*season);
-                            } else if let Ok(Media::Season(s)) =
-                                media_ref.try_to_model()
-                            {
-                                results.push(*s);
-                            }
+                            results.push(*season);
                         } else if let Ok(Media::Season(s)) =
                             media_ref.try_to_model()
                         {
                             results.push(*s);
                         }
+                    } else if let Ok(Media::Season(s)) =
+                        media_ref.try_to_model()
+                    {
+                        results.push(*s);
                     }
                 }
             }
@@ -1716,14 +1717,15 @@ impl MediaRepo {
             return Ok(out);
         }
 
-        // Determine which library this season belongs to
-        let &library_id =
-            self.media_id_index.get(season_uuid).ok_or_else(|| {
-                RepositoryError::NotFound {
-                    entity_type: "Season".to_string(),
-                    id: season_uuid.to_string(),
-                }
-            })?;
+        // Without its bundle a season is held in single pieces at most.
+        let not_loaded = || RepositoryError::NotLoaded {
+            entity_type: "Season".to_string(),
+            id: season_uuid.to_string(),
+        };
+        let &library_id = self
+            .media_id_index
+            .get(season_uuid)
+            .ok_or_else(not_loaded)?;
 
         let mut results: Vec<EpisodeReference> = Vec::new();
 
@@ -1734,36 +1736,34 @@ impl MediaRepo {
             )
         };
 
-        if let Some(library) = archived_libraries
+        // Only a library that carries its own media is complete by itself.
+        let media_list = archived_libraries
             .iter()
             .find(|l| l.get_id().as_uuid() == library_id)
-            && let Some(media_list) = library.media()
-        {
-            for media_ref in media_list.iter() {
-                // Skip if deleted via runtime overlay
-                let media_uuid = media_ref.archived_media_id().to_uuid();
-                if self.modifications.is_deleted(&media_uuid) {
-                    continue;
-                }
+            .and_then(|library| library.media())
+            .ok_or_else(not_loaded)?;
+        for media_ref in media_list.iter() {
+            // Skip if deleted via runtime overlay
+            let media_uuid = media_ref.archived_media_id().to_uuid();
+            if self.modifications.is_deleted(&media_uuid) {
+                continue;
+            }
 
-                if let ArchivedMedia::Episode(ep) = media_ref
-                    && ep.season_id.as_uuid() == season_uuid
+            if let ArchivedMedia::Episode(ep) = media_ref
+                && ep.season_id.as_uuid() == season_uuid
+            {
+                if let Some(modified) =
+                    self.modifications.get_entry(&media_uuid)
                 {
-                    if let Some(modified) =
-                        self.modifications.get_entry(&media_uuid)
-                    {
-                        if let Some(ep) = modified.deserialize()?.to_episode() {
-                            results.push(*ep);
-                        } else if let Ok(Media::Episode(e)) =
-                            media_ref.try_to_model()
-                        {
-                            results.push(*e);
-                        }
+                    if let Some(ep) = modified.deserialize()?.to_episode() {
+                        results.push(*ep);
                     } else if let Ok(Media::Episode(e)) =
                         media_ref.try_to_model()
                     {
                         results.push(*e);
                     }
+                } else if let Ok(Media::Episode(e)) = media_ref.try_to_model() {
+                    results.push(*e);
                 }
             }
         }

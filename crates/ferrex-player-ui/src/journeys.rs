@@ -23,8 +23,8 @@ use ferrex_core::{
         },
     },
     player_prelude::{
-        EpisodeID, Library, LibraryId, Media, MediaID, MediaOps, SeriesID,
-        SortBy, SortOrder,
+        EpisodeID, Library, LibraryId, Media, MediaID, MediaOps, SeasonID,
+        SeriesID, SortBy, SortOrder,
     },
 };
 use ferrex_model::{
@@ -70,10 +70,12 @@ use crate::{
             menu::{MenuButton, PosterMenuMessage},
             messages::UiMessage,
             playback_ui::{PlaybackMessage, ordinary},
-            shell_ui::{Scope, navigation},
+            shell_ui::{Scope, UiShellMessage, navigation},
             tabs::{TabId, TabState},
             types::ViewState,
-            views::library_surface::MediaKey,
+            views::{
+                library_surface::MediaKey, virtual_carousel::types::CarouselKey,
+            },
             windows::WindowKind,
         },
     },
@@ -91,6 +93,7 @@ const TOGETHER: usize = 4;
 
 const LIBRARY: LibraryId = LibraryId(Uuid::from_u128(5));
 const SERIES: SeriesID = SeriesID(Uuid::from_u128(20));
+const SEASON: SeasonID = SeasonID(Uuid::from_u128(23));
 const FIRST: EpisodeID = EpisodeID(Uuid::from_u128(21));
 const SECOND: EpisodeID = EpisodeID(Uuid::from_u128(24));
 
@@ -533,6 +536,46 @@ impl App {
         self.send(DomainMessage::Player(ended));
     }
 
+    /// Reads the libraries again, as after one was edited or started over. The
+    /// new list comes without the titles that this device held.
+    async fn read_libraries_again(&mut self) {
+        let lost = std::cell::Cell::new(false);
+        self.send(DomainMessage::LibraryStartup(startup::Message::Reload));
+        self.run_until(|app| {
+            let status = series::status(&app.state, SERIES);
+            lost.set(lost.get() || status != SeriesStatus::Loaded);
+            lost.get()
+        })
+        .await
+        .unwrap();
+        assert!(lost.get(), "still held: {:?}", self.handled);
+    }
+
+    fn series_is_here(&self) -> bool {
+        series::playing(&self.state) == Some(SeriesStatus::Loaded)
+    }
+
+    /// What the player offers and shows beside the first episode.
+    fn knows_the_series(&self) -> anyhow::Result<()> {
+        let player = &self.state.domains.player.state;
+        ensure!(
+            player.series_episodes == SeriesEpisodes::Known,
+            "its episodes stay {:?}",
+            player.series_episodes
+        );
+        ensure!(
+            player.queue.as_ref().is_some_and(|queue| queue.can_next),
+            "no way to the next episode"
+        );
+        let series = home::series_bundle().series.title.to_string();
+        let title = player.display_title();
+        ensure!(
+            title.is_some_and(|title| title.starts_with(&series)),
+            "is titled {title:?}, without {series:?}"
+        );
+        Ok(())
+    }
+
     fn left_the_player(&self) -> bool {
         !matches!(
             self.state.domains.ui.state.view,
@@ -574,26 +617,14 @@ async fn journey(
         ensure!(remote::party::offered(&app.state), "nobody is asked");
         return Ok(());
     }
-    app.run_until(|app| {
-        series::playing(&app.state) == Some(SeriesStatus::Loaded)
-    })
-    .await?;
+    app.run_until(App::series_is_here).await?;
     let first = [MediaID::Episode(FIRST)];
     ensure!(app.started == first, "starts {:?}", app.started);
     ensure!(
         !remote::series_queue_follower(&app.state),
         "still follows the other device"
     );
-    let player = &app.state.domains.player.state;
-    ensure!(
-        player.series_episodes == SeriesEpisodes::Known,
-        "its episodes stay {:?}",
-        player.series_episodes
-    );
-    ensure!(
-        player.queue.as_ref().is_some_and(|queue| queue.can_next),
-        "no way to the next episode"
-    );
+    app.knows_the_series()?;
     app.reach_the_end();
     if from == StartFrom::Party {
         // The party says what follows.
@@ -646,4 +677,61 @@ async fn an_episode_plays_the_same_wherever_it_is_started() {
         .collect()
         .await;
     assert!(failed.is_empty(), "failed:\n{}", failed.join("\n"));
+}
+
+/// A page can be open before its series arrives. All of its episodes show then,
+/// not only the first few.
+#[tokio::test]
+async fn a_season_that_opened_before_its_series_shows_every_episode() {
+    let mut app = App::launch(false).await;
+    app.open_page(
+        ViewState::EpisodeDetail { episode_id: FIRST },
+        MediaID::Episode(FIRST),
+    );
+    app.send(DomainMessage::Ui(
+        UiShellMessage::ViewSeason(SERIES, SEASON).into(),
+    ));
+    let row = CarouselKey::SeasonEpisodes(SEASON.0);
+    let shown = |app: &App| {
+        let rows = &app.state.domains.ui.state.carousel_registry;
+        rows.get(&row).map(|row| row.total_items)
+    };
+    assert_eq!(shown(&app), Some(0), "the series is not here yet");
+    app.run_until(|app| {
+        series::status(&app.state, SERIES) == SeriesStatus::Loaded
+    })
+    .await
+    .unwrap();
+    assert_eq!(shown(&app), Some(2));
+}
+
+/// The companion app starts an episode without a word to the library.
+#[tokio::test]
+async fn an_episode_that_the_library_does_not_hold_gets_its_series() {
+    let mut app = App::launch(false).await;
+    let player = &mut app.state.domains.player.state;
+    player.current_media_id = Some(MediaID::Episode(FIRST));
+    app.send(DomainMessage::Player(PlayerMessage::ShowControls));
+    app.run_until(App::series_is_here).await.unwrap();
+    app.knows_the_series().unwrap();
+}
+
+#[tokio::test]
+async fn libraries_read_again_take_nothing_from_a_page_or_the_player() {
+    let mut app = App::launch(true).await;
+    app.open_page(
+        ViewState::EpisodeDetail { episode_id: FIRST },
+        MediaID::Episode(FIRST),
+    );
+    app.read_libraries_again().await;
+    assert!(app.page_opens(), "the page stays empty");
+
+    app.press(StartFrom::EpisodePage);
+    app.run_until(App::series_is_here).await.unwrap();
+    app.read_libraries_again().await;
+    app.knows_the_series().unwrap();
+    app.reach_the_end();
+    app.run_until(|app| app.started.len() > 1).await.unwrap();
+    let both = [MediaID::Episode(FIRST), MediaID::Episode(SECOND)];
+    assert_eq!(app.started, both, "the next episode follows");
 }

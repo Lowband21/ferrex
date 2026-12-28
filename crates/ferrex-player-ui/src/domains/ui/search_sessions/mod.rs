@@ -505,7 +505,7 @@ pub enum Message {
         session: Uuid,
         generation: u64,
         media: crate::infra::api_types::Media,
-        result: Result<rkyv::util::AlignedVec, String>,
+        result: Result<crate::domains::library::series::SeriesBundle, String>,
     },
     AskClear,
     CancelClear,

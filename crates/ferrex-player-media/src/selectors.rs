@@ -1,9 +1,14 @@
 //! Episode selection helpers using explicit repository/watch-state inputs.
+//!
+//! What a series contains can only be told once the whole of it is loaded.
+//! Until then these answer with [`RepositoryError::NotLoaded`], never as if
+//! the series were empty.
 
 use ferrex_core::player_prelude::{
     EpisodeID, SeasonID, SeriesID, UserWatchState,
 };
 use ferrex_model::{EpisodeReference, Media};
+use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use ferrex_player_repository::{Accessor, ReadOnly};
 use ferrex_presentation::play_intent::{
     self, EpisodeRow, MediaKey, ProgressFact, ProgressRow, ResumePolicy,
@@ -14,7 +19,7 @@ pub fn select_next_episode_for_series_with_repo(
     watch_state: Option<&UserWatchState>,
     series_id: SeriesID,
 ) -> Option<EpisodeID> {
-    let episodes = ordered_series_episodes(accessor, &series_id);
+    let episodes = ordered_series_episodes(accessor, &series_id).ok()?;
     select_next_from_ordered_episodes(watch_state, &episodes)
 }
 
@@ -23,6 +28,7 @@ pub fn select_first_episode_for_series_with_repo(
     series_id: SeriesID,
 ) -> Option<EpisodeID> {
     ordered_series_episodes(accessor, &series_id)
+        .ok()?
         .first()
         .map(|episode| episode.id)
 }
@@ -31,8 +37,7 @@ pub fn select_first_episode_for_season_with_repo(
     accessor: &Accessor<ReadOnly>,
     season_id: SeasonID,
 ) -> Option<EpisodeID> {
-    let mut episodes =
-        accessor.get_season_episodes(&season_id).unwrap_or_default();
+    let mut episodes = accessor.get_season_episodes(&season_id).ok()?;
     episodes.sort_by_key(|episode| episode.episode_number.value());
     episodes.first().map(|episode| episode.id)
 }
@@ -42,8 +47,7 @@ pub fn select_next_episode_for_season_with_repo(
     watch_state: Option<&UserWatchState>,
     season_id: SeasonID,
 ) -> Option<EpisodeID> {
-    let mut episodes =
-        accessor.get_season_episodes(&season_id).unwrap_or_default();
+    let mut episodes = accessor.get_season_episodes(&season_id).ok()?;
     episodes.sort_by_key(|episode| episode.episode_number.value());
     select_next_from_ordered_episodes(watch_state, &episodes)
 }
@@ -122,34 +126,36 @@ pub fn series_episode_rows_with_repo(
     accessor: &Accessor<ReadOnly>,
     watch_state: Option<&UserWatchState>,
     series_id: SeriesID,
-) -> Vec<EpisodeRow> {
-    episode_rows(watch_state, &ordered_series_episodes(accessor, &series_id))
+) -> RepositoryResult<Vec<EpisodeRow>> {
+    let episodes = ordered_series_episodes(accessor, &series_id)?;
+    Ok(episode_rows(watch_state, &episodes))
 }
 
-fn resolve_episode_using_accessor(
+fn held_episode(
     accessor: &Accessor<ReadOnly>,
     episode_id: &EpisodeID,
-) -> Option<Box<EpisodeReference>> {
-    accessor.get(episode_id).ok().and_then(|media| match media {
-        Media::Episode(episode) => Some(episode),
-        _ => None,
-    })
+) -> RepositoryResult<Box<EpisodeReference>> {
+    match accessor.get(episode_id)? {
+        Media::Episode(episode) => Ok(episode),
+        _ => Err(RepositoryError::NotFound {
+            entity_type: "Episode".into(),
+            id: episode_id.to_string(),
+        }),
+    }
 }
 
+/// Every regular episode of a series in play order.
 pub fn ordered_series_episodes(
     accessor: &Accessor<ReadOnly>,
     series_id: &SeriesID,
-) -> Vec<ferrex_core::player_prelude::EpisodeReference> {
-    let seasons = accessor.get_series_seasons(series_id).unwrap_or_default();
+) -> RepositoryResult<Vec<EpisodeReference>> {
     let mut episodes = Vec::new();
-    for season in seasons
+    for season in accessor
+        .get_series_seasons(series_id)?
         .iter()
         .filter(|season| season.season_number.value() != 0)
     {
-        let mut eps =
-            accessor.get_season_episodes(&season.id).unwrap_or_default();
-        eps.sort_by_key(|episode| episode.episode_number.value());
-        episodes.extend(eps);
+        episodes.extend(accessor.get_season_episodes(&season.id)?);
     }
     episodes.sort_by_key(|episode| {
         (
@@ -157,39 +163,36 @@ pub fn ordered_series_episodes(
             episode.episode_number.value(),
         )
     });
-    episodes
+    Ok(episodes)
 }
 
+/// The episode that follows in play order, if there is one.
 pub fn next_episode_by_order_with_repo(
     accessor: &Accessor<ReadOnly>,
     current_episode_id: EpisodeID,
-) -> Option<EpisodeID> {
-    let current =
-        resolve_episode_using_accessor(accessor, &current_episode_id)?;
-    let episodes = ordered_series_episodes(accessor, &current.series_id);
-
-    if let Some(idx) =
-        episodes.iter().position(|episode| episode.id == current.id)
-        && idx + 1 < episodes.len()
-    {
-        return Some(episodes[idx + 1].id);
-    }
-    None
+) -> RepositoryResult<Option<EpisodeID>> {
+    beside(accessor, current_episode_id, |index| index.checked_add(1))
 }
 
+/// The episode before this one in play order, if there is one.
 pub fn previous_episode_by_order_with_repo(
     accessor: &Accessor<ReadOnly>,
     current_episode_id: EpisodeID,
-) -> Option<EpisodeID> {
-    let current =
-        resolve_episode_using_accessor(accessor, &current_episode_id)?;
-    let episodes = ordered_series_episodes(accessor, &current.series_id);
+) -> RepositoryResult<Option<EpisodeID>> {
+    beside(accessor, current_episode_id, |index| index.checked_sub(1))
+}
 
-    if let Some(idx) =
-        episodes.iter().position(|episode| episode.id == current.id)
-        && idx > 0
-    {
-        return Some(episodes[idx - 1].id);
-    }
-    None
+fn beside(
+    accessor: &Accessor<ReadOnly>,
+    current: EpisodeID,
+    step: fn(usize) -> Option<usize>,
+) -> RepositoryResult<Option<EpisodeID>> {
+    let current = held_episode(accessor, &current)?;
+    let episodes = ordered_series_episodes(accessor, &current.series_id)?;
+    Ok(episodes
+        .iter()
+        .position(|episode| episode.id == current.id)
+        .and_then(step)
+        .and_then(|index| episodes.get(index))
+        .map(|episode| episode.id))
 }

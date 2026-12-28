@@ -524,6 +524,7 @@ pub(crate) fn series_watch(
     let rows =
         crate::domains::media::selectors::series_episode_rows(state, series)
             .into_iter()
+            .flatten()
             .filter(|r| r.season_number > 0)
             .collect::<Vec<_>>();
     let knowledge = if state.domains.media.state.user_watch_state.is_none() {

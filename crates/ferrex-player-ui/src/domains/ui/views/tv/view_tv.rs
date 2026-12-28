@@ -1,5 +1,6 @@
 use crate::{
     domains::{
+        library::series::{self, SeriesStatus},
         media::selectors,
         ui::{
             background_ui::BackgroundMessage,
@@ -83,14 +84,14 @@ pub fn view_series_detail(
                 arc
             }
             Err(error) => {
-                log::warn!(
+                log::debug!(
                     "[TV] Failed to fetch series yoke for {}: {:?}",
                     series_uuid,
                     error
                 );
                 return crate::domains::ui::views::detail::absent(
                     state,
-                    Some(series_id),
+                    Some(series::status(state, series_id)),
                     "Series unavailable",
                 );
             }
@@ -111,7 +112,7 @@ pub fn view_series_detail(
     let (mut seasons, seasons_error) = match seasons_result {
         Ok(seasons) => (seasons, false),
         Err(error) => {
-            log::warn!(
+            log::debug!(
                 "[TV] Failed to fetch seasons for series {}: {:?}",
                 series_id,
                 error
@@ -227,10 +228,9 @@ pub fn view_series_detail(
     }
 
     if seasons_error {
-        model.sections.push(warning_notice(
-            "Couldn’t load seasons",
-            "Go back and open this series again after your library refreshes.",
-        ));
+        model
+            .sections
+            .push(missing_notice(state, series_id, "seasons"));
     } else if seasons.is_empty() {
         model.sections.push(warning_notice(
             "No seasons yet",
@@ -345,14 +345,14 @@ pub fn view_season_detail(
                 arc
             }
             Err(error) => {
-                log::warn!(
+                log::debug!(
                     "[TV] Failed to fetch season yoke for {}: {:?}",
                     season_uuid,
                     error
                 );
                 return crate::domains::ui::views::detail::absent(
                     state,
-                    Some(*series_id),
+                    Some(series::status(state, *series_id)),
                     "Season unavailable",
                 );
             }
@@ -376,7 +376,7 @@ pub fn view_season_detail(
     let (episodes, episodes_error) = match episodes_result {
         Ok(episodes) => (episodes, false),
         Err(error) => {
-            log::warn!(
+            log::debug!(
                 "[TV] Failed to fetch episodes for season {}: {:?}",
                 season_id,
                 error
@@ -450,10 +450,9 @@ pub fn view_season_detail(
     }
 
     if episodes_error {
-        model.sections.push(warning_notice(
-            "Couldn’t load episodes",
-            "Go back and open this season again after your library refreshes.",
-        ));
+        model
+            .sections
+            .push(missing_notice(state, *series_id, "episodes"));
     } else if episodes.is_empty() {
         model.sections.push(warning_notice(
             "No episodes yet",
@@ -507,14 +506,14 @@ pub fn view_episode_detail(
                 arc
             }
             Err(error) => {
-                log::warn!(
+                log::debug!(
                     "[TV] Failed to fetch episode yoke for {}: {:?}",
                     episode_uuid,
                     error
                 );
                 return crate::domains::ui::views::detail::absent(
                     state,
-                    None,
+                    Some(series::status_of_episode(state, *episode_id)),
                     "Episode unavailable",
                 );
             }
@@ -664,15 +663,16 @@ pub fn view_episode_detail(
                 .insert(0, DetailSection::RelationshipRail(rail));
         }
         Err(error) => {
-            log::warn!(
+            log::debug!(
                 "[TV] Failed to fetch sibling episodes for episode {} in season {}: {:?}",
                 episode_uuid,
                 parent_season,
                 error
             );
-            model.sections.push(warning_notice(
-                "Couldn’t load the rest of this season",
-                "Go back and open the season again to retry.",
+            model.sections.push(missing_notice(
+                state,
+                parent_series,
+                "other episodes",
             ));
         }
     }
@@ -1305,6 +1305,27 @@ fn tv_actions(
         status: view.status.as_ref().map(|status| status.en.clone()),
     });
     (actions, context)
+}
+
+/// What a page shows in place of the seasons or episodes it does not have.
+fn missing_notice(
+    state: &State,
+    series_id: SeriesID,
+    what: &'static str,
+) -> DetailSection {
+    match series::status(state, series_id) {
+        SeriesStatus::Loading | SeriesStatus::NotLoaded => {
+            DetailSection::Notice(DetailNotice {
+                title: format!("Loading {what}…"),
+                message: "They appear here as soon as they arrive.".into(),
+                tone: DetailTone::Neutral,
+            })
+        }
+        SeriesStatus::Loaded | SeriesStatus::Failed => warning_notice(
+            format!("Couldn’t load {what}"),
+            "Ferrex keeps trying while this page is open.",
+        ),
+    }
 }
 
 fn warning_notice(

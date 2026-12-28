@@ -1,11 +1,14 @@
 //! Qualified personalized occurrences extend the existing explicit Home actor.
 use super::*;
-use crate::domains::ui::collection_save;
+use crate::domains::{
+    library::series::{self, SeriesBundle},
+    ui::collection_save,
+};
 use ferrex_core::{
     api::types::discovery::{
         DiscoveryItem, DiscoveryMediaType, DiscoveryPlaybackHint,
     },
-    player_prelude::{EpisodeID, LibraryId, MovieID, SeriesID},
+    player_prelude::{EpisodeID, MovieID, SeriesID},
 };
 use runtime::layout::{self, OccurrenceKey};
 
@@ -29,7 +32,7 @@ pub struct Read {
 #[derive(Debug, Clone)]
 pub struct Response {
     references: ReferenceHydrationResponse,
-    bundle: Option<(LibraryId, SeriesID, rkyv::util::AlignedVec)>,
+    bundle: Option<SeriesBundle>,
 }
 
 fn target(
@@ -221,16 +224,8 @@ pub(super) fn start(
                 _ => None,
             };
             let bundle = if let Some(series) = series {
-                let bytes = api
-                    .fetch_series_bundle(library, series)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                validate_bundle_owner(library, series, &bytes)?;
-                let bundle = rkyv::access::<
-                    rkyv::Archived<SeriesBundleResponse>,
-                    rkyv::rancor::Error,
-                >(&bytes)
-                .map_err(|e| e.to_string())?;
+                let whole = series::fetch(api, library, series).await?;
+                let bundle = whole.archived();
                 match read.selection.target {
                     MediaID::Season(id)
                         if !bundle
@@ -250,7 +245,7 @@ pub(super) fn start(
                     }
                     _ => {}
                 }
-                Some((library, series, bytes))
+                Some(whole)
             } else {
                 None
             };
@@ -286,10 +281,9 @@ pub(super) fn loaded(
             if !matches!(&media, Media::Episode(episode) if episode.series_id == parent) { return Err("Episode parent changed".into()); }
         }
         let series = match &media { Media::Season(media) => Some(media.series_id), _ => None };
-        if let Some((owner, parent, bytes)) = response.bundle {
-            if owner != library { return Err("Title owner changed".into()); }
-            validate_bundle_owner(owner, parent, &bytes)?;
-            state.domains.library.state.repo_accessor.install_series_bundle(owner, parent, bytes).map_err(|e| e.to_string())?;
+        if let Some(bundle) = response.bundle {
+            if bundle.library() != library { return Err("Title owner changed".into()); }
+            series::install(state, bundle)?;
         } else {
             state.domains.library.state.repo_accessor.upsert(media, &library).map_err(|e| e.to_string())?;
         }

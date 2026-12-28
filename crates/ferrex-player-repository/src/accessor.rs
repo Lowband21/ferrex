@@ -379,7 +379,7 @@ impl<R: ReadCap> Accessor<R> {
         self.with_repo(|repo| Ok(repo.get_all_media_internal()))
     }
 
-    /// Get all seasons for a series
+    /// Get all seasons for a series, or `NotLoaded` while only parts are held
     pub fn get_series_seasons(
         &self,
         series_id: &SeriesID,
@@ -387,7 +387,7 @@ impl<R: ReadCap> Accessor<R> {
         self.with_repo(|repo| repo.get_series_seasons_internal(series_id))
     }
 
-    /// Get all episodes for a season
+    /// Get all episodes for a season, or `NotLoaded` while only parts are held
     pub fn get_season_episodes(
         &self,
         season_id: &SeasonID,
@@ -1928,6 +1928,49 @@ mod catalogue_tests {
             series,
             seasons: vec![season],
             episodes: vec![episode],
+        }
+    }
+
+    /// A series held in parts must not look like one without seasons.
+    #[test]
+    fn a_series_held_in_parts_is_not_loaded_instead_of_empty() {
+        let libraries = [library("Series")];
+        for repo in [
+            MediaRepo::new_empty(),
+            repo(&libraries, &authority(&libraries)),
+        ] {
+            let bundle = nested_bundle_fixture(libraries[0].id);
+            let series = bundle.series_id;
+            let season = bundle.seasons[0].id;
+            let access =
+                Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(repo))));
+            let assert_not_loaded = |held: &str| {
+                let seasons = access.get_series_seasons(&series);
+                assert!(
+                    matches!(seasons, Err(RepositoryError::NotLoaded { .. })),
+                    "{held}: {seasons:?}"
+                );
+                let episodes = access.get_season_episodes(&season);
+                assert!(
+                    matches!(episodes, Err(RepositoryError::NotLoaded { .. })),
+                    "{held}: {episodes:?}"
+                );
+            };
+            assert_not_loaded("nothing");
+            for part in [
+                Media::Episode(Box::new(bundle.episodes[0].clone())),
+                Media::Season(Box::new(bundle.seasons[0].clone())),
+                Media::Series(Box::new(bundle.series.clone())),
+            ] {
+                access.upsert(part, &bundle.library_id).unwrap();
+                assert_not_loaded("parts");
+            }
+            let whole = rkyv::to_bytes::<Error>(&bundle).unwrap();
+            access
+                .install_series_bundle(bundle.library_id, series, whole)
+                .unwrap();
+            assert_eq!(access.get_series_seasons(&series).unwrap().len(), 1);
+            assert_eq!(access.get_season_episodes(&season).unwrap().len(), 1);
         }
     }
 

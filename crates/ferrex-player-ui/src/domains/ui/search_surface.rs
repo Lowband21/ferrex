@@ -181,11 +181,7 @@ pub fn inspect_result(
             });
         let api = state.api_service.clone();
         return DomainUpdateResult::task(Task::perform(
-            async move {
-                api.fetch_series_bundle(library, series)
-                    .await
-                    .map_err(|error| error.to_string())
-            },
+            crate::domains::library::series::fetch(api, library, series),
             move |result| DomainMessage::ContentScoped {
                 authority: authority.clone(),
                 message: Box::new(DomainMessage::Ui(
@@ -259,7 +255,7 @@ pub(crate) fn detail_loaded(
     session: uuid::Uuid,
     generation: u64,
     media: crate::infra::api_types::Media,
-    result: Result<rkyv::util::AlignedVec, String>,
+    result: Result<crate::domains::library::series::SeriesBundle, String>,
 ) -> DomainUpdateResult {
     let sessions = &mut state.domains.ui.state.search_sessions;
     if sessions.detail_request.as_ref().map(|pending| pending.id)
@@ -278,7 +274,7 @@ pub(crate) fn detail_loaded(
     {
         return DomainUpdateResult::task(Task::none());
     }
-    let Some((library, series)) = series_parent(&media) else {
+    let Some((library, _)) = series_parent(&media) else {
         return DomainUpdateResult::task(Task::none());
     };
     if !pending.authority.snapshot.as_ref().is_some_and(|snapshot| {
@@ -286,25 +282,11 @@ pub(crate) fn detail_loaded(
     }) {
         return DomainUpdateResult::task(Task::none());
     }
-    let installed = result.and_then(|bytes| {
-        state
-            .domains
-            .library
-            .state
-            .repo_accessor
-            .install_series_bundle(library, series, bytes)
-            .map_err(|error| error.to_string())
+    let installed = result.and_then(|bundle| {
+        crate::domains::library::series::install(state, bundle)
     });
     match installed {
-        Ok(outcome) => {
-            state
-                .domains
-                .ui
-                .state
-                .series_yoke_cache
-                .remove(&outcome.series_id);
-            inspect_result(state, media)
-        }
+        Ok(()) => inspect_result(state, media),
         Err(error) => {
             log::warn!("Could not load selected Search series bundle: {error}");
             state.domains.search.state.fail(

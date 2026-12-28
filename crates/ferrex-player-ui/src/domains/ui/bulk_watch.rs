@@ -317,7 +317,6 @@ fn resolve_selection(
     state: &State,
     watched: bool,
 ) -> Result<Task<DomainMessage>, String> {
-    use ferrex_core::player_prelude::SeriesBundleResponse;
     use ferrex_player_api::media_references::ReferenceHydrationRequest;
     use std::collections::HashSet;
     let authority = ContentTaskAuthority::capture(state)
@@ -440,37 +439,18 @@ fn resolve_selection(
                 {
                     return Err("The selected series is unavailable.".into());
                 }
-                // The same bounded per-Series bundle seam used by deliberate Browse Details.
-                // No library synchronization, cache mutation or partial selection is admitted.
-                let bytes = api
-                    .fetch_series_bundle(library, series)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                // Read only: no library synchronization, cache mutation or
+                // partial selection is admitted.
+                let bundle = crate::domains::library::series::fetch(
+                    api.clone(),
+                    library,
+                    series,
+                )
+                .await?;
                 request
                     .validate_response(&response)
                     .map_err(|e| e.to_string())?;
-                let bundle = rkyv::from_bytes::<
-                    SeriesBundleResponse,
-                    rkyv::rancor::Error,
-                >(&bytes)
-                .map_err(|e| e.to_string())?;
-                let seasons =
-                    bundle.seasons.iter().map(|s| s.id).collect::<HashSet<_>>();
-                if bundle.library_id != library
-                    || bundle.series_id != series
-                    || bundle.series.id != series
-                    || bundle.series.library_id != library
-                    || bundle.seasons.iter().any(|s| {
-                        s.library_id != library || s.series_id != series
-                    })
-                    || bundle.episodes.iter().any(|e| {
-                        e.library_id != library
-                            || e.series_id != series
-                            || !seasons.contains(&e.season_id)
-                    })
-                {
-                    return Err("The selected series' ownership changed. Reload and try again.".into());
-                }
+                let bundle = bundle.model()?;
                 for episode in bundle
                     .episodes
                     .into_iter()

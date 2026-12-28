@@ -27,16 +27,17 @@ pub fn select_next_episode_for_series(
 }
 
 /// A series' episodes in canonical order with their watch states, for the
-/// shared next-episode rule.
+/// shared next-episode rule. `None` while the series is not loaded.
 pub fn series_episode_rows(
     state: &State,
     series_id: SeriesID,
-) -> Vec<ferrex_presentation::play_intent::EpisodeRow> {
+) -> Option<Vec<ferrex_presentation::play_intent::EpisodeRow>> {
     series_episode_rows_with_repo(
         &state.domains.ui.state.repo_accessor,
         state.domains.media.state.get_watch_state().as_ref(),
         series_id,
     )
+    .ok()
 }
 
 /// Same choice as [`select_next_episode_for_series`] or
@@ -86,29 +87,5 @@ pub fn select_next_episode_for_season(
         &state.domains.ui.state.repo_accessor,
         state.domains.media.state.get_watch_state().as_ref(),
         season_id,
-    )
-}
-
-/// Find the next episode strictly by ordering from the current episode (season, episode).
-/// Returns None if the current episode is the last in the series or cannot be resolved.
-pub fn next_episode_by_order(
-    state: &State,
-    current_episode_id: EpisodeID,
-) -> Option<EpisodeID> {
-    next_episode_by_order_with_repo(
-        &state.domains.ui.state.repo_accessor,
-        current_episode_id,
-    )
-}
-
-/// Find the previous episode strictly by ordering from the current episode (season, episode).
-/// Returns None if the current episode is the first in the series or cannot be resolved.
-pub fn previous_episode_by_order(
-    state: &State,
-    current_episode_id: EpisodeID,
-) -> Option<EpisodeID> {
-    previous_episode_by_order_with_repo(
-        &state.domains.ui.state.repo_accessor,
-        current_episode_id,
     )
 }

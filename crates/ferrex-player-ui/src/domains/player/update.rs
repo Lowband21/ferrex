@@ -1,7 +1,7 @@
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
     domains::{
-        library::series::{self, SeriesStatus},
+        library::series,
         media::MediaDomainState,
         player::messages::PlayerMessage,
         ui::{UIDomainState, playback_ui::PlaybackMessage, types::ViewState},
@@ -10,6 +10,7 @@ use crate::{
 };
 use ferrex_core::player_prelude::{EpisodeID, MediaID};
 use ferrex_player_api::services::api::ApiService;
+use ferrex_player_foundation::repository::RepositoryResult;
 use ferrex_player_playback::update::{
     Neighbor, PlaybackEpisodeNavigator, PlaybackUiShell, PlaybackUpdateContext,
     PlaybackUpdatePort, PlaybackWatchProgressPort, PlaybackWindowEvent,
@@ -58,8 +59,6 @@ type Library = ferrex_player_repository::accessor::Accessor<
 struct PlayerEpisodeNavigator {
     accessor: Library,
     auto_play_next: bool,
-    /// Whether the library holds the whole series of the current episode.
-    known: bool,
     /// An episode whose series could not be loaded by the time it ended.
     unknown_end: Option<EpisodeID>,
 }
@@ -68,14 +67,12 @@ impl PlayerEpisodeNavigator {
     fn beside(
         &self,
         current: EpisodeID,
-        find: fn(&Library, EpisodeID) -> Option<EpisodeID>,
+        find: fn(&Library, EpisodeID) -> RepositoryResult<Option<EpisodeID>>,
     ) -> Neighbor {
-        if self.known {
-            find(&self.accessor, current).into()
-        } else if self.unknown_end == Some(current) {
-            Neighbor::End
-        } else {
-            Neighbor::Unknown
+        match find(&self.accessor, current) {
+            Ok(known) => known.into(),
+            Err(_) if self.unknown_end == Some(current) => Neighbor::End,
+            Err(_) => Neighbor::Unknown,
         }
     }
 }
@@ -226,6 +223,19 @@ impl PlaybackUpdatePort for PlayerPlaybackPort {
     }
 }
 
+/// Names what plays as well as the library can by now. The first part of an
+/// episode's name is missing until its series is here.
+pub(crate) fn name_title(state: &mut State) {
+    let Some(id) = state.domains.player.state.current_media_id else {
+        return;
+    };
+    let known =
+        crate::domains::ui::playback_ui::ordinary::catalog_title(state, id);
+    let player = &mut state.domains.player.state;
+    let title = known.or_else(|| player.display_title().map(str::to_owned));
+    player.presentation_title = title.map(|title| (id, title));
+}
+
 /// Handle player domain messages through the extracted playback crate.
 #[cfg_attr(
     any(
@@ -342,7 +352,6 @@ pub fn update_player(
         accessor: state.domains.ui.state.repo_accessor.clone(),
         auto_play_next: state.domains.settings.playback.auto_play_next
             && !crate::remote::party::active(state),
-        known: series::playing(state) == Some(SeriesStatus::Loaded),
         unknown_end: series::unknown_end(state),
     };
 
@@ -395,27 +404,10 @@ pub fn update_player(
 
     // All admitted starts, including channels and receiver-owned loads, reach
     // this shell boundary. Resolve presentation only when the media changes.
-    if let Some(id) = state.domains.player.state.current_media_id
-        && state
-            .domains
-            .player
-            .state
-            .presentation_title
-            .as_ref()
-            .is_none_or(|(title_id, _)| *title_id != id)
-    {
-        let title =
-            crate::domains::ui::playback_ui::ordinary::catalog_title(state, id)
-                .or_else(|| {
-                    state
-                        .domains
-                        .player
-                        .state
-                        .display_title()
-                        .map(str::to_owned)
-                });
-        state.domains.player.state.presentation_title =
-            title.map(|title| (id, title));
+    let player = &state.domains.player.state;
+    let named = player.presentation_title.as_ref().map(|(id, _)| *id);
+    if player.current_media_id != named {
+        name_title(state);
     }
 
     crate::domains::ui::playback_ui::ordinary::legacy::after_player_update(

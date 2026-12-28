@@ -107,27 +107,25 @@ pub use typography::{
     DetailTextStyle, DetailTypography, DetailTypographyInput,
 };
 
-/// The page of a title that this device does not hold. `heading` is for one
-/// that is gone, which nobody can say of an episode before its series is here.
+/// The page of a title that this device does not hold. Nobody can say that it
+/// is gone before its series is here. A film has none.
 pub(crate) fn absent(
     state: &crate::state::State,
-    series: Option<ferrex_model::SeriesID>,
+    series: Option<crate::domains::library::series::SeriesStatus>,
     heading: &'static str,
 ) -> iced::Element<'static, crate::domains::ui::messages::UiMessage> {
-    use crate::domains::library::series::{self, SeriesStatus};
+    use crate::domains::library::series::SeriesStatus;
     use ferrex_player_kit::{Icon, action, empty, failed, loading};
     let kit = &state.domains.ui.state.size_provider.kit();
-    let page = match series.map(|series| series::status(state, series)) {
+    let page = match series {
         Some(SeriesStatus::Loading | SeriesStatus::NotLoaded) => loading(
             kit,
             "Loading the series…",
             "This page opens as soon as it arrives.",
         ),
-        Some(SeriesStatus::Failed) => failed(
-            kit,
-            "The series did not load",
-            "Ferrex keeps trying while this page is open.",
-        ),
+        Some(SeriesStatus::Failed) => {
+            failed(kit, heading, "Ferrex keeps trying while this page is open.")
+        }
         Some(SeriesStatus::Loaded) | None => empty(
             kit,
             Icon::Film,

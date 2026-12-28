@@ -1101,8 +1101,7 @@ pub fn selected_season(state: &State, series_id: SeriesID) -> Option<SeasonID> {
     {
         return Some(episode.season_id);
     }
-    let mut seasons =
-        accessor.get_series_seasons(&series_id).unwrap_or_default();
+    let mut seasons = accessor.get_series_seasons(&series_id).ok()?;
     seasons.sort_by_key(|season| {
         ferrex_presentation::detail_page::season_order(u32::from(
             season.season_number.value(),

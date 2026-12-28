@@ -4,16 +4,19 @@ use crate::{
     common::messages::{
         ContentTaskAuthority, DomainMessage, DomainUpdateResult,
     },
-    domains::ui::{
-        playback_ui::{self, PlaybackMessage},
-        shell_ui::{self, Scope, UiShellMessage},
-        tabs::{TabId, TabState},
-        types::ViewState,
-        views::library_surface::{self, MediaKey, ViewMode},
+    domains::{
+        library::series::{self, SeriesBundle},
+        ui::{
+            playback_ui::{self, PlaybackMessage},
+            shell_ui::{self, Scope, UiShellMessage},
+            tabs::{TabId, TabState},
+            types::ViewState,
+            views::library_surface::{self, MediaKey, ViewMode},
+        },
     },
     state::State,
 };
-use ferrex_core::player_prelude::{MediaID, MediaIDLike, SeriesBundleResponse};
+use ferrex_core::player_prelude::MediaID;
 use ferrex_player_api::media_references::{
     ReferenceHydrationRequest, ReferenceHydrationResponse,
 };
@@ -41,7 +44,7 @@ pub struct Flight {
 #[derive(Debug, Clone)]
 pub struct Response {
     references: ReferenceHydrationResponse,
-    series_bundle: Option<rkyv::util::AlignedVec>,
+    series_bundle: Option<SeriesBundle>,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -359,9 +362,8 @@ pub(crate) fn update(
                         && let MediaID::Series(series) = media.media_id
                     {
                         Some(
-                            api.fetch_series_bundle(media.library_id, series)
-                                .await
-                                .map_err(|e| e.to_string())?,
+                            series::fetch(api, media.library_id, series)
+                                .await?,
                         )
                     } else {
                         None
@@ -421,50 +423,8 @@ pub(crate) fn update(
                     return Err("Title ownership changed".into());
                 }
                 let media = item.media.ok_or("Title unavailable")?;
-                if let Some(bytes) = response.series_bundle {
-                    let MediaID::Series(series) = flight.media.media_id else {
-                        return Err("Unexpected Series bundle".into());
-                    };
-                    // Validate before the repository's mutation boundary so a
-                    // malformed bundle cannot invalidate the current catalogue.
-                    let bundle = rkyv::access::<
-                        rkyv::Archived<SeriesBundleResponse>,
-                        rkyv::rancor::Error,
-                    >(&bytes)
-                    .map_err(|e| e.to_string())?;
-                    let library = flight.media.library_id.0;
-                    let seasons = bundle
-                        .seasons
-                        .iter()
-                        .map(|s| s.id.to_uuid())
-                        .collect::<std::collections::HashSet<_>>();
-                    if bundle.library_id.as_uuid() != library
-                        || bundle.series_id.to_uuid() != series.0
-                        || bundle.series.library_id.as_uuid() != library
-                        || bundle.series.id.to_uuid() != series.0
-                        || bundle.seasons.iter().any(|s| {
-                            s.library_id.as_uuid() != library
-                                || s.series_id.to_uuid() != series.0
-                        })
-                        || bundle.episodes.iter().any(|e| {
-                            e.library_id.as_uuid() != library
-                                || e.series_id.to_uuid() != series.0
-                                || !seasons.contains(&e.season_id.to_uuid())
-                        })
-                    {
-                        return Err("Series bundle ownership changed".into());
-                    }
-                    state
-                        .domains
-                        .library
-                        .state
-                        .repo_accessor
-                        .install_series_bundle(
-                            flight.media.library_id,
-                            series,
-                            bytes,
-                        )
-                        .map_err(|e| e.to_string())?;
+                if let Some(bundle) = response.series_bundle {
+                    series::install(state, bundle)?;
                 } else {
                     state
                         .domains

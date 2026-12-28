@@ -299,36 +299,18 @@ pub fn update_library(
                 bytes.len()
             );
 
-            let outcome = match state
-                .domains
-                .library
-                .state
-                .repo_accessor
-                .install_series_bundle(library_id, series_id, bytes)
-            {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    log::error!(
-                        "[Library] Failed to install series bundle: library {} series {} err={}",
-                        library_id,
-                        series_id,
-                        err
-                    );
-                    return DomainUpdateResult::task(Task::none());
-                }
-            };
-            state
-                .domains
-                .ui
-                .state
-                .series_yoke_cache
-                .remove(&outcome.series_id);
-
-            for season_id in outcome.season_ids.iter() {
-                state.domains.ui.state.season_yoke_cache.remove(season_id);
-            }
-            for episode_id in outcome.episode_ids.iter() {
-                state.domains.ui.state.episode_yoke_cache.remove(episode_id);
+            let installed = super::series::SeriesBundle::check(
+                library_id, series_id, bytes,
+            )
+            .and_then(|bundle| super::series::install(state, bundle));
+            if let Err(err) = installed {
+                log::error!(
+                    "[Library] Failed to install series bundle: library {} series {} err={}",
+                    library_id,
+                    series_id,
+                    err
+                );
+                return DomainUpdateResult::task(Task::none());
             }
 
             if let Err(err) = state
@@ -344,15 +326,6 @@ pub fn update_library(
                     err
                 );
             }
-
-            log::info!(
-                "[Library] Installed series bundle: library {} series {} seasons={} episodes={} pruned_runtime={}",
-                library_id,
-                series_id,
-                outcome.seasons_indexed,
-                outcome.episodes_indexed,
-                outcome.items_replaced_from_runtime_overlay,
-            );
 
             DomainUpdateResult::task(refresh_tabs_for_libraries(
                 state,
