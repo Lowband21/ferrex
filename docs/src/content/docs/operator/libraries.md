@@ -8,6 +8,8 @@ sidebar:
 
 Open the [console](/operator/console/) with an account that can manage libraries. On a new server, go to **Metadata** and add your [TMDB API key](https://www.themoviedb.org/settings/api) for titles, artwork and cast. If the key is rejected, correct it before trying the scan again.
 
+Choosing a portrait searches the library’s credits. When a viewer opens [About](/start/connections/#read-about-someone), a server with a TMDB key can ask for missing details using the person’s TMDB ID and the configured language. The lookup sends no account name, viewing history or list of films. The library credits remain available if TMDB is offline.
+
 ## Organize your folders
 
 Keep films and series in separate folders. Names that include the year help distinguish remakes. For episodes, include the season and episode number in the filename.

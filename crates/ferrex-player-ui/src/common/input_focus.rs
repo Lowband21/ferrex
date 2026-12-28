@@ -424,6 +424,30 @@ pub fn measure_reveal(
     target: Id,
     scrollable: Id,
 ) -> Task<RevealMeasurement> {
+    measure_reveal_from(state, target, scrollable, None)
+}
+
+/// Returning to a row can start at its saved page and row offsets. Check the
+/// live bounds first. Resizing or a new ordering can put the target outside
+/// the old viewport, in which case it still has to be brought into view.
+pub(crate) fn measure_reveal_from(
+    state: &State,
+    target: Id,
+    scrollable: Id,
+    preferred: Option<iced::Vector>,
+) -> Task<RevealMeasurement> {
+    measure_group_from(state, target, None, scrollable, preferred)
+}
+
+/// Keep context around a target when it fits. If wrapping or a short
+/// viewport makes the group too tall, the target itself takes priority.
+pub(crate) fn measure_group_from(
+    state: &State,
+    target: Id,
+    group: Option<Id>,
+    scrollable: Id,
+    preferred: Option<iced::Vector>,
+) -> Task<RevealMeasurement> {
     let Some(window) = state.windows.get(WindowKind::Main) else {
         return Task::none();
     };
@@ -431,6 +455,9 @@ pub fn measure_reveal(
     iced::advanced::widget::operate(operation::scope(
         scope_id(window, generation),
         MeasureReveal {
+            group,
+            together: None,
+            preferred,
             target,
             scrollable,
             window,
@@ -552,6 +579,9 @@ impl Operation<RevealMeasurement> for MeasureRows {
     }
 }
 struct MeasureReveal {
+    group: Option<Id>,
+    together: Option<Rectangle>,
+    preferred: Option<iced::Vector>,
     target: Id,
     scrollable: Id,
     window: window::Id,
@@ -567,6 +597,9 @@ impl Operation<RevealMeasurement> for MeasureReveal {
         operate(self);
     }
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if self.group.is_some() && id == self.group.as_ref() {
+            self.together = Some(bounds);
+        }
         if id == Some(&self.target) {
             self.bounds = Some(bounds);
         }
@@ -599,9 +632,18 @@ impl Operation<RevealMeasurement> for MeasureReveal {
         else {
             return operation::Outcome::None;
         };
+        let target = self
+            .together
+            .filter(|group| group.height <= viewport.height)
+            .unwrap_or(target);
         let maximum = (content.height - viewport.height).max(0.0);
         let top = (target.y - content.y).max(0.0);
-        let old = translation.y.clamp(0.0, maximum);
+        let old = self
+            .preferred
+            .map(|v| v.y)
+            .filter(|y| y.is_finite())
+            .unwrap_or(translation.y)
+            .clamp(0.0, maximum);
         // Pinned Iced rounds scroll translation to whole logical pixels.
         // Round toward revealing the edge so a fractional row stays complete.
         let y = if target.height > viewport.height || top < old {
@@ -613,7 +655,12 @@ impl Operation<RevealMeasurement> for MeasureReveal {
         };
         let maximum_x = (content.width - viewport.width).max(0.0);
         let left = (target.x - content.x).max(0.0);
-        let old_x = translation.x.clamp(0.0, maximum_x);
+        let old_x = self
+            .preferred
+            .map(|v| v.x)
+            .filter(|x| x.is_finite())
+            .unwrap_or(translation.x)
+            .clamp(0.0, maximum_x);
         let x = if target.width > viewport.width || left < old_x {
             left.floor()
         } else if left + target.width > old_x + viewport.width {
@@ -647,4 +694,51 @@ impl Operation<RevealMeasurement> for MeasureReveal {
             viewport_width: viewport.width,
         })
     }
+}
+
+#[test]
+fn a_returned_row_preserves_the_film_position_within_the_live_bounds() {
+    let measure = |preferred_x: Option<f32>, x, width| {
+        let viewport = Rectangle {
+            x: 0.,
+            y: 0.,
+            width,
+            height: 300.,
+        };
+        let target = Rectangle {
+            x,
+            y: 285.,
+            width: 140.,
+            height: 220.,
+        };
+        let region = (
+            viewport,
+            Rectangle {
+                width: 1200.,
+                height: 720.,
+                ..viewport
+            },
+            iced::Vector::new(146., 0.),
+        );
+        let operation = MeasureReveal {
+            group: None,
+            together: None,
+            preferred: preferred_x.map(|x| iced::Vector::new(x, x)),
+            target: Id::from("film"),
+            scrollable: Id::from("rail"),
+            window: window::Id::unique(),
+            generation: 12,
+            bounds: Some(target),
+            region: Some(region),
+        };
+        let operation::Outcome::Some(revealed) = operation.finish() else {
+            panic!("measured film")
+        };
+        (revealed.x, revealed.y)
+    };
+    assert_eq!(measure(Some(251.), 460., 480.), (251., 251.));
+    assert_eq!(measure(Some(287.), 460., 290.), (310., 285.));
+    assert_eq!(measure(Some(287.), 92.5, 480.), (92., 285.));
+    assert_eq!(measure(Some(f32::NAN), 460., 480.), (146., 205.));
+    assert_eq!(measure(None, 460., 480.), (146., 205.));
 }

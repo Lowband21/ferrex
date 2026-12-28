@@ -153,6 +153,15 @@ pub struct ImageFor {
     shader_text_zone_height: Option<f32>,
 }
 
+pub(crate) fn initials(title: &str) -> String {
+    title
+        .split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
 impl ImageFor {
     /// Keep the poster as the base layer so its bounds, progress, gestures
     /// and menu hit targets survive when the catalogue has no image ID.
@@ -160,7 +169,7 @@ impl ImageFor {
     pub(crate) fn artwork(self, desktop: bool) -> Element<'static, UiMessage> {
         use iced::widget::{Stack, container};
 
-        if !desktop
+        if (!desktop && self.placeholder_text.is_none())
             || self.iid.is_some()
             || self.layout_bounds != PosterLayoutBounds::Tight
         {
@@ -193,10 +202,19 @@ impl ImageFor {
         if !show || width.min(height) < 24. {
             return stack.into();
         }
-        let mark = crate::common::ui_utils::icon_text_with_size(
-            icon,
-            (width.min(height) * 0.22).clamp(14., 44.),
-        )
+        let size = (width.min(height) * 0.22).clamp(14., 44.);
+        let mark = match self
+            .placeholder_text
+            .filter(|label| !label.trim().is_empty())
+        {
+            Some(label) => iced::widget::text(label)
+                .shaping(iced::widget::text::Shaping::Advanced)
+                .font(ferrex_player_kit::Kit::font(
+                    iced::font::Weight::Semibold,
+                ))
+                .size(size),
+            None => crate::common::ui_utils::icon_text_with_size(icon, size),
+        }
         .color(Color::from_rgba8(218, 227, 224, 0.82));
         // Leave the middle of interactive posters free for the Play target.
         let mark = container(mark).center_x(width).center_y(if play {
@@ -351,7 +369,17 @@ impl ImageFor {
         self
     }
 
-    /// Set placeholder text (shown below icon)
+    /// Use initials in the absence of a known image. Never put a mark
+    /// over a loading picture.
+    pub(crate) fn initials_for(self, title: &str) -> Self {
+        if self.iid.is_some() {
+            self
+        } else {
+            self.placeholder_text(initials(title))
+        }
+    }
+
+    /// A short label instead of the icon in artwork with no image.
     pub fn placeholder_text(mut self, text: impl Into<String>) -> Self {
         self.placeholder_text = Some(text.into());
         self

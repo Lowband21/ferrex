@@ -155,7 +155,10 @@ fn context_header(
         SettingsUiMessage::ShowSettings.into(),
     ));
 
-    let connections = crate::domains::ui::connections::source(state).is_some();
+    let connections = matches!(
+        state.domains.ui.state.view,
+        ViewState::CollectionDetail { .. }
+    );
     let cells = (tools.len()
         + 2
         + usize::from(play_on.is_some())

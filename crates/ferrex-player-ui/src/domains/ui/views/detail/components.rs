@@ -129,6 +129,7 @@ struct DetailArtworkRenderOptions<'a> {
     carousel_key: Option<&'a CarouselKey>,
     request_size: Option<ImageSize>,
     skip_request: bool,
+    profile_name: Option<&'a str>,
     shader_title: Option<&'a str>,
     shader_meta: Option<&'a str>,
     shader_text_zone_height: Option<f32>,
@@ -456,12 +457,82 @@ pub fn view_detail_stage_with_registered_rails(
             }
             body = body.push(season);
         }
-        body = body.push(view_stage_sections(
-            &model.sections,
-            plan,
-            sizes,
-            registered_rails,
-        ));
+        if let Some(credit) = model.credits.as_ref() {
+            use crate::domains::ui::connections::credits::stage;
+            // Reading order follows the watch bar, including the episode
+            // selector. One title introduces another before the file facts.
+            for section in &model.sections {
+                if matches!(
+                    section,
+                    DetailSection::RelationshipRail(_)
+                        | DetailSection::Notice(_)
+                        | DetailSection::Empty(_)
+                ) {
+                    body = body.push(view_stage_section(
+                        section,
+                        plan,
+                        sizes,
+                        registered_rails,
+                    ));
+                }
+            }
+            // Keep the same child for each horizontal scroller as the
+            // suggestion moves. That preserves its offset on selection.
+            let mut people = Column::new().width(Length::Fill);
+            let mut opening = Column::new().width(Length::Fill);
+            if credit.visible() && credit.person().is_none() {
+                opening = opening
+                    .push(stage::rail(credit, plan, sizes))
+                    .push(Space::new().height(plan.section_grid.gap));
+            }
+            people = people.push(opening);
+            let mut first = true;
+            for section in &model.sections {
+                if let DetailSection::Cast(cast) = section {
+                    let mut group = column![view_stage_section(
+                        section,
+                        plan,
+                        sizes,
+                        registered_rails
+                    )];
+                    let chosen = cast.members.iter().any(|m| m.selected);
+                    if chosen {
+                        group = group.push(stage::rail(credit, plan, sizes));
+                    }
+                    if !first {
+                        people = people
+                            .push(Space::new().height(plan.section_grid.gap));
+                    }
+                    let mut pair = container(group).width(Length::Fill);
+                    if chosen {
+                        pair = pair.id(credit.pair())
+                    }
+                    people = people.push(pair);
+                    first = false;
+                }
+            }
+            body = body.push(people);
+            for section in &model.sections {
+                if matches!(
+                    section,
+                    DetailSection::Technical(_) | DetailSection::Facts(_)
+                ) {
+                    body = body.push(view_stage_section(
+                        section,
+                        plan,
+                        sizes,
+                        registered_rails,
+                    ));
+                }
+            }
+        } else {
+            body = body.push(view_stage_sections(
+                &model.sections,
+                plan,
+                sizes,
+                registered_rails,
+            ));
+        }
     }
 
     if !model.backdrop_controls.is_empty() {
@@ -472,15 +543,41 @@ pub fn view_detail_stage_with_registered_rails(
         ));
     }
 
-    container(body)
+    let stage = detail_foreground_surface_tokens(
+        plan,
+        DetailForegroundSurface::StageField,
+        DetailTone::Neutral,
+    );
+    let cinematic = model.credits.is_some();
+    let field: Element<'static, UiMessage> = if cinematic {
+        // Even a page with very little metadata needs the full height of
+        // its backdrop. A vertical scrollable gives its child no minimum.
+        let minimum =
+            (plan.available_height - 2. * plan.page_padding_y).max(0.);
+        container(row![Space::new().width(0.).height(minimum), body])
+            .max_width(plan.content_width)
+            .into()
+    } else {
+        body.into()
+    };
+    container(field)
         .padding([plan.page_padding_y, plan.page_padding_x])
         .width(Length::Fill)
         .align_x(iced::alignment::Horizontal::Center)
-        .style(foreground_surface_style(detail_foreground_surface_tokens(
-            plan,
-            DetailForegroundSurface::StageField,
-            DetailTone::Neutral,
-        )))
+        .style(move |theme| {
+            let mut field = foreground_surface_style(stage)(theme);
+            if cinematic {
+                // Let the title keep the backdrop's colour. As it gives way
+                // to other covers, lower the light behind the smaller type.
+                let shade = iced::gradient::Linear::new(iced::Radians::PI)
+                    .add_stop(0., tone::CANVAS.scale_alpha(0.72))
+                    .add_stop(0.24, tone::CANVAS.scale_alpha(0.78))
+                    .add_stop(0.57, tone::CANVAS.scale_alpha(0.94))
+                    .add_stop(1., tone::CANVAS.scale_alpha(0.97));
+                field.background = Some(Background::Gradient(shade.into()));
+            }
+            field
+        })
         .into()
 }
 
@@ -506,6 +603,8 @@ pub fn view_stage_hero(
                     || plan.composition == DetailComposition::CompactLandscape
                 {
                     Alignment::Start
+                } else if model.credits.is_some() {
+                    Alignment::Center
                 } else {
                     Alignment::End
                 },
@@ -531,6 +630,21 @@ pub fn view_stage_hero(
     } else {
         hero
     };
+
+    if model.credits.is_some() {
+        let mut upper = column![hero].width(Length::Fill);
+        if actions_below && let Some(overview) = hero_overview(model) {
+            upper = upper.spacing(sizes.spacing.md).push(synopsis(
+                overview,
+                sizes,
+                stage_inner_width(plan, sizes),
+            ));
+        }
+        return container(upper)
+            .padding([sizes.spacing.sm, 0.])
+            .width(Length::Fill)
+            .into();
+    }
 
     let tokens = detail_foreground_surface_tokens(
         plan,
@@ -1003,7 +1117,7 @@ pub fn view_registered_cast_band(
         return view_media_rail_deck(&rail, plan, sizes);
     }
 
-    let metrics = plan.rail.metrics_for(rail.card_variant);
+    let metrics = deck_metrics(&rail, plan);
     let row = registered_media_rail_row(&rail, carousel_state, plan, sizes);
     view_stage_surface_shell(
         &rail.title,
@@ -1113,12 +1227,13 @@ fn view_media_rail_deck(
         );
     }
 
-    let metrics = plan.rail.metrics_for(rail.card_variant);
+    let metrics = deck_metrics(rail, plan);
     let mut row = Row::new().spacing(metrics.gap).align_y(Alignment::Start);
     for item in &rail.items {
         row = row.push(view_media_rail_item(
             rail,
             item,
+            metrics,
             plan,
             sizes,
             Priority::Preload,
@@ -1127,7 +1242,12 @@ fn view_media_rail_deck(
 
     view_stage_surface_shell(
         &rail.title,
-        media_rail_horizontal_scroller(row, metrics.scroll_height, metrics),
+        media_rail_horizontal_scroller(
+            row,
+            metrics.scroll_height,
+            metrics,
+            rail,
+        ),
         media_rail_surface(rail),
         DetailTone::Neutral,
         plan,
@@ -1303,9 +1423,32 @@ fn view_stage_summary(
         ));
     }
 
+    if include_actions
+        && model.credits.is_some()
+        && let Some(overview) = hero_overview(model)
+    {
+        summary = summary
+            .push(Space::new().height(sizes.spacing.md))
+            .push(synopsis(overview, sizes, summary_width));
+    }
+
     container(summary)
         .width(Length::Fixed(summary_width))
         .align_x(horizontal_alignment(plan.typography.metrics.hero_alignment))
+        .into()
+}
+
+fn synopsis(
+    copy: &str,
+    sizes: &SizeProvider,
+    width: f32,
+) -> Element<'static, UiMessage> {
+    text(copy.to_owned())
+        .shaping(text::Shaping::Advanced)
+        .wrapping(Wrapping::WordOrGlyph)
+        .size(sizes.font.body)
+        .width(width)
+        .color(theme::MediaServerTheme::TEXT_PRIMARY)
         .into()
 }
 
@@ -1523,6 +1666,21 @@ fn view_stage_surface_shell_with_height(
         )
         .push(body);
 
+    if plan.composition != DetailComposition::TenFoot
+        && matched_panel_height.is_none()
+        && matches!(
+            surface,
+            DetailForegroundSurface::CastBand
+                | DetailForegroundSurface::FactRibbon
+                | DetailForegroundSurface::TechnicalRibbon
+        )
+    {
+        return container(content)
+            .width(Length::Fill)
+            .padding([sizes.spacing.xs, 0.])
+            .into();
+    }
+
     container(content)
         .width(Length::Fill)
         .height(
@@ -1708,7 +1866,20 @@ pub fn view_hero_art(
         _ => false,
     };
     if front {
-        crate::domains::ui::connections::detail_art(art)
+        let poster = media_action(
+            crate::domains::ui::connections::detail_art(art),
+            crate::domains::ui::connections::Message::Start.into(),
+            plan.scale,
+            "detail-poster",
+            None,
+        );
+        hint_tooltip(
+            poster,
+            text("More connections").size(14. * plan.scale),
+            iced::widget::tooltip::Position::Bottom,
+            plan.scale,
+        )
+        .into()
     } else {
         art
     }
@@ -2269,12 +2440,13 @@ fn view_media_rail_panel(
         );
     }
 
-    let metrics = plan.rail.metrics_for(rail.card_variant);
+    let metrics = deck_metrics(rail, plan);
     let mut row = Row::new().spacing(metrics.gap).align_y(Alignment::Start);
     for item in &rail.items {
         row = row.push(view_media_rail_item(
             rail,
             item,
+            metrics,
             plan,
             sizes,
             Priority::Preload,
@@ -2283,7 +2455,12 @@ fn view_media_rail_panel(
 
     view_panel_compat(
         &rail.title,
-        media_rail_horizontal_scroller(row, metrics.scroll_height, metrics),
+        media_rail_horizontal_scroller(
+            row,
+            metrics.scroll_height,
+            metrics,
+            rail,
+        ),
         plan,
         sizes,
     )
@@ -2832,6 +3009,40 @@ fn rail_item_uses_shader_text(
     !matches!(artwork, DetailArtwork::None { .. })
 }
 
+/// A row of initials can be shorter than a row of photographs. Preserve
+/// the horizontal stride used by the registered cast carousel, and leave
+/// real and mixed portraits at their original aspect ratio.
+fn deck_metrics(
+    rail: &DetailMediaRail,
+    plan: &DetailLayoutPlan,
+) -> DetailRailMetrics {
+    let mut m = plan.rail.metrics_for(rail.card_variant);
+    if plan.composition != DetailComposition::TenFoot
+        && rail.card_variant == DetailRailCardVariant::Profile
+        && !rail.items.is_empty()
+        && rail.items.iter().all(|item| {
+            matches!(
+                item.artwork,
+                DetailArtwork::Profile { image_id: None, .. }
+            )
+        })
+    {
+        let diameter = m.art_width.min(92. * plan.scale);
+        let saved = m.art_height - diameter;
+        m.art_width = diameter;
+        m.art_height = diameter;
+        m.card_height -= saved;
+        m.scroll_height -= saved;
+    }
+    if plan.composition != DetailComposition::TenFoot
+        && rail.card_variant == DetailRailCardVariant::Profile
+        && rail.items.iter().any(|item| item.selected)
+    {
+        m.scroll_height += 16. * plan.scale;
+    }
+    m
+}
+
 fn rail_art_layout(
     variant: DetailRailCardVariant,
     metrics: DetailRailMetrics,
@@ -2851,6 +3062,11 @@ fn rail_art_layout(
 
 /// How round the picture of a card is.
 fn rail_art_corner(metrics: DetailRailMetrics) -> f32 {
+    if metrics.variant == DetailRailCardVariant::Profile
+        && metrics.art_width == metrics.art_height
+    {
+        return metrics.art_width * 0.5;
+    }
     picture::corner(Size::new(metrics.art_width, metrics.art_height))
 }
 
@@ -2942,6 +3158,8 @@ fn media_rail_card_content(
             carousel_key: rail.carousel_key.as_ref(),
             request_size: image_request_size,
             skip_request: image_request_size.is_none(),
+            profile_name: (rail.card_variant == DetailRailCardVariant::Profile)
+                .then_some(item.title.as_str()),
             shader_title: uses_shader_text.then_some(item.title.as_str()),
             shader_meta: uses_shader_text.then_some(meta.as_deref()).flatten(),
             shader_text_zone_height: uses_shader_text
@@ -2990,6 +3208,9 @@ fn media_rail_card_content(
         };
     let title_style = plan.typography.rail_title;
     let subtitle_style = plan.typography.rail_subtitle;
+    let chosen_portrait = desktop
+        && item.selected
+        && rail.card_variant == DetailRailCardVariant::Profile;
     let mut content = Column::new()
         .spacing(if uses_shader_text {
             0.0
@@ -2997,7 +3218,7 @@ fn media_rail_card_content(
             sizes.spacing.xs
         })
         .width(Length::Fixed(metrics.card_width))
-        .height(if native_caption.is_some() {
+        .height(if native_caption.is_some() || chosen_portrait {
             Length::Shrink
         } else {
             Length::Fixed(metrics.card_height)
@@ -3067,7 +3288,24 @@ fn media_rail_card_content(
                 .girth(3),
         );
     }
-    if !desktop && item.selected {
+    if chosen_portrait {
+        // Use the remaining height after the actual caption, including
+        // the space reserved for a second name line and the scrollbar.
+        // The connector scrolls and clips with its portrait.
+        use crate::domains::ui::connections::credits::{
+            SELECTED_PERSON, stage,
+        };
+        container(
+            column![
+                content,
+                stage::stem(plan.scale, metrics.art_width, Length::Fill)
+            ]
+            .spacing(sizes.spacing.xs)
+            .height(metrics.scroll_height),
+        )
+        .id(SELECTED_PERSON)
+        .into()
+    } else if !desktop && item.selected {
         container(content)
             .style(|_| container::Style {
                 border: Border {
@@ -3086,11 +3324,11 @@ fn media_rail_card_content(
 fn view_media_rail_item(
     rail: &DetailMediaRail,
     item: &DetailMediaRailItem,
+    metrics: DetailRailMetrics,
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
     priority: Priority,
 ) -> Element<'static, UiMessage> {
-    let metrics = plan.rail.metrics_for(rail.card_variant);
     let content =
         view_detail_media_rail_card(rail, item, metrics, plan, sizes, priority);
 
@@ -3111,7 +3349,8 @@ fn view_media_rail_item(
             plan.scale,
             format!("rail-{}-{}", rail.stable_key, item.stable_id),
             None,
-            rail_art_corner(metrics),
+            // The keyboard ring also encloses the name and the role.
+            picture::corner(Size::new(metrics.card_width, metrics.card_height)),
         )
     } else {
         content
@@ -3331,6 +3570,16 @@ fn view_artwork(
                 .placeholder(Icon::User)
                 .tight_bounds()
                 .no_animation();
+            let image = if let Some(name) = options.profile_name {
+                image.initials_for(name)
+            } else {
+                image
+            };
+            let image = if image_id.is_none() && layout.width == layout.height {
+                image.radius(layout.width * 0.5)
+            } else {
+                image
+            };
             apply_artwork_render_options(image, options)
                 .artwork(options.desktop)
         }
@@ -3401,7 +3650,7 @@ fn registered_media_rail_row(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> Row<'static, UiMessage> {
-    let metrics = plan.rail.metrics_for(rail.card_variant);
+    let metrics = deck_metrics(rail, plan);
     let window =
         registered_rail_window(rail.items.len(), carousel_state, metrics);
 
@@ -3422,6 +3671,7 @@ fn registered_media_rail_row(
             container(view_media_rail_item(
                 rail,
                 &rail.items[idx],
+                metrics,
                 plan,
                 sizes,
                 Priority::Visible,
@@ -3505,6 +3755,7 @@ fn media_rail_horizontal_scroller(
     row: Row<'static, UiMessage>,
     height: f32,
     metrics: DetailRailMetrics,
+    rail: &DetailMediaRail,
 ) -> Element<'static, UiMessage> {
     let scroll = scrollable(row)
         .direction(scrollable::Direction::Horizontal(detail_rail_scrollbar(
@@ -3512,6 +3763,13 @@ fn media_rail_horizontal_scroller(
         )))
         .width(Length::Fill)
         .height(Length::Fixed(height));
+    let scroll = if rail.card_variant == DetailRailCardVariant::Profile
+        && rail.items.iter().any(|item| item.selected)
+    {
+        scroll.id(crate::domains::ui::connections::credits::SELECTED_STRIP)
+    } else {
+        scroll
+    };
 
     container(scroll)
         .width(Length::Fill)
@@ -4128,6 +4386,8 @@ mod tests {
             title: "Cast".to_string(),
             carousel_key: None,
             members: vec![DetailCastMember {
+                on_press: None,
+                selected: false,
                 id: "performer".to_string(),
                 name: "Performer".to_string(),
                 role: Some("Lead".to_string()),
@@ -4191,6 +4451,91 @@ mod tests {
             DetailForegroundSurface::EmptyState
         );
         assert!(detail_stage_section_render_state(&rail_section(1)).full_width);
+    }
+
+    #[test]
+    fn missing_profiles_keep_the_carousel_stride_and_the_names() {
+        let plan = layout_plan();
+        let person = |n| DetailCastMember {
+            on_press: None,
+            selected: false,
+            id: format!("member-{n}"),
+            name: format!("Name {n}"),
+            role: Some("Actor".to_owned()),
+            artwork: DetailArtwork::Profile {
+                media_uuid: uuid::Uuid::from_u128(n),
+                image_id: None,
+                alt: String::new(),
+            },
+        };
+        let mut rail = DetailCastSection {
+            title: "Cast".into(),
+            carousel_key: None,
+            members: vec![person(1), person(2)],
+            empty_message: None,
+        }
+        .to_media_rail();
+        let initials = deck_metrics(&rail, &plan);
+        assert_eq!(initials.art_height, initials.art_width);
+        assert_eq!(rail_art_corner(initials), initials.art_width / 2.);
+        let DetailArtwork::Profile { image_id, .. } =
+            &mut rail.items[1].artwork
+        else {
+            unreachable!()
+        };
+        *image_id = Some(uuid::Uuid::from_u128(42));
+        let mixed = deck_metrics(&rail, &plan);
+        assert_eq!(
+            mixed,
+            plan.rail.metrics_for(DetailRailCardVariant::Profile)
+        );
+        assert_eq!(initials.stride, mixed.stride);
+        assert!(initials.scroll_height < mixed.scroll_height);
+        assert_eq!(initials.text_zone_height, mixed.text_zone_height);
+    }
+
+    #[test]
+    fn selected_portrait_reaches_the_edge_of_the_film_band() {
+        use crate::domains::ui::connections::credits::SELECTED_PERSON;
+        let plan = layout_plan();
+        for name in ["K.", "A name that fills the space for a second line"] {
+            let rail = DetailCastSection {
+                title: "Cast".into(),
+                carousel_key: None,
+                members: vec![DetailCastMember {
+                    id: "person".into(),
+                    name: name.into(),
+                    role: Some("Actor".into()),
+                    artwork: DetailArtwork::Profile {
+                        media_uuid: uuid::Uuid::from_u128(1),
+                        image_id: None,
+                        alt: name.into(),
+                    },
+                    on_press: None,
+                    selected: true,
+                }],
+                empty_message: None,
+            }
+            .to_media_rail();
+            let metrics = deck_metrics(&rail, &plan);
+            let mut ui = iced_test::Simulator::new(view_media_rail_item(
+                &rail,
+                &rail.items[0],
+                metrics,
+                &plan,
+                &test_sizes(),
+                Priority::Visible,
+            ));
+            let card = ui
+                .find(iced_test::selector::id(SELECTED_PERSON))
+                .unwrap()
+                .visible_bounds()
+                .unwrap();
+            assert!(
+                (card.height - metrics.scroll_height).abs() < 1.,
+                "{name} left a gap between the cast and the films at {card:?}",
+            );
+        }
     }
 
     #[test]
@@ -4262,6 +4607,7 @@ mod tests {
         let mut ui = iced_test::Simulator::new(view_media_rail_item(
             &rail,
             &rail.items[0],
+            deck_metrics(&rail, &plan),
             &plan,
             &test_sizes(),
             Priority::Visible,

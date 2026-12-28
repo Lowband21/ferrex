@@ -147,8 +147,11 @@ pub(crate) fn header_slots(
         .into_iter()
         .chain(HEADER_TARGETS)
         .chain(
-            super::super::connections::source(state)
-                .map(|_| HeaderTarget::Connections),
+            matches!(
+                state.domains.ui.state.view,
+                ViewState::CollectionDetail { .. }
+            )
+            .then_some(HeaderTarget::Connections),
         )
 }
 

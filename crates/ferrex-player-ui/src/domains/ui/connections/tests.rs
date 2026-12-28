@@ -607,6 +607,134 @@ fn cinema() -> ConnectionResponse {
     page
 }
 
+fn person_page(id: i64, full: bool) -> ConnectionResponse {
+    let mut page = scoped_cinema();
+    page.title = "Ari Shore".into();
+    page.detail = "Credits".into();
+    page.actions.clear();
+    page.groups.truncate(1);
+    let group = &mut page.groups[0];
+    group.title = "Director".into();
+    group.detail.clear();
+    group.shared.clear();
+    group.actions.clear();
+    group.interest = None;
+    for item in &mut group.items {
+        item.reasons = vec!["Director".into()];
+        item.evidence.clear();
+    }
+    page.profile = Some(ConnectionProfile {
+        id,
+        title_count: 2,
+        department: Some("Directing".into()),
+        birthplace: full.then(|| "Albany".into()),
+        age: full.then_some(47),
+        born: full.then(|| "May 2, 1960".into()),
+        died: full.then(|| "April 15, 2008".into()),
+        biography: full.then(|| "Ari was a filmmaker.".into()),
+        about: (!full).then(|| person_request(id, true)),
+    });
+    page
+}
+
+fn person_request(id: i64, full: bool) -> ConnectionRequest {
+    let mut query = ConnectionRequest::new(ConnectionNode::Person(id));
+    if full {
+        query.view = ConnectionView::Profile;
+    }
+    query
+}
+
+fn movie_frame(state: &mut State) {
+    let view = ViewState::MovieDetail {
+        movie_id: MovieID(Uuid::from_u128(7)),
+    };
+    drop(
+        crate::domains::ui::shell_ui::navigation::open(state, view, None)
+            .expect("movie frame"),
+    );
+}
+
+#[tokio::test]
+async fn about_holds_the_film_selection_and_ignores_a_dismissed_reply() {
+    let routes = vec![
+        route(person_request(42, false), person_page(42, false)),
+        route(person_request(42, true), person_page(42, true)),
+        route(person_request(42, true), person_page(42, true)),
+    ];
+    let (mut state, server) = fixture_transport(|_| {}, routes).await;
+    movie_frame(&mut state);
+    let nav = &state.domains.ui.state.navigation;
+    let mut p = Panel::new(Trail {
+        authority: ContentTaskAuthority::capture(&state).unwrap(),
+        caller: nav.caller(),
+        depth: nav.depth(),
+        origin: source(&state),
+        return_to_sidebar: false,
+        section: 0,
+        history: vec![],
+        cover: None,
+        backdrop: None,
+        request: person_request(42, false),
+        focus: 2,
+    });
+    let first = output(p.read(&state, None)).await;
+    state.domains.ui.state.connections.panel = Some(p);
+    drop(update(&mut state, first));
+    let p = panel(&state);
+    let nonce = p.nonce;
+    let focus = p.trail.focus;
+    assert_eq!(p.page.choices[focus].0, "About");
+    assert!(p.about.is_none());
+    let late = output(update(&mut state, Message::Activate).task).await;
+    assert!(panel(&state).about.is_some());
+    drop(update(&mut state, Message::Back));
+    assert!(panel(&state).about.is_none());
+    let loaded = output(update(&mut state, Message::Activate).task).await;
+    drop(update(&mut state, late));
+    assert!(matches!(
+        panel(&state).about.as_ref().unwrap().status,
+        profile::Status::Reading
+    ));
+    drop(update(&mut state, loaded));
+    let p = panel(&state);
+    assert!(
+        matches!(&p.about.as_ref().unwrap().status,profile::Status::Ready(Some(bio)) if bio=="Ari was a filmmaker.")
+    );
+    assert_eq!(
+        profile::summary(p.page.profile.as_ref().unwrap()),
+        "Died aged 47 · Albany"
+    );
+    assert!(p.page.profile.as_ref().unwrap().biography.is_none());
+    drop(update(&mut state, Message::Activate));
+    let p = panel(&state);
+    assert!(p.about.is_none());
+    assert_eq!(p.nonce, nonce);
+    assert_eq!(p.trail.focus, focus);
+    assert!(p.trail.history.is_empty());
+    drop(update(&mut state, Message::Back));
+    assert!(!state.domains.ui.state.connections.active());
+    server.join().unwrap();
+}
+
+#[test]
+fn profiles_identify_both_ends_even_for_the_same_printed_name() {
+    let preview = person_page(42, false);
+    let complete = person_page(42, true);
+    let request = person_request(42, false);
+    let full = person_request(42, true);
+    assert!(profile::matches(&request, preview.profile.as_ref()));
+    assert!(profile::matches(&full, complete.profile.as_ref()));
+    assert!(!profile::matches(&request, complete.profile.as_ref()));
+    assert!(!profile::matches(&full, preview.profile.as_ref()));
+    assert!(!profile::matches(
+        &full,
+        person_page(7, true).profile.as_ref()
+    ));
+    assert!(!profile::matches(&full, None));
+    assert!(profile::matches(&request, None));
+}
+
 fn scoped_cinema() -> ConnectionResponse {
     let mut page = cinema();
     let block = |scope: &str, label: &str, value: &str| ConnectionEvidence {
@@ -665,7 +793,7 @@ fn only_known_credits_and_exact_destinations_get_shorter_captions() {
     let section = &page.sections[0];
     assert_eq!(
         section.credit_heading(),
-        Some(("ALSO DIRECTED BY", "Denis Villeneuve"))
+        Some(("Also directed by", "Denis Villeneuve"))
     );
     let first = section.cards[0].reverse.start;
     assert_eq!(page.choices[first].0, "Start from Arrival");

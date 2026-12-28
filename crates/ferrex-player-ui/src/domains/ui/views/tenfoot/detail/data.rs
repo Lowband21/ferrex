@@ -288,6 +288,7 @@ pub(super) struct EpisodeCard {
 
 #[derive(Debug, Clone)]
 pub(super) struct PersonCard {
+    pub(super) tmdb: u64,
     pub(super) key: String,
     pub(super) media: Uuid,
     pub(super) image: Option<Uuid>,
@@ -299,6 +300,7 @@ pub(super) struct PersonCard {
 pub(super) enum Cards {
     Episodes(Vec<EpisodeCard>),
     People(Vec<PersonCard>),
+    Films(Box<crate::domains::ui::connections::credits::Row>),
 }
 
 #[derive(Debug, Clone)]
@@ -317,13 +319,23 @@ impl Rail {
         match &self.cards {
             Cards::Episodes(cards) => cards.len(),
             Cards::People(cards) => cards.len(),
+            Cards::Films(row) => row.len() + row.offset(),
+        }
+    }
+
+    /// A selected person's About button is part of the focus order,
+    /// but stays in the heading while the films scroll past it.
+    pub(super) fn pinned(&self) -> usize {
+        match &self.cards {
+            Cards::Films(row) => row.offset(),
+            _ => 0,
         }
     }
 
     pub(super) fn episode(&self, index: usize) -> Option<&EpisodeCard> {
         match &self.cards {
             Cards::Episodes(cards) => cards.get(index),
-            Cards::People(_) => None,
+            Cards::People(_) | Cards::Films(_) => None,
         }
     }
 }
@@ -378,6 +390,35 @@ impl Page {
         let mut page = page.unwrap_or_else(|| Self::absent(state));
         let metrics = Metrics::new(state);
         page.bar.fit(&metrics, metrics.hero(&page.art).words);
+        if page.media.is_some()
+            && let Some(credit) =
+                crate::domains::ui::connections::credits::row(state)
+                    .filter(|r| r.visible())
+        {
+            let at = if let Some((kind, index)) = credit.position() {
+                let Some(at)=page.rails.iter().position(|rail|rail.kind==kind
+                    && matches!(&rail.cards,Cards::People(people) if people.get(index).is_some_and(|p|credit.chosen_at(p.tmdb,kind,index)))) else {
+                    return page
+                };
+                page.rails[at].selected = Some(index);
+                at + 1
+            } else {
+                page.rails
+                    .iter()
+                    .position(|rail| matches!(rail.cards, Cards::People(_)))
+                    .unwrap_or(page.rails.len())
+            };
+            page.rails.insert(
+                at,
+                Rail {
+                    kind: SectionKind::Recommendations,
+                    title: None,
+                    selected: Some(credit.tv_index(0)),
+                    subject: Some(MediaKey(credit.ticket)),
+                    cards: Cards::Films(Box::new(credit.clone())),
+                },
+            );
+        }
         page
     }
 
@@ -1398,6 +1439,7 @@ fn credits(
                   image: Option<Uuid>,
                   name: &str,
                   role: &str| PersonCard {
+        tmdb: id,
         key,
         media: image
             .or(person)

@@ -27,6 +27,7 @@ use lucide_icons::Icon;
 
 mod cards;
 mod controls;
+mod person;
 use controls::{buttons, control};
 
 const INK: Color = word::TEXT;
@@ -176,11 +177,20 @@ fn origin<'a>(
     title = title.push(
         label_text(&page.title, if wide { 35. } else { 28. } * s).color(INK),
     );
-    if !related && !page.detail.is_empty() {
+    if let Some(profile) = &page.profile {
+        title = title.push(
+            text(profile::summary(profile))
+                .size(16. * s)
+                .shaping(text::Shaping::Advanced)
+                .color(MUTED),
+        );
+    } else if !related && !page.detail.is_empty() {
         title = title.push(body(&page.detail, 16. * s).color(MUTED));
     }
     let mut header = row![].spacing(14. * s).align_y(Alignment::Center);
-    if let Some(cover) = cards::origin_cover(state, p, s) {
+    if let Some(person) = &page.profile {
+        header = header.push(person::portrait(p, person, s));
+    } else if let Some(cover) = cards::origin_cover(state, p, s) {
         header = header.push(cover);
     }
     let mut body = column![header.push(title)]
@@ -407,6 +417,11 @@ fn bar<'a>(content: Row<'a, UiMessage>, s: f32) -> Element<'a, UiMessage> {
 }
 
 fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
+    if p.inline.is_some()
+        && let (Some(about), Some(person)) = (&p.about, &p.page.profile)
+    {
+        return person::sheet(state, p, person, about, scale(state));
+    }
     let s = scale(state);
     let compact = state.window_size.width < 600. * s;
     let name = |words| {
@@ -444,7 +459,13 @@ fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
         .max_width(1320. * s)
         .padding([0., if compact { 0. } else { 36. * s }]);
     let page = column![bar, container(page).center_x(Length::Fill)];
-    stage(state, p, page.into())
+    let page = stage(state, p, page.into());
+    if let (Some(about), Some(profile)) = (&p.about, &p.page.profile) {
+        iced::widget::stack![page, person::sheet(state, p, profile, about, s)]
+            .into()
+    } else {
+        page
+    }
 }
 
 /// Keep the cover clear. A primary press on the art and a context click

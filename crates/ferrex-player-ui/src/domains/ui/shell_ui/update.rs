@@ -336,6 +336,11 @@ fn update_shell_ui_inner(
                 }
                 return search_surface::close(state);
             }
+            if let Some(back) =
+                super::super::connections::credits::back_to_cover(state)
+            {
+                return super::super::connections::update(state, back);
+            }
             // Rust decides where Back lands (D14, S10); the host maps the
             // frame it restores onto its own scroll and focus state.
             let home = state.domains.ui.state.navigation.view().system_back

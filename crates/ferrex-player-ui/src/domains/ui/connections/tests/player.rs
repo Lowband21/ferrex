@@ -1,4 +1,6 @@
 //! Exercise the real shell and artwork pipeline with an admitted Home response.
+mod inline;
+
 use super::*;
 use crate::{
     domains::ui::{
@@ -248,6 +250,10 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
                 reference_route(next, selected()),
                 route(
                     ConnectionRequest::new(ConnectionNode::Work(next)),
+                    further.clone(),
+                ),
+                route(
+                    ConnectionRequest::new(ConnectionNode::Work(next)),
                     further,
                 ),
                 route(ConnectionRequest::new(source), page),
@@ -355,6 +361,12 @@ async fn from_home_to_a_shared_credit_and_back_in_the_player() {
             "Back to Connections"
         );
         assert!(!state.domains.ui.state.connections.active());
+        let begin = output(synchronize(&mut state)).await;
+        let suggested = output(update(&mut state, begin).task).await;
+        drop(update(&mut state, suggested));
+        let credit = credits::row(&state).expect("a credit in Details");
+        assert_eq!(credit.lead, "Also directed by");
+        assert_eq!(credit.films[0].link.media_id, movie());
         cache = draw_frame(
             &mut renderer,
             root(&state),

@@ -25,7 +25,9 @@ use page::{Command, Navigation, Page};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+pub mod credits;
 mod page;
+mod profile;
 mod view;
 pub use view::compose;
 pub(crate) use view::detail_art;
@@ -75,6 +77,8 @@ impl std::fmt::Debug for PosterEntry {
 pub enum Message {
     Start,
     FromPoster(Box<PosterEntry>),
+    Credit(credits::Event),
+    DismissProfile(Uuid),
     FromCollection(CallerToken, Uuid),
     Back,
     Tab(bool),
@@ -113,6 +117,7 @@ fn idle() -> DomainUpdateResult {
 pub struct Connections {
     panel: Option<Panel>,
     returns: Vec<Trail>,
+    credits: credits::Shelf,
 }
 impl std::fmt::Debug for Connections {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -142,6 +147,19 @@ pub(crate) fn back_returns_here(state: &State) -> bool {
             && trail.current(state)
     })
 }
+fn current_authority(a: &ContentTaskAuthority, state: &State) -> bool {
+    a.is_current(state)
+        && a.server_url == state.server_url
+        && a.snapshot
+            .as_ref()
+            .zip(state.content_access.as_ref())
+            .is_some_and(|(old, new)| {
+                same_authority(old, new)
+                    && new.account_id == a.account_id
+                    && new.is_current(now())
+            })
+}
+
 struct Stop {
     request: ConnectionRequest,
     focus: usize,
@@ -165,17 +183,7 @@ struct Trail {
 }
 impl Trail {
     fn current(&self, state: &State) -> bool {
-        let a = &self.authority;
-        a.is_current(state)
-            && a.server_url == state.server_url
-            && a.snapshot
-                .as_ref()
-                .zip(state.content_access.as_ref())
-                .is_some_and(|(old, new)| {
-                    same_authority(old, new)
-                        && new.account_id == a.account_id
-                        && new.is_current(now())
-                })
+        current_authority(&self.authority, state)
     }
     fn advance(&mut self, new: ConnectionRequest, cover: Option<Uuid>) {
         if self.request != new {
@@ -266,6 +274,22 @@ fn authority(state: &State) -> Option<ConnectionAuthority> {
     })
 }
 
+fn admitted(state: &State, r: &ConnectionResponse) -> bool {
+    let expected = authority(state);
+    Some(&r.authority) == expected.as_ref()
+        && r.groups.iter().all(|g| {
+            g.interest
+                .as_ref()
+                .is_none_or(|change| change.expected == r.authority)
+                && g.items.iter().filter_map(|i| i.open.as_ref()).all(|link| {
+                    state.content_access.as_ref().is_some_and(|a| {
+                        a.permitted_library_ids
+                            .contains(&LibraryId(link.library_id))
+                    })
+                })
+        })
+}
+
 #[derive(Clone, Copy)]
 enum Motion {
     Turn { control: usize, opening: bool },
@@ -281,6 +305,8 @@ struct Panel {
     key: Option<usize>,
     turned: Option<usize>,
     motion: Option<(Instant, Motion)>,
+    about: Option<profile::About>,
+    inline: Option<profile::Inline>,
     returning: bool,
 }
 impl Panel {
@@ -294,6 +320,8 @@ impl Panel {
             key: None,
             turned: None,
             motion: None,
+            about: None,
+            inline: None,
             returning: false,
         }
     }
@@ -430,70 +458,79 @@ impl Panel {
     ) -> Task<DomainMessage> {
         self.turned = None;
         self.motion = None;
-        let library = LibraryId(link.library_id);
-        let Some(authority) = state
-            .content_access
-            .clone()
-            .filter(|a| a.permitted_library_ids.contains(&library))
-        else {
+        self.nonce = Uuid::new_v4();
+        if let Some(task) = hydrate(state, link, self.nonce) {
+            self.loading = true;
+            task
+        } else {
             self.page = Page::failed("Refresh to check access to this title.");
             self.trail.focus = 2;
-            return Task::none();
-        };
-        self.nonce = Uuid::new_v4();
-        let nonce = self.nonce;
-        self.loading = true;
-        let request = ReferenceHydrationRequest {
-            request_id: nonce,
-            authority,
-            media_ids: vec![link.media_id],
-        };
-        let api = state.api_service.clone();
-        let read = api.hydrate_media_references(request.clone());
-        Task::perform(
-            async move {
-                let response = read.await.ok()?;
-                request.validate_response(&response).ok()?;
-                use ferrex_model::Media;
-                let item = response.items.first()?;
-                if item.library_id != Some(library) {
+            Task::none()
+        }
+    }
+}
+
+/// A poster in Details and a title inside the explorer open identically.
+fn hydrate(
+    state: &State,
+    link: ConnectionLink,
+    nonce: Uuid,
+) -> Option<Task<DomainMessage>> {
+    let library = LibraryId(link.library_id);
+    let authority = state
+        .content_access
+        .clone()
+        .filter(|a| a.permitted_library_ids.contains(&library))?;
+    let request = ReferenceHydrationRequest {
+        request_id: nonce,
+        authority,
+        media_ids: vec![link.media_id],
+    };
+    let api = state.api_service.clone();
+    let read = api.hydrate_media_references(request.clone());
+    Some(Task::perform(
+        async move {
+            let response = read.await.ok()?;
+            request.validate_response(&response).ok()?;
+            use ferrex_model::Media;
+            let item = response.items.first()?;
+            if item.library_id != Some(library) {
+                return None;
+            }
+            let series = match item.media.as_ref()? {
+                Media::Movie(_) => None,
+                Media::Series(m) => Some(m.id),
+                Media::Episode(m)
+                    if Some(m.series_id.0) == link.series_id
+                        && Some(m.season_id.0) == link.season_id =>
+                {
+                    Some(m.series_id)
+                }
+                _ => return None,
+            };
+            let series = if let Some(id) = series {
+                let bundle = series::fetch(api, library, id).await.ok()?;
+                if let MediaID::Episode(episode) = link.media_id
+                    && !bundle.archived().episodes.iter().any(|e| {
+                        e.id.to_uuid() == episode.0
+                            && Some(e.season_id.to_uuid()) == link.season_id
+                    })
+                {
                     return None;
                 }
-                let series = match item.media.as_ref()? {
-                    Media::Movie(_) => None,
-                    Media::Series(m) => Some(m.id),
-                    Media::Episode(m)
-                        if Some(m.series_id.0) == link.series_id
-                            && Some(m.season_id.0) == link.season_id =>
-                    {
-                        Some(m.series_id)
-                    }
-                    _ => return None,
-                };
-                let series = if let Some(id) = series {
-                    let bundle = series::fetch(api, library, id).await.ok()?;
-                    if let MediaID::Episode(episode) = link.media_id
-                        && !bundle.archived().episodes.iter().any(|e| {
-                            e.id.to_uuid() == episode.0
-                                && Some(e.season_id.to_uuid()) == link.season_id
-                        })
-                    {
-                        return None;
-                    }
-                    Some(bundle)
-                } else {
-                    None
-                };
-                Some(std::sync::Arc::new(Detail {
-                    request,
-                    response,
-                    series,
-                    link,
-                }))
-            },
-            move |data| message(Message::Details(nonce, data)),
-        )
-    }
+                Some(bundle)
+            } else {
+                None
+            };
+            Some(std::sync::Arc::new(Detail {
+                request,
+                response,
+                series,
+                link,
+            }))
+        },
+        move |data| message(Message::Details(nonce, data)),
+    ))
 }
 
 fn control_id(index: usize) -> Id {
@@ -517,6 +554,12 @@ pub(crate) fn source(state: &State) -> Option<ConnectionNode> {
 }
 
 pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
+    let explorer = synchronize_panel(state);
+    let row = credits::synchronize(state);
+    Task::batch([explorer, row])
+}
+
+fn synchronize_panel(state: &mut State) -> Task<DomainMessage> {
     let current = &state.domains.ui.state.connections;
     if !current.active() && current.returns.is_empty() {
         return Task::none();
@@ -542,6 +585,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     let mut task = Task::none();
     if let Some(panel) = &mut c.panel
         && !panel.loading
+        && panel.about.is_none()
         && panel.key.is_none()
     {
         let nav = panel.navigation(state);
@@ -642,6 +686,9 @@ fn scroll_to_start(region: &'static str) -> Task<DomainMessage> {
 }
 
 pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
+    if credits::handles(state, &event) {
+        return credits::update(state, event);
+    }
     if matches!(
         event,
         Message::Start | Message::FromPoster(..) | Message::FromCollection(..)
@@ -651,7 +698,8 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
         }
         let nav = &state.domains.ui.state.navigation;
         let origin = source(state);
-        let return_to_sidebar = matches!(event, Message::Start);
+        let return_to_sidebar = matches!(event, Message::Start)
+            && matches!(origin, Some(ConnectionNode::Collection(_)));
         let (root, cover, backdrop, authority) = match event {
             Message::Start => {
                 (origin, None, None, ContentTaskAuthority::capture(state))
@@ -708,6 +756,19 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     };
     if !p.on_current_screen(state) {
         return idle();
+    }
+    if p.about.is_some() {
+        let task = p.profile_event(state, event);
+        if let Some(inline) = p.inline.as_ref() {
+            if let Some(profile) = &p.page.profile {
+                credits::update_summary(state, inline.ticket, profile);
+            }
+            if p.about.is_none() {
+                return result(task);
+            }
+        }
+        state.domains.ui.state.connections.panel = Some(p);
+        return result(task);
     }
     let mut task = Task::none();
     let mut command = None;
@@ -775,26 +836,9 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
         }
         Message::Loaded(n, response, saving) if p.nonce == n && p.loading => {
             p.loading = false;
-            let expected = authority(state);
             p.page = if let Some(data) = response.filter(|r| {
-                Some(&r.authority) == expected.as_ref()
-                    && r.groups.iter().all(|g| {
-                        g.interest
-                            .as_ref()
-                            .is_none_or(|change| change.expected == r.authority)
-                            && g.items
-                                .iter()
-                                .filter_map(|i| i.open.as_ref())
-                                .all(|link| {
-                                    state.content_access.as_ref().is_some_and(
-                                        |a| {
-                                            a.permitted_library_ids.contains(
-                                                &LibraryId(link.library_id),
-                                            )
-                                        },
-                                    )
-                                })
-                    })
+                admitted(state, r)
+                    && profile::matches(&p.trail.request, r.profile.as_ref())
             }) {
                 if (p.trail.cover.is_none() || p.trail.backdrop.is_none())
                     && let Some((cover, backdrop)) =
@@ -936,6 +980,11 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
             request.page = 0;
             p.trail.advance(request, None);
             task = p.read(state, None);
+        }
+        Some(Command::Read(request))
+            if request.view == ConnectionView::Profile =>
+        {
+            task = p.open_profile(state, request);
         }
         Some(Command::Read(request)) => {
             if let Some(turn) = p.turned

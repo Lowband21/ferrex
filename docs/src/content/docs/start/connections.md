@@ -8,6 +8,8 @@ sidebar:
 
 Start with a film, series, episode or [collection](/start/collections/). Ferrex looks for connections in the libraries you can see, using credits and other details from the server. You need a recent player and server with Connections. You can use it without a model provider.
 
+The server can prepare credits while you browse. If you open Connections immediately after a server restart or a library scan, the first result can take longer.
+
 ## Start from a poster
 
 On Home or Browse, open a poster as usual for details or playback. To explore from an available title, turn the poster over and choose **Connections**.
@@ -21,22 +23,49 @@ On either phone, you can slide your thumb to the side of the poster to see the r
 
 A tap on the front still opens **Details**. When available, **Save** opens the collection chooser. On Android, choose **Select** in Browse, then tap other titles to add them to your selection.
 
-Already on a title page? Choose **Connections** there. On a phone, tap the artwork to see matches right away or hold it to see the choices. On desktop, click the poster. A season starts with the whole series. On Android TV, press **Menu**, or use **Connections** under **More options** when it’s available. In the desktop player’s TV mode, look under **More options** or use the sidebar.
+On **Details**, open the full explorer by tapping or clicking the main artwork. On Android TV, press **Menu** from the play controls, or choose **Connections** under **More options** when available. In the desktop player’s TV mode, use **Menu** or **X** there and choose **Connections**. A season starts with the whole series.
+
+To start from one of the suggested films instead, open that poster’s menu and choose **Connections**. On a phone, hold and slide as you would on Home. On desktop, right-click the poster or use **Shift+F10**. On TV, focus the poster and press **Menu**. **Back** closes the menu. **Left** or **Right** closes it and moves to the next poster.
 
 On an open collection, **Connections** looks for patterns across the shelf. On desktop, use the header. In TV mode, choose **Connections** beside **Back** or use the sidebar. On iPhone, choose **Connections** above the list of titles. On Android phone, look in the header or under **More actions**. On Android TV, choose **Connections** beside **Wide** and **Posters**, or use the sidebar.
 
+## Find another film from Cast
+
+Open **Details**. Near **Play**, below the synopsis and any episode controls, you might see **Also directed by**, a name and another film in your library. The year and running time appear beside the title when available.
+
+Choose a portrait in **Cast**, **Guest cast** or **Crew** to see that person’s other work. A ring marks your choice. Follow the line below their name to the films. If someone appears in two roles, the films appear under the portrait you chose. A job beside a film tells you what the person did on that film.
+
+Choose a poster to open its **Details**. **Back** returns to the selected person and film if you still have access. On TV, **Up** takes you from a film to the portraits and **Down** returns to the films. Choose the same portrait again or use **Clear selection** to restore the opening suggestion.
+
+### Read about someone
+
+Choose **About** beside the selected person. You can also start from **Connections → Cast & crew → All credits**. The short line can show age and birthplace or a count of titles in your library. For someone who has died, the age is their age at death.
+
+**About** shows a biography, dates and library credits when available. You can open it even if the current film is their only credit here. Choose **Done** to return to the same person and films. On TV, use **Up** and **Down** to read a long biography.
+
+If the server uses TMDB, opening **About** can ask TMDB for missing details. Selecting a portrait alone uses information already on the server. Library credits still work when TMDB is unavailable.
+
 ## Choose what to watch next
 
-Look under **What to watch after** for connections to your pick. A heading such as **Also directed by** names a credit the titles share. A suggested theme is a clue from the library’s descriptions or keywords. On wide screens with a list of numbered connections, pick one to see its matches alongside it. On a phone, scroll down for more groups. Read the credits and other clues beside each title.
+Look under **What to watch after**. On wide screens, choose a numbered connection to see its matches. On a phone, scroll down for more groups.
+
+Read the line above the posters first. It tells you which titles the connection covers. Each credit pairs a role with a name. A suggested theme comes from the library’s descriptions or keywords.
+
+For example, you start from *The Signal* and see *Blue Hour* and *Small Hours*.
+
+- Under *Shared by The Signal and both matches*, **Director** beside *Ari Lane* means Ari directed all three films. If *Devi Shore* appears beside **Cast** there, Devi acted in all three.
+- Under *Blue Hour*, *Also with The Signal* followed by *Editor* and *Noor Patel* connects those two films. That line tells you nothing about who edited *Small Hours*.
+
+If you change a filter or go to another page, check the heading again. It describes the matches you can see.
 
 Choose **Details** to open the title. To follow a credit, select the suggested poster. On desktop, click the artwork or focus it and press **Enter**. In the desktop player’s TV mode, select the cover with your remote. On Android and iPhone, you can also choose **Turn over**. Follow the line below the poster to see what the titles share and where you can go next. **Back** shows the poster again, then retraces your steps. **Close** leaves Connections.
 
 ## Where else have these two worked together?
 
-1. Open a film they both worked on and choose **Connections → Cast & crew**. Search by name or job.
+1. Choose **Connections** from the poster of a film they both worked on, then open **Cast & crew**. Search by name or job.
 2. Choose **Worked with…** beside the first person. Find the second person and choose **Find shared work**.
 3. The film you started with is left out. Choose **Include starting work** to bring it back.
-4. Check the role beside each name. If you want other films with the same actor and director, choose **Cast** for one and **Director** for the other. To change a job, select the person’s name and role. Choose **Any role** to widen the search.
+4. Check the role beside each name. Someone who acts in both films and directs just one has *Cast* above both films and *Director* beside one. If you see *Role varies*, read their job under each title. To find other films with the same actor and director, choose **Cast** for one and **Director** for the other. To change a job, select the person’s name and role. Choose **Any role** to widen the search.
 
 To see one person’s work, choose **All credits** under **Cast & crew**. Episode credits appear separately from series credits. If a guest star is missing, try the episode itself.
 
@@ -52,7 +81,9 @@ Try **Find a path without this** on a step to look for another route. Choose **R
 
 Start with one viewer’s pick. In **Connections**, choose **Add a title or person**, search for the other pick and choose **Find a film between**. Read what each suggestion has in common with your choices. Use **Filters → Hide watched** to narrow the list. Ferrex checks the signed-in viewer’s history. The other viewer only needs to pick a title.
 
-For example, a film might have the first pick’s cinematographer and an actor from the second. A strong match on just one side won’t qualify. A broad idea like an investigation needs a second clue from the same pick. Look for two subjects joined by a plus sign. You can choose the pair to see what else fits both clues. **Common ground** shows a different possibility, where all three films share one connection. **People in common** lists credits shared by the two original choices.
+Look under the suggested film for a line beginning with *With* and the name of each pick. One could name the first pick’s cinematographer and the other an actor from the second. *Shared by all three titles* means a single connection covers both picks and the suggestion. **People in common** shows the people who worked on the two original choices, with their roles listed by title.
+
+A strong match on just one side won’t qualify. A broad idea like an investigation needs a second clue from the same pick. You can choose the pair to see what else fits both clues. **Common ground** groups suggestions that share one connection with both picks.
 
 Have two hours? Choose **Filters → 120 min**. A time limit requires a film of known length. Ferrex prefers the file’s duration and rounds up to whole minutes. If no film qualifies, try a longer time or **Clear filters**. Credits and paths remain available with any time limit.
 

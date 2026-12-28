@@ -41,33 +41,37 @@ pub(super) struct Section {
     pub controls: Range<usize>,
 }
 
+pub(super) fn credit_heading<'a>(
+    kind: ConnectionKind,
+    detail: &str,
+    title: &'a str,
+) -> Option<(&'static str, &'a str)> {
+    if kind == ConnectionKind::Similarity && detail == "Shared subject" {
+        return Some(("Same subject", title));
+    }
+    if kind != ConnectionKind::Credits || detail != "Shared credit" {
+        return None;
+    }
+    [
+        (" · Director", "Also directed by"),
+        (" · Cast", "Also in the cast"),
+        (" · Writer", "Also written by"),
+        (" · Screenplay", "Screenplay by"),
+        (" · Editor", "Also edited by"),
+        (" · Director of Photography", "Cinematography by"),
+    ]
+    .into_iter()
+    .find_map(|(suffix, lead)| {
+        let name = title.strip_suffix(suffix)?;
+        (!name.is_empty()).then_some((lead, name))
+    })
+}
+
 impl Section {
     /// Only condense the standard single-credit heading. Keep richer
     /// explanations, unfamiliar roles and non-credit evidence intact.
     pub fn credit_heading(&self) -> Option<(&'static str, &str)> {
-        if self.kind == ConnectionKind::Similarity
-            && self.detail == "Shared subject"
-        {
-            return Some(("SAME SUBJECT", &self.title));
-        }
-        if self.kind != ConnectionKind::Credits
-            || self.detail != "Shared credit"
-        {
-            return None;
-        }
-        [
-            (" · Director", "ALSO DIRECTED BY"),
-            (" · Cast", "ALSO IN THE CAST"),
-            (" · Writer", "ALSO WRITTEN BY"),
-            (" · Screenplay", "SCREENPLAY BY"),
-            (" · Editor", "ALSO EDITED BY"),
-            (" · Director of Photography", "CINEMATOGRAPHY BY"),
-        ]
-        .into_iter()
-        .find_map(|(suffix, lead)| {
-            let name = self.title.strip_suffix(suffix)?;
-            (!name.is_empty()).then_some((lead, name))
-        })
+        credit_heading(self.kind, &self.detail, &self.title)
     }
 
     pub fn columns(&self, wide: bool) -> usize {
@@ -89,6 +93,7 @@ pub(super) struct Page {
     pub title: String,
     pub detail: String,
     pub notice: Option<String>,
+    pub profile: Option<ConnectionProfile>,
     pub hint: Option<String>,
     pub actions: Range<usize>,
     pub sections: Vec<Section>,
@@ -107,6 +112,7 @@ impl Page {
             title: String::new(),
             detail: String::new(),
             notice: None,
+            profile: None,
             hint: None,
             actions: 2..2,
             sections: vec![],
@@ -196,6 +202,7 @@ impl Page {
             title: response.title,
             detail: response.detail,
             notice: response.notice,
+            profile: response.profile,
             hint: response.search_hint,
             coverage: if counts.is_empty() {
                 "No title credits available".to_owned()
@@ -212,6 +219,12 @@ impl Page {
                 page.choices.push(("Keyboard".into(), Command::Keyboard));
             }
             page.choices.push(("Search".into(), Command::Search));
+        }
+        if let Some(person) = &page.profile
+            && let Some(request) = &person.about
+        {
+            page.choices
+                .push(("About".into(), Command::Read(request.clone())));
         }
         page.add(response.actions);
         page.actions.end = page.choices.len();

@@ -79,6 +79,52 @@ verified credit.
 doesn't establish a complete cast. A successful empty page includes a
 notice. A search that hits its limit says so explicitly.
 
+## Display the link between titles
+
+Use the ordered blocks on the response. Each block has a `scope` string and
+a list of `facts`. Keep each fact’s `label` next to its `value`. For example,
+`Director` and `Ari Lane` form a single credit. Preserve long job titles
+and punctuation in names. Omit the scope line when the string is empty.
+
+- Put `groups[].shared` above the corresponding results. The first block
+  is the selected link. It can name a team, a pair of subjects or a single
+  credit. A later block can list other facts shared by the starting title
+  and every match on this page. Following a saved link from an unrelated
+  title does not make that title a member of the group.
+- Keep `items[].evidence` with the individual result. A suggestion between
+  two picks can have separate blocks for the two titles, or one for a
+  connection shared by all three. On a person card, a title can be the
+  label and a job the value. Keep the order supplied by the server.
+- On older servers, fall back to the group title and detail when
+  `shared` is absent or empty. Use `reasons` only when **both** `shared`
+  and `evidence` are absent or empty. All the roles may already be in
+  the heading. Keep using the supplied requests for actions and interest
+  changes.
+
+The server compares indexed identities and roles after applying filters
+and pagination. Two people with the same display name can have different
+identities. Each block describes selected evidence. An omitted credit
+doesn't prove someone was absent from a film.
+
+### Keep suggestions with the title or selected credit
+
+On Details, request the current work’s connections. Show one suggestion near
+Play, after the synopsis and episode controls. Prefer a shared credit with an
+openable match. Exclude the starting title and duplicates.
+
+A portrait starts a person request. Move the results directly under that row
+until the viewer clears the selection. The same person can appear in several
+sections or guest episodes. Use the provider person ID for the query.
+Also remember the section and the exact occurrence for navigation.
+Keep the short line anchored to the visible portrait. If the person scrolls
+out of view, hide the line. For each film, show the person's role from
+a fact with an empty scope. The current title's role belongs in About.
+
+After opening a match and returning, recheck access and read the page
+again before restoring focus. Discard late responses from earlier
+selections. A title with no matches can omit its automatic suggestion.
+Show an empty state if the viewer explicitly chose a person.
+
 ## Why titles appear together
 
 Ferrex indexes credits in both directions and keeps a list of matching
@@ -132,6 +178,57 @@ The server keeps at most 64 interests per account. It resolves their
 members on each read. When the last title disappears, an opaque removal
 action lets the account discard the saved entry without exposing an
 inaccessible name. A follow never changes a collection.
+
+## First selection after launch
+
+When a signed-in player requests a fresh version 2 content lease, the
+server can start preparing its library index in the background. The
+lease response proceeds immediately. Players can keep using the normal
+Connections request. There is no extra startup request.
+
+The server coalesces builds, skips repeat hints for the same set of
+libraries for a minute and keeps up to three indexes in memory.
+Preparation can skip a busy server or a full cache. If a viewer opens
+Connections before the index is ready, that request can still wait for
+the remaining work. Ready libraries remain readable during a build.
+
+Every selection checks the library revisions and current access.
+Preparation never reads personal watch history, interests or collection
+membership. Those are resolved when the viewer requests them. A scan
+can make a rebuild necessary even during an active session.
+
+## Person profiles
+
+A single-person `explore` response can include `profile`. Verify that
+`profile.id` and the person in `profile.about.source` match the request.
+Use the selected portrait’s role for this title. `department` describes
+the person's work more generally. The server supplies `title_count` across
+the authorized catalog. The first page of results may show only some of
+these titles. Count the starting title even when the inline list omits it.
+
+Offer **About** only for a verified preview. Send the supplied
+`profile.about` request to the same read endpoint with the current grant.
+It uses `view` set to `profile` and a single person. The expansion omits
+the next request or returns a null `about`. The fields `biography`,
+`birthplace`, `born`, `died` and `age` are optional. Display the supplied
+dates as text. Age counts completed years at death when known, otherwise
+as of today in UTC. Keep dates and biography out of navigation history.
+Dismiss the sheet on a change of person, caller or access. A late answer
+cannot replace a newer selection.
+
+A preview reads the local person record and any ready metadata. It never
+starts or waits for a TMDB request. After resolving the person in the
+permitted graph, the server can fill missing fields on an explicit read
+using its configured TMDB provider. That request uses the provider’s
+person ID, key and language. It sends no account, title selection or watch
+history. Local values take precedence. The server checks access again
+before returning the result.
+
+The provider allows two concurrent lookups with a three-second timeout
+and a 256 KiB response limit. Its in-memory cache holds up to 256 people
+for 12 hours and backs off for 90 seconds after a failed read. Changing
+the provider configuration replaces the cache. A missing provider or
+a failed read still yields local fields and playable credits.
 
 ## Bounds and recovery
 

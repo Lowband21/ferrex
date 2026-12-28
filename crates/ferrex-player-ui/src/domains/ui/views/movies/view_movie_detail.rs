@@ -29,6 +29,7 @@ use ferrex_core::{traits::id::MediaIDLike, types::ids::MovieID};
 use ferrex_model::{
     EnhancedMovieDetails, ImageSize, media::ArchivedMovieReference,
 };
+use ferrex_presentation::detail_page::SectionKind;
 use iced::Element;
 use lucide_icons::Icon;
 use rkyv::{deserialize, option::ArchivedOption, rancor::Error};
@@ -221,7 +222,8 @@ fn build_movie_detail_model(
         model.sections.push(DetailSection::Technical(technical));
     }
 
-    let cast = movie_cast_members(movie_details);
+    let credits = crate::domains::ui::connections::credits::row(state);
+    let cast = movie_cast_members(movie_details, credits);
     if !cast.is_empty() {
         model.sections.push(DetailSection::Cast(DetailCastSection {
             title: "Cast".to_string(),
@@ -234,6 +236,9 @@ fn build_movie_detail_model(
         }));
     }
 
+    if let Some(row) = credits {
+        row.attach(&mut model);
+    }
     model
 }
 
@@ -510,18 +515,21 @@ fn movie_technical_section(
 
 fn movie_cast_members(
     movie_details: &EnhancedMovieDetails,
+    credits: Option<&crate::domains::ui::connections::credits::Row>,
 ) -> Vec<DetailCastMember> {
     movie_details
         .cast
         .iter()
-        .filter(|actor| actor.image_id.is_some())
+        .enumerate()
+        .filter(|(_, actor)| actor.image_id.is_some())
         .chain(
             movie_details
                 .cast
                 .iter()
-                .filter(|actor| actor.image_id.is_none()),
+                .enumerate()
+                .filter(|(_, actor)| actor.image_id.is_none()),
         )
-        .map(|actor| {
+        .map(|(index, actor)| {
             let name = if actor.name.trim().is_empty() {
                 "Unknown Cast Member".to_string()
             } else {
@@ -543,10 +551,15 @@ fn movie_cast_members(
             };
 
             DetailCastMember {
-                id: actor
-                    .person_id
-                    .map(|id| id.to_string())
-                    .unwrap_or_else(|| actor.id.to_string()),
+                on_press: credits
+                    .and_then(|row| {
+                        row.pick_at(actor.id, SectionKind::Cast, index)
+                    })
+                    .map(Into::into),
+                selected: credits.is_some_and(|row| {
+                    row.chosen_at(actor.id, SectionKind::Cast, index)
+                }),
+                id: format!("cast:{index}:{}", actor.id),
                 name,
                 role,
                 artwork,

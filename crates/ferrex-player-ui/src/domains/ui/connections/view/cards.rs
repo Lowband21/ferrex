@@ -1,5 +1,6 @@
 use super::*;
 use crate::domains::ui::widgets::image_for;
+use crate::domains::ui::widgets::image_for::initials;
 use ferrex_core::player_prelude::{ImageRequest, ImageSize, Priority};
 use ferrex_player_kit::picture;
 use iced::{
@@ -73,15 +74,6 @@ pub(super) fn origin_cover(
             .tight_bounds()
             .into(),
     )
-}
-
-fn initials(title: &str) -> String {
-    title
-        .split_whitespace()
-        .filter_map(|word| word.chars().next())
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
 }
 
 fn monogram<'a>(item: &Card, s: f32) -> Element<'a, UiMessage> {
@@ -671,8 +663,15 @@ pub(super) fn chapter<'a>(
         }
     } else {
         if !single_path {
-            group = group
-                .push(heading.push(label_text(lead, 13. * s).color(word::DIM)));
+            group = group.push(
+                heading.push(
+                    text(lead.to_uppercase())
+                        .font(bold())
+                        .size(13. * s)
+                        .shaping(text::Shaping::Advanced)
+                        .color(word::DIM),
+                ),
+            );
         }
         if section.title != p.page.title || p.page.sections.len() > 1 {
             group = group.push(

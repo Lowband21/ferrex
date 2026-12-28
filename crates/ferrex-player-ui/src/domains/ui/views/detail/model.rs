@@ -26,6 +26,7 @@ pub struct DetailPageModel {
     pub actions: Vec<DetailAction>,
     pub action_context: Option<DetailActionContext>,
     pub sections: Vec<DetailSection>,
+    pub(crate) credits: Option<crate::domains::ui::connections::credits::Row>,
     pub backdrop_controls: Vec<DetailBackdropControl>,
     pub empty_state: Option<DetailEmptyState>,
     pub season_selector: Option<DetailSeasonSelector>,
@@ -57,6 +58,7 @@ impl DetailPageModel {
             actions: Vec::new(),
             action_context: None,
             sections: Vec::new(),
+            credits: None,
             backdrop_controls: Vec::new(),
             empty_state: None,
             season_selector: None,
@@ -757,7 +759,7 @@ pub struct DetailCastSection {
 impl DetailCastSection {
     pub fn to_media_rail(&self) -> DetailMediaRail {
         DetailMediaRail {
-            stable_key: "cast".to_string(),
+            stable_key: self.title.to_ascii_lowercase().replace(' ', "-"),
             kind: DetailRailKind::Cast,
             card_variant: DetailRailCardVariant::Profile,
             carousel_key: self.carousel_key.clone(),
@@ -768,13 +770,23 @@ impl DetailCastSection {
                 .map(DetailCastMember::to_media_rail_item)
                 .collect(),
             empty_message: self.empty_message.clone(),
-            activation_policy: DetailRailActivationPolicy::Disabled,
+            activation_policy: if self
+                .members
+                .iter()
+                .any(|member| member.on_press.is_some())
+            {
+                DetailRailActivationPolicy::ActivateItem
+            } else {
+                DetailRailActivationPolicy::Disabled
+            },
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct DetailCastMember {
+    pub on_press: Option<UiMessage>,
+    pub selected: bool,
     pub id: String,
     pub name: String,
     pub role: Option<String>,
@@ -788,6 +800,8 @@ impl DetailCastMember {
             self.name.clone(),
             self.artwork.clone(),
         );
+        item.on_press = self.on_press.clone();
+        item.selected = self.selected;
         if let Some(role) = &self.role {
             item = item.with_meta(role.clone());
         }
@@ -1000,6 +1014,8 @@ mod tests {
             carousel_key: None,
             empty_message: Some("No cast".to_string()),
             members: vec![DetailCastMember {
+                on_press: None,
+                selected: false,
                 id: "person-42".to_string(),
                 name: "Ada".to_string(),
                 role: Some("Captain".to_string()),

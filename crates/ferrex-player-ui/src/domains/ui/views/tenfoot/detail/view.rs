@@ -13,6 +13,7 @@ use super::{
     },
     presentation_active,
 };
+use crate::domains::ui::connections::credits;
 use crate::{
     common::ui_utils::{elide_label, icon_text_with_size, label_width},
     domains::ui::{
@@ -24,7 +25,7 @@ use crate::{
     infra::shader_widgets::poster::animation::AnimationBehavior,
     state::State,
 };
-use ferrex_core::player_prelude::{ImageSize, Priority};
+use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
 use ferrex_player_kit::{picture::corner, reaching, word};
 use ferrex_presentation::{
     couch_detail::{CouchFocus, CouchRow},
@@ -161,10 +162,24 @@ impl Metrics {
 
     /// A card's width. However large the text, its picture leaves room for the
     /// words under it, so the focused card is always wholly on screen.
+    fn label_width(&self, rail: &Rail) -> f32 {
+        if let Cards::Films(credit) = &rail.cards
+            && self.width >= self.px(550.)
+        {
+            self.px(if credit.offset() > 0 || !credit.team.is_empty() {
+                196.
+            } else {
+                148.
+            })
+        } else {
+            0.
+        }
+    }
     fn card(&self, rail: &Rail) -> f32 {
         let (width, aspect, words) = match rail.cards {
             Cards::Episodes(_) => (208.0, 16.0 / 9.0, 66.0),
             Cards::People(_) => (92.0, 2.0 / 3.0, 66.0),
+            Cards::Films(_) => (110., 2. / 3., 88.),
         };
         let tallest = self.height - 2.0 * self.margin() - self.px(words);
         self.px(width)
@@ -175,7 +190,9 @@ impl Metrics {
     /// How many whole cards of `rail` fit.
     pub(super) fn visible(&self, rail: &Rail) -> usize {
         let gap = self.px(12.0);
-        (((self.width + gap) / (self.card(rail) + gap)).floor() as usize).max(1)
+        (((self.width - self.label_width(rail) + gap) / (self.card(rail) + gap))
+            .floor() as usize)
+            .max(1)
     }
 }
 
@@ -268,8 +285,20 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
     if let Some(seasons) = &page.seasons {
         rows = rows.push(season_tabs(&draw, seasons));
     }
-    for rail in &page.rails {
-        rows = rows.push(rail_row(&draw, rail));
+    let mut rails = page.rails.iter().peekable();
+    while let Some(rail) = rails.next() {
+        let item = rail_row(&draw, rail);
+        if matches!(rail.cards, Cards::People(_))
+            && rail.selected.is_some()
+            && let Some(films) =
+                rails.next_if(|r| matches!(r.cards, Cards::Films(_)))
+        {
+            rows = rows.push(
+                column![item, rail_row(&draw, films)].width(Length::Fill),
+            );
+        } else {
+            rows = rows.push(item);
+        }
     }
     if page.has_about() {
         rows = rows.push(about(&draw, &page));
@@ -381,7 +410,7 @@ fn hero<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
                 MUTED,
                 Treatment::Synopsis,
             ))
-            .width(hero.words.min(m.px(580.0))),
+            .width(hero.words.min(m.px(480.0))),
         );
     }
     copy = copy.push(Space::new().height(m.px(2.0))).push(bar(
@@ -746,18 +775,22 @@ fn season_tabs<'a>(
 fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
     let m = &draw.m;
     let at = CouchRow::Section { kind: rail.kind };
-    let total = rail.len();
+    let pinned = rail.pinned();
+    let total = rail.len() - pinned;
     let visible = m.visible(rail);
     let focused = draw
         .focus
         .filter(|focus| focus.row == at)
-        .map(|focus| focus.index as usize);
+        .map(|focus| (focus.index as usize).saturating_sub(pinned));
     let detail = &draw.state.domains.ui.state.tenfoot_detail;
     let entered = detail.windows.iter().any(|(kind, _)| *kind == rail.kind);
     let first = super::window_start(
         detail.window(rail.kind),
         focused
-            .or(rail.selected.filter(|_| !entered))
+            .or(rail
+                .selected
+                .filter(|_| !entered)
+                .map(|i| i.saturating_sub(pinned)))
             .unwrap_or(detail.window(rail.kind)),
         total,
         visible,
@@ -776,13 +809,96 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
         content = content.push(heading);
     }
     let width = m.card(rail);
+    let initials = matches!(&rail.cards,Cards::People(people) if people.iter().all(|card|card.image.is_none()));
+    let side = m.label_width(rail);
+    let mut evidence = None;
+    if let Cards::Films(credit) = &rail.cards {
+        let mut heading = column![
+            label(credit.lead.to_owned(), m.px(12.))
+                .font(font(Weight::Medium))
+                .color(signal())
+        ]
+        .spacing(m.px(4.));
+        if credit.team.is_empty() {
+            heading = heading.push(words(
+                draw,
+                &credit.title,
+                17.,
+                4,
+                PRIMARY,
+                Treatment::Title,
+            ));
+        } else {
+            for fact in &credit.team {
+                heading = heading
+                    .push(words(
+                        draw,
+                        &fact.label,
+                        11.,
+                        2,
+                        MUTED,
+                        Treatment::Synopsis,
+                    ))
+                    .push(words(
+                        draw,
+                        &fact.value,
+                        14.,
+                        2,
+                        PRIMARY,
+                        Treatment::Title,
+                    ));
+            }
+        }
+        if let Some(summary) = credit.summary() {
+            heading = heading.push(words(
+                draw,
+                &summary,
+                12.,
+                3,
+                MUTED,
+                Treatment::Synopsis,
+            ));
+        }
+        if pinned != 0 {
+            let focus = CouchFocus { row: at, index: 0 };
+            let ring = draw.ring(draw.focused(focus));
+            let action =
+                button(label("About  ›".to_owned(), m.px(13.)).color(signal()))
+                    .padding([m.px(8.), m.px(12.)])
+                    .on_press(draw.press(focus))
+                    .style(move |_, _| button::Style {
+                        background: Some(CONTROL.into()),
+                        border: ring,
+                        ..Default::default()
+                    });
+            heading = heading.push(container(action).id(focus_id(focus)));
+        }
+        if let Some(status) = credit.status() {
+            heading = heading.push(words(
+                draw,
+                status,
+                11.,
+                4,
+                MUTED,
+                Treatment::Synopsis,
+            ));
+        }
+        if side > 0. {
+            evidence = Some(heading.width(side - m.px(12.)))
+        } else {
+            content = content.push(heading.width(Length::Fill));
+        }
+    }
     // One card past the last whole one shows that the rail goes on.
     let drawn = first..(first + visible + 1).min(total);
     let mut cards = Row::new().spacing(m.px(12.0));
+    if matches!(rail.cards, Cards::Films(_)) {
+        cards = cards.align_y(Alignment::Center);
+    }
     for index in drawn {
         let focus = CouchFocus {
             row: at,
-            index: index as u32,
+            index: (index + pinned) as u32,
         };
         let card = match &rail.cards {
             Cards::Episodes(episodes) => episode(
@@ -793,7 +909,20 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                 width,
             ),
             Cards::People(people) => {
-                person(draw, &people[index], draw.focused(focus), width)
+                let selected = credits::row(draw.state).is_some_and(|r| {
+                    r.chosen_at(people[index].tmdb, rail.kind, index)
+                });
+                person(
+                    draw,
+                    &people[index],
+                    draw.focused(focus),
+                    width,
+                    initials,
+                    selected,
+                )
+            }
+            Cards::Films(credit) => {
+                match_film(draw, credit, index, draw.focused(focus), width)
             }
         };
         cards = cards.push(
@@ -809,8 +938,23 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
             .id(focus_id(focus)),
         );
     }
-    content = content.push(container(cards).width(Length::Fill).clip(true));
-    container(content).id(row_id(at)).width(Length::Fill).into()
+    let strip = container(cards).width(Length::Fill).clip(true);
+    content = if let Some(heading) = evidence {
+        content.push(
+            row![heading, strip]
+                .align_y(Alignment::Center)
+                .spacing(m.px(12.))
+                .width(Length::Fill),
+        )
+    } else {
+        content.push(strip)
+    };
+    let body = if matches!(rail.cards, Cards::Films(_)) {
+        credits::stage::band(content.into(), m.unit, m.px(10.))
+    } else {
+        content.into()
+    };
+    container(body).id(row_id(at)).width(Length::Fill).into()
 }
 
 /// A picture with its focus ring over it, so the text under it never shifts.
@@ -824,7 +968,12 @@ fn picture<'a>(
     size: (f32, f32),
 ) -> Element<'a, UiMessage> {
     let mut border = draw.ring(focused);
-    border.radius = corner(size.into()).into();
+    border.radius = if size.0 == size.1 {
+        size.0 * 0.5
+    } else {
+        corner(size.into())
+    }
+    .into();
     if selected && !focused {
         border.color = signal().scale_alpha(0.55);
         border.width = draw.m.px(1.0);
@@ -911,15 +1060,128 @@ fn episode<'a>(
     .into()
 }
 
-/// Someone in the cast or crew. They open nothing; the remote reads along them.
+fn match_film<'a>(
+    draw: &Draw<'a>,
+    credit: &credits::Row,
+    index: usize,
+    focused: bool,
+    width: f32,
+) -> Element<'a, UiMessage> {
+    let m = &draw.m;
+    let Some(film) = credit.films.get(index) else {
+        let border = draw.ring(focused);
+        return container(
+            label(credit.action_label(index).to_owned(), m.px(12.))
+                .color(if focused { PRIMARY } else { signal() }),
+        )
+        .center_x(width)
+        .center_y(m.px(40.))
+        .style(move |_| container::Style {
+            border,
+            ..Default::default()
+        })
+        .into();
+    };
+    let still = matches!(film.link.media_id, MediaID::Episode(_));
+    // One answer can use the free space beside the cover. Reserve room
+    // for the clear action when this is a person the viewer picked.
+    let single = credit.films.len() == 1 && m.width >= m.px(620.);
+    let art_width = if single && still { m.px(166.) } else { width };
+    let height = art_width * if still { 9. / 16. } else { 1.5 };
+    let image =
+        credits::art::poster(credit, index, art_width, height, m.unit, true);
+    if single {
+        let last = if credit.person().is_some() {
+            width + m.px(12.)
+        } else {
+            0.
+        };
+        let side = if credit.offset() > 0 || !credit.team.is_empty() {
+            196.
+        } else {
+            148.
+        };
+        let space = (m.width - m.px(side + 12. + 18. + 20.) - art_width - last)
+            .max(m.px(76.));
+        let mut caption = column![words(
+            draw,
+            &film.title,
+            16.,
+            3,
+            if focused { signal() } else { PRIMARY },
+            Treatment::Title
+        ),]
+        .spacing(m.px(4.))
+        .width(space.min(m.px(290.)));
+        if !film.timing.is_empty() {
+            caption = caption.push(words(
+                draw,
+                &film.timing,
+                12.,
+                2,
+                MUTED,
+                Treatment::Synopsis,
+            ));
+        }
+        if let Some(role) = &film.job {
+            caption = caption.push(words(
+                draw,
+                role,
+                12.,
+                3,
+                signal(),
+                Treatment::Synopsis,
+            ));
+        }
+        return row![
+            picture(draw, image, None, false, focused, (art_width, height)),
+            caption
+        ]
+        .align_y(Alignment::Center)
+        .spacing(m.px(16.))
+        .into();
+    }
+    let mut cell = column![
+        picture(draw, image, None, false, focused, (width, height)),
+        Space::new().height(m.px(3.)),
+        words(draw, &film.title, 12., 2, PRIMARY, Treatment::Title),
+    ]
+    .spacing(m.px(2.))
+    .width(width);
+    if !film.timing.is_empty() {
+        cell = cell.push(words(
+            draw,
+            &film.timing,
+            11.,
+            2,
+            MUTED,
+            Treatment::Synopsis,
+        ));
+    }
+    if let Some(role) = &film.job {
+        cell =
+            cell.push(words(draw, role, 11., 2, signal(), Treatment::Synopsis));
+    }
+    cell.into()
+}
+
+/// Guest, cast or crew member. A selected person keeps a quiet ring when
+/// the viewer moves into their other titles.
 fn person<'a>(
     draw: &Draw<'a>,
     card: &PersonCard,
     focused: bool,
     width: f32,
+    initials: bool,
+    selected: bool,
 ) -> Element<'a, UiMessage> {
     let m = &draw.m;
-    let size = (width, width * 1.5);
+    let size = if initials {
+        let diameter = width.min(m.px(76.));
+        (diameter, diameter)
+    } else {
+        (width, width * 1.5)
+    };
     let image = image_for(card.media)
         .iid(card.image)
         .skip_request(card.image.is_none())
@@ -931,20 +1193,39 @@ fn person<'a>(
             Priority::Preload
         })
         .placeholder(Icon::User)
+        .initials_for(&card.name)
         .context_menu(false)
         .hover_scale_enabled(false)
         .tight_bounds()
         .no_animation()
         .item_identity(format!("tenfoot-detail:{}", card.key));
-    column![
-        picture(draw, image.into(), None, false, focused, size),
+    let image = if initials {
+        image.radius(size.0 * 0.5)
+    } else {
+        image
+    };
+    let card = column![
+        picture(draw, image.artwork(false), None, selected, focused, size),
         Space::new().height(m.px(2.0)),
-        words(draw, &card.name, 12.0, 2, PRIMARY, Treatment::Title),
+        words(
+            draw,
+            &card.name,
+            12.0,
+            2,
+            if selected { signal() } else { PRIMARY },
+            Treatment::Title
+        ),
         words(draw, &card.role, 10.0, 2, MUTED, Treatment::Synopsis),
     ]
     .spacing(m.px(2.0))
-    .width(width)
-    .into()
+    .align_x(Alignment::Center)
+    .width(width);
+    if selected {
+        card.push(credits::stage::stem(m.unit, width, m.px(16.)))
+            .into()
+    } else {
+        card.into()
+    }
 }
 
 /// The whole synopsis and the facts; the hero shows only its first lines.
@@ -983,8 +1264,7 @@ fn about<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
     };
     let body = container(content)
         .width(Length::Fill)
-        .padding(m.px(16.0))
-        .style(panel);
+        .padding([m.px(10.0), m.px(3.0)]);
     let width = m.width.to_bits();
     let media = page.media;
     let body = measure::observe_height(

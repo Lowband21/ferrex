@@ -27,6 +27,7 @@ pub fn update_interaction_ui(
             DomainUpdateResult::task(task.map(DomainMessage::Ui))
         }
         InteractionMessage::DetailViewScrolled(viewport) => {
+            super::super::connections::credits::moved(state);
             bump_keep_alive(state);
             DomainUpdateResult::task(
                 scroll_updates::handle_detail_view_scrolled(state, viewport)

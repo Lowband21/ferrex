@@ -8,6 +8,7 @@ fn action_icon(command: &Command) -> Option<Icon> {
         Command::Keyboard => Icon::Keyboard,
         Command::Search => Icon::Search,
         Command::Read(r) => match r.view {
+            ConnectionView::Profile => Icon::User,
             ConnectionView::Choose => Icon::Search,
             ConnectionView::Credits => Icon::Users,
             ConnectionView::Filters => Icon::SlidersHorizontal,

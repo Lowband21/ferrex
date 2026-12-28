@@ -16,6 +16,7 @@ pub use view::view_tenfoot_detail;
 pub(crate) use view::{focus_id, option_id};
 
 use super::components::measure::LayoutWitness;
+use crate::domains::ui::connections::{self, credits};
 use crate::{
     common::{
         focus::SpatialDirection,
@@ -30,7 +31,7 @@ use crate::{
     },
     state::State,
 };
-use data::{Control, Page};
+use data::{Cards, Control, Page};
 use ferrex_core::player_prelude::MediaID;
 use ferrex_presentation::{
     Controller, Now,
@@ -124,6 +125,7 @@ impl Options {
 /// The revisions a press was made on: the page's controls and the season's.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Drawn {
+    credit: Option<(uuid::Uuid, usize, bool, usize)>,
     page: Option<Gate>,
     season: Option<Gate>,
 }
@@ -131,6 +133,8 @@ pub struct Drawn {
 impl Drawn {
     fn current(state: &State) -> Self {
         Self {
+            credit: credits::row(state)
+                .map(|r| (r.ticket, r.films.len(), r.retry(), r.offset())),
             page: page::shown_gate(state, DetailSite::TenFoot),
             season: page::shown_gate(state, DetailSite::TenFootSeason),
         }
@@ -292,8 +296,8 @@ fn settle(state: &mut State, page: &Page, couch: CouchDetail) {
         if let Some(target) = target {
             let first = window_start(
                 detail.window(rail.kind),
-                target,
-                rail.len(),
+                target.saturating_sub(rail.pinned()),
+                rail.len() - rail.pinned(),
                 metrics.visible(rail),
             );
             detail.windows.retain(|(kind, _)| *kind != rail.kind);
@@ -377,7 +381,29 @@ fn perform(
     send(message)
 }
 
-/// What OK does on `focus`.
+/// Give an explicit selection or a returning film its own place in
+/// the same controller that moves between Play, episodes and people.
+pub(crate) fn focus_credit(
+    state: &mut State,
+    index: usize,
+) -> Task<DomainMessage> {
+    if !presentation_active(state)
+        || state.domains.ui.state.tenfoot_shell.header_focus.is_some()
+        || state.domains.ui.state.tenfoot_detail.options.is_some()
+    {
+        return Task::none();
+    }
+    let page = Page::read(state);
+    let focus = CouchFocus {
+        row: CouchRow::Section {
+            kind: SectionKind::Recommendations,
+        },
+        index: index as u32,
+    };
+    step(state, &page, CouchEvent::Focus { focus }).task
+}
+
+/// What OK does on the current row.
 fn activate(
     state: &mut State,
     page: &Page,
@@ -402,14 +428,39 @@ fn activate(
         CouchRow::Section {
             kind: SectionKind::Seasons,
         } => open_options(state, page, Panel::Season),
-        CouchRow::Section { kind } => page
-            .rail(kind)
-            .and_then(|rail| rail.episode(index))
-            .map_or_else(none, |episode| {
-                send(DomainMessage::Ui(
+        CouchRow::Section { kind } => {
+            let Some(rail) = page.rail(kind) else {
+                return none();
+            };
+            if let Some(episode) = rail.episode(index) {
+                return send(DomainMessage::Ui(
                     UiShellMessage::ViewEpisode(episode.id).into(),
+                ));
+            }
+            let Some(row) = credits::row(state) else {
+                return none();
+            };
+            if drawn.credit
+                != Some((
+                    row.ticket,
+                    row.films.len(),
+                    row.retry(),
+                    row.offset(),
                 ))
-            }),
+            {
+                return none();
+            }
+            let command = match &rail.cards {
+                Cards::People(people) => people
+                    .get(index)
+                    .and_then(|person| row.pick_at(person.tmdb, kind, index)),
+                Cards::Films(_) => row.tv_press(index),
+                Cards::Episodes(_) => None,
+            };
+            command.map_or_else(none, |command| {
+                connections::update(state, command)
+            })
+        }
         CouchRow::About => none(),
     }
 }
@@ -525,6 +576,12 @@ pub fn update_tenfoot_detail(
     message: TenFootDetailMessage,
 ) -> DomainUpdateResult {
     use TenFootDetailMessage as M;
+    if matches!(
+        message,
+        M::Move(_) | M::Press { .. } | M::Menu | M::Back | M::Activate
+    ) {
+        credits::moved(state);
+    }
     if let Some(options) = state.domains.ui.state.tenfoot_detail.options
         && matches!(
             message,
@@ -539,6 +596,30 @@ pub fn update_tenfoot_detail(
     {
         return update_options(state, options, message);
     }
+    // A turned artwork owns Up, Down and Back until its menu closes.
+    let menu = match &message {
+        M::Move(direction) => {
+            credits::row(state).and_then(|r| r.menu_input(Some(*direction)))
+        }
+        M::Menu | M::Back => {
+            credits::row(state).and_then(|r| r.menu_input(None))
+        }
+        _ => None,
+    };
+    let closing = if let Some(action) = menu {
+        let dismissed = connections::update(state, action);
+        // Moving sideways closes the menu and reaches the neighbour in
+        // one press. The controller still owns both ends of the row.
+        if !matches!(
+            message,
+            M::Move(SpatialDirection::Left | SpatialDirection::Right)
+        ) {
+            return dismissed;
+        }
+        dismissed.task
+    } else {
+        Task::none()
+    };
     match message {
         M::Move(direction) => {
             let direction = match direction {
@@ -548,7 +629,9 @@ pub fn update_tenfoot_detail(
                 SpatialDirection::Right => CouchDirection::Right,
             };
             let page = Page::read(state);
-            step(state, &page, CouchEvent::Move { direction })
+            let mut moved = step(state, &page, CouchEvent::Move { direction });
+            moved.task = Task::batch([closing, moved.task]);
+            moved
         }
         M::Activate => {
             let drawn = Drawn::current(state);
@@ -589,6 +672,20 @@ pub fn update_tenfoot_detail(
                     },
                     _,
                 )) => open_options(state, &page, Panel::Season),
+                Some((
+                    CouchRow::Section {
+                        kind: SectionKind::Recommendations,
+                    },
+                    index,
+                )) => {
+                    let action = credits::row(state).and_then(|r| {
+                        let i = (index as usize).checked_sub(r.offset())?;
+                        (i < r.films.len()).then(|| r.turn(i))
+                    });
+                    action.map_or_else(none, |command| {
+                        connections::update(state, command)
+                    })
+                }
                 Some((CouchRow::Section { kind }, index)) => page
                     .rail(kind)
                     .and_then(|rail| rail.episode(index as usize))
