@@ -16,6 +16,8 @@ Open a movie, or choose a season and episode. Choose **Play** for a new title, *
 
 Ferrex saves progress to your account on this server. To finish later on another device, leave playback, sign in to the same server with the same account and choose **Resume**. To switch screens while the video is playing, use [Move](/start/devices/).
 
+On desktop, choose **Trailer** if [your library has one](/operator/libraries/#add-trailers) for the movie or series. It leaves your place and your history as they are.
+
 Turn on [Story](/start/story/) and pause to see an earlier connection, read the last line or replay a few seconds. Choose **Catch me up** when returning to a movie or series. You can confirm earlier viewing if your history here is incomplete.
 
 A [channel](/start/channels/) also remembers its place in the schedule. Resume from its card if you want the next title to follow automatically.

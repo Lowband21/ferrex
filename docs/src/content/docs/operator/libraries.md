@@ -26,6 +26,22 @@ Keep films and series in separate folders. Names that include the year help dist
 
 In Docker, use the path **inside the container**. A mount of `/srv/video:/media:ro` makes `/srv/video/Films` available as `/media/Films`. The server needs permission to read the files and traverse their parent directories. It skips hidden folders and system folders such as NAS recycle bins.
 
+### Add trailers
+
+Put a trailer beside its film or series with `trailer` or `teaser` in its name, or into a `Trailers` folder there. The desktop player offers it on the page of the title.
+
+```text
+Dune (2021)/
+  Dune (2021).mkv
+  Dune (2021) Official Trailer.mkv
+  Trailers/
+    Sandworms.mkv
+```
+
+If a folder has several films, begin the name of a trailer with the title and year of its film. The same works in one `Trailers` folder for the whole library. For a series, a name such as `Dark Season 2 Trailer.mkv` or the season's folder tells which season it is about.
+
+If a name is not clear, Ferrex looks at the length. A trailer takes ten minutes at most and less than half as long as its film. If Ferrex takes a film for a trailer, leave the word out of the filename.
+
 ## Add and scan
 
 1. Choose **Libraries → Add a library**. Select **Films** or **Series** and give the library a name. The type is fixed when you save.
@@ -66,6 +82,7 @@ When a program and a file point to different titles, compare the sources in **Re
 Open **Review**. Choose **Not matched** or **Could be wrong**, then select a file. Compare the filename and file details with the proposed titles.
 
 - Choose a candidate and check what will change before selecting **Use**. If necessary, search by name or paste a TMDB, IMDb or TVDB link or number. Watch history follows a corrected match.
+- Use **Keep as trailer** for a short file whose name does not say that it is one. It moves to the page of its film.
 - Use **Ignore** for a file you want to leave out. To undo a choice, open **Decided** and choose **Take back**.
 - Select several files to decide about them together. Check the affected titles before confirming.
 

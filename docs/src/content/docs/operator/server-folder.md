@@ -23,7 +23,7 @@ If the database is missing, Ferrex first tries to [restore a backup](/operator/b
 | `server.json` | Server identity used by paired devices |
 | `libraries.json` | Folders, scan settings and access to private libraries |
 | `people.json` | Accounts with their preferences, roles, permissions and the libraries they may see. Passwords and PINs are hashes |
-| `matches.json` | Manually chosen or confirmed title matches and ignored files |
+| `matches.json` | Manually chosen or confirmed title matches, ignored files and files kept as trailers |
 | `ferrex.toml` and `secrets.toml` | Settings and secret values saved in the console |
 | `connections.toml` | [API key hashes, notification credentials and connected programs](/operator/connections/) |
 | `keys.toml` | Generated authentication secrets. Keep these with your accounts |
