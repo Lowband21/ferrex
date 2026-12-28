@@ -124,8 +124,15 @@ LEFT JOIN LATERAL (
         UNION ALL
         SELECT person_id,person_tmdb_id,job,NULL FROM episode_crew
         WHERE snap.media_id IS NULL AND v.kind='episode' AND episode_id=v.id
-    ) c JOIN persons p ON p.id=c.person_id AND p.tmdb_id=c.person_tmdb_id
-    WHERE c.job IS NOT NULL AND p.tmdb_id>0
+    ) c
+    -- A credit identifies at most one person. Keep this a single lookup
+    -- even when PostgreSQL expects a large cast for every title.
+    CROSS JOIN LATERAL (
+        SELECT tmdb_id, name FROM persons
+        WHERE id=c.person_id AND tmdb_id=c.person_tmdb_id AND tmdb_id>0
+        LIMIT 1
+    ) p
+    WHERE c.job IS NOT NULL
 ) credits ON true
 -- Do not fall back to old credit tables when a provider correction leaves
 -- a snapshot for a different title or episode.

@@ -509,6 +509,11 @@ impl Catalog {
 // These are interpretive suggestions. A specific keyword or corroborating
 // details in the synopsis can supply a theme. Never use them as graph edges.
 fn motifs(tags: &[String], summary: &str) -> Vec<&'static str> {
+    // Episode sources usually have neither. With no words to match,
+    // avoid building a set and checking every theme for each episode.
+    if summary.is_empty() && tags.is_empty() {
+        return Vec::new();
+    }
     const PATTERNS: &[(&str, &[&str], &[&str], &[&str])] = &[
         (
             "Listening for clues",

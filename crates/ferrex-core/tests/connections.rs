@@ -168,6 +168,76 @@ async fn hidden_shortcuts_corrected_credits_and_revocations_do_not_leak(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn resolving_people_keeps_each_titles_own_credit_source(
+    pool: PgPool,
+) -> Result<()> {
+    let movies = library(&pool, "movies").await?;
+    let owner = account(&pool, movies).await?;
+    let indexed = film(&pool, movies, 101, &[]).await?;
+    let legacy = film(&pool, movies, 102, &[]).await?;
+    let snapshot = film(&pool, movies, 103, &[]).await?;
+    let wrong = film(&pool, movies, 104, &[]).await?;
+    let stale = film(&pool, movies, 105, &[]).await?;
+    sqlx::query(
+        "INSERT INTO persons(tmdb_id,name) VALUES (11,'Lee'),(12,'Lee')",
+    )
+    .execute(&pool)
+    .await?;
+    let pair = json!({"cast":[{"id":11,"name":"Lee"}],
+                      "crew":[{"id":12,"name":"Lee","job":"Director"}]});
+    metadata(&pool, "movie", snapshot, 103, pair.clone()).await?;
+    metadata(&pool, "movie", wrong, 104, pair).await?;
+    metadata(&pool, "movie", stale, 105, json!({"id":999})).await?;
+    // Only the title with no snapshot may use the old cast and crew.
+    sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_kind='movie' AND media_id=$1")
+        .bind(legacy).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_cast(movie_id,library_id,batch_id,person_id,person_tmdb_id,\"character\")
+        SELECT m.id,m.library_id,m.batch_id,p.id,11,'Pat' FROM movie_references m CROSS JOIN persons p WHERE p.tmdb_id=11")
+        .execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_crew(movie_id,library_id,batch_id,person_id,person_tmdb_id,department,job)
+        SELECT m.id,m.library_id,m.batch_id,p.id,12,'Directing','Director' FROM movie_references m CROSS JOIN persons p WHERE p.tmdb_id=12")
+        .execute(&pool).await?;
+    // Both indexed titles have a director. One cast credit points to
+    // the wrong local identity, even though both people share a name.
+    for (title, local) in [(indexed, 11_i64), (wrong, 12)] {
+        sqlx::query("INSERT INTO media_credit_entries(media_kind,media_id,credit_kind,entry_index,person_tmdb_id,person_id,job)
+            SELECT 'movie',$1::uuid,'cast',0,11,id,NULL FROM persons WHERE tmdb_id=$2
+            UNION ALL SELECT 'movie',$1::uuid,'crew',0,12,id,'Director' FROM persons WHERE tmdb_id=12")
+            .bind(title).bind(local).execute(&pool).await?;
+    }
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(owner)
+        .await?;
+    let repo = ConnectionRepository::new(pool.clone());
+    let mut r = ConnectionRequest::new(ConnectionNode::Person(11));
+    r.other = Some(ConnectionNode::Person(12));
+    r.filters.first_role = Some("Cast".into());
+    r.filters.second_role = Some("Director".into());
+    let titles = |reply: ConnectionResponse| {
+        let mut titles = reply.groups[0]
+            .items
+            .iter()
+            .map(|item| item.title.clone())
+            .collect::<Vec<_>>();
+        titles.sort();
+        titles
+    };
+    assert!(repo.prepare(&corpus).await?);
+    assert_eq!(
+        titles(repo.explore(&corpus, r.clone()).await?),
+        ["Film 101", "Film 102", "Film 103"]
+    );
+    sqlx::query("UPDATE media_credit_entries SET person_id=(SELECT id FROM persons WHERE tmdb_id=11)
+        WHERE media_kind='movie' AND media_id=$1 AND credit_kind='cast'")
+        .bind(wrong).execute(&pool).await?;
+    assert_eq!(
+        titles(repo.explore(&corpus, r).await?),
+        ["Film 101", "Film 102", "Film 103", "Film 104"]
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_shared_series_is_not_an_episode_and_multiepisode_guests_are_exact(
     pool: PgPool,
 ) -> Result<()> {
