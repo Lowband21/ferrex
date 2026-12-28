@@ -28,6 +28,7 @@ final class LiveFeatureData: ShellRestoreReader {
     @ObservationIgnored weak var collectionWriter: (any CollectionWriter)?
     var saveTarget: CollectionSaveTarget?
     var connectionTrails = ShellFrameMemory<MediaConnections.Trail>()
+    var detailChoices = ShellFrameMemory<DetailChoice>()
     private(set) var builder: CollectionBuilderModel
     @ObservationIgnored weak var channelHome: HomeFeedModel?
     var channelGuide = ChannelGuideMemory()
@@ -46,6 +47,7 @@ final class LiveFeatureData: ShellRestoreReader {
         if next != session {
             saveTarget = nil
             connectionTrails = ShellFrameMemory()
+            detailChoices = ShellFrameMemory()
             builder.cancel()
             if let data { builder = CollectionBuilderModel(service: LiveCollectionBuilder(data: data)) }
             channelGuide = ChannelGuideMemory()

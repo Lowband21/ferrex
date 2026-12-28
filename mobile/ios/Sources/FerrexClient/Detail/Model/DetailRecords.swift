@@ -33,6 +33,8 @@ struct DetailCredit: Hashable, Sendable {
     /// Cast and guests: known-for department. Crew: department.
     var department: String? = nil
     var profile: DetailImageRef? = nil
+    /// Provider identity used by the server's credit index. The list id can be a local key or name.
+    var personID: Int64? = nil
 }
 
 /// A recommended or similar title. The server sends references without

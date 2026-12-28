@@ -66,7 +66,7 @@ final class LiveConnectionsTests: XCTestCase {
     }
 
     @MainActor
-    func testTitleControlFitsAlongsideBackAndSelectionBelongsToItsFrame() async throws {
+    func testSelectionBelongsToItsFrame() async throws {
         let fixture = CorpusDataFixture()
         await fixture.ready()
         let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
@@ -76,13 +76,6 @@ final class LiveConnectionsTests: XCTestCase {
         let title = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
         XCTAssertTrue(shell.open(.detail(item: title)))
         let caller = shell.view.caller
-        let host = UIHostingController(rootView: MediaConnectionsButton(route: .detail(title))
-            .environment(store).environment(shell).environment(\.dynamicTypeSize, .accessibility3))
-        let size = host.sizeThatFits(in: CGSize(width: 156, height: 100))
-        XCTAssertGreaterThanOrEqual(size.height, 44)
-        XCTAssertGreaterThanOrEqual(size.width, 44)
-        XCTAssertLessThanOrEqual(size.width, 156)
-
         fixture.json.answer(pagePath, answer())
         let trail = MediaConnections.Trail(origin: try XCTUnwrap(MediaConnections.Node.origin(.detail(title))))
         let page = try await features.connections(trail.query, in: XCTUnwrap(features.session))
@@ -484,6 +477,159 @@ final class LiveConnectionsTests: XCTestCase {
         """
         {"account_id":"\(CorpusSession.account)","server_id":"\(CorpusSession.server)","policy_revision":7,"corpus_revision":11}
         """
+    }
+
+    private func detailAnswer() -> NativeResponse {
+        let original = LibraryFixtures.id(0x101)
+        let match = LibraryFixtures.id(0x102)
+        let library = CorpusSession.movies
+        let film = """
+        {"title":"The Evening","subtitle":"Film · 2025 · 91 min","reasons":["Editor"],"actions":[],
+         "open":{"media_id":{"Movie":"\(match)"},"library_id":"\(library)"}}
+        """
+        return NativeResponse(status: 200, body: Data("""
+        {"status":"success","data":{"title":"Ari Shore","detail":"","actions":[],
+         "groups":[{"kind":"similarity","title":"Borders","detail":"Shared subject","items":[\(film)],"actions":[]},
+             {"kind":"credits","title":"Ari Shore · Director","detail":"Shared credit","items":[
+                {"title":"Here","subtitle":"","reasons":[],"actions":[],
+                 "open":{"media_id":{"Movie":"\(original)"},"library_id":"\(library)"}},
+                {"title":"No route","subtitle":"","reasons":[],"actions":[]},\(film),\(film)],"actions":[]}],
+         "coverage":{"movies":3,"movies_with_credits":3,"episodes":0,"episodes_with_credits":0,
+             "episodes_with_guests":0,"series":0,"series_with_credits":0},"authority":\(grantJSON)}}
+        """.utf8))
+    }
+
+    func testOnlyAPersonsOwnCreditCanDescribeTheFilm() {
+        var card = MediaConnections.Card(title: "The Evening", subtitle: "", reasons: ["Editor"], open: nil, actions: [])
+        XCTAssertEqual(card.detailRole(for: "Ari Shore", hasSharedFacts: false), "Editor")
+        XCTAssertNil(card.detailRole(for: "Ari Shore", hasSharedFacts: true))
+        let role = MediaConnections.Fact(label: "Cast", value: "Ari Shore")
+        card.evidence = [.init(scope: "With another film", facts: [role])]
+        XCTAssertNil(card.detailRole(for: "Ari Shore", hasSharedFacts: false))
+        card.evidence = [.init(scope: "", facts: [.init(label: "Director", value: "Jo Bell"), role])]
+        XCTAssertEqual(card.detailRole(for: "Ari Shore", hasSharedFacts: false), "Cast")
+        XCTAssertNil(card.detailRole(for: "Elsewhere", hasSharedFacts: false))
+    }
+
+    @MainActor
+    func testInlineCreditsKeepTheLinkAndRestoreOnlyThePosition() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        let features = fixture.data.features
+        store.features = features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        let rails = [DetailRail(kind: .cast, title: "Cast", card: .profile, state: .available, items: [
+            DetailRailItem(id: "one", title: "Ari Shore", personID: 14),
+            DetailRailItem(id: "two", title: "Ari Shore", personID: 15)])]
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        func visit() throws -> DetailCreditSource {
+            try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: rails))
+        }
+        let first = try visit()
+        let credits = DetailCredits()
+        XCTAssertNil(credits.visible(first))
+        fixture.json.answer(pagePath, detailAnswer())
+        await credits.read(first)
+        guard case .matches(let row) = credits.visible(first) else { return XCTFail("Missing credit") }
+        XCTAssertEqual(row.lead, "Also directed by")
+        XCTAssertEqual(row.title, "Ari Shore")
+        XCTAssertEqual(row.films.count, 1)
+        let pick = try XCTUnwrap(row.films.first)
+        XCTAssertEqual(pick.subtitle, "2025 · 91 min")
+        XCTAssertNil(pick.credit)
+        XCTAssertFalse(first.entry.permitsPoster(pick.route.item))
+        let poster = try XCTUnwrap(credits.poster(pick, for: first))
+        XCTAssertTrue(poster.posterIsCurrent(pick.route.item))
+        first.choose(15)
+        let credit = try visit()
+        XCTAssertNil(credits.visible(first))
+        poster.open(pick.route)
+        XCTAssertNil(features.connectionTrails[first.frame])
+        guard case .loading = credits.visible(credit) else { return XCTFail("No progress") }
+        fixture.json.answer(pagePath, detailAnswer())
+        await credits.read(credit)
+        guard case .json(let bytes) = fixture.json.requests.last?.body,
+              let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+            return XCTFail("Missing request")
+        }
+        XCTAssertEqual((body["source"] as? [String: Int])?["person"], 15)
+        guard case .matches(let work) = credits.visible(credit) else { return XCTFail("Missing matches") }
+        XCTAssertEqual(work.lead, "More credits for")
+        XCTAssertEqual(work.films.map(\.credit), ["Editor"])
+        let film = try XCTUnwrap(work.films.first)
+        let target = try XCTUnwrap(credits.poster(film, for: credit))
+        for (type, size) in [(DynamicTypeSize.large, CGSize(width: 320, height: 600)),
+                             (.accessibility2, CGSize(width: 320, height: 600)),
+                             (.large, CGSize(width: 720, height: 312))] {
+            let view = ScrollViewReader { proxy in
+                DetailCreditRow(source: credit, credits: credits, result: .matches(work),
+                                images: store.images, page: proxy, viewport: size)
+                    .environment(\.dynamicTypeSize, type)
+                    .padding(.horizontal, 16)
+            }
+            let rendered = await hostedImage(view, width: size.width)
+            XCTAssertLessThanOrEqual(rendered.size.width, size.width + 1)
+        }
+        credit.open(film, using: target)
+        XCTAssertFalse(credit.current)
+        XCTAssertNil(features.detailChoices[shell.view.top.id])
+        shell.back(.system)
+        let back = try visit()
+        XCTAssertEqual(back.key.person, 15)
+        XCTAssertEqual(back.reveal, film.route)
+        back.restored()
+        XCTAssertNil(try visit().reveal)
+        fixture.data.follow(.ready(CorpusSession.identity(policy: 9)))
+        XCTAssertNil(features.detailChoices[first.frame])
+        XCTAssertNil(credits.visible(back))
+        target.open(film.route)
+        XCTAssertNil(features.connectionTrails[first.frame])
+    }
+
+    @MainActor
+    func testSelectingAnotherPersonDropsTheLateReplyAndRetryIsExplicit() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.features = fixture.data.features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        let cast = DetailRail(kind: .cast, title: "Cast", card: .profile, state: .available, items: [
+            DetailRailItem(id: "a", title: "Ari", personID: 1),
+            DetailRailItem(id: "b", title: "Lee", personID: 2)])
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        func visit() throws -> DetailCreditSource {
+            try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: [cast]))
+        }
+        let state = DetailCredits()
+        try visit().choose(1)
+        let old = try visit()
+        fixture.json.answer(pagePath, detailAnswer())
+        fixture.json.held = [pagePath]
+        let read = Task { await state.read(old) }
+        await fixture.json.waitForHeldRequest()
+        old.choose(2)
+        let new = try visit()
+        fixture.json.held = []
+        fixture.json.release()
+        await read.value
+        XCTAssertNil(state.visible(old))
+        guard case .loading = state.visible(new) else { return XCTFail("Old response was accepted") }
+        fixture.json.answer(pagePath, NativeResponse(status: 503, body: Data()), answer())
+        await state.read(new)
+        guard case .failed = state.visible(new) else { return XCTFail("No retry") }
+        new.choose(new.key.person)
+        let retry = try visit()
+        XCTAssertNotEqual(new.key, retry.key)
+        await state.read(retry)
+        guard case .empty = state.visible(retry) else { return XCTFail("Unexpected unrelated group") }
+        retry.choose(nil)
+        let automatic = try visit()
+        fixture.json.answer(pagePath, NativeResponse(status: 404, body: Data()))
+        await state.read(automatic)
+        XCTAssertNil(state.visible(automatic))
     }
 
     private func answer(library: String = CorpusSession.shows) -> NativeResponse {

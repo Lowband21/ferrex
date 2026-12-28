@@ -9,6 +9,7 @@ struct DetailArtwork: View {
     let label: String?
     let placeholder: String
     let images: (any DetailImageSource)?
+    var initials: String? = nil
 
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage? = nil
@@ -24,6 +25,11 @@ struct DetailArtwork: View {
                         .scaledToFill()
                         .frame(width: size.width, height: size.height)
                         .clipped()
+                } else if let initials, !initials.isEmpty {
+                    Text(initials)
+                        .font(.headline.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .foregroundStyle(DetailPalette.muted)
                 } else {
                     Image(systemName: placeholder)
                         .font(.title3)

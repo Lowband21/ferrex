@@ -107,7 +107,7 @@ final class LibraryGoldenTests: XCTestCase {
 
     private func actor(_ number: Int, _ name: String, _ character: String) -> DetailCredit {
         DetailCredit(id: LibraryFixtures.id(0x900 + number), name: name, role: character, department: "Acting",
-                     profile: image(0xa00 + number, .profile))
+                     profile: image(0xa00 + number, .profile), personID: Int64(7_000 + number))
     }
 
     private var heatRecord: DetailMovie {
@@ -117,7 +117,7 @@ final class LibraryGoldenTests: XCTestCase {
                     fileName: "Heat (1995).mkv", file: goldenFile(1, "Heat (1995).mkv"), poster: image(0xb01, .poster),
                     backdrop: image(0xb02, .backdrop),
                     cast: [actor(1, "Al Pacino", "Vincent Hanna"), actor(2, "Robert De Niro", "Neil McCauley")],
-                    crew: [DetailCredit(id: "crew-credit-1", name: "Michael Mann", role: "Director", department: "Directing")],
+                    crew: [DetailCredit(id: "crew-credit-1", name: "Michael Mann", role: "Director", department: "Directing", personID: 8_001)],
                     recommendations: [DetailRelatedTitle(tmdbID: 1_100, title: "Collateral")],
                     similar: [DetailRelatedTitle(tmdbID: 1_200, title: "Thief")])
     }
@@ -134,7 +134,7 @@ final class LibraryGoldenTests: XCTestCase {
                      seasonCount: 2, episodeCount: 3, contentRating: "TV-MA", voteAverage: 8.75, genres: ["Crime", "Drama"],
                      status: "Ended", inProduction: false, tmdbID: 1_438, poster: image(0xb11, .poster),
                      cast: [actor(4, "Dominic West", "Jimmy McNulty")],
-                     crew: [DetailCredit(id: "crew-credit-3", name: "David Simon", role: "Creator", department: "Writing")],
+                     crew: [DetailCredit(id: "crew-credit-3", name: "David Simon", role: "Creator", department: "Writing", personID: 8_003)],
                      recommendations: [DetailRelatedTitle(tmdbID: 1_300, title: "The Corner")])
     }
 
@@ -163,7 +163,7 @@ final class LibraryGoldenTests: XCTestCase {
     private var target: DetailEpisode {
         var value = episode(0x221, season: 0x211, 1, 1, "The Target")
         value.guestStars = [actor(3, "Guest Star", "Witness")]
-        value.crew = [DetailCredit(id: "crew-credit-2", name: "Writer One", role: "Writer", department: "Writing")]
+        value.crew = [DetailCredit(id: "crew-credit-2", name: "Writer One", role: "Writer", department: "Writing", personID: 8_002)]
         return value
     }
 

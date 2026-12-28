@@ -556,7 +556,7 @@ enum DetailPagePlanner {
         return DetailRail(kind: kind, title: title, card: .profile, state: .available,
                           items: credits.prefix(railLimit).enumerated().map { index, credit in
             DetailRailItem(id: "\(index):\(credit.id)", title: credit.name, subtitle: credit.role, badge: credit.department,
-                           art: credit.profile)
+                           art: credit.profile, personID: credit.personID)
         })
     }
 
@@ -573,7 +573,7 @@ enum DetailPagePlanner {
             return DetailRailItem(
                 id: "\(index):\(episode.id):\(credit.id)", title: credit.name,
                 subtitle: [credit.role, "S\(episode.seasonNumber) E\(episode.episodeNumber)"].compactMap { $0 }.joined(separator: " • "),
-                badge: credit.department, art: credit.profile)
+                badge: credit.department, art: credit.profile, personID: credit.personID)
         })
     }
 

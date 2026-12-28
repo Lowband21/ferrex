@@ -210,6 +210,7 @@ struct DetailRailView: View {
     var launchBlocked: String? = nil
     let open: (DetailRailItem) -> Void
     let play: (DetailRailItem) -> Void
+    var creditSource: DetailCreditSource? = nil
     @ScaledMetric(relativeTo: .body) private var profileSize: CGFloat = 64
     @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 148
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -247,10 +248,13 @@ struct DetailRailView: View {
     private func card(_ item: DetailRailItem) -> some View {
         switch rail.card {
         case .profile:
-            VStack(spacing: 6) {
-                DetailArtwork(ref: item.art, label: nil, placeholder: "person.fill", images: images)
+            let selected = item.personID != nil && item.personID == creditSource?.key.person
+            let profile = VStack(spacing: 6) {
+                DetailArtwork(ref: item.art, label: nil, placeholder: "person.fill", images: images,
+                              initials: ConnectionStyle.initials(item.title))
                     .frame(width: profileSize, height: profileSize)
                     .clipShape(Circle())
+                    .overlay { if selected { Circle().strokeBorder(DetailPalette.accent, lineWidth: 2) } }
                 Text(item.title)
                     .font(.caption.weight(.semibold))
                     .lineLimit(2)
@@ -264,7 +268,16 @@ struct DetailRailView: View {
                 }
             }
             .frame(width: profileSize + 24, alignment: .top)
+            .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
+            if let source = creditSource, let id = item.personID, id > 0 {
+                Button { source.choose(selected ? nil : id) } label: { profile }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityHint(selected ? "Clear selected credit" : "Show other titles in your library")
+            } else {
+                profile
+            }
         case .text:
             HStack(alignment: .top, spacing: 8) {
                 Rectangle()

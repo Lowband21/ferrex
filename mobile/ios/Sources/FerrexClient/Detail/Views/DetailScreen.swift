@@ -44,6 +44,9 @@ final class DetailModelHolder {
 /// episodes, then rails in Rust's section order and a Details disclosure.
 struct DetailScreen: View {
     @Environment(BrowseStore.self) private var store: BrowseStore?
+    @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
+    @State private var credits = DetailCredits()
+    @State private var compactHeader = false
     let model: DetailPageModel
     let images: (any DetailImageSource)?
 
@@ -63,16 +66,20 @@ struct DetailScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay(alignment: .topLeading) { backButton }
-        .overlay(alignment: .topTrailing) {
-            MediaConnectionsButton(route: .detail(model.item), cover: model.content?.hero.poster?.connectionCover,
-                                   backdrop: model.content?.hero.backdrop?.connectionBackdrop)
-                .buttonStyle(.plain)
-                .foregroundStyle(ShellPalette.text)
-                .padding(.horizontal, 12)
-                .background(.black.opacity(0.6), in: Capsule())
-                .padding(.trailing, 12)
-                .padding(.leading, 68)
+        .overlay(alignment: .topLeading) {
+            if compactHeader, let content = model.content {
+                HStack(spacing: 4) {
+                    backButton
+                    Text(content.title)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 12)
+                }
+                .background(DetailPalette.canvas.ignoresSafeArea(edges: .top))
+            } else {
+                backButton
+            }
         }
         .connectionsPresentation(.detail(model.item))
         .background { DetailPalette.canvas.ignoresSafeArea() }
@@ -95,26 +102,44 @@ struct DetailScreen: View {
     }
 
     private func page(_ content: DetailContent) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                DetailHeroView(hero: content.hero, title: content.title, images: images)
-                VStack(alignment: .leading, spacing: 18) {
-                    DetailIdentity(content: content, images: images, connections: .detail(model.item))
-                    if content.kind == .missing {
-                        missing(content)
-                    } else {
-                        sections(content)
+        let source = content.kind == .missing ? nil : DetailCreditSource(shell, store, item: model.item, rails: model.rails)
+        return GeometryReader { frame in
+            let viewport = frame.size
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if content.hero.backdrop != nil {
+                            DetailHeroView(hero: content.hero, title: content.title, images: images,
+                                           ratio: max(16 / 9, viewport.width / max(106, viewport.height * 0.36)))
+                                .padding(.bottom, -48)
+                        } else {
+                            Color.clear.frame(height: 52)
+                        }
+                        VStack(alignment: .leading, spacing: 18) {
+                            DetailIdentity(content: content, images: images, connections: .detail(model.item),
+                                           posterWidth: viewport.height < 420 ? 76 : 92)
+                                .onGeometryChange(for: Bool.self) { frame in
+                                    frame.frame(in: .scrollView).minY < 44
+                                } action: { compactHeader = $0 }
+                            if content.kind == .missing {
+                                missing(content)
+                            } else {
+                                sections(content, source: source, page: proxy, viewport: viewport)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 32)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 32)
+                .scrollIndicators(.hidden)
+                .task(id: source?.key) { await credits.read(source) }
             }
         }
-        .scrollIndicators(.hidden)
     }
 
     @ViewBuilder
-    private func sections(_ content: DetailContent) -> some View {
+    private func sections(_ content: DetailContent, source: DetailCreditSource?,
+                          page: ScrollViewProxy, viewport: CGSize) -> some View {
         DetailActionBar(shown: model.actions) { action, shown in
             Task { await model.activate(action, in: shown) }
         }
@@ -164,7 +189,9 @@ struct DetailScreen: View {
                 action, shown in Task { await model.activateSeason(action, in: shown) }
             }
         }
-        ForEach(shownRails(content)) { rail in
+        let rails = shownRails(content)
+        let episodeSections = rails.prefix { $0.kind == .seasons || $0.kind == .episodes }
+        ForEach(episodeSections) { rail in
             if rail.kind == .episodes {
                 VStack(alignment: .leading, spacing: 6) {
                     if content.seasons == nil {
@@ -179,6 +206,16 @@ struct DetailScreen: View {
                                launchBlocked: model.launchBlocked,
                                open: { model.open($0, in: rail) }, play: { model.play($0) })
             }
+        }
+        if let source, let store, let result = credits.visible(source) {
+            DetailCreditRow(source: source, credits: credits, result: result,
+                            images: store.images, page: page, viewport: viewport)
+        }
+        ForEach(rails.dropFirst(episodeSections.count)) { rail in
+            DetailRailView(rail: rail, images: images, canLaunch: model.canLaunch,
+                           launchBlocked: model.launchBlocked,
+                           open: { model.open($0, in: rail) }, play: { model.play($0) },
+                           creditSource: source)
         }
         let shown = model.actions
         DetailDisclosure(facts: content.facts, quietRails: quietRails(), recovery: model.recovery) { action in
@@ -252,13 +289,15 @@ struct DetailHeroView: View {
     let hero: DetailHero
     let title: String
     let images: (any DetailImageSource)?
+    var ratio: CGFloat = 16 / 9
 
     var body: some View {
         DetailArtwork(ref: hero.backdrop, label: nil, placeholder: "film", images: images)
             .frame(maxWidth: .infinity)
-            .aspectRatio(16 / 9, contentMode: .fit)
+            .aspectRatio(ratio, contentMode: .fit)
             .overlay {
-                LinearGradient(colors: [DetailPalette.canvas.opacity(0.35), .clear, DetailPalette.canvas],
+                LinearGradient(colors: [DetailPalette.canvas.opacity(0.56), .clear,
+                                        DetailPalette.canvas.opacity(0.76), DetailPalette.canvas],
                                startPoint: .top, endPoint: .bottom)
             }
             .accessibilityHidden(true)
@@ -272,7 +311,7 @@ struct DetailIdentity: View {
     var connections: ShellRoute? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     /// Fixed artwork width, as Android's; text grows, the poster does not.
-    let posterWidth: CGFloat = 92
+    var posterWidth: CGFloat = 92
 
     var body: some View {
         // At accessibility text sizes the artwork goes above the identity
@@ -296,6 +335,9 @@ struct DetailIdentity: View {
                     .font(.title2.weight(.bold))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
+                    .modifier(DetailConnectionsArtwork(route: content.hero.poster == nil ? connections : nil,
+                                                       title: content.title,
+                                                       backdrop: content.hero.backdrop?.connectionBackdrop))
                 if let subtitle = content.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.subheadline)

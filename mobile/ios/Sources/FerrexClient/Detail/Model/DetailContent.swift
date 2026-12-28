@@ -122,6 +122,7 @@ struct DetailRailItem: Hashable, Sendable, Identifiable {
     var playLabel: String? = nil
     /// The highlighted card (the selected or current episode).
     var selected: Bool = false
+    var personID: Int64? = nil
 }
 
 struct DetailRail: Hashable, Sendable, Identifiable {

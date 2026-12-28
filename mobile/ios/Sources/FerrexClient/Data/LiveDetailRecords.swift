@@ -289,7 +289,8 @@ enum DetailMapping {
             DetailCredit(id: identity(person: credit.profile?.personId, credit: credit.creditId, tmdb: credit.id,
                                       name: credit.name),
                          name: clean(credit.name) ?? "Unknown cast member", role: clean(credit.character),
-                         department: clean(credit.knownForDepartment), profile: image(credit.profile?.profileIid, .profile))
+                         department: clean(credit.knownForDepartment), profile: image(credit.profile?.profileIid, .profile),
+                         personID: Int64(exactly: credit.id).flatMap { $0 > 0 ? $0 : nil })
         }
     }
 
@@ -298,7 +299,8 @@ enum DetailMapping {
             DetailCredit(id: identity(person: credit.profile?.personId, credit: credit.creditId, tmdb: credit.id,
                                       name: credit.name),
                          name: clean(credit.name) ?? "Unknown crew member", role: clean(credit.job) ?? "Crew",
-                         department: clean(credit.department) ?? "Crew", profile: image(credit.profile?.profileIid, .profile))
+                         department: clean(credit.department) ?? "Crew", profile: image(credit.profile?.profileIid, .profile),
+                         personID: Int64(exactly: credit.id).flatMap { $0 > 0 ? $0 : nil })
         }
     }
 

@@ -11,6 +11,7 @@ struct ConnectionEntry {
     let route: ShellRoute
     let features: LiveFeatureData
     let session: FeatureSession
+    private var match: (route: BrowseDetailRoute, admitted: @MainActor () -> Bool)?
 
     init?(_ shell: PhoneShellModel?, _ store: BrowseStore?, route: ShellRoute) {
         guard let shell, ShellRoute(shell.view) == route, shell.view.playback == nil,
@@ -27,12 +28,25 @@ struct ConnectionEntry {
             && features.session == session
     }
 
+    /// A result on Details can act only on its own validated link, while
+    /// that exact response is still displayed.
+    func forSuggestion(_ target: BrowseDetailRoute,
+                       admitted: @escaping @MainActor () -> Bool) -> Self? {
+        guard case .detail(let source) = route, current, permitsPoster(source),
+              target.item != source, session.scope.permits(target.library.value), admitted() else { return nil }
+        var copy = self
+        copy.match = (target, admitted)
+        return copy
+    }
+
     func permitsPoster(_ item: ItemKey) -> Bool {
         guard item.shellKeysAreValid, item.library.map({ session.scope.permits($0.lowercased()) }) ?? true else {
             return false
         }
         switch route {
-        case .detail(let source): return source == item
+        case .detail(let source):
+            if let match { return item == match.route.item && match.admitted() }
+            return source == item
         case .browse(.home), .browse(.libraries): return item.library != nil
         default: return false
         }
@@ -55,8 +69,8 @@ struct ConnectionEntry {
         guard current, features.connectionTrails[shell.view.top.id] == nil else { return }
         let target: ShellRoute
         if let title {
-            guard case .browse(let destination) = route, destination == .home || destination == .libraries,
-                  session.scope.permits(title.library.value) else { return }
+            guard permitsPoster(title.item) else { return }
+            if case .detail = route, match?.route != title { return }
             target = .detail(title.item)
         } else {
             target = route
@@ -116,51 +130,38 @@ extension DetailImageRef {
     }
 }
 
-/// Details and collection headers go directly to their own starting point.
+/// A collection starts with the whole shelf.
 struct MediaConnectionsButton: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
     @Environment(BrowseStore.self) private var store: BrowseStore?
     let route: ShellRoute
-    var cover: BrowseImageKey? = nil
-    var backdrop: BrowseImageKey? = nil
 
     var body: some View {
-        if let entry = ConnectionEntry(shell, store, route: route), MediaConnections.Node.origin(route) != nil {
-            Button { entry.open(cover: cover, backdrop: backdrop) } label: {
-                if case .collections = route {
-                    HStack(spacing: 12) {
-                        if type < .accessibility3 {
-                            Image(systemName: "point.3.connected.trianglepath.dotted")
-                                .font(.title3)
-                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                .frame(width: 28)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Connections").font(.headline)
-                                .lineLimit(1).minimumScaleFactor(0.7)
-                            Text("Shared credits and themes")
-                                .font(.subheadline)
-                                .foregroundStyle(ShellPalette.muted)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.footnote)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    }
-                    .foregroundStyle(ShellPalette.accent)
-                    .padding(.vertical, 6)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        Label("Connections", systemImage: "point.3.connected.trianglepath.dotted")
-                            .fixedSize(horizontal: true, vertical: false)
+        if case .collections(.some) = route, let entry = ConnectionEntry(shell, store, route: route) {
+            Button { entry.open() } label: {
+                HStack(spacing: 12) {
+                    if type < .accessibility3 {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.title3)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .frame(width: 28)
                     }
-                    .font(.callout.weight(.semibold))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Connections").font(.headline)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                        Text("Shared credits and themes")
+                            .font(.subheadline)
+                            .foregroundStyle(ShellPalette.muted)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
+                .foregroundStyle(ShellPalette.accent)
+                .padding(.vertical, 6)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .accessibilityLabel("Connections")
             .accessibilityHint("Explore shared credits, paths and suggestions")
@@ -246,7 +247,7 @@ struct TurnablePoster: ViewModifier {
     }
 }
 
-private struct PosterCommands: ViewModifier {
+struct PosterCommands: ViewModifier {
     @State private var turned = false
     @State private var selection: PosterAction?
     let title: String
