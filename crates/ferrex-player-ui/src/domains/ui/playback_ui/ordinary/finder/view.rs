@@ -7,7 +7,7 @@ use ferrex_player_playback::{theme, ui_support::icon_text_with_size};
 use iced::{
     Alignment, Color, ContentFit, Element, Font,
     Length::{self, Fill},
-    Size, border, font,
+    Size, font,
     widget::{
         Space, Stack, button, column, container, image, responsive, row, text,
     },
@@ -227,7 +227,6 @@ impl Picker {
                 button::Style {
                     background: Some(background.into()),
                     text_color,
-                    border: border::rounded(9. * s),
                     ..Default::default()
                 }
             });
