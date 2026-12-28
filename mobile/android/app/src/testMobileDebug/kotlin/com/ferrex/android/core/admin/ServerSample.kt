@@ -2,9 +2,11 @@ package com.ferrex.android.core.admin
 
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.ServerConfig
+import java.net.InetAddress
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -103,6 +105,10 @@ internal class SampleServer(vararg answers: Pair<String, () -> MockResponse>, pr
 
     fun transport(identity: AdminIdentity = this.identity): AdminTransport {
         val http = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).addInterceptor(auth)
+            // The name has a second address where nobody answers, as an unused IPv6 address is.
+            .dns(object : Dns {
+                override fun lookup(hostname: String) = listOf("127.0.0.1", "127.0.0.2").map(InetAddress::getByName)
+            })
         // Takes the place of the connection, which has nobody at its other end.
         if (direct != null) http.addInterceptor { chain ->
             val request = chain.request()

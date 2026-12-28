@@ -66,7 +66,7 @@ class ServerWatchTest {
 
     /** Waits for something, while [step] milliseconds go by at each look. */
     private fun until(what: String, step: Long = 0, condition: () -> Boolean) {
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
         while (true) {
             if (step > 0) time.advanceTimeBy(step)
             goOn()
@@ -152,20 +152,21 @@ class ServerWatchTest {
         server.console = { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
         val watch = watch(server)
         scope.launch { watch.follow() }
-        until("the first question") { server.visits().size == 1 }
+        until("the first question") { server.visits().isNotEmpty() }
         settle()
         assertFalse("without an answer nobody knows", watch.hasNoConsole)
         server.console = { MockResponse().setResponseCode(404) }
         until("an answer half a minute later", step = 1_000) { watch.hasNoConsole }
+        val asked = server.visits().size
         time.advanceTimeBy(120_000)
         settle()
-        assertEquals("it is not asked again while the screen is open", 2, server.visits().size)
+        assertEquals("it is not asked again while the screen is open", asked, server.visits().size)
         // Somebody updates the server and pulls. It sends browsers on to another page.
         server.console = { MockResponse().setResponseCode(302).setHeader("Location", "${server.address}/elsewhere") }
         watch.refresh()
         until("there is something to open") { !watch.hasNoConsole }
         val visits = server.visits()
-        assertEquals("nobody follows it", listOf("/", "/", "/"), visits.map { it.path })
+        assertEquals("nobody follows it", setOf("/"), visits.map { it.path }.toSet())
         assertTrue("a browser is not signed in either", visits.all { it.method == "HEAD" && it.getHeader("Authorization") == null })
     }
 

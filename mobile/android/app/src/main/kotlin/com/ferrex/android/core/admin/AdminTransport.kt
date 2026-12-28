@@ -30,8 +30,10 @@ class AdminTransport(
     private val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false)
         .callTimeout(30, TimeUnit.SECONDS).build()
+    /** A read may go on to the server's next address. A write may have arrived, and is sent once. */
+    private val reader = client.newBuilder().retryOnConnectionFailure(true).build()
     private val visitor by lazy {
-        client.newBuilder().apply { interceptors().clear(); networkInterceptors().clear() }
+        reader.newBuilder().apply { interceptors().clear(); networkInterceptors().clear() }
             .cookieJar(CookieJar.NO_COOKIES).callTimeout(10, TimeUnit.SECONDS).build()
     }
     val json = FerrexApiClient.DefaultJson
@@ -54,7 +56,7 @@ class AdminTransport(
             .method(method, if (method in setOf("GET", "DELETE")) null else (body ?: JsonObject(emptyMap())).toString().toRequestBody("application/json".toMediaType())).build()
         return withContext(Dispatchers.IO) {
             try {
-                client.newCall(request).execute().use { response ->
+                (if (method == "GET") reader else client).newCall(request).execute().use { response ->
                     val body = response.body
                     if (body != null && (body.contentLength() > MAX_RESPONSE_BYTES || body.source().request(MAX_RESPONSE_BYTES + 1))) {
                         throw AdminFailure(response.code, if (method == "GET")
