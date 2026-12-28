@@ -271,7 +271,7 @@ fn in_panel(
 }
 
 /// A command in a panel.
-pub(crate) fn button_raised(
+pub fn button_raised(
     _theme: &iced::Theme,
     status: button::Status,
 ) -> button::Style {

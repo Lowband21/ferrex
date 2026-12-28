@@ -910,7 +910,13 @@ impl PlayerDomainState {
                 .on_press_maybe(
                     controls.can_play().then_some(PlayerMessage::PlayPause)
                 )
-                .style(theme::button_play)
+                // Copper is for what can be pressed. The status cannot tell:
+                // a button that was just built counts as disabled.
+                .style(if controls.can_play() {
+                    theme::button_play
+                } else {
+                    theme::button_raised
+                })
                 .padding(0),
                 if let Some(hint) = controls.hint() {
                     hint

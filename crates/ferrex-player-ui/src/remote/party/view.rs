@@ -1001,24 +1001,33 @@ pub(in crate::remote) fn indicator<'a>(
     content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
     let v = view(state);
-    if v.channel_viewers > 0
-        && state.domains.player.state.controls
-        && !active(state)
-    {
-        let badge = text(format!(
+    let p = &state.domains.player.state;
+    if v.channel_viewers > 0 && p.controls && !active(state) {
+        let sizes = surface::panel_sizes(state);
+        // As large as the party's own line, but bare. In a window the same
+        // place would put these words on top of the film's title. They stand
+        // below it, and below the note about the film when there is one.
+        let (size, top) = if state.interface_mode.is_tenfoot() {
+            (sizes.font.subtitle, sizes.spacing.md)
+        } else {
+            let note = p.film_note().map_or(0., |_| 20.);
+            (sizes.scale(14.), sizes.scale(56. + note))
+        };
+        let words = text(format!(
             "You’re hosting  ·  {} watching",
             v.channel_viewers + 1
         ));
         return widget::stack![
             content,
-            container(badge).center_x(Length::Fill).padding(14)
+            container(words.size(size).font(semibold()))
+                .center_x(Length::Fill)
+                .padding(iced::Padding::ZERO.top(top))
         ]
         .into();
     }
     let Some(room) = current(state) else {
         return content;
     };
-    let p = &state.domains.player.state;
     if v.browsing {
         return content;
     }

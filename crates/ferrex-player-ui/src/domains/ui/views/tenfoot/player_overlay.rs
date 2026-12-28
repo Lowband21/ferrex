@@ -37,7 +37,10 @@ use ferrex_player_playback::{
     contract::{FilmQuality, PlaybackState, TrackId},
     film_panel::{film_details, film_note, quality_scale},
     story::Action as StoryAction,
-    theme::{OFF, QUIET, accent, container_film_note},
+    theme::{
+        OFF, QUIET, accent, button_raised, button_transparent,
+        container_film_note,
+    },
     view::{
         playback_mouse_area, playback_status_overlay, playback_surface_status,
     },
@@ -1796,8 +1799,14 @@ fn transport_button(
         .width(Length::Fixed(width * scale))
         .height(Length::Fixed(height * scale))
         .padding(0)
-        .style(move |theme, status| {
-            overlay_button_style(theme, status, focused, prominent)
+        // The status cannot tell what can be pressed: a button that was just
+        // built counts as disabled.
+        .style(move |theme, status| match (enabled, prominent) {
+            (true, _) => {
+                overlay_button_style(theme, status, focused, prominent)
+            }
+            (false, true) => button_raised(theme, status),
+            (false, false) => button_transparent(theme, status),
         })
         .into()
 }
@@ -2834,6 +2843,71 @@ mod tests {
                 DomainMessage::Player(PlayerMessage::ShowControls)
             ));
         }
+    }
+
+    #[test]
+    fn a_guests_play_is_a_plain_plate_and_gives_no_message() {
+        use crate::domains::ui::home_rows::runtime::layout::tests;
+        use iced::{
+            Event, Point, Size,
+            advanced::{clipboard, renderer},
+            mouse,
+        };
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let mut paper = tests::headless_renderer();
+        let (width, height) =
+            PlayerOverlayLayout::transport_button_size(PLAY_ID);
+        let mut press = |can_play| {
+            let play = transport_button(
+                PLAY_ID,
+                Icon::Play,
+                PlayerMessage::PlayPause,
+                "",
+                true,
+                1.0,
+                can_play,
+            );
+            let size = Size::new(width, height);
+            let mut ui =
+                UserInterface::build(play, size, Cache::default(), &mut paper);
+            let left = mouse::Button::Left;
+            let mut messages = Vec::new();
+            let _ = ui.update(
+                &[
+                    Event::Mouse(mouse::Event::ButtonPressed(left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(left)),
+                ],
+                mouse::Cursor::Available(Point::new(8.0, 8.0)),
+                &mut paper,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            let words = renderer::Style {
+                text_color: Color::WHITE,
+            };
+            ui.draw(
+                &mut paper,
+                &Theme::Dark,
+                &words,
+                mouse::Cursor::Unavailable,
+            );
+            let size = Size::new(width as u32, height as u32);
+            let seen = <iced::Renderer as renderer::Headless>::screenshot(
+                &mut paper,
+                size,
+                1.0,
+                Color::BLACK,
+            );
+            // Red and blue of the plate, away from its edge and its sign.
+            let at = 4 * (8 * size.width as usize + 8);
+            (messages.len(), seen[at], seen[at + 2])
+        };
+        let (given, red, blue) = press(true);
+        assert_eq!(given, 1);
+        assert!(red > blue, "Play leads in copper: {red} {blue}");
+        let (given, red, blue) = press(false);
+        assert_eq!(given, 0);
+        assert!(red < blue, "a guest cannot press copper: {red} {blue}");
     }
 
     #[test]
