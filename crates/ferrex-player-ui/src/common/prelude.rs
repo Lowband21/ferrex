@@ -20,11 +20,6 @@ pub use lucide_icons::Icon;
 // Internal modules re-exports
 pub use crate::domains::ui::types::ViewState;
 
-// Helper functions that are commonly used
-pub fn icon_char(icon: Icon) -> String {
-    icon.unicode().to_string()
-}
-
 pub use crate::common::ui_utils::{
     icon_text, icon_text_with_size, lucide_font,
 };

@@ -924,7 +924,6 @@ pub struct CollectionsTabState {
 
     /// Per-collection detail state, loaded on demand when cards are opened.
     pub detail_states: HashMap<CollectionId, CollectionDetailLoadState>,
-    pub detail_scroll: HashMap<CollectionId, f32>,
     pub detail_focus: HashMap<CollectionId, ferrex_model::MediaID>,
 
     /// Per-collection paginated member state for the detail grid.
@@ -963,7 +962,6 @@ impl CollectionsTabState {
             page: None,
             scrollable_id: Id::from("collections-tab"),
             detail_states: HashMap::new(),
-            detail_scroll: HashMap::new(),
             detail_focus: HashMap::new(),
             item_states: HashMap::new(),
             refresh_states: HashMap::new(),

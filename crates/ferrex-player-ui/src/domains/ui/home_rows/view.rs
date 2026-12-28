@@ -191,14 +191,14 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                     &sizes.font,
                     &carousel_layout,
                     grid_constants::VERTICAL_SCROLLBAR_RESERVED_WIDTH,
-                    Some(virtual_carousel::view::HomeHeader {
+                    virtual_carousel::view::HomeHeader {
                         sizes,
                         page_inset: page_inset(state),
                         rail_inset: rail_inset(state, section.kind),
                         info,
                         see_all,
                         disclosure,
-                    }),
+                    },
                 );
                 content = content.push(container(view).height(measured.height));
                 continue;

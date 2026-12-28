@@ -2,9 +2,7 @@
 
 use iced::{
     Element, Length,
-    widget::{
-        Space, button, column, container, mouse_area, row, scrollable, text,
-    },
+    widget::{Space, button, column, container, mouse_area, row, scrollable},
 };
 
 use crate::domains::ui::{messages::UiMessage, theme};
@@ -13,36 +11,6 @@ use lucide_icons::Icon;
 use super::{state::VirtualCarouselState, types::CarouselKey};
 use crate::infra::constants::calculations::ScaledLayout;
 use crate::infra::constants::virtual_carousel::layout as vcl;
-
-/// Build a virtual carousel view for a given key/state.
-#[allow(unused_variables)]
-pub fn virtual_carousel<'a, F>(
-    key: CarouselKey,
-    title: &'a str,
-    total_items: usize,
-    state: &VirtualCarouselState,
-    create_item: F,
-    is_active: bool,
-    fonts: &crate::infra::design_tokens::FontTokens,
-    scaled_layout: &ScaledLayout,
-    viewport_right_reserved_px: f32,
-) -> Element<'a, UiMessage>
-where
-    F: Fn(usize) -> Option<Element<'a, UiMessage>>,
-{
-    virtual_carousel_with_header(
-        key,
-        title,
-        total_items,
-        state,
-        create_item,
-        is_active,
-        fonts,
-        scaled_layout,
-        viewport_right_reserved_px,
-        None,
-    )
-}
 
 pub(crate) struct HomeHeader<'a> {
     pub sizes: &'a crate::infra::design_tokens::SizeProvider,
@@ -65,11 +33,16 @@ pub(crate) fn virtual_carousel_with_header<'a, F>(
     fonts: &crate::infra::design_tokens::FontTokens,
     scaled_layout: &ScaledLayout,
     viewport_right_reserved_px: f32,
-    home: Option<HomeHeader<'a>>,
+    home: HomeHeader<'a>,
 ) -> Element<'a, UiMessage>
 where
     F: Fn(usize) -> Option<Element<'a, UiMessage>>,
 {
+    use crate::domains::ui::{
+        views::components::primitives::{ControlRole, ControlStyle},
+        widgets::keyboard_action::keyboard_action_with_id,
+    };
+    let sizes = home.sizes;
     // Header with title and nav buttons
     let can_left = state.scroll_x > 0.5;
     let can_right = state.max_scroll - state.scroll_x > 0.5;
@@ -88,54 +61,33 @@ where
                 super::messages::VirtualCarouselMessage::NextItem(key.clone())
             })
         });
-        if let Some(header) = &home {
-            use crate::domains::ui::{
-                views::components::primitives::{ControlRole, ControlStyle},
-                widgets::keyboard_action::keyboard_action_with_id,
-            };
-            let sizes = header.sizes;
-            let side = vcl::HEADER_HEIGHT_EST * sizes.scale;
-            let item = button(
-                container(crate::common::ui_utils::icon_text_with_size(
-                    icon,
-                    sizes.scale(19.),
-                ))
-                .center_x(side)
-                .center_y(side),
-            )
-            .on_press_maybe(action.clone())
-            .padding(0)
-            .style(
-                ControlStyle::desktop(sizes)
-                    .button(ControlRole::Quiet, Default::default()),
-            );
-            if let Some(action) = action {
-                return keyboard_action_with_id(
-                    item,
-                    action,
-                    sizes.scale,
-                    format!(
-                        "home-rail-{key:?}-{}",
-                        if left { "previous" } else { "next" }
-                    ),
-                );
-            }
-            return item.into();
-        }
-        button(
-            text(icon_char(icon))
-                .font(lucide_font())
-                .size(fonts.subtitle)
-                .color(if enabled {
-                    theme::MediaServerTheme::TEXT_PRIMARY
-                } else {
-                    theme::MediaServerTheme::TEXT_DIMMED
-                }),
+        let side = vcl::HEADER_HEIGHT_EST * sizes.scale;
+        let item = button(
+            container(crate::common::ui_utils::icon_text_with_size(
+                icon,
+                sizes.scale(19.),
+            ))
+            .center_x(side)
+            .center_y(side),
         )
-        .on_press_maybe(action)
-        .padding(8)
-        .style(theme::Button::Icon.style())
-        .into()
+        .on_press_maybe(action.clone())
+        .padding(0)
+        .style(
+            ControlStyle::desktop(sizes)
+                .button(ControlRole::Quiet, Default::default()),
+        );
+        let Some(action) = action else {
+            return item.into();
+        };
+        keyboard_action_with_id(
+            item,
+            action,
+            sizes.scale,
+            format!(
+                "home-rail-{key:?}-{}",
+                if left { "previous" } else { "next" }
+            ),
+        )
     };
 
     let title_color = if is_active {
@@ -144,18 +96,16 @@ where
         theme::MediaServerTheme::TEXT_PRIMARY
     };
 
-    let base_padding = scaled_layout.min_viewport_padding().max(0.0);
     let viewport_right_reserved_px = viewport_right_reserved_px.max(0.0);
 
     // Carousels already apply their own "page" padding. When a parent scrollable
     // reserves layout space on the right (e.g. an embedded vertical scrollbar),
     // we subtract that reserved space from the carousel's own *right* padding so
     // the overall inset from the window edge stays stable (and symmetric).
-    let page = home.as_ref().map_or(base_padding, |h| h.page_inset);
-    let rail = home.as_ref().map_or(base_padding, |h| h.rail_inset);
-    let left_padding = rail;
-    let right_padding = (rail - viewport_right_reserved_px).max(0.0);
-    let arrows = (home.is_none() || state.max_scroll > 0.5).then(|| {
+    let page = home.page_inset;
+    let left_padding = home.rail_inset;
+    let right_padding = (home.rail_inset - viewport_right_reserved_px).max(0.0);
+    let arrows = (state.max_scroll > 0.5).then(|| {
         row![
             control(true),
             Space::new().width(5. * scaled_layout.scale),
@@ -164,37 +114,28 @@ where
         .align_y(iced::Alignment::Center)
     });
 
-    let mut heading = row![].spacing(8.0 * scaled_layout.scale);
-    let disclosure = if let Some(home) = home {
-        heading = heading.push(
-            super::super::library_surface::card_text::bounded_text(
-                None,
-                title.to_owned(),
-                fonts.title,
-                1,
-                title_color,
-            ),
-        );
-        if let Some(info) = home.info {
-            heading = heading.push(info);
-        }
-        if let Some(all) = home.see_all {
-            heading = heading.push(all);
-        }
-        heading = heading.height(vcl::HEADER_HEIGHT_EST * scaled_layout.scale);
-        home.disclosure
-    } else {
-        heading = heading
-            .push(text(title).size(fonts.title).color(title_color))
-            .push(Space::new().width(Length::Fill));
-        None
-    };
+    let mut heading =
+        row![super::super::library_surface::card_text::bounded_text(
+            None,
+            title.to_owned(),
+            fonts.title,
+            1,
+            title_color,
+        )]
+        .spacing(8.0 * scaled_layout.scale)
+        .height(vcl::HEADER_HEIGHT_EST * scaled_layout.scale);
+    if let Some(info) = home.info {
+        heading = heading.push(info);
+    }
+    if let Some(all) = home.see_all {
+        heading = heading.push(all);
+    }
     if let Some(arrows) = arrows {
         heading = heading.push(arrows);
     }
     let mut header =
         column![heading.align_y(iced::Alignment::Center).width(Length::Fill)];
-    if let Some(disclosure) = disclosure {
+    if let Some(disclosure) = home.disclosure {
         header = header.push(disclosure);
     }
     let header = container(header)
@@ -296,11 +237,4 @@ where
     let section_with_hover = container(section_with_hover).width(Length::Fill);
 
     section_with_hover.into()
-}
-
-fn lucide_font() -> iced::Font {
-    iced::Font::with_name("lucide")
-}
-fn icon_char(icon: Icon) -> String {
-    icon.unicode().to_string()
 }

@@ -138,7 +138,6 @@ mpv-vulkan-composited = [
     "ferrex-player-playback/mpv-vulkan-composited",
     "ferrex-player-ui/mpv-vulkan-composited",
 ]
-legacy-settings = ["ferrex-player-ui/legacy-settings"]
 iced_tester = ["iced/tester", "ferrex-player-ui/iced_tester"]
 hot = ["iced/hot", "ferrex-player-ui/hot"]
 debug = ["iced/debug", "ferrex-player-ui/debug"]

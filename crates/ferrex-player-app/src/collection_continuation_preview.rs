@@ -8,6 +8,7 @@ use ferrex_player_ui::{
         shell_ui::UiShellMessage,
         tabs::TabState,
         types::ViewState,
+        views::library_surface::{SurfaceId, retained, retained_mut},
     },
     infra::design_preview::{DesignPreviewMessage, collection_continuation::*},
     state::State,
@@ -57,9 +58,12 @@ fn fingerprint(state: &State) -> String {
 fn capture(state: &State) -> BrowseContext {
     let ui = &state.domains.ui.state;
     let (scroll, home_carousel) = match state.tab_manager.active_tab() {
-        TabState::Collections(tab) => (
+        TabState::Collections(_) => (
             if let ViewState::CollectionDetail { collection_id } = ui.view {
-                Some((ferrex_player_ui::domains::ui::collections::collection_detail_scroll_id(collection_id),tab.detail_scroll.get(&collection_id).copied().unwrap_or(0.0)))
+                retained(state)
+                    .surfaces
+                    .get(&SurfaceId::Collection(collection_id))
+                    .map(|titles| (titles.scroll_id.clone(), titles.scroll_y))
             } else {
                 None
             },
@@ -124,12 +128,14 @@ fn restore(state: &mut State) -> Task<DomainMessage> {
                 lib.grid_state.calculate_visible_range();
             }
         }
-        Some(TabState::Collections(tab)) => {
+        Some(TabState::Collections(_)) => {
             if let ViewState::CollectionDetail { collection_id } =
                 state.domains.ui.state.view
             {
                 if let Some((_, y)) = &origin.scroll {
-                    tab.detail_scroll.insert(collection_id, *y);
+                    retained_mut(state)
+                        .surface_mut(SurfaceId::Collection(collection_id))
+                        .scroll_y = *y;
                 }
             }
         }
@@ -1143,7 +1149,8 @@ mod tests {
         let _cx = rt.enter();
         let mut s = state();
         let destination = session(&s).unwrap().destination;
-        let _=crate::update::update(&mut s,DomainMessage::Ui(ferrex_player_ui::domains::ui::collections::CollectionsMessage::DetailScrolled(destination,91.).into()));
+        let titles = SurfaceId::Collection(destination);
+        retained_mut(&mut s).surface_mut(titles).scroll_y = 91.;
         begin(&mut s);
         let pool = session(&s).unwrap().pool.clone();
         session_mut(&mut s).unwrap().focus = 3;
@@ -1162,13 +1169,7 @@ mod tests {
         assert_eq!(session(&s).unwrap().pool, pool);
         assert_eq!(session(&s).unwrap().route, Route::Exploration);
         assert_eq!(session(&s).unwrap().focus, 3);
-        assert_eq!(
-            ferrex_player_ui::domains::ui::collections::collections_tab(&s)
-                .unwrap()
-                .detail_scroll
-                .get(&destination),
-            Some(&91.)
-        );
+        assert_eq!(retained(&s).surfaces[&titles].scroll_y, 91.);
         assert!(session(&s).unwrap().pending.is_none());
     }
     #[test]

@@ -111,12 +111,6 @@ pub mod grid {
             VERTICAL_SCROLLBAR_SCROLLER_WIDTH as f32
         };
 
-    /// Minimum padding on each side of the viewport
-    pub const MIN_VIEWPORT_PADDING: f32 = 10.0;
-
-    /// Total horizontal padding (left + right)
-    pub const TOTAL_HORIZONTAL_PADDING: f32 = MIN_VIEWPORT_PADDING * 2.0;
-
     /// Minimum number of columns in a grid
     pub const MIN_COLUMNS: usize = 1;
 
@@ -403,11 +397,6 @@ pub mod calculations {
         /// Get poster gap (scaled)
         pub fn poster_gap(&self) -> f32 {
             self.poster_gap
-        }
-
-        /// Get minimum viewport padding (currently not scaled)
-        pub fn min_viewport_padding(&self) -> f32 {
-            grid::MIN_VIEWPORT_PADDING
         }
 
         /// Calculate columns for a given viewport width using this layout's scale

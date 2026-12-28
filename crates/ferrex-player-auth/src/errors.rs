@@ -167,9 +167,6 @@ pub enum ValidationError {
     #[error("Invalid display name: {0}")]
     InvalidDisplayName(String),
 
-    #[error("Invalid email: {0}")]
-    InvalidEmail(String),
-
     #[error("Insufficient permissions")]
     InsufficientPermissions,
 }

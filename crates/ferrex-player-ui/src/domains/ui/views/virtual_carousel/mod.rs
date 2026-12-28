@@ -23,4 +23,3 @@ pub use messages::VirtualCarouselMessage;
 pub use registry::CarouselRegistry;
 pub use state::VirtualCarouselState;
 pub use types::*;
-pub use view::virtual_carousel;

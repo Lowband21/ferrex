@@ -307,7 +307,6 @@ pub enum CollectionsMessage {
         collection_id: CollectionId,
         command: commands::CollectionWorkspaceCommand,
     },
-    DetailScrolled(CollectionId, f32),
     RequestCompleted {
         request: CollectionRequest,
         completion: Box<CollectionsMessage>,
@@ -435,7 +434,6 @@ impl CollectionsMessage {
             }
             Self::Workspace { .. } => "UI::CollectionWorkspace",
             Self::RequestCompleted { completion, .. } => completion.name(),
-            Self::DetailScrolled(..) => "UI::CollectionDetailScrolled",
             Self::Refresh => "UI::CollectionsRefresh",
             Self::Retry => "UI::CollectionsRetry",
             Self::Loaded(_) => "UI::CollectionsLoaded",
@@ -1394,12 +1392,6 @@ pub fn update_collections_ui(
                 search,
                 member_media::ensure_presentation(state, collection_id),
             ]))
-        }
-        CollectionsMessage::DetailScrolled(id, y) => {
-            collections_tab_mut(state)
-                .detail_scroll
-                .insert(id, y.max(0.0));
-            DomainUpdateResult::task(Task::none())
         }
         CollectionsMessage::RequestCompleted {
             request,
@@ -4133,35 +4125,22 @@ mod landing_tests {
     }
 }
 
-/// Stable per-collection widget identity; restoration does not replace member caches.
-pub fn collection_detail_scroll_id(id: CollectionId) -> iced::widget::Id {
-    iced::widget::Id::from(format!("collection-detail-{id}"))
-}
+/// Shows a collection's titles again where they were left.
 pub fn restore_collection_detail_scroll(
     state: &State,
     id: CollectionId,
 ) -> Task<DomainMessage> {
-    if let Some(surface) = crate::domains::ui::views::library_surface::retained(
-        state,
-    )
-    .surfaces
-    .get(&crate::domains::ui::views::library_surface::SurfaceId::Collection(id))
-    {
-        return iced::widget::operation::scroll_to(
-            surface.scroll_id.clone(),
-            AbsoluteOffset {
-                x: 0.0,
-                y: surface.scroll_y,
-            },
-        );
-    }
-    let y = collections_tab(state)
-        .and_then(|t| t.detail_scroll.get(&id))
-        .copied()
-        .unwrap_or(0.0);
+    use crate::domains::ui::views::library_surface::{SurfaceId, retained};
+    let Some(titles) = retained(state).surfaces.get(&SurfaceId::Collection(id))
+    else {
+        return Task::none();
+    };
     iced::widget::operation::scroll_to(
-        collection_detail_scroll_id(id),
-        AbsoluteOffset { x: 0.0, y },
+        titles.scroll_id.clone(),
+        AbsoluteOffset {
+            x: 0.0,
+            y: titles.scroll_y,
+        },
     )
 }
 

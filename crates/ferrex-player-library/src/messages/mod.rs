@@ -16,7 +16,7 @@ use ferrex_core::player_prelude::{
     LibraryId, LibraryMediaResponse, MediaFile, MovieBatchId,
     ScanProgressEvent, ScanSnapshotDto, SeriesID,
 };
-use ferrex_player_api::api_types::{Library as ApiLibrary, Media, MediaID};
+use ferrex_player_api::api_types::{Media, MediaID};
 use uuid::Uuid;
 
 /// What the server says about the scans that are running.
@@ -319,16 +319,4 @@ impl std::fmt::Debug for LibraryMessage {
             Self::NoOp => write!(f, "Library::NoOp"),
         }
     }
-}
-
-/// Cross-domain events that library domain can emit
-#[derive(Clone, Debug)]
-pub enum LibraryEvent {
-    LibraryCreated(ApiLibrary),
-    LibraryUpdated(ApiLibrary),
-    LibraryDeleted(Uuid),
-    LibrarySelected(Uuid),
-    ScanStarted(String),   // scan_id
-    ScanCompleted(String), // scan_id
-    MediaDiscovered(Vec<MediaFile>),
 }

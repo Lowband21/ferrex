@@ -62,12 +62,6 @@ pub mod focus {
 
 /// Layout constants for the virtual carousel view composition.
 pub mod layout {
-    /// Horizontal padding applied on each side of the carousel container in the view.
-    /// The view uses `container(...).padding([0, 20])`, so this is 20 px per side.
-    pub const HORIZONTAL_PADDING_SIDE: f32 = 20.0;
-    /// Total horizontal padding applied (left + right).
-    pub const HORIZONTAL_PADDING_TOTAL: f32 = HORIZONTAL_PADDING_SIDE * 2.0; // 40.0
-
     /// Approximate height of the horizontal scrollable area (cards strip)
     pub const SCROLL_HEIGHT: f32 = 370.0;
     /// Estimated header height (title + padding)
