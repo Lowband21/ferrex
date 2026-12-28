@@ -29,6 +29,13 @@ For example, put a search state transition in `ferrex-player-search`. Test it th
 - Import types from the crate that owns them. Keep desktop application and UI dependencies out of lower layers.
 - Keep the default player build usable without linking native mpv. Test the linked renderer in the [native build](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player/README.md).
 
+## Rules for playback
+
+- Start a title with a `PlaybackMessage`, from every page and menu. They all lead to `start` in `playback_ui/update.rs`, which asks an open watch party, takes the screen from other devices and closes a running channel. A page that sends the player a title itself skips all three.
+- Expect the local library to hold one episode of a series and nothing else, or not even that. It is empty again whenever Ferrex reads the libraries anew, for example after one was edited, also while something plays. `RepositoryError::NotLoaded` means that it can't tell yet, not that there are no more. `domains/library/series.rs` says how far a series is loaded and is the only place that loads one.
+- Ask `activity` whether this screen plays alone, with a party, after another device or from a channel. Each of those keeps its own state, and none of them can answer for the whole screen.
+- Give each new way to start an episode a row in `journeys.rs`. The test starts one on a player that was just launched and follows it to the last episode.
+
 ## Check a change
 
 Run from the repository root in `nix develop .#ferrex-player`. The presentation check includes an Android target.
@@ -37,6 +44,7 @@ Run from the repository root in `nix develop .#ferrex-player`. The presentation 
 ./scripts/check-player-crate-boundaries.sh
 ./scripts/check-native-mpv-boundaries.sh
 cargo check --locked -p ferrex-player
+cargo test --locked -p ferrex-player-ui --lib journeys::
 just test-playback
 just check-player-native
 ```

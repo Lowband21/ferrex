@@ -48,6 +48,7 @@ use iced::Task;
 use uuid::Uuid;
 
 use crate::{
+    activity::{Activity, activity, contradictions},
     common::messages::{ContentTaskAuthority, DomainMessage},
     domains::{
         library::{
@@ -176,6 +177,8 @@ struct App {
     started: Vec<MediaID>,
     /// The messages so far, for the report of a journey that fails.
     handled: Vec<&'static str>,
+    /// What this screen said of itself that cannot be true together.
+    contradictions: Vec<String>,
     _server: AnsweringServer,
 }
 
@@ -282,6 +285,7 @@ impl App {
             running: SelectAll::new(),
             started: vec![],
             handled: vec![],
+            contradictions: vec![],
             _server: server,
         };
         // What the connection says once this device may read them.
@@ -452,8 +456,13 @@ impl App {
     }
 
     fn send(&mut self, message: DomainMessage) {
-        self.handled.push(message.name());
+        let name = message.name();
+        self.handled.push(name);
         let task = crate::update::update(&mut self.state, message);
+        let found = contradictions(&self.state);
+        if !found.is_empty() {
+            self.contradictions.push(format!("{found:?} after {name}"));
+        }
         self.watch(task);
     }
 
@@ -514,7 +523,11 @@ impl App {
         for _ in 0..2000 {
             match tokio::time::timeout(QUIET, self.running.next()).await {
                 Ok(Some(message)) => self.receive(message),
-                Ok(None) | Err(_) => return Ok(()),
+                Ok(None) | Err(_) => {
+                    let found = &self.contradictions;
+                    ensure!(found.is_empty(), "is at odds: {found:?}");
+                    return Ok(());
+                }
             }
         }
         bail!("the application never comes to rest")
@@ -620,6 +633,13 @@ async fn journey(
     app.run_until(App::series_is_here).await?;
     let first = [MediaID::Episode(FIRST)];
     ensure!(app.started == first, "starts {:?}", app.started);
+    let doing = activity(&app.state);
+    let expected = if from == StartFrom::Party {
+        Activity::Party
+    } else {
+        Activity::Alone
+    };
+    ensure!(doing == expected, "counts as {doing:?}");
     ensure!(
         !remote::series_queue_follower(&app.state),
         "still follows the other device"

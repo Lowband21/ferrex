@@ -7,6 +7,8 @@
 /// Host time for content-access grants and presentation steps (D6).
 pub(crate) use ferrex_player_api::content_access::now as host_now;
 
+/// What this screen is doing, for everyone who has to agree on it.
+pub mod activity;
 /// Common UI messages, helpers, and presentation primitives.
 pub mod common;
 pub mod companion_receiver_root;

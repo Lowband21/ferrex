@@ -24,14 +24,14 @@ use ferrex_player_api::{
     services::api::ApiService,
 };
 use ferrex_player_playback::{
-    channel_mode::PlaybackContext, messages::PlayerMessage,
-    update::PlaybackUiShell,
+    messages::PlayerMessage, update::PlaybackUiShell,
 };
 use iced::Task;
 use rkyv::util::AlignedVec;
 use uuid::Uuid;
 
 use crate::{
+    activity::{Activity, activity},
     common::messages::{ContentTaskAuthority, DomainMessage},
     domains::{
         player::{queue, update::name_title},
@@ -192,7 +192,7 @@ pub fn playing(state: &State) -> Option<SeriesStatus> {
     let Some(MediaID::Episode(episode)) = player.current_media_id else {
         return None;
     };
-    matches!(player.playback_context, PlaybackContext::Ordinary)
+    (activity(state) != Activity::Channel)
         .then(|| status_of_episode(state, episode))
 }
 
@@ -585,7 +585,7 @@ fn wanted(state: &State) -> Vec<(Option<LibraryId>, Wanted)> {
     let mut wanted = Vec::new();
     let player = &state.domains.player.state;
     if let Some(MediaID::Episode(episode)) = player.current_media_id
-        && matches!(player.playback_context, PlaybackContext::Ordinary)
+        && activity(state) != Activity::Channel
     {
         wanted.push(series_of(state, episode));
     }

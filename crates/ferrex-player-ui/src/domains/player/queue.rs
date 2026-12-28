@@ -1,6 +1,7 @@
 //! Factual queue adapter for the existing playback and channel owners.
 
 use crate::{
+    activity::{Activity, activity},
     domains::library::series::{self, SeriesStatus},
     state::State,
 };
@@ -571,7 +572,7 @@ fn channel_item(
 }
 
 fn patch_progress(state: &mut State) {
-    let follower = crate::remote::series_queue_follower(state);
+    let follower = activity(state) == Activity::Following;
     let watch = state.domains.media.state.get_watch_state();
     let player = &mut state.domains.player.state;
     if player

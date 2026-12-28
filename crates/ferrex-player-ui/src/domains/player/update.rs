@@ -1,4 +1,5 @@
 use crate::{
+    activity::{Activity, activity},
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
     domains::{
         library::series,
@@ -351,7 +352,7 @@ pub fn update_player(
     let navigator = PlayerEpisodeNavigator {
         accessor: state.domains.ui.state.repo_accessor.clone(),
         auto_play_next: state.domains.settings.playback.auto_play_next
-            && !crate::remote::party::active(state),
+            && activity(state) != Activity::Party,
         unknown_end: series::unknown_end(state),
     };
 

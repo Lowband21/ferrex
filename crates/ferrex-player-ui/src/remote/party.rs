@@ -143,7 +143,8 @@ pub(super) struct Party {
     previous_page: Option<(PartyPage, usize)>,
     show_previous: bool,
     channel_results: bool,
-    ended: bool,
+    /// The attempt in which the party's title came to its end here.
+    ended: Option<u64>,
     from_results: bool,
     copied: bool,
     details: Option<Uuid>,
@@ -169,7 +170,7 @@ impl Default for Party {
             previous_page: None,
             show_previous: false,
             channel_results: false,
-            ended: false,
+            ended: None,
             from_results: false,
             copied: false,
             details: None,
@@ -216,8 +217,12 @@ fn owns_renderer(state: &State) -> bool {
         })
 }
 
-pub(super) fn watching(state: &State) -> bool {
-    active(state) && !view(state).browsing
+/// Whether the title on this screen is the party's. Its end is as well, though
+/// the screen counts as browsing by then: the party says what comes next.
+pub(crate) fn watching(state: &State) -> bool {
+    let attempt = state.domains.player.state.playback_attempt;
+    active(state)
+        && (!view(state).browsing || state.remote.party.ended == Some(attempt))
 }
 
 pub(super) fn exit_player(
@@ -230,7 +235,8 @@ pub(super) fn exit_player(
     if view(state).browsing && !returning(state) {
         return Task::none();
     }
-    state.remote.party.ended = ended;
+    state.remote.party.ended =
+        ended.then_some(state.domains.player.state.playback_attempt);
     step(
         state,
         if ended {
@@ -767,7 +773,7 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         state.remote.party.page = Page::People;
         state.remote.party.query.clear();
         state.remote.party.previous_page = None;
-        state.remote.party.ended = false;
+        state.remote.party.ended = None;
         state.remote.party.bound = None;
         state.remote.party.return_focus = None;
         state.remote.party.loading = None;
@@ -812,13 +818,13 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
             party.bound = None;
             party.hosting = None;
             party.confirm = None;
-            if owned || party.ended || starting {
+            if owned || party.ended.is_some() || starting {
                 party.page = Page::People;
                 party.return_focus = Some("party-queue".into());
                 party.open = true;
                 state.remote.controller.open = true;
             }
-            party.ended = false;
+            party.ended = None;
             if owned
                 || (starting
                     && state.domains.player.state.current_media_id.is_some())
@@ -840,7 +846,7 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         {
             release(state, true, &mut tasks);
             state.remote.party.bound = None;
-            state.remote.party.ended = false;
+            state.remote.party.ended = None;
             state.remote.party.confirm = None;
             tasks.push(hydrate(state, media, owned));
             return Task::batch(tasks);

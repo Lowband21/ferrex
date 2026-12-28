@@ -2,6 +2,7 @@
 //! show. One measured focus scope serves mouse, keyboard, gamepad and couch.
 use super::super::surface::{self, semibold};
 use super::*;
+use crate::activity::{Activity, activity};
 use crate::common::ui_utils::icon_text_with_size as icon;
 use crate::{
     domains::ui::{
@@ -46,12 +47,7 @@ pub(super) fn health(health: PartyHealth) -> &'static str {
 fn elsewhere(state: &State, member: &PartyMember) -> bool {
     member.yours
         && member.health == PartyHealth::Browsing
-        && state
-            .domains
-            .player
-            .state
-            .playback_snapshot()
-            .is_some_and(|snapshot| snapshot.has_active_session())
+        && !matches!(activity(state), Activity::Idle | Activity::Party)
 }
 
 pub(super) fn standing(state: &State, member: &PartyMember) -> &'static str {
