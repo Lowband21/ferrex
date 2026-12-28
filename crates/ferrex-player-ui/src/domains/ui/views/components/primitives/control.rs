@@ -6,7 +6,10 @@ use crate::{
     domains::ui::theme::{self, Button},
     infra::{
         design_tokens::{SizeProvider, SurfaceTokens},
-        theme::{DEFAULT_ACCENT, accent, accent::focus_on_slate},
+        theme::{
+            DEFAULT_ACCENT, accent,
+            accent::{focus_on_slate, no_lighter_than},
+        },
     },
 };
 use ferrex_player_kit::{Kit, color::mix, tone, word};
@@ -133,7 +136,7 @@ impl ControlStyle {
         status: button::Status,
     ) -> button::Style {
         let surfaces = self.surfaces;
-        let focus = surfaces.focus(DEFAULT_ACCENT);
+        let focus = surfaces.focus(focus_on_slate(accent()));
         let disabled = status == button::Status::Disabled;
         let focused = state.focused && !disabled;
         let hot =
@@ -149,7 +152,7 @@ impl ControlStyle {
             };
             return button::Style {
                 background: (strength > 0.0)
-                    .then(|| focus.scale_alpha(strength).into()),
+                    .then(|| under_words(focus).scale_alpha(strength).into()),
                 text_color: if disabled {
                     surfaces.secondary(word::SOFT).scale_alpha(0.45)
                 } else {
@@ -210,6 +213,12 @@ impl ControlStyle {
             ..Default::default()
         }
     }
+}
+
+/// The accent of a ground that words lie on. It is at most as light as the
+/// one that comes with the app, which is made for them.
+fn under_words(accent: Color) -> Color {
+    no_lighter_than(accent, DEFAULT_ACCENT.relative_luminance())
 }
 
 #[cfg(test)]
@@ -296,6 +305,28 @@ mod tests {
             assert_eq!(rests.border.width, 0.0);
             let pointed = look(&Theme::Dark, button::Status::Hovered);
             assert!(pointed.background.is_some());
+        }
+    }
+
+    #[test]
+    fn a_choice_is_as_clear_with_every_accent_as_with_the_first() {
+        let ground = |plane, accent, strength| {
+            mix(plane, under_words(focus_on_slate(accent)), strength)
+        };
+        for accent in [
+            Color::WHITE,
+            Color::BLACK,
+            Color::from_rgb8(0, 0, 255),
+            Color::from_rgb8(255, 240, 0),
+        ] {
+            for plane in [tone::PANEL, tone::RAISED, tone::SELECTED] {
+                let [words, first] = [accent, DEFAULT_ACCENT].map(|accent| {
+                    word::TEXT.relative_contrast(ground(plane, accent, 0.27))
+                });
+                assert!(words >= first, "{accent:?} {plane:?}");
+                let chosen = ground(plane, accent, 0.18);
+                assert!(chosen.relative_contrast(plane) >= 1.25);
+            }
         }
     }
 

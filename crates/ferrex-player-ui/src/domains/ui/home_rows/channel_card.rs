@@ -31,7 +31,6 @@ const READING: Color = Color::from_rgb8(20, 35, 42);
 const PRIMARY: Color = Color::from_rgb8(242, 242, 235);
 const MUTED: Color = Color::from_rgb8(179, 192, 194);
 const EDGE: Color = Color::from_rgb8(41, 60, 68);
-const FOCUS: Color = Color::from_rgb8(133, 198, 200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -250,7 +249,7 @@ fn caption<'a>(
             let header = row![
                 text(code)
                     .size(meta_size)
-                    .color(surfaces.focus(FOCUS))
+                    .color(surfaces.focus(theme::design_accent()))
                     .wrapping(text::Wrapping::None),
                 caption_line(
                     item.series.unwrap_or(item.title).to_owned(),
@@ -362,7 +361,7 @@ pub fn view_continue<'a>(
                 .height(art_height)
                 .style(move |_| container::Style {
                     border: Border {
-                        color: surfaces.focus(FOCUS),
+                        color: surfaces.focus(theme::design_accent()),
                         width: if focused { 3.0 * scale } else { 0.0 },
                         radius: corner.into(),
                     },
@@ -614,7 +613,7 @@ fn frame<'a>(
     let body_height = (size.height - 48.0 * s).max(1.0);
     let primary = surfaces.primary(PRIMARY);
     let focus = props.focus;
-    let focus_color = surfaces.focus(FOCUS);
+    let focus_color = surfaces.focus(theme::design_accent());
     let corner = surfaces.card_radius(props.corner);
     let button = button(body)
         .width(size.width)
@@ -698,9 +697,8 @@ fn playback<'a>(
     };
     let scale = sizes.scale;
     let primary = surfaces.primary(PRIMARY);
-    let focus_color = surfaces.focus(FOCUS);
-    let [r, g, b, _] = focus_color.into_linear();
-    let selected_text = if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 {
+    let focus_color = surfaces.focus(theme::design_accent());
+    let selected_text = if focus_color.relative_luminance() > 0.179 {
         Color::BLACK
     } else {
         Color::WHITE

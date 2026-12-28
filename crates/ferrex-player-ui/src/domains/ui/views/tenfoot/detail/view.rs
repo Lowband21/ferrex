@@ -17,6 +17,7 @@ use crate::{
     common::ui_utils::{elide_label, icon_text_with_size, label_width},
     domains::ui::{
         messages::UiMessage,
+        theme,
         views::{
             detail::page::bar_icon,
             library_surface::card_text::{self, Treatment},
@@ -48,14 +49,17 @@ use std::f32::consts::{FRAC_PI_2, PI};
 /// A secondary control, and the panels over the page.
 const CONTROL: Color = Color::from_rgb8(27, 52, 60);
 const PANEL: Color = Color::from_rgb8(16, 33, 41);
-/// What is selected, watched or in progress.
-const SIGNAL: Color = Color::from_rgb8(133, 198, 200);
 
 /// One control of the bar, in units.
 const BAR: f32 = 36.0;
 const BAR_PADDING: f32 = 12.0;
 const BAR_ICON: f32 = 15.0;
 const BAR_ICON_GAP: f32 = 7.0;
+
+/// What is selected, watched or in progress has the accent of the app.
+fn signal() -> Color {
+    theme::design_accent()
+}
 
 fn font(weight: Weight) -> Font {
     Font {
@@ -353,7 +357,7 @@ fn hero<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
     let hero = m.hero(&page.art);
     let mut copy = Column::new().spacing(m.px(6.0)).width(hero.words);
     if let Some(parent) = &page.parent {
-        copy = copy.push(label(parent.clone(), m.px(12.0)).color(SIGNAL));
+        copy = copy.push(label(parent.clone(), m.px(12.0)).color(signal()));
     }
     copy = copy.push(card_text::styled(
         text,
@@ -545,7 +549,7 @@ fn bar<'a>(
 /// The watched state shows in its icon before the label is read.
 fn mark_tint(icon: BarIcon, control: &Control, tint: Color) -> Color {
     if icon == BarIcon::MarkUnwatched && control.enabled() {
-        SIGNAL
+        signal()
     } else {
         tint
     }
@@ -686,7 +690,7 @@ fn season_tabs<'a>(
         .align_y(Alignment::Center);
         if season.total > 0 && season.watched >= season.total {
             name = name.push(
-                icon_text_with_size(Icon::Check, m.px(11.0)).color(SIGNAL),
+                icon_text_with_size(Icon::Check, m.px(11.0)).color(signal()),
             );
         } else if season.watched > 0 {
             name = name.push(
@@ -717,7 +721,7 @@ fn season_tabs<'a>(
                         .width(Length::Fill)
                         .height(m.px(2.0))
                         .style(move |_| container::Style {
-                            background: shown.then(|| SIGNAL.into()),
+                            background: shown.then(|| signal().into()),
                             ..Default::default()
                         })
                 )
@@ -827,7 +831,7 @@ fn picture<'a>(
     let mut border = draw.ring(focused);
     border.radius = corner(size.into()).into();
     if selected && !focused {
-        border.color = SIGNAL.scale_alpha(0.55);
+        border.color = signal().scale_alpha(0.55);
         border.width = draw.m.px(1.0);
     }
     let ring =
@@ -870,7 +874,8 @@ fn episode<'a>(
         Some(
             container(
                 container(
-                    icon_text_with_size(Icon::Check, m.px(11.0)).color(SIGNAL),
+                    icon_text_with_size(Icon::Check, m.px(11.0))
+                        .color(signal()),
                 )
                 .center(m.px(18.0))
                 .style(|_| container::background(INK.scale_alpha(0.8))),
@@ -883,7 +888,7 @@ fn episode<'a>(
     } else if card.progress > 0.0 {
         Some(
             // It ends where the round corners begin.
-            container(line(card.progress, m.px(3.0), PRIMARY, SIGNAL))
+            container(line(card.progress, m.px(3.0), PRIMARY, signal()))
                 .width(size.0)
                 .align_bottom(size.1)
                 .padding([0.0, corner(size.into())])
@@ -1106,7 +1111,7 @@ fn options_panel<'a>(
                 button(
                     row![
                         icon_text_with_size(Icon::Waypoints, m.px(BAR_ICON))
-                            .color(SIGNAL),
+                            .color(signal()),
                         label("Connections", m.px(12.)).color(PRIMARY),
                     ]
                     .spacing(m.px(10.))
