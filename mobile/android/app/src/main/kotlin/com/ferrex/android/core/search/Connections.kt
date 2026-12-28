@@ -62,6 +62,12 @@ internal fun ContentAccessSnapshot.connectionAuthority() =
 data class ConnectionInterest(val topic: String, val follow: Boolean, val expected: ConnectionAuthority)
 
 @Serializable
+data class ConnectionFact(val label: String, val value: String)
+
+@Serializable
+data class ConnectionEvidence(val scope: String, val facts: List<ConnectionFact>)
+
+@Serializable
 data class ConnectionGroup(
     val kind: String,
     val title: String,
@@ -69,6 +75,7 @@ data class ConnectionGroup(
     val items: List<ConnectionCard>,
     val actions: List<ConnectionAction>,
     val interest: ConnectionInterest? = null,
+    val shared: List<ConnectionEvidence> = emptyList(),
 )
 
 @Serializable
@@ -78,6 +85,7 @@ data class ConnectionCard(
     val reasons: List<String>,
     val open: ConnectionLink? = null,
     val actions: List<ConnectionAction>,
+    val evidence: List<ConnectionEvidence> = emptyList(),
 )
 
 @Serializable

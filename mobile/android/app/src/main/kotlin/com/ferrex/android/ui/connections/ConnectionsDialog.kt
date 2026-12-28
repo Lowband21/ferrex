@@ -294,6 +294,8 @@ private fun ConnectionResults(
     val distance = if (trail.returning) (-32).dp else 32.dp
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().offset(x = distance * (1f - entryProgress.value))) {
         val scale = LocalDensity.current.fontScale
+        val pageInset = 16.dp
+        val pairHeight = maxHeight - pageInset * 2
         val wide = maxWidth >= 740.dp && scale < 1.5f && maxHeight >= 300.dp
         // At the largest TV poster setting there is room for the source and
         // one match side by side, but not for a second match in the same row.
@@ -325,7 +327,7 @@ private fun ConnectionResults(
                 Eyebrow("Connections · ${data.groups.size}",
                     Modifier.padding(top = if (compactIndex) 0.dp else 16.dp, bottom = 6.dp))
                 data.groups.forEachIndexed { index, group ->
-                    GroupLink(group.title, index, section == index, if (section == index) sourceFocus else Modifier) {
+                    GroupLink(group, index, section == index, if (section == index) sourceFocus else Modifier) {
                         turn(null)
                         section = index
                         val position = group.items.indexOfFirst { it.open != null || it.actions.isNotEmpty() }
@@ -354,16 +356,16 @@ private fun ConnectionResults(
         val results: @Composable () -> Unit = {
             data.groups.forEachIndexed { index, group ->
                 if (!indexed || section == index) key(index) {
-                    Chapter(group, index, data.groups.size, wide, data.title, turned?.takeIf { it.first == index }?.second,
-                        if (tv) scroll else null, ::read, ::change) { position, item, pair, flipFocus ->
+                    Chapter(group, index, data.groups.size, wide, pairHeight, data.title, turned?.takeIf { it.first == index }?.second,
+                        if (tv) scroll else null, ::read, ::change) { position, item, part, flipFocus ->
                         val focus = if (tv && target == (index to position)) Modifier.focusRequester(returnTarget) else Modifier
                         val slot = index to position
                         val restoreTurn = jump == null && trail.current.turn && group.kind != "path" &&
                             item.open != null && item.actions.isNotEmpty()
                         val primary = if (restoreTurn) Modifier else focus
-                        val detailsFocus = if (cross && !pair) primary.focusProperties { start = sourceTarget } else primary
+                        val detailsFocus = if (cross && part == CardPart.Full) primary.focusProperties { start = sourceTarget } else primary
                         val turnFocus = (if (restoreTurn) focus else Modifier).focusRequester(flipFocus)
-                        ResultCard(item, group, pair, wide, roomBesidePoster, artwork, detailsFocus, turnFocus,
+                        ResultCard(item, group, part, wide, roomBesidePoster, artwork, detailsFocus, turnFocus,
                             turned == slot, { turn(if (turned == slot) null else slot) }, ::read) { link ->
                             val route = link.route()
                             if (!busy && route != null && active() && ContentAccessAuthority.permits(entry.scope, link.library)) {
@@ -392,7 +394,7 @@ private fun ConnectionResults(
                         navigationPane()
                     }
                     Column(Modifier.weight(1f).verticalScroll(scroll)
-                        .padding(horizontal = if (wide) 22.dp else 12.dp, vertical = if (wide) 16.dp else 12.dp),
+                        .padding(horizontal = if (wide) 22.dp else 12.dp, vertical = if (wide) pageInset else 12.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp)) { results() }
                 }
             } else {

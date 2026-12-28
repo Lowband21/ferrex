@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.SpanStyle
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
@@ -115,18 +117,62 @@ internal fun Eyebrow(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun GroupLink(title: String, index: Int, current: Boolean, modifier: Modifier, press: () -> Unit) {
-    Control(modifier.fillMaxWidth().semantics { selected = current }, selected = current, press = press) { ink ->
+internal fun GroupLink(group: ConnectionGroup, index: Int, current: Boolean, modifier: Modifier, press: () -> Unit) {
+    val primary = group.shared.firstOrNull()
+    Control(modifier.fillMaxWidth().semantics {
+        selected = current
+        if (primary != null) {
+            contentDescription = primary.facts.joinToString(", ") { "${it.label}, ${it.value}" }
+        }
+    }, selected = current, press = press) { ink ->
         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(number(index), color = ink, style = MaterialTheme.typography.labelMedium)
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            if (primary != null) {
+                Box(Modifier.weight(1f)) { Facts(primary, showScope = false, ink = ink, compact = true) }
+            } else {
+                Text(group.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            }
             if (current) BrowseIcon("forward", size = 16.dp, tint = ink)
         }
     }
 }
 
 private fun number(index: Int) = (index + 1).toString().padStart(2, '0')
+
+internal enum class CardPart { Full, PairPoster, PairCaption, PairActions }
+
+/** Keep the connection in sight when Details takes focus. Measure the
+ * actual text and actions first, including wrapped names and extra roles.
+ * Below the minimum poster size the page can still scroll normally. */
+@Composable
+private fun FilmPair(
+    height: Dp,
+    modifier: Modifier,
+    heading: @Composable () -> Unit,
+    line: @Composable (CardPart) -> Unit,
+) {
+    Layout(modifier = modifier, content = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { heading() }
+        line(CardPart.PairPoster)
+        Column {
+            line(CardPart.PairCaption)
+            line(CardPart.PairActions)
+        }
+    }) { children, constraints ->
+        val top = children[0].measure(constraints)
+        val below = children[2].measure(constraints)
+        val lead = top.height + if (top.height > 0) 10.dp.roundToPx() else 0
+        val space = (height.roundToPx() - lead - below.height)
+            .coerceIn(104.dp.roundToPx(), 174.dp.roundToPx())
+        val art = children[1].measure(constraints.copy(maxHeight = space))
+        layout(constraints.maxWidth, lead + art.height + below.height) {
+            top.placeRelative(0, 0)
+            art.placeRelative(0, lead)
+            below.placeRelative(0, lead + art.height)
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -135,16 +181,18 @@ internal fun Chapter(
     index: Int,
     count: Int,
     wide: Boolean,
+    pairHeight: Dp,
     source: String,
     turned: Int?,
     remoteScroll: ScrollState?,
     read: (JsonObject) -> Unit,
     change: (ConnectionInterest) -> Unit,
-    card: @Composable (Int, ConnectionCard, Boolean, FocusRequester) -> Unit,
+    card: @Composable (Int, ConnectionCard, CardPart, FocusRequester) -> Unit,
 ) {
     val path = group.kind == "path"
     val singlePath = path && wide && count == 1
     val displayHeading = group.creditHeading()
+    val selected = group.shared.firstOrNull()
     val kind = when (group.kind) {
         "credits" -> "Credits"
         "shared" -> "In common"
@@ -153,22 +201,45 @@ internal fun Chapter(
         "interest" -> "Following"
         else -> "Suggestions"
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val headingBlock: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!singlePath) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (count > 1) Eyebrow(number(index))
-                if (count == 1 || LocalDensity.current.fontScale < 1.3f) {
-                    Box(Modifier.width(24.dp).height(2.dp).background(Colors.Teal))
+            if (selected != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (count > 1) Eyebrow(number(index))
+                    Text(selected.scope, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
                 }
-                Eyebrow(displayHeading?.first ?: kind)
+                Facts(selected, primary = true, showScope = false)
+                group.shared.drop(1).forEach { Facts(it) }
+                if (group.detail.isNotBlank() && group.detail !in setOf("Shared credit", "Shared subject",
+                    "Other titles with this connection", "Shared genre and other details",
+                    "A theme suggested by keywords or the synopsis")) {
+                    Text(group.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                if (!singlePath) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (count > 1) Eyebrow(number(index))
+                    if (count == 1 || LocalDensity.current.fontScale < 1.3f) {
+                        Box(Modifier.width(24.dp).height(2.dp).background(Colors.Teal))
+                    }
+                    Eyebrow(displayHeading?.first ?: kind)
+                }
+                if (source != group.title || count > 1) {
+                    Text(displayHeading?.second ?: group.title, Modifier.semantics { heading() }, fontWeight = FontWeight.Bold,
+                        style = if (wide) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
+                }
+                if (!singlePath && displayHeading == null && group.detail.isNotBlank()) Text(group.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
             }
-            if (source != group.title || count > 1) {
-                Text(displayHeading?.second ?: group.title, Modifier.semantics { heading() }, fontWeight = FontWeight.Bold,
-                    style = if (wide) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
-            }
-            if (!singlePath && displayHeading == null && group.detail.isNotBlank()) Text(group.detail, color = Colors.Muted, style = MaterialTheme.typography.bodyMedium)
         }
-        val pair = wide && !path && group.items.size > 1 && group.items.all { it.open != null }
+    }
+    val pair = wide && !path && group.items.size > 1 &&
+        group.items.all { it.open != null && it.actions.isNotEmpty() }
+    // Compact touch screens can show both films under one continuous mark.
+    // Repeat the credit when it would otherwise scroll out of view.
+    val joinTwo = !pair && remoteScroll == null && LocalDensity.current.fontScale < 1.3f &&
+        group.items.size == 2 && turned != 0
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!pair) headingBlock()
         val perRow = if (pair) 2 else 1
         for (start in group.items.indices step perRow) {
             val end = minOf(group.items.size, start + perRow)
@@ -179,17 +250,37 @@ internal fun Chapter(
                 val x = 17.dp.toPx()
                 drawLine(Colors.Teal, Offset(x, 24.dp.toPx()), Offset(x, size.height + 10.dp.toPx()), 1.dp.toPx())
             }
-            Row(Modifier.fillMaxWidth().bringIntoViewRequester(row).then(pathLine), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (path) Step(start, group.items.size)
-                for (i in start until end) {
-                    Box(Modifier.weight(1f)) { card(i, group.items[i], pair, focus[i - start]) }
+            if (!pair && !joinTwo && selected != null && start > 0) Facts(selected)
+            val link = if (selected != null && !pair) Modifier.drawBehind {
+                val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 0f else size.width
+                val bottom = size.height + if (joinTwo && start == 0) 10.dp.toPx() else 0f
+                drawLine(Colors.Teal, Offset(x, 0f), Offset(x, bottom), 3.dp.toPx())
+                if (joinTwo) drawCircle(Colors.Teal, 3.dp.toPx(), Offset(x, 18.dp.toPx()))
+            }.padding(start = 10.dp) else Modifier
+            // Measure the poster captions together. Extra credits on one
+            // film must not push its controls out of line with the other.
+            val line: @Composable (CardPart) -> Unit = { part ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (path) Step(start, group.items.size)
+                    for (i in start until end) {
+                        Box(Modifier.weight(1f)) { card(i, group.items[i], part, focus[i - start]) }
+                    }
+                    if (pair && end - start == 1) Spacer(Modifier.weight(1f))
                 }
-                if (pair && end - start == 1) Spacer(Modifier.weight(1f))
+            }
+            val target = Modifier.fillMaxWidth().bringIntoViewRequester(row).then(pathLine).then(link)
+            if (pair) {
+                FilmPair(pairHeight, target, heading = {
+                    if (start == 0) headingBlock() else if (selected != null) Facts(selected)
+                    if (selected != null && end - start == 2) SharedBranches()
+                }, line = line)
+            } else {
+                Column(target) { line(CardPart.Full) }
             }
             if (slot != null) {
                 val item = group.items[slot]
                 key(slot) {
-                    Reveal(item, source, group.title, wide, pair, slot - start, remoteScroll != null, read)
+                    Reveal(item, source, group.title, selected, wide, pair, slot - start, remoteScroll != null, read)
                 }
             }
             var previous by remember(start, perRow) { mutableStateOf(slot) }
@@ -241,6 +332,7 @@ private fun Reveal(
     item: ConnectionCard,
     source: String,
     reason: String,
+    selected: ConnectionEvidence?,
     wide: Boolean,
     pair: Boolean,
     column: Int,
@@ -269,8 +361,12 @@ private fun Reveal(
         }
         HorizontalDivider(color = Colors.Teal)
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (source != reason) Text(source, style = MaterialTheme.typography.bodyMedium, color = Colors.Muted)
-            Evidence(reason, Colors.Teal)
+            if (selected != null) {
+                Facts(selected)
+            } else {
+                if (source != reason) Text(source, style = MaterialTheme.typography.bodyMedium, color = Colors.Muted)
+                Evidence(reason, Colors.Teal)
+            }
             if (item.actions.none { it.startsFrom(item) }) {
                 Text(item.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                     modifier = Modifier.semantics { heading() })
@@ -294,6 +390,75 @@ internal fun ConnectionCard.evidenceSource(reason: String): String? = actions.fi
         reason.dropLast(suffix.length).takeIf(String::isNotBlank) else null
 }
 
+/** A block represents one set of titles. Keep the role with its value
+ * when the layout stacks for a long label or enlarged text. */
+@Composable
+private fun Facts(
+    block: ConnectionEvidence,
+    primary: Boolean = false,
+    showScope: Boolean = true,
+    ink: Color = Colors.Text,
+    compact: Boolean = false,
+) {
+    val accent = if (ink == Colors.Canvas || compact) ink else Colors.Teal
+    val role = if (primary || compact || ink == Colors.Canvas) accent else Colors.Muted
+    val value = if (compact || ink == Colors.Canvas) ink else Colors.Text
+    val spoken = if (compact) Modifier.clearAndSetSemantics { } else Modifier.semantics(mergeDescendants = true) { }
+    Column(Modifier.fillMaxWidth().then(spoken),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (showScope && block.scope.isNotBlank()) {
+            Text(block.scope, color = accent, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        }
+        for (fact in block.facts) {
+            val valueStyle = when {
+                primary -> MaterialTheme.typography.titleLarge
+                compact -> MaterialTheme.typography.bodyMedium
+                else -> MaterialTheme.typography.bodyLarge
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val available = maxWidth
+                val large = LocalDensity.current.fontScale
+                if (available < (if (compact) 204 else 218).dp * large || fact.label.length > 18) {
+                    Column {
+                        Text(fact.label, color = role, style = MaterialTheme.typography.labelMedium)
+                        Text(fact.value, color = value, style = valueStyle, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(fact.label, Modifier.widthIn(min = 64.dp, max = available * .38f),
+                            color = role, style = MaterialTheme.typography.bodyMedium)
+                        Text(fact.value, Modifier.weight(1f), color = value, style = valueStyle, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Reasons(item: ConnectionCard, ink: Color, hasSharedFacts: Boolean = false) {
+    if (!hasSharedFacts && item.evidence.isEmpty()) {
+        item.reasons.forEach { Evidence(it, ink, item) }
+    } else {
+        item.evidence.forEach { Facts(it, ink = ink) }
+    }
+}
+
+@Composable
+private fun SharedBranches() {
+    Canvas(Modifier.fillMaxWidth().height(15.dp)) {
+        val stroke = 1.5.dp.toPx()
+        val middle = center.y
+        val x = (size.width - 10.dp.toPx()) / 4
+        drawLine(Colors.Teal, Offset(center.x, 0f), center, stroke)
+        drawLine(Colors.Teal, Offset(x, middle), Offset(size.width - x, middle), stroke)
+        for (at in listOf(x, size.width - x)) {
+            drawLine(Colors.Teal, Offset(at, middle), Offset(at, size.height), stroke)
+        }
+    }
+}
+
 @Composable
 private fun Evidence(reason: String, ink: Color, card: ConnectionCard? = null) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -311,7 +476,7 @@ private fun Evidence(reason: String, ink: Color, card: ConnectionCard? = null) {
 }
 
 private fun ConnectionCard.fullWidthReasons(wide: Boolean, scale: Float) =
-    scale >= 1.45f || (!wide && reasons.any { evidenceSource(it) != null })
+    scale >= 1.45f || (!wide && (evidence.isNotEmpty() || reasons.any { evidenceSource(it) != null }))
 
 private fun ConnectionCard.posterWidth(wide: Boolean, scale: Float) = when {
     wide && open?.art()?.category == BrowseImageCategory.Episode -> 196.dp
@@ -326,7 +491,7 @@ private fun ConnectionCard.posterWidth(wide: Boolean, scale: Float) = when {
 internal fun ResultCard(
     item: ConnectionCard,
     group: ConnectionGroup,
-    pair: Boolean,
+    part: CardPart,
     wide: Boolean,
     roomBesidePoster: Boolean,
     artwork: ConnectionArtwork,
@@ -342,7 +507,7 @@ internal fun ResultCard(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodyMedium, color = ink)
-            item.reasons.forEach { Evidence(it, ink, item) }
+            Reasons(item, ink, group.shared.isNotEmpty())
         }
     }
     Column(Modifier.fillMaxWidth()) {
@@ -364,10 +529,11 @@ internal fun ResultCard(
             // The cover shares a single keyboard and accessibility target with Turn over.
             val latestTurn by rememberUpdatedState(turn)
             val touch = Modifier.pointerInput(Unit) { detectTapGestures { latestTurn() } }
-            if (pair) {
+            if (part == CardPart.PairPoster) {
                 Box(Modifier.fillMaxWidth().then(touch)) { Projection(item, turned, artwork) }
+            } else if (part == CardPart.PairCaption) {
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) { text(Colors.Muted) }
-            } else {
+            } else if (part == CardPart.Full) {
                 val inset = if (feature && !wide) 0.dp else 8.dp
                 Column(Modifier.fillMaxWidth().padding(vertical = inset), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (feature) 22.dp else 14.dp),
@@ -378,17 +544,17 @@ internal fun ResultCard(
                                 fontWeight = FontWeight.Bold)
                             if (item.subtitle.isNotBlank()) Text(item.subtitle,
                                 style = MaterialTheme.typography.bodyMedium, color = Colors.Muted)
-                            if (!captionsBelow) item.reasons.forEach { Evidence(it, Colors.Text, item) }
+                            if (!captionsBelow) Reasons(item, Colors.Text, group.shared.isNotEmpty())
                             if (feature) {
                                 Spacer(Modifier.height(4.dp))
                                 controls()
                             }
                         }
                     }
-                    if (captionsBelow) item.reasons.forEach { Evidence(it, Colors.Text, item) }
+                    if (captionsBelow) Reasons(item, Colors.Text, group.shared.isNotEmpty())
                 }
             }
-            if (!feature) controls()
+            if (!feature && (part == CardPart.Full || part == CardPart.PairActions)) controls()
         } else {
             val primary = item.actions.firstOrNull()?.takeIf { link == null }
             val content: @Composable (Color) -> Unit = { ink ->
@@ -451,7 +617,7 @@ private fun CreditStep(
             Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodyMedium,
                 color = if (link == null) Colors.Teal else Colors.Muted)
-            item.reasons.forEach { Evidence(it, Colors.Text, item) }
+            Reasons(item, Colors.Text)
             if (!compact) controls()
         }
         if (compact && item.actions.isNotEmpty()) controls()
@@ -539,7 +705,7 @@ internal fun ConnectionBackground(
 private fun Projection(item: ConnectionCard, turned: Boolean, artwork: ConnectionArtwork) {
     val episode = item.open?.art()?.category == BrowseImageCategory.Episode
     Box(Modifier.fillMaxWidth().height(174.dp), contentAlignment = Alignment.Center) {
-        Poster(item, turned, artwork, Modifier.width(if (episode) 212.dp else 116.dp))
+        Poster(item, turned, artwork, Modifier.widthIn(max = if (episode) 212.dp else 116.dp))
     }
 }
 

@@ -61,7 +61,7 @@ internal abstract class ConnectionsScreenFixture {
 
     protected fun show(
         tv: Boolean, cinema: Boolean = false, path: Boolean = false, pair: Boolean = false,
-        narrow: Boolean = false, fromPoster: Boolean = false,
+        narrow: Boolean = false, fromPoster: Boolean = false, scoped: Boolean = false, team: Boolean = false,
         homeRoute: (@Composable (ConnectionPosters) -> Unit)? = null,
         shelf: (@Composable (ConnectionPosters) -> Unit)? = null,
         tvDetails: (@Composable (ConnectionPosters, ConnectionEntry, DetailLoadResult.Movie, () -> Unit) -> Unit)? = null,
@@ -181,11 +181,37 @@ internal abstract class ConnectionsScreenFixture {
                         option("Filters", "filters"), option("Following", "following"))
                     val choices = listOf(ConnectionAction("See all matches", next),
                         ConnectionAction("Skip this reason", JsonObject(root + ("filters" to buildJsonObject { put("without", saved.topic) }))))
+                    val director = ConnectionGroup("credits", "Denis Villeneuve · Director", "Shared credit",
+                        picks.take(2), choices, saved)
                     val groups = listOf(
-                        ConnectionGroup("credits", "Denis Villeneuve · Director", "Shared credit", picks.take(2), choices, saved),
-                        ConnectionGroup("similarity", "Alien world", "Shared subject", picks.takeLast(1), choices, saved))
-                    return ApiResult.Success(ConnectionPage("Dune", "Choose a connection to explore, or bring a second title.",
-                        actions, groups, coverage = coverage, authority = grant))
+                        if (team) director.copy(
+                            title = "Devi Shore + Ari Lane",
+                            detail = "Recurring team · 3 titles in your library",
+                            shared = listOf(ConnectionEvidence("Shared by The Signal and both matches",
+                                listOf(ConnectionFact("Cast", "Devi Shore"), ConnectionFact("Director", "Ari Lane")))),
+                            items = listOf(
+                                picks.first().copy(title = "Small Hours", evidence = listOf(ConnectionEvidence(
+                                    "Also with The Signal", listOf(ConnectionFact("Writer", "Alex Vega"), ConnectionFact("Genre", "Action"))))),
+                                picks[1].copy(title = "Blue Hour", evidence = listOf(ConnectionEvidence(
+                                    "Also with The Signal", listOf(ConnectionFact("Editor", "Noor Patel"))))),
+                            ),
+                        ) else if (scoped) director.copy(
+                            shared = listOf(ConnectionEvidence("Shared by Dune and both matches",
+                                listOf(ConnectionFact("Director", "Denis Villeneuve")))),
+                            items = listOf(
+                                picks.first().copy(reasons = listOf("Denis Villeneuve · Director")),
+                                picks[1].copy(evidence = listOf(ConnectionEvidence("Also with Dune",
+                                    listOf(ConnectionFact("Composer", "Hans Zimmer"))))),
+                            ),
+                        ) else director,
+                        ConnectionGroup("similarity", "Alien world", "Shared subject",
+                            if (scoped) listOf(picks.last().copy(evidence = listOf(
+                                ConnectionEvidence("Also with Dune", listOf(ConnectionFact("Cast", "Oscar Isaac"))))))
+                            else picks.takeLast(1), choices, saved,
+                            shared = if (scoped) listOf(ConnectionEvidence("Shared with Dune",
+                                listOf(ConnectionFact("Subject", "Alien world")))) else emptyList()))
+                    return ApiResult.Success(ConnectionPage(if (team) "The Signal" else "Dune",
+                        "Choose a connection to explore, or bring a second title.", actions, groups, coverage = coverage, authority = grant))
                 }
                 val more = request.containsKey("topic")
                 val choices = if (more) emptyList() else listOf(ConnectionAction("See all matches", next))
@@ -264,6 +290,88 @@ internal class ConnectionsScreenTest : ConnectionsScreenFixture() {
         val totals = ConnectionCoverage(2, 1, 6, 2, 1, 1, 1)
         assertEquals("2/6 episodes · 1 with guest credits", totals.episodeCredits())
         assertEquals("1/1 episode · 1 with guest credits", totals.copy(episodes = 1, episodesWithCredits = 1).episodeCredits())
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun sharedDirectorHasAScopeAndPerFilmCreditsStayWithTheirPoster() {
+        show(false, cinema = true, scoped = true).use { screen ->
+            screen.picture("connections-scoped-phone")
+            assertTrue(screen.visible("Shared by Dune and both matches"))
+            assertTrue(screen.visible("Director"))
+            assertTrue(screen.visible("Denis Villeneuve"))
+            assertTrue(screen.visible("Arrival"))
+            assertFalse(screen.visible("Denis Villeneuve · Director"))
+            assertFalse(screen.visible("Hans Zimmer · Music"))
+
+            fun scroll(distance: Float) {
+                val pane = screen.nodes().single {
+                    it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+                }
+                assertTrue(pane.config[SemanticsActions.ScrollBy].action!!.invoke(0f, distance))
+                screen.settle()
+            }
+            scroll(screen.height * .22f)
+            screen.picture("connections-scoped-phone-films")
+            for (label in listOf("Arrival", "Blade Runner 2049", "Also with Dune", "Composer", "Hans Zimmer")) {
+                assertTrue(label, screen.visible(label))
+            }
+            scroll(screen.height * 2f)
+            screen.picture("connections-scoped-phone-subject")
+            for (label in listOf("Shared with Dune", "Subject", "Alien world", "Annihilation", "Oscar Isaac")) {
+                assertTrue(label, screen.visible(label))
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun aSharedDirectorBranchesToTwoFilmsAndIsDistinctFromTheComposer() {
+        show(true, cinema = true, scoped = true).use { screen ->
+            screen.picture("connections-scoped-tv")
+            for (label in listOf("Shared by Dune and both matches", "Director", "Denis Villeneuve",
+                    "Arrival", "Blade Runner 2049", "Composer", "Hans Zimmer")) {
+                assertTrue(label, screen.visible(label))
+            }
+            assertFalse(screen.visible("Hans Zimmer · Music"))
+            fun actionTop(title: String) = screen.nodes().single { node ->
+                "Details, $title" in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() &&
+                    node.config.getOrNull(SemanticsActions.OnClick) != null
+            }.positionInRoot.y
+            assertEquals(actionTop("Arrival"), actionTop("Blade Runner 2049"), 1f)
+            screen.select("Subject, Alien world")
+            assertTrue(screen.visible("Shared with Dune"))
+            assertTrue(screen.visible("Annihilation"))
+            assertTrue(screen.visible("Oscar Isaac"))
+            assertFalse(screen.visible("Hans Zimmer"))
+            screen.picture("connections-scoped-tv-subject")
+            screen.select("Director, Denis Villeneuve")
+            assertTrue(screen.visible("Shared by Dune and both matches"))
+            assertFalse(screen.visible("Annihilation"))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun focusingDetailsKeepsTheEntireSharedTeamAndBothCaptionsInView() {
+        show(true, cinema = true, team = true).use { screen ->
+            val heading = "Shared by The Signal and both matches"
+            for (label in listOf(heading, "Devi Shore", "Ari Lane", "Small Hours", "Blue Hour", "Alex Vega", "Noor Patel")) {
+                assertTrue(label, screen.visible(label))
+            }
+            val scope = screen.nodes().single { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == heading }
+            }
+            assertTrue(scope.boundsInRoot.height + 1f >= scope.size.height)
+            val actions = screen.nodes().filter { node ->
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                    it == "Details, Small Hours" || it == "Details, Blue Hour"
+                } && node.config.getOrNull(SemanticsActions.OnClick) != null
+            }
+            assertEquals(2, actions.size)
+            assertEquals(actions.first().positionInRoot.y, actions.last().positionInRoot.y, 1f)
+            assertTrue(actions.all { it.boundsInRoot.height + 1f >= it.size.height })
+        }
     }
 
     @Test
