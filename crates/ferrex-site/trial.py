@@ -57,7 +57,7 @@ def capture(page, out, name, target=None):
 
 
 def check_seeking(page, viewer):
-    # Check both formats, including the fallback for browsers without VP9.
+    # Check both formats, including the WebM fallback for browsers without H.264.
     mp4 = viewer.locator("a").evaluate("a => a.href")
     for url in [mp4, mp4.removesuffix(".mp4") + ".webm"]:
         probe = page.request.get(url, headers={"Range": "bytes=0-7"})
@@ -141,7 +141,7 @@ def check_downloads(page):
         expect(link).to_have_attribute("href", f"{base}/download/{tag}/{name}")
 
 
-def check_scene(page, width, out, suffix):
+def check_scene(page, out, suffix):
     # Start from the link with the keyboard and exercise both ways out.
     button = page.locator(".play-scene")
     viewer = page.locator("#screening")
@@ -159,36 +159,54 @@ def check_scene(page, width, out, suffix):
         return v.error || (v.readyState >= 2 && v.currentTime > 0.05);
     }""")
     state = film.evaluate("""v => ({
-        src: v.currentSrc, w: v.videoWidth, h: v.videoHeight,
+        src: v.currentSrc, w: v.videoWidth, h: v.videoHeight, muted: v.muted,
+        mp4: v.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"'),
         duration: v.duration, error: v.error && [v.error.code, v.error.message]
     })""")
-    assert not state.get("error"), state
-    short, long = sorted((state["w"], state["h"]))
-    assert short >= 720 and long * 9 == short * 16, state
-    portrait = width <= 620 and page.viewport_size["height"] >= width
-    assert (state["h"] > state["w"]) == portrait
-    shape = "tall" if portrait else "wide"
-    assert "-" + shape + "." in state["src"], state
-    assert abs(state["duration"] - seconds) < 0.5, state
-    expect(page.locator("#film-name")).to_contain_text(duration)
-    expect(film).to_have_attribute("poster", film.get_attribute("data-" + shape))
-    if film.get_attribute("data-captions"):
-        film.evaluate("v => v.textTracks[0].mode = 'showing'")
-        page.wait_for_function("""() => {
-            const track = document.querySelector('#screening track');
-            return track.readyState === 2 && track.track.cues.length > 0;
-        }""")
+    assert not state.get("error") and not state["muted"], state
+    assert (state["w"], state["h"]) == (1920, 1080), state
+    assert seconds == 62 and abs(state["duration"] - seconds) < 0.5, state
+    expected = "mp4" if state["mp4"] else "webm"
+    assert state["src"].endswith(f"/ferrex-quartet-wide.{expected}"), state
+    expect(page.locator("#film-name")).to_have_text(f"See you at eight · {duration}")
+    expect(film).to_have_attribute("poster", film.get_attribute("data-poster"))
+    film.evaluate("v => v.querySelector('track').track.mode = 'showing'")
+    page.wait_for_function("""() => {
+        const track = document.querySelector('#screening track');
+        return track.readyState === 2 && track.track.cues.length === 24;
+    }""")
     print("User-initiated clip", state)
-    film.evaluate("v => v.pause()")
+    film.evaluate("v => { v.pause(); v.currentTime = 22.8; }")
+    page.wait_for_function("""() => {
+        const v = document.querySelector('#screening video');
+        const cue = v.querySelector('track').track.activeCues?.[0];
+        return !v.seeking && cue?.line === 0 && cue.text.includes('Nine passengers');
+    }""")
     bounds(page)
     if out:
         page.screenshot(path=out / f"scene{suffix}.jpg", type="jpeg", quality=92)
+    viewport = page.viewport_size
+    if viewport["width"] < viewport["height"]:
+        page.set_viewport_size({"width": viewport["height"], "height": viewport["width"]})
+        bounds(page)
+        box = film.bounding_box()
+        assert box["height"] > viewport["width"] * .8, box
+        for control in (viewer.locator("a"), viewer.locator("button")):
+            rect = control.bounding_box()
+            assert rect["y"] + rect["height"] <= box["y"] + 1, rect
+        assert film.evaluate("v => v.currentSrc") == state["src"]
+        page.set_viewport_size(viewport)
     if page.context.browser.browser_type.name == "chromium":
         check_seeking(page, viewer)
     film.evaluate("v => { v.currentTime = v.duration - 1; }")
     page.wait_for_function("""() => {
         const v = document.querySelector('#screening video');
         return !v.seeking && v.readyState >= 2 && Math.abs(v.duration - 1 - v.currentTime) < .25;
+    }""")
+    expect(film.locator("track")).to_have_attribute("srclang", "en")
+    page.wait_for_function("""() => {
+        const cue = document.querySelector('#screening track').track.activeCues?.[0];
+        return cue?.text.includes('Movie night, self-hosted');
     }""")
     page.keyboard.press("Escape")
     expect(viewer).not_to_be_visible()
@@ -198,10 +216,14 @@ def check_scene(page, width, out, suffix):
         return v.paused && !v.hasAttribute('src') && v.readyState === 0 &&
                !v.poster && v.textTracks.length === 0;
     }""")
-    button.click()
+    hero = page.locator(".watch-film")
+    expect(hero).to_have_attribute("href", button.get_attribute("href"))
+    hero.click()
     expect(viewer).to_be_visible()
+    expect(film.locator("track")).to_have_count(1)
     viewer.get_by_role("button", name="Close").click()
     expect(viewer).not_to_be_visible()
+    expect(hero).to_be_focused()
 
 
 def exercise(browser, base, width, height, out=None):
@@ -217,8 +239,8 @@ def exercise(browser, base, width, height, out=None):
         expected_404 = r.status == 404 and r.url == base + "gone/old/page/"
         if (r.status >= 400 and not expected_404) or not r.url.startswith(base):
             failed.append((r.status, r.url))
-        requested.append(urlsplit(r.url).path)
 
+    page.on("request", lambda request: requested.append(urlsplit(request.url).path))
     page.on("response", response)
     page.on("pageerror", lambda e: failed.append(str(e)))
     home = page.goto(base)
@@ -228,7 +250,7 @@ def exercise(browser, base, width, height, out=None):
     expect(page.locator(".cinema img")).to_be_visible()
     source = page.locator(".cinema img").evaluate("n => n.currentSrc")
     assert ("countertop-" if width <= 620 else "together-") in source, source
-    assert not any(s.endswith((".mp4", ".webm", ".vtt", "-4k.webp")) for s in requested)
+    assert not any(s.endswith((".mp4", ".webm", ".vtt", "-4k.webp", "ferrex-quartet-wide.webp")) for s in requested)
     total = page.evaluate("""performance.getEntriesByType('resource')
         .concat(performance.getEntriesByType('navigation'))
         .reduce((size, res) => size + res.encodedBodySize, 0)""")
@@ -240,9 +262,8 @@ def exercise(browser, base, width, height, out=None):
     expect(page.locator(".skip")).to_be_focused()
     page.keyboard.press("Enter")
     assert page.url.endswith("#main")
-    check_scene(page, width, out, suffix)
-    page.locator(".opening .tour").click()
-    assert page.url.endswith("#features")
+    check_scene(page, out, suffix)
+    page.locator("#features").scroll_into_view_if_needed()
     page.evaluate("""async () => Promise.all([...document.images].map(n => {
         n.loading = 'eager';
         return n.decode();
@@ -366,7 +387,8 @@ def check(browser, base, out):
             # or requestAnimationFrame, which is suspended in this context.
             bounds(page, scripts=False)
         if not path:
-            assert page.locator(".play-scene").get_attribute("href").endswith("-wide.mp4")
+            for link in (".play-scene", ".watch-film"):
+                assert page.locator(link).get_attribute("href").endswith("/ferrex-quartet-wide.mp4")
             expect(page.locator("#connections .credit-map")).to_be_visible()
             page.locator("label[for=match-second]").click()
             expect(page.locator(".by-theme")).to_be_visible()

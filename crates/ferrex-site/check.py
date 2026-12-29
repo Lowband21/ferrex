@@ -34,7 +34,7 @@ class Document(HTMLParser):
             assert a.get("href"), a
         if tag == "video":
             assert "autoplay" not in a and a.get("preload") == "none", a
-        for key in ["href", "src", "poster", "data-portrait", "data-wide", "data-tall", "data-captions"]:
+        for key in ["href", "src", "poster", "data-poster", "data-captions"]:
             if key in a:
                 self.links.append(a[key])
         for entry in a.get("srcset", "").split(","):
@@ -122,21 +122,18 @@ def verify(pages, *, cloudflare=False):
                 *PAGES.values(), *host_files, "robots.txt", "sitemap.xml", "_headers", "_redirects"
             }, file
     assets = SITE / "assets"
-    button, = [a for a in pages["/"].elements("a") if a.get("class") == "play-scene"]
-    seconds = int(button["data-seconds"])
-    assert seconds > 0
-    video, = pages["/"].elements("video")
-    assert video["data-wide"] and video["data-tall"]
-    if video.get("data-captions"):
-        captions = SITE / video["data-captions"].lstrip("/")
-        cues = captions.read_text(encoding="utf-8")
-        assert cues.startswith("WEBVTT") and " --> " in cues
-    movies = set()
-    for attribute, shape in [("href", "wide"), ("data-portrait", "tall")]:
-        mp4 = SITE / button[attribute].lstrip("/")
-        assert mp4.name.endswith(f"-{shape}.mp4")
-        assert mp4.is_file() and mp4.with_suffix(".webm").is_file()
-        movies.update((mp4, mp4.with_suffix(".webm")))
+    home = pages["/"]
+    links = [a for a in home.elements("a") if "data-film" in a]
+    assert len(links) == 2
+    mp4 = assets / "ferrex-quartet-wide.mp4"
+    for link in links:
+        assert link["href"] == "/assets/" + mp4.name and link["data-seconds"] == "62"
+    video, = home.elements("video")
+    assert video["data-poster"] and video["data-captions"].endswith(".en.vtt")
+    cues = (SITE / video["data-captions"].lstrip("/")).read_text(encoding="utf-8")
+    assert cues.startswith("WEBVTT") and cues.count(" --> ") == 24
+    assert "--> 00:01:02.000" in cues
+    movies = {mp4, mp4.with_suffix(".webm")}
     assert {f for f in files if f.suffix in {".mp4", ".webm"}} == movies
     if cloudflare:
         rules = json.loads((SITE / "_routes.json").read_text())

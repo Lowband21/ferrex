@@ -1,23 +1,15 @@
-//! One featured film, with a separate composition for portrait playback.
+//! The same landscape film plays from the desktop and phone covers.
 use dioxus::prelude::*;
 
-const TITLE: &str = "The Crossing";
-const SECONDS: u16 = 6;
-const DESCRIPTION: &str = "A hydrofoil skims over the water on both the TV and phone. Silent animation.";
-const NOTE: &str = "An illustration of two screens playing together.";
-const STEM: &str = "both";
-const WIDE_POSTER: &str = "together-1600.webp";
-const TALL_POSTER: &str = "countertop-816.webp";
-const CAPTIONS: Option<&str> = None;
+const TITLE: &str = "See you at eight";
+const SECONDS: u16 = 62;
+const STEM: &str = "ferrex-quartet-wide";
+const DESCRIPTION: &str = "Jules moves a film from phone to TV. Across the bay, Robin joins Friday at Eight. When Robin pauses for popcorn, both screens stop.";
 
 pub(super) fn files() -> impl Iterator<Item = String> {
-    ["wide", "tall"]
+    ["mp4", "webm", "webp", "en.vtt"]
         .into_iter()
-        .flat_map(|shape| {
-            ["mp4", "webm"].map(|format| format!("{STEM}-{shape}.{format}"))
-        })
-        .chain([WIDE_POSTER, TALL_POSTER].map(String::from))
-        .chain(CAPTIONS.map(String::from))
+        .map(|extension| format!("{STEM}.{extension}"))
 }
 
 fn runtime() -> String {
@@ -25,20 +17,25 @@ fn runtime() -> String {
 }
 
 #[component]
-pub(super) fn PlayFilm() -> Element {
+pub(super) fn PlayFilm(on_poster: bool) -> Element {
     let duration = runtime();
+    let class = if on_poster {
+        "play-scene"
+    } else {
+        "tour watch-film"
+    };
     rsx! {
         a {
-            class: "play-scene",
-            href: "/assets/{STEM}-wide.mp4",
-            "data-portrait": "/assets/{STEM}-tall.mp4",
+            class,
+            href: "/assets/{STEM}.mp4",
+            "data-film": "",
             "data-seconds": "{SECONDS}",
-            "aria-label": "Play {TITLE}, {duration}",
-            title: "Play {TITLE}",
+            "aria-label": "Watch the film, {TITLE}, {duration}",
+            title: "Watch {TITLE}",
             svg { view_box: "0 0 24 24", "aria-hidden": "true",
                 path { d: "M7 3.8a1 1 0 0 1 1.52-.86l13 8.2a1.02 1.02 0 0 1 0 1.72l-13 8.2A1 1 0 0 1 7 20.2Z" }
             }
-            "{duration}"
+            if on_poster { "{duration}" } else { "Watch the film" }
         }
     }
 }
@@ -46,7 +43,6 @@ pub(super) fn PlayFilm() -> Element {
 #[component]
 pub(super) fn Screening() -> Element {
     let duration = runtime();
-    let captions = CAPTIONS.map(|file| format!("/assets/{file}"));
     rsx! {
         dialog { id: "screening", "aria-labelledby": "film-name",
             div { class: "film-bar",
@@ -60,13 +56,12 @@ pub(super) fn Screening() -> Element {
             video {
                 controls: true, preload: "none", "playsinline": true,
                 "aria-label": DESCRIPTION,
-                "data-wide": "/assets/{WIDE_POSTER}",
-                "data-tall": "/assets/{TALL_POSTER}",
-                "data-captions": captions,
+                "data-poster": "/assets/{STEM}.webp",
+                "data-captions": "/assets/{STEM}.en.vtt",
             }
             p { class: "film-note small",
-                "{NOTE} "
-                a { href: "/assets/{STEM}-wide.mp4", "Open video" }
+                span { "Music by Dvořák, performed by the Musopen String Quartet. " }
+                a { href: "/assets/{STEM}.mp4", "Open video" }
             }
         }
     }

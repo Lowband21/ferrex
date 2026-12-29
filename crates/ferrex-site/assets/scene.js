@@ -1,37 +1,36 @@
-// The poster links to a playable file even without the dialog.
-const clip = document.querySelector(".play-scene");
+// Both links still open the MP4 without JavaScript or a native dialog.
 const viewer = document.querySelector("#screening");
 
-if (clip && viewer && typeof viewer.showModal === "function") {
+if (viewer && typeof viewer.showModal === "function") {
   const video = viewer.querySelector("video");
   const close = viewer.querySelector("button");
-  const fallback = viewer.querySelector("a");
-  clip.setAttribute("aria-haspopup", "dialog");
+  let opener;
 
-  clip.addEventListener("click", (event) => {
+  function playFilm(event) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
     event.preventDefault();
-    const tall = matchMedia("(max-width: 620px) and (orientation: portrait)").matches;
-    const mp4 = tall ? clip.dataset.portrait : clip.href;
-    const webm = mp4.replace(/\.mp4$/, ".webm");
-    fallback.href = mp4;
-    video.poster = tall ? video.dataset.tall : video.dataset.wide;
-    if (video.dataset.captions) {
-      const captions = document.createElement("track");
-      captions.kind = "captions";
-      captions.srclang = "en";
-      captions.label = "English";
-      captions.src = video.dataset.captions;
-      video.append(captions);
-    }
+    opener = event.currentTarget;
+    const mp4 = opener.href;
+    const useWebM = !video.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"') &&
+      video.canPlayType('video/webm; codecs="vp9, opus"');
+    video.poster = video.dataset.poster;
+    const captions = document.createElement("track");
+    captions.kind = "captions";
+    captions.srclang = "en";
+    captions.label = "English";
+    captions.src = video.dataset.captions;
+    video.append(captions);
     video.playsInline = true;
-    video.src = video.canPlayType('video/webm; codecs="vp9"') ? webm : mp4;
-    viewer.classList.toggle("portrait", tall);
+    video.src = useWebM ? mp4.replace(/\.mp4$/, ".webm") : mp4;
     viewer.showModal();
     // Native playback controls and the file link remain if playback is blocked.
     video.play().catch(() => {});
-  });
+  }
 
+  for (const link of document.querySelectorAll("a[data-film]")) {
+    link.setAttribute("aria-haspopup", "dialog");
+    link.addEventListener("click", playFilm);
+  }
   close.addEventListener("click", () => viewer.close());
   viewer.addEventListener("close", () => {
     video.pause();
@@ -39,6 +38,6 @@ if (clip && viewer && typeof viewer.showModal === "function") {
     video.removeAttribute("poster");
     video.replaceChildren();
     video.load();
-    clip.focus({ preventScroll: true });
+    opener?.focus({ preventScroll: true });
   });
 }

@@ -18,12 +18,7 @@ pub(super) fn Home() -> Element {
                 p { "Ferrex is an open-source media server you host yourself. Watch your movies and shows in native players on desktop, phone and TV." }
                 div { class: "actions",
                     a { class: "button", href: "/get-started/", "Get Ferrex" Arrow {} }
-                    a { class: "tour", href: "#features",
-                        "Take a tour"
-                        svg { class: "arrow", view_box: "0 0 24 24", "aria-hidden": "true",
-                            path { d: "M12 3v17M5 13l7 7 7-7" }
-                        }
-                    }
+                    PlayFilm { on_poster: false }
                 }
             }
             figure { class: "cinema",
@@ -56,7 +51,7 @@ pub(super) fn Home() -> Element {
                         }
                         "Kitchen"
                     }
-                    PlayFilm {}
+                    PlayFilm { on_poster: true }
                 }
             }
         }

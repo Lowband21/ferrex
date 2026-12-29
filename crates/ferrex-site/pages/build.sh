@@ -23,6 +23,7 @@ if ! command -v cargo >/dev/null; then
 fi
 
 export CARGO_PROFILE_DEV_DEBUG=0
+python3 crates/ferrex-site/media.py
 cargo run --locked --quiet -p ferrex-site
 python3 crates/ferrex-site/pages/pack.py
 python3 crates/ferrex-site/check.py --pages

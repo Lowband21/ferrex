@@ -60,11 +60,6 @@ test-media/
 *.ogv
 # Short films the converter tries each graphics device on
 !crates/ferrex-transcode/src/hardware/films/*.mkv
-# The public website's silent scene in both orientations
-!crates/ferrex-site/assets/both-wide.mp4
-!crates/ferrex-site/assets/both-wide.webm
-!crates/ferrex-site/assets/both-tall.mp4
-!crates/ferrex-site/assets/both-tall.webm
 *.ts
 *.mts
 *.m2ts

@@ -98,6 +98,7 @@ p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
 }
 .button:hover { background: #ffcc9e; }
 .tour .arrow { color: var(--sky); }
+.watch-film svg { width: 1.18em; height: 1.18em; flex: none; fill: var(--sky); }
 .text-link { color: var(--sky); margin-top: 1.1rem; }
 .text-link:hover { text-decoration: underline; text-underline-offset: .28em; }
 .intro {
@@ -185,13 +186,12 @@ p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
   padding: 0;
   border: 0;
   border-radius: 12px;
-  width: min(94vw, 1280px, calc((100dvh - 155px) * 16 / 9));
+  width: min(94vw, 1920px, calc((97dvh - 112px) * 16 / 9));
   max-width: none;
   max-height: 98dvh;
   color: var(--paper);
   background: #0a151d;
 }
-#screening.portrait { width: min(96vw, 720px, calc((100dvh - 152px) * 9 / 16)); }
 #screening::backdrop { background: #010406ed; }
 .film-bar { display: flex; align-items: center; justify-content: space-between; padding: .36rem 1rem; gap: .5rem; }
 .film-bar p { color: var(--paper); font-weight: 540; font-size: 1rem; }
@@ -207,9 +207,26 @@ p strong, p em { color: var(--paper); font-style: normal; font-weight: 580; }
 }
 .film-bar button:focus-visible { outline-offset: 0; border-radius: 4px; }
 #screening video { display: block; width: 100%; aspect-ratio: 16/9; background: #000; }
-#screening.portrait video { aspect-ratio: 9/16; }
-.film-note { padding: .8rem 1rem; text-align: center; }
+.film-note { padding: .8rem 1rem; text-align: center; text-wrap: balance; }
 .film-note a { display: inline-block; color: var(--sky); text-decoration: underline; }
+
+/* Keep the film large when a phone rotates, with the link and Close above it. */
+@media (orientation: landscape) and (max-height: 560px) and (min-height: 268px) {
+  #screening[open] {
+    display: grid;
+    grid-template: "name link close" auto "movie movie movie" auto / 1fr auto auto;
+    align-items: center;
+    column-gap: .75rem;
+    width: min(98vw, calc((98dvh - 46px) * 16 / 9));
+  }
+  .film-bar { display: contents; }
+  .film-bar p { grid-area: name; padding-left: .75rem; font-size: .875rem; }
+  .film-bar button { grid-area: close; margin-right: .375rem; font-size: .875rem; }
+  .film-note { grid-area: link; padding: 0; font-size: .875rem; }
+  .film-note span { display: none; }
+  .film-note a { line-height: 44px; }
+  #screening video { grid-area: movie; min-width: 0; }
+}
 
 .eyeline {
   display: flex;

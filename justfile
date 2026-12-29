@@ -222,6 +222,7 @@ dev: check fmt lint
 
 # Public website
 site-build:
+    python3 crates/ferrex-site/media.py
     cargo run --locked --quiet -p ferrex-site
 
 site-check: site-build

@@ -72,10 +72,14 @@ fn publish(out: &Path) -> io::Result<()> {
     for file in README_ART {
         fs::copy(tour.join(file), dest.join(file))?;
     }
-    let media = film::files().filter(|name| !ASSETS.contains(&name.as_str()));
-    for file in ASSETS.iter().map(|s| s.to_string()).chain(media) {
+    for file in ASSETS.iter().map(|s| s.to_string()).chain(film::files()) {
         fs::copy(assets.join(&file), dest.join(&file)).map_err(|err| {
-            io::Error::new(err.kind(), format!("asset {file}: {err}"))
+            let help = if file.ends_with(".mp4") || file.ends_with(".webm") {
+                " Run just site-build to stage the film."
+            } else {
+                ""
+            };
+            io::Error::new(err.kind(), format!("asset {file}: {err}.{help}"))
         })?;
     }
     for (page, path) in [
@@ -146,6 +150,14 @@ mod tests {
         assert!(html.contains("116 min"));
         assert!(html.contains("/assets/console.webp"));
         assert!(html.contains("/assets/direct.svg"));
+        assert_eq!(
+            html.matches("href=\"/assets/ferrex-quartet-wide.mp4\"")
+                .count(),
+            3
+        );
+        assert!(html.contains("See you at eight · 1:02"));
+        assert!(html.contains("ferrex-quartet-wide.en.vtt"));
+        assert!(!html.contains("both-wide"));
         assert!(!html.contains("autoplay"));
     }
 
