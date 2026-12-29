@@ -24,7 +24,7 @@ use ferrex_core::application::unit_of_work::AppUnitOfWork;
 use ferrex_core::database::PostgresDatabase;
 use ferrex_core::database::repositories::{
     match_decisions::MatchDecisions, media::PostgresMediaRepository,
-    media_problems::MediaProblems,
+    media_problems::MediaProblems, playback_markers::PlaybackMarkers,
 };
 use ferrex_core::database::repository_ports::transcripts::{
     TranscriptProcessingState, TranscriptStatusFilter,
@@ -194,6 +194,7 @@ impl ScanOrchestrator {
             Arc::clone(&image_service),
             Arc::clone(&unit_of_work),
             Arc::new(MatchDecisions::new(queue.pool().clone())),
+            PlaybackMarkers::new(queue.pool().clone()),
             Arc::clone(&events),
             correlations.clone(),
             file_filters.clone(),
@@ -984,11 +985,13 @@ impl fmt::Debug for ActorSystem {
 }
 
 impl ActorSystem {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         tmdb: Arc<TmdbApiProvider>,
         image_service: Arc<ImageService>,
         unit_of_work: Arc<AppUnitOfWork>,
         matches: Arc<dyn MatchLog>,
+        markers: PlaybackMarkers,
         events: Arc<InProcJobEventBus>,
         correlations: CorrelationCache,
         file_filters: ScannerFileFilterPolicy,
@@ -1008,7 +1011,9 @@ impl ActorSystem {
             folder_actor: Arc::new(DefaultFolderScanActor::with_filter_policy(
                 file_filters.clone(),
             )),
-            analyze_actor: Arc::new(DefaultMediaAnalyzeActor::new()),
+            analyze_actor: Arc::new(DefaultMediaAnalyzeActor::with_markers(
+                markers,
+            )),
             titles,
             indexer_actor: Arc::new(DefaultIndexerActor::new(
                 unit_of_work.media_refs.clone(),

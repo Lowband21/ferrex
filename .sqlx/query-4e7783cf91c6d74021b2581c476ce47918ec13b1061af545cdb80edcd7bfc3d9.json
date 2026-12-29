@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_viewings SET last_report_at=clock_timestamp()\n             WHERE owner_id=$1 AND viewing_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e7783cf91c6d74021b2581c476ce47918ec13b1061af545cdb80edcd7bfc3d9"
+}

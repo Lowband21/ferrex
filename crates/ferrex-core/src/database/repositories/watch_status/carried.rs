@@ -377,28 +377,34 @@ async fn carry_ids(tx: &mut Tx<'_>, moves: &[Move], stays: bool) -> Result<()> {
         progress AS (
             INSERT INTO ferrex.user_watch_progress AS known (
                 user_id, media_uuid, media_type, position, duration,
-                last_watched, updated_at
+                last_watched, updated_at, ending_file_id, ending_source_revision, reached_credits
             )
             SELECT seen.user_id, move.new, seen.media_type, seen.position,
-                   seen.duration, seen.last_watched, seen.updated_at
+                   seen.duration, seen.last_watched, seen.updated_at,
+                   seen.ending_file_id, seen.ending_source_revision, seen.reached_credits
             FROM move
             JOIN ferrex.user_watch_progress seen ON seen.media_uuid = move.old
             ON CONFLICT (user_id, media_uuid) DO UPDATE
             SET position = EXCLUDED.position, duration = EXCLUDED.duration,
                 last_watched = EXCLUDED.last_watched,
-                updated_at = EXCLUDED.updated_at
+                updated_at = EXCLUDED.updated_at,
+                reached_credits = EXCLUDED.reached_credits,
+                ending_source_revision = EXCLUDED.ending_source_revision,
+                ending_file_id = EXCLUDED.ending_file_id
             WHERE EXCLUDED.position > known.position
         )
         INSERT INTO ferrex.user_resume_movies AS known (
-            user_id, media_uuid, media_type, position, duration, last_watched
+            user_id, media_uuid, media_type, position, duration, last_watched, ending_file_id, ending_source_revision
         )
         SELECT seen.user_id, move.new, seen.media_type, seen.position,
-               seen.duration, seen.last_watched
+               seen.duration, seen.last_watched, seen.ending_file_id, seen.ending_source_revision
         FROM move
         JOIN ferrex.user_resume_movies seen ON seen.media_uuid = move.old
         ON CONFLICT (user_id, media_uuid) DO UPDATE
         SET position = EXCLUDED.position, duration = EXCLUDED.duration,
-            last_watched = EXCLUDED.last_watched
+            last_watched = EXCLUDED.last_watched,
+            ending_source_revision = EXCLUDED.ending_source_revision,
+            ending_file_id = EXCLUDED.ending_file_id
         WHERE EXCLUDED.position > known.position
         "#,
         &old,
@@ -481,11 +487,12 @@ async fn carry_numbers(
             INSERT INTO ferrex.user_episode_state AS known (
                 user_id, tmdb_series_id, season_number, episode_number,
                 position, duration, last_watched, is_completed,
-                last_media_uuid
+                last_media_uuid, ending_file_id, ending_source_revision, reached_credits
             )
             SELECT seen.user_id, move.new_series, move.new_season,
                    move.new_episode, seen.position, seen.duration,
-                   seen.last_watched, seen.is_completed, seen.last_media_uuid
+                   seen.last_watched, seen.is_completed, seen.last_media_uuid,
+                   seen.ending_file_id, seen.ending_source_revision, seen.reached_credits
             FROM move
             JOIN ferrex.user_episode_state seen
               ON seen.tmdb_series_id = move.series
@@ -500,6 +507,15 @@ async fn carry_numbers(
                 last_watched = GREATEST(
                     known.last_watched, EXCLUDED.last_watched
                 ),
+                ending_file_id = CASE WHEN known.is_completed OR EXCLUDED.is_completed THEN NULL
+                    WHEN EXCLUDED.position > known.position THEN EXCLUDED.ending_file_id
+                    ELSE known.ending_file_id END,
+                ending_source_revision = CASE WHEN known.is_completed OR EXCLUDED.is_completed THEN NULL
+                    WHEN EXCLUDED.position > known.position THEN EXCLUDED.ending_source_revision
+                    ELSE known.ending_source_revision END,
+                reached_credits = CASE WHEN known.is_completed OR EXCLUDED.is_completed THEN NULL
+                    WHEN EXCLUDED.position > known.position THEN EXCLUDED.reached_credits
+                    ELSE known.reached_credits END,
                 is_completed = known.is_completed OR EXCLUDED.is_completed,
                 last_media_uuid = COALESCE(
                     known.last_media_uuid, EXCLUDED.last_media_uuid
@@ -507,11 +523,11 @@ async fn carry_numbers(
         )
         INSERT INTO ferrex.user_resume_episodes AS known (
             user_id, tmdb_series_id, season_number, episode_number,
-            position, duration, last_watched, is_completed
+            position, duration, last_watched, is_completed, ending_file_id, ending_source_revision, reached_credits
         )
         SELECT seen.user_id, move.new_series, move.new_season,
                move.new_episode, seen.position, seen.duration,
-               seen.last_watched, seen.is_completed
+               seen.last_watched, seen.is_completed, seen.ending_file_id, seen.ending_source_revision, seen.reached_credits
         FROM move
         JOIN ferrex.user_resume_episodes seen
           ON seen.tmdb_series_id = move.series
@@ -526,6 +542,15 @@ async fn carry_numbers(
             last_watched = GREATEST(
                 known.last_watched, EXCLUDED.last_watched
             ),
+            ending_file_id = CASE WHEN known.is_completed OR EXCLUDED.is_completed THEN NULL
+                WHEN EXCLUDED.position > known.position THEN EXCLUDED.ending_file_id
+                ELSE known.ending_file_id END,
+            ending_source_revision = CASE WHEN known.is_completed OR EXCLUDED.is_completed THEN NULL
+                WHEN EXCLUDED.position > known.position THEN EXCLUDED.ending_source_revision
+                ELSE known.ending_source_revision END,
+            reached_credits = CASE WHEN known.is_completed OR EXCLUDED.is_completed THEN NULL
+                WHEN EXCLUDED.position > known.position THEN EXCLUDED.reached_credits
+                ELSE known.reached_credits END,
             is_completed = known.is_completed OR EXCLUDED.is_completed
         "#,
         &old.series,

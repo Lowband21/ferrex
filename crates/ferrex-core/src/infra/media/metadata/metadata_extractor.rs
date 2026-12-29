@@ -6,6 +6,7 @@ use super::{
     filename_parser::FilenameParser, hdr_metadata::HdrMetadataExtractor,
     technical_metadata::TechnicalMetadataExtractor,
 };
+use ferrex_transcode::inspect::Chapter;
 use std::path::Path;
 use tracing::{info, warn};
 
@@ -91,13 +92,22 @@ impl MetadataExtractor {
         &mut self,
         file_path: P,
     ) -> Result<MediaFileMetadata> {
-        let file_path = file_path.as_ref();
+        Ok(self.extract_with_chapters(file_path.as_ref(), false)?.0)
+    }
 
+    /// This extra result is transient and never enters MediaFileMetadata,
+    /// scan job payloads, or the metadata sent to a client.
+    pub(crate) fn extract_with_chapters(
+        &mut self,
+        file_path: &Path,
+        include_chapters: bool,
+    ) -> Result<(MediaFileMetadata, Option<Vec<Chapter>>)> {
         info!("Extracting metadata from: {}", file_path.display());
 
         // Extract technical metadata with FFmpeg
-        let technical_metadata =
-            self.technical_extractor.extract_metadata(file_path)?;
+        let (technical_metadata, chapters) = self
+            .technical_extractor
+            .extract_metadata(file_path, include_chapters)?;
 
         // Parse filename for show/episode info
         let parsed_info =
@@ -126,7 +136,7 @@ impl MetadataExtractor {
                 }
             };
 
-        Ok(MediaFileMetadata {
+        let metadata = MediaFileMetadata {
             duration: technical_metadata.duration,
             width: technical_metadata.width,
             height: technical_metadata.height,
@@ -147,6 +157,7 @@ impl MetadataExtractor {
                 .or(technical_metadata.color_space),
             bit_depth: hdr_metadata.bit_depth.or(technical_metadata.bit_depth),
             parsed_info,
-        })
+        };
+        Ok((metadata, chapters))
     }
 }

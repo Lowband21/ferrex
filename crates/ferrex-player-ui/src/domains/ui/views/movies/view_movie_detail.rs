@@ -177,6 +177,11 @@ fn build_movie_detail_model(
     model.metadata =
         movie_metadata_pills(state, media_id, movie, movie_details);
     model.actions = movie_actions(state, media_id);
+    crate::domains::ui::playback_ui::ordinary::cues::append_actions(
+        state,
+        media_id,
+        &mut model.actions,
+    );
     model.show_watch_menu(state.domains.ui.state.navigation.watch_menu());
     if let Some(item) =
         crate::domains::ui::views::detail::page::verified_watch_item(
@@ -331,7 +336,7 @@ fn movie_actions(
             network_gated: false,
         }),
         readiness: page::readiness(state),
-        policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+        policy: crate::domains::ui::playback_ui::start::resume_policy(state),
         mpv: false,
         recovery: Vec::new(),
         sections: Vec::new(),
@@ -688,6 +693,7 @@ mod tests {
         watch.in_progress.insert(
             movie_id.0,
             InProgressItem {
+                ending_file_id: None,
                 media_id: movie_id.0,
                 position: 253.5,
                 duration: 3_600.0,
@@ -803,6 +809,7 @@ mod tests {
         watch.in_progress.insert(
             movie.to_uuid(),
             InProgressItem {
+                ending_file_id: None,
                 media_id: movie.to_uuid(),
                 position: 754.0,
                 duration: 3_600.0,
@@ -841,6 +848,7 @@ mod tests {
         watch.in_progress.insert(
             movie.to_uuid(),
             InProgressItem {
+                ending_file_id: None,
                 media_id: movie.to_uuid(),
                 position: 754.0,
                 duration: 3_600.0,

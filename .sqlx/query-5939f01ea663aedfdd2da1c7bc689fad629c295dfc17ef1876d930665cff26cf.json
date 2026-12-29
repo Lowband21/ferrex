@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO playback_marker_jobs (file_id,library_id,kind)\n             SELECT f.file_id,f.library_id,'match' FROM playback_marker_features f\n              JOIN playback_markers m USING (file_id)\n              WHERE f.library_id=$1 AND f.series_id=$2 AND f.season=$3 AND f.episode<>$4\n                AND m.edited IS NULL AND m.sidecar IS NULL\n                AND NOT (m.suggestions @> '[{\"evidence\":\"template\"}]')\n              ORDER BY abs(f.episode::int-$4), f.episode, f.file_id LIMIT 8\n             ON CONFLICT (file_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5939f01ea663aedfdd2da1c7bc689fad629c295dfc17ef1876d930665cff26cf"
+}

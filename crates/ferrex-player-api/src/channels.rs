@@ -78,6 +78,20 @@ pub struct PersonalChannelError {
 
 pub type PersonalResult<T> = Result<T, PersonalChannelError>;
 
+/// Optional facts for one file's accepted Begin. These fields do not belong
+/// in the immutable delivery binding used on subsequent observations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ViewingConfirmation {
+    /// The requested bookmark after validation against the current cut.
+    pub cue_resume_ms: Option<u64>,
+    /// The matching position of a completed title. Requires an explicit action.
+    pub cue_last_ms: Option<u64>,
+    /// Global item revision after any previous viewing closed during Begin.
+    pub item_revision: Option<u64>,
+    /// True when this viewing has already contributed its one watch.
+    pub completion_recorded: bool,
+}
+
 /// Delivery belongs to the whole immutable operation, including automatic retries.
 /// A rejected later attempt says nothing about an earlier response that was lost.
 pub fn retain_delivery_history<T>(
@@ -1614,6 +1628,13 @@ impl PersonalChannelApi {
         &self,
         prepared: &PreparedPersonal<T>,
     ) -> PersonalResult<T> {
+        self.execute_as(prepared).await
+    }
+
+    async fn execute_as<T, R: serde::de::DeserializeOwned>(
+        &self,
+        prepared: &PreparedPersonal<T>,
+    ) -> PersonalResult<R> {
         if !self.lineage.same(&prepared.lineage) {
             return Err(PersonalChannelError {
                 code: PersonalChannelCode::Authentication,
@@ -2270,6 +2291,165 @@ impl PersonalChannelApi {
         }
         self.prepare(request.command_id, reqwest::Method::POST, path, request)
     }
+    /// Identify the exact file before the decoder starts. Keep the original
+    /// JSON unchanged for older servers and ordinary delivery recovery.
+    pub fn prepare_file_viewing(
+        &self,
+        request: &ferrex_core::domain::watch::BeginOrdinaryViewingRequest,
+        file_id: uuid::Uuid,
+        resume_ms: Option<u64>,
+    ) -> PersonalResult<
+        PreparedPersonal<ferrex_core::domain::watch::OrdinaryViewingBinding>,
+    > {
+        let mut path = format!(
+            "{}?cue_file_id={file_id}",
+            ferrex_core::api::routes::v1::watch::VIEWINGS
+        );
+        if let Some(at) = resume_ms {
+            path.push_str(&format!("&cue_resume_ms={at}"));
+        }
+        self.prepare(request.command_id, reqwest::Method::POST, path, request)
+    }
+
+    /// Read the server's optional bookmark and watch facts alongside Begin.
+    /// Older servers and ordinary requests without a file return only a binding.
+    pub async fn execute_viewing(
+        &self,
+        prepared: &PreparedPersonal<
+            ferrex_core::domain::watch::OrdinaryViewingBinding,
+        >,
+    ) -> PersonalResult<(
+        ferrex_core::domain::watch::OrdinaryViewingBinding,
+        Option<ViewingConfirmation>,
+    )> {
+        #[derive(serde::Deserialize)]
+        struct Receipt {
+            #[serde(flatten)]
+            binding: ferrex_core::domain::watch::OrdinaryViewingBinding,
+            #[serde(default)]
+            cue_resume_ms: serde_json::Value,
+            #[serde(default)]
+            cue_last_ms: serde_json::Value,
+            item_revision: Option<u64>,
+            completion_recorded: Option<bool>,
+        }
+        let receipt: Receipt = self.execute_as(prepared).await?;
+        let cue_resume_ms = receipt.cue_resume_ms.as_u64();
+        let cue_last_ms = receipt.cue_last_ms.as_u64();
+        let confirmation = (cue_resume_ms.is_some()
+            || cue_last_ms.is_some()
+            || receipt.item_revision.is_some()
+            || receipt.completion_recorded.is_some())
+        .then_some(ViewingConfirmation {
+            cue_resume_ms,
+            cue_last_ms,
+            item_revision: receipt.item_revision,
+            completion_recorded: receipt.completion_recorded.unwrap_or(false),
+        });
+        Ok((receipt.binding, confirmation))
+    }
+
+    /// A paused player has no new position or sequence number.
+    pub async fn renew_viewing(
+        &self,
+        binding: &ferrex_core::domain::watch::OrdinaryViewingBinding,
+    ) -> PersonalResult<()> {
+        let bytes = serde_json::to_vec(binding).map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
+        let path = ferrex_core::api::routes::v1::watch::VIEWING_RENEW
+            .replace("{viewing_id}", &binding.viewing_id.to_string());
+        self.client
+            .personal_optional::<()>(
+                &self.lineage,
+                reqwest::Method::POST,
+                &path,
+                &[],
+                Some(&bytes),
+                true,
+                0,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The scene list is a separate, explicit reveal. Never fetch titles or
+    /// thumbnails with a contextual skip prompt.
+    pub async fn playback_cues(
+        &self,
+        file: uuid::Uuid,
+        session: Option<uuid::Uuid>,
+        scenes: bool,
+    ) -> PersonalResult<Option<ferrex_model::playback::cues::PlaybackCues>>
+    {
+        let mut query = Vec::new();
+        if let Some(session) = session {
+            query.push(("session", session.to_string()));
+        }
+        if scenes {
+            query.push(("scenes", "true".to_owned()));
+        }
+        let path = ferrex_core::api::routes::v1::stream::CUES
+            .replace("{id}", &file.to_string());
+        let answer = self
+            .client
+            .personal_optional(
+                &self.lineage,
+                reqwest::Method::GET,
+                &path,
+                &query,
+                None,
+                false,
+                64 * 1024,
+            )
+            .await?;
+        if let Some(map) = &answer
+            && !ferrex_client_core::playback::cues::valid(
+                map, file, session, scenes,
+            )
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            ));
+        }
+        Ok(answer)
+    }
+
+    /// A single explicit choice about an offered skip. No playback position,
+    /// scene list or viewing history accompanies this request.
+    pub async fn report_cue_timing(
+        &self,
+        file: uuid::Uuid,
+        report: &ferrex_model::playback::cues::CueReport,
+    ) -> PersonalResult<()> {
+        if file.is_nil()
+            || report.session.is_nil()
+            || report.revision.is_nil()
+            || report.offer_id.is_nil()
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::NotDispatched,
+            ));
+        }
+        let bytes = serde_json::to_vec(report).map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
+        let path = ferrex_core::api::routes::v1::stream::CUES
+            .replace("{id}", &file.to_string());
+        self.client
+            .personal_optional::<()>(
+                &self.lineage,
+                reqwest::Method::POST,
+                &path,
+                &[],
+                Some(&bytes),
+                true,
+                0,
+            )
+            .await?;
+        Ok(())
+    }
+
     pub fn prepare_ordinary_observation(
         &self,
         request: &ferrex_core::domain::watch::OrdinaryViewingObservationRequest,
@@ -2937,6 +3117,13 @@ mod standard_channel_tests {
         };
         let screen = api.prepare_viewing(&begin, Some(occurrence)).unwrap();
         let plain = api.prepare_ordinary_viewing(&begin).unwrap();
+        let file = Uuid::new_v4();
+        let identified = api.prepare_file_viewing(&begin, file, None).unwrap();
+        assert_eq!(identified.body(), plain.body());
+        assert_eq!(
+            identified.path,
+            format!("/api/v1/watch/viewings?cue_file_id={file}")
+        );
         assert_eq!(screen.body(), plain.body());
         assert!(!plain.path.contains("channel_occurrence"));
         let retry = screen.clone();
@@ -2956,6 +3143,208 @@ mod standard_channel_tests {
         assert!(request.starts_with("POST /api/v1/watch/viewings?"));
         assert!(request.contains(&format!("channel_occurrence={occurrence}")));
     }
+    #[tokio::test]
+    async fn ordinary_cue_read_keeps_scene_destinations_opt_in_and_rejects_stale_sessions()
+     {
+        let file = Uuid::new_v4();
+        let session = Uuid::new_v4();
+        let payload = serde_json::json!({
+            "version": 1, "file_id": file, "session": session, "revision": Uuid::new_v4(),
+            "duration_ms": 100_000, "scene_hint": false, "offers": [],
+            "scenes": [{"id": Uuid::new_v4(), "target_ms": 89_200,
+                        "onset_ms": 90_000, "end_ms": 91_000}]
+        });
+        for (asked, plan, ok) in [
+            (false, session, false),
+            (true, session, true),
+            (true, Uuid::new_v4(), false),
+        ] {
+            let (_, api, server) = fixture(200, payload.clone()).await;
+            let result = api.playback_cues(file, Some(plan), asked).await;
+            assert_eq!(result.is_ok(), ok);
+            let bytes = received(server).await;
+            let request =
+                std::str::from_utf8(&bytes).unwrap().lines().next().unwrap();
+            assert!(request.starts_with(&format!(
+                "GET /api/v1/stream/{file}/cues?session={plan}"
+            )));
+            assert_eq!(request.contains("scenes=true"), asked);
+        }
+        let (_, api, server) = fixture(204, serde_json::Value::Null).await;
+        assert_eq!(api.playback_cues(file, None, false).await.unwrap(), None);
+        let bytes = received(server).await;
+        let line = std::str::from_utf8(&bytes).unwrap().lines().next().unwrap();
+        assert!(!line.contains("session") && !line.contains("scenes"));
+    }
+
+    #[tokio::test]
+    async fn timing_report_contains_only_the_explicit_issue_and_cue_identity() {
+        use ferrex_model::playback::cues::{CueReport, TimingIssue};
+        let file = Uuid::new_v4();
+        for (issue, name, status) in [
+            (TimingIssue::TooEarly, "too_early", 204),
+            (TimingIssue::TooLate, "too_late", 204),
+            (TimingIssue::MissedScene, "missed_scene", 204),
+            (TimingIssue::MissedScene, "missed_scene", 409),
+            (TimingIssue::TooLate, "too_late", 200),
+        ] {
+            let report = CueReport {
+                session: Uuid::new_v4(),
+                revision: Uuid::new_v4(),
+                offer_id: Uuid::new_v4(),
+                issue,
+            };
+            let (_, api, server) =
+                fixture(status, serde_json::Value::Null).await;
+            let error = api
+                .report_cue_timing(Uuid::nil(), &report)
+                .await
+                .unwrap_err();
+            assert_eq!(error.delivery, PersonalDelivery::NotDispatched);
+            let result = api.report_cue_timing(file, &report).await;
+            assert_eq!(result.is_ok(), status == 204);
+            let bytes = received(server).await;
+            let (headers, body) = std::str::from_utf8(&bytes)
+                .unwrap()
+                .split_once("\r\n\r\n")
+                .unwrap();
+            assert_eq!(
+                headers.lines().next().unwrap(),
+                format!("POST /api/v1/stream/{file}/cues HTTP/1.1")
+            );
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(body).unwrap(),
+                serde_json::json!({
+                    "session": report.session,
+                    "revision": report.revision,
+                    "offer_id": report.offer_id,
+                    "issue": name,
+                }),
+            );
+        }
+    }
+
+    fn file_viewing() -> ferrex_core::domain::watch::OrdinaryViewingBinding {
+        ferrex_core::domain::watch::OrdinaryViewingBinding {
+            version: 1,
+            viewing_id: Uuid::new_v4(),
+            media_id: MediaID::Movie(MovieID(Uuid::new_v4())),
+            canonical_media_key: CanonicalMediaKey::Movie {
+                provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+                movie_id: 99,
+            },
+            device_id: Uuid::new_v4(),
+            delivery_id: Uuid::new_v4(),
+            server_generation: 1,
+            revision: 2,
+            progress_policy: ChannelProgressPolicy::Ordinary,
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_protected_resume_is_only_an_optional_begin_echo() {
+        use ferrex_core::domain::watch::{
+            BeginOrdinaryViewingRequest, OrdinaryViewingStartIntent,
+        };
+        let binding = file_viewing();
+        let file = Uuid::new_v4();
+        let begin = BeginOrdinaryViewingRequest {
+            command_id: Uuid::new_v4(),
+            media_id: binding.media_id,
+            intent: OrdinaryViewingStartIntent::Resume,
+            resume_viewing_id: None,
+        };
+        for (echo, last) in [
+            (None, None),
+            (Some(7_150_000_u64), None),
+            (None, Some(7_150_000_u64)),
+        ] {
+            let mut payload = serde_json::to_value(&binding).unwrap();
+            if let Some(at) = echo {
+                payload["cue_resume_ms"] = serde_json::json!(at);
+            }
+            if let Some(at) = last {
+                payload["cue_last_ms"] = serde_json::json!(at);
+            }
+            let (_, api, server) = fixture(200, payload).await;
+            let prepared = api
+                .prepare_file_viewing(&begin, file, Some(7_150_000))
+                .unwrap();
+            let (response, confirmed) =
+                api.execute_viewing(&prepared).await.unwrap();
+            assert_eq!(response, binding);
+            assert_eq!(confirmed.and_then(|c| c.cue_resume_ms), echo);
+            assert_eq!(confirmed.and_then(|c| c.cue_last_ms), last);
+            assert_eq!(confirmed.is_some(), echo.or(last).is_some());
+            let bytes = received(server).await;
+            let (headers, body) = std::str::from_utf8(&bytes)
+                .unwrap()
+                .split_once("\r\n\r\n")
+                .unwrap();
+            assert!(headers.starts_with(&format!(
+                "POST /api/v1/watch/viewings?cue_file_id={file}&cue_resume_ms=7150000"
+            )));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(body).unwrap(),
+                serde_json::to_value(&begin).unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn begin_observes_a_previous_completion_without_a_resume_echo() {
+        use ferrex_core::domain::watch::{
+            BeginOrdinaryViewingRequest, OrdinaryViewingStartIntent,
+        };
+        let binding = file_viewing();
+        let mut payload = serde_json::to_value(&binding).unwrap();
+        payload["completion_recorded"] = serde_json::json!(true);
+        payload["item_revision"] = serde_json::json!(43);
+        let (_, api, server) = fixture(200, payload).await;
+        let begin = BeginOrdinaryViewingRequest {
+            command_id: Uuid::new_v4(),
+            media_id: binding.media_id,
+            intent: OrdinaryViewingStartIntent::Resume,
+            resume_viewing_id: Some(binding.viewing_id),
+        };
+        let prepared = api
+            .prepare_file_viewing(&begin, Uuid::new_v4(), None)
+            .unwrap();
+        let (response, confirmation) =
+            api.execute_viewing(&prepared).await.unwrap();
+        assert_eq!(response, binding);
+        assert_eq!(
+            confirmation,
+            Some(ViewingConfirmation {
+                cue_resume_ms: None,
+                cue_last_ms: None,
+                item_revision: Some(43),
+                completion_recorded: true,
+            })
+        );
+        let _ = received(server).await;
+    }
+
+    #[tokio::test]
+    async fn ordinary_renew_contains_the_binding_only() {
+        let binding = file_viewing();
+        let (_, api, server) = fixture(204, serde_json::Value::Null).await;
+        api.renew_viewing(&binding).await.unwrap();
+        let bytes = received(server).await;
+        let (headers, body) = std::str::from_utf8(&bytes)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        assert!(headers.starts_with(&format!(
+            "POST /api/v1/watch/viewings/{}/renew",
+            binding.viewing_id
+        )));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::to_value(binding).unwrap()
+        );
+    }
+
     fn summary() -> HomeChannelSummariesV1 {
         HomeChannelSummariesV1 {
             version: 1,

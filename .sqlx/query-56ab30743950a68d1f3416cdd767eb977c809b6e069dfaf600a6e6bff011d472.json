@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO playback_markers AS m\n    (file_id,media_id,source_stamp,duration_ms,chapters,recognized,sidecar,suggestions,\n     published,analyzed,sidecar_pending)\nVALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)\nON CONFLICT (file_id) DO UPDATE SET\n    media_id=excluded.media_id,source_stamp=excluded.source_stamp,\n    duration_ms=excluded.duration_ms,chapters=excluded.chapters,\n    recognized=excluded.recognized,sidecar=excluded.sidecar,\n    sidecar_pending=excluded.sidecar_pending,\n    suggestions=excluded.suggestions,published=excluded.published,\n    stale=false,updated_at=now(),analyzed=excluded.analyzed,\n    edit_stamp=CASE WHEN m.media_id=excluded.media_id AND m.duration_ms=excluded.duration_ms\n      AND m.source_stamp=excluded.source_stamp THEN m.edit_stamp END,\n    previous_edit=CASE WHEN m.media_id=excluded.media_id AND m.duration_ms=excluded.duration_ms\n      AND m.source_stamp=excluded.source_stamp THEN m.previous_edit END,\n    revision=CASE WHEN (m.media_id,m.source_stamp,m.duration_ms,m.recognized,\n                        m.sidecar,m.sidecar_pending,m.suggestions,m.published)\n        IS NOT DISTINCT FROM (excluded.media_id,excluded.source_stamp,excluded.duration_ms,\n            excluded.recognized,excluded.sidecar,excluded.sidecar_pending,\n            excluded.suggestions,excluded.published)\n        THEN m.revision ELSE gen_random_uuid() END\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "56ab30743950a68d1f3416cdd767eb977c809b6e069dfaf600a6e6bff011d472"
+}

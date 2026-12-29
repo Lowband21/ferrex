@@ -12,12 +12,13 @@ use crate::infra::{
 use axum::{
     Extension, Json,
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    database::repositories::playbacks::Viewer,
     domain::{
         content_access::AuthorizedCorpus,
         users::{
@@ -61,6 +62,101 @@ pub(super) fn may_play(
         "This account may not play films. An administrator of this server \
          can allow it.",
     ))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CueQuery {
+    session: Option<Uuid>,
+    #[serde(default)]
+    scenes: bool,
+}
+
+// An administrator can stop an Original load while its database session
+// still exists. Use the same device fence as the file delivery route.
+fn check_cue_playback(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    device: Option<Uuid>,
+    file: Uuid,
+) -> Result<(), PlaybackHttpError> {
+    if state.playbacks().is_stopped(&Viewer {
+        user_id: corpus.account_id(),
+        device_session_id: device,
+        media_file_id: file,
+    }) {
+        return Err(PlaybackHttpError::typed(
+            StatusCode::FORBIDDEN,
+            "stopped",
+            STOPPED,
+        ));
+    }
+    Ok(())
+}
+
+pub async fn cues(
+    State(state): State<AppState>,
+    Extension(permissions): Extension<UserPermissions>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(device): Extension<Option<Uuid>>,
+    Path(file): Path<Uuid>,
+    Query(query): Query<CueQuery>,
+) -> Result<Response, PlaybackHttpError> {
+    use ferrex_core::database::repositories::playback_markers::PlaybackMarkers;
+    may_play(&permissions)?;
+    ensure_access(&state, &corpus, file).await?;
+    if query.session.is_some() {
+        check_cue_playback(&state, &corpus, device, file)?;
+    }
+    let markers = PlaybackMarkers::new(state.postgres().pool().clone());
+    let answer = markers
+        .cues(&corpus, file, query.session, device, query.scenes)
+        .await
+        .map_err(|_| PlaybackHttpError::internal())?;
+    let mut response = match answer {
+        Some(value) => Json(ApiResponse::success(value)).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    };
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
+}
+
+/// Only a viewer of this actual playback can flag an offered interval.
+/// Nothing here changes watch state or shares it with the reviewer.
+pub async fn report_cue(
+    State(state): State<AppState>,
+    Extension(permissions): Extension<UserPermissions>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(device): Extension<Option<Uuid>>,
+    Path(file): Path<Uuid>,
+    Json(report): Json<ferrex_model::playback::cues::CueReport>,
+) -> Result<StatusCode, PlaybackHttpError> {
+    use ferrex_core::database::repositories::playback_markers::PlaybackMarkers;
+    may_play(&permissions)?;
+    if !state.playbacks().allow_cue_report(corpus.account_id()) {
+        return Err(PlaybackHttpError::typed(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too-many-timing-reports",
+            "Please wait a minute before sending another timing report.",
+        ));
+    }
+    ensure_access(&state, &corpus, file).await?;
+    check_cue_playback(&state, &corpus, device, file)?;
+    let markers = PlaybackMarkers::new(state.postgres().pool().clone());
+    if !markers
+        .report(&corpus, file, device, report)
+        .await
+        .map_err(|_| PlaybackHttpError::internal())?
+    {
+        return Err(PlaybackHttpError::typed(
+            StatusCode::CONFLICT,
+            "timing-changed",
+            "This jump is no longer available for review.",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn open(

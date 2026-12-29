@@ -117,6 +117,19 @@ impl OrdinaryObservationQueue {
         self.last_sample.as_ref()
     }
 
+    /// On quit the terminal sample supersedes unsent heartbeats. The one
+    /// immutable in-flight command must still be reconciled before it.
+    pub(crate) fn terminal_drain(&self) -> Option<Self> {
+        if self.closed || !self.terminal_captured {
+            return None;
+        }
+        let mut drain = self.clone();
+        drain.queued.retain(|sample| {
+            sample.terminal != OrdinaryViewingTerminal::Heartbeat
+        });
+        Some(drain)
+    }
+
     pub fn capture(&mut self, sample: OrdinaryEngineObservation) -> bool {
         if !ordinary_binding_ledger_ranges(&self.binding)
             || self.viewing_revision < self.binding.revision

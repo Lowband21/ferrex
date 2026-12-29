@@ -317,6 +317,7 @@ fn in_progress(watch: &mut UserWatchState, id: EpisodeID, position: f32) {
     watch.in_progress.insert(
         id.to_uuid(),
         InProgressItem {
+            ending_file_id: None,
             media_id: id.to_uuid(),
             position,
             duration: 1_200.0,
@@ -654,6 +655,31 @@ async fn a_control_that_is_off_says_why_and_does_nothing() {
     assert_eq!(at(&state), (CouchRow::Bar, 0), "it still takes focus");
 }
 
+#[tokio::test]
+async fn the_series_bar_and_next_episode_agree_on_a_late_resume() {
+    let (mut state, series, episodes) = story_details().await;
+    let mut watch = UserWatchState::new();
+    // A 96% stop leaves 48 seconds in this 20-minute episode.
+    in_progress(&mut watch, episodes[1], 1_152.);
+    state.domains.media.state.user_watch_state = Some(watch.clone());
+    assert_eq!(
+        selectors::select_next_episode_for_series(&state, series),
+        Some(episodes[0])
+    );
+
+    watch.resume_policy.completion_threshold = 0.98;
+    watch.resume_policy.resume_min_remaining_seconds = 48.;
+    state.domains.media.state.user_watch_state = Some(watch);
+    assert_eq!(
+        selectors::select_next_episode_for_series(&state, series),
+        Some(episodes[1])
+    );
+    let view = Page::read(&state);
+    let (_, play) = view.bar.at(BarPlace::Primary).unwrap();
+    assert_eq!(play.label, "Resume S1 E2 · 19:12");
+    assert_eq!(view.progress, Some(0.96));
+}
+
 /// Whatever has been watched, Play names and starts the episode the player's
 /// own selector would, and Start over goes back to the first.
 #[tokio::test]
@@ -690,7 +716,7 @@ async fn play_starts_the_episode_it_names() {
         let resumes = matches!(
             ferrex_presentation::play_intent::start_choice(
                 &page::progress(&state, MediaID::Episode(next)),
-                &crate::domains::ui::playback_ui::start::RESUME_POLICY,
+                &crate::domains::ui::playback_ui::start::resume_policy(&state),
             ),
             ferrex_presentation::play_intent::StartChoice::Resume { .. }
         );

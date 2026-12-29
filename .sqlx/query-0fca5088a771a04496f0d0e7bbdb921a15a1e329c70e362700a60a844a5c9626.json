@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.ending_file_id IS NOT NULL AS \"mapped!\",w.position::real AS \"position!\",w.duration::real AS \"duration!\",false AS \"completed!\" FROM user_resume_movies w JOIN movie_references m ON m.id=$2 WHERE w.user_id=$1 AND w.media_type=$3 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision) AND (w.ending_file_id IS NULL OR w.ending_file_id=m.file_id) AND (w.media_uuid=m.id OR EXISTS(SELECT 1 FROM media_files f WHERE f.id=w.media_uuid AND f.media_id=m.id AND f.media_type='movie' AND f.library_id=m.library_id)) ORDER BY w.last_watched DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mapped!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 3,
+        "name": "completed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "0fca5088a771a04496f0d0e7bbdb921a15a1e329c70e362700a60a844a5c9626"
+}

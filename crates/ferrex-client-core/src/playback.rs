@@ -50,6 +50,7 @@ pub use ferrex_api_types::types::playback::{
 };
 
 mod connection;
+pub mod cues;
 mod scale;
 #[cfg(test)]
 mod tests;
@@ -842,6 +843,15 @@ impl FilmPlayback {
 
     pub fn subtitle(&self) -> Option<&FilmSubtitleChoice> {
         self.subtitle.as_ref()
+    }
+
+    /// Cues for the physical file require the original presentation clock.
+    /// A fallback without an accepted plan has no session to bind them to.
+    pub fn original_session(&self) -> Option<Uuid> {
+        self.current
+            .as_ref()
+            .filter(|plan| plan.method == Method::Original && !self.stopped)?
+            .session
     }
 
     /// The viewer has left: what to tell the server, which can then stop its

@@ -13,10 +13,14 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+mpv = ["dep:ferrex-player-mpv", "ferrex-player-mpv/linked"]
+
 [dependencies]
 ferrex-api-types = { path = "../ferrex-api-types" }
 ferrex-console = { path = "../ferrex-console" }
 ferrex-player-kit = { path = "../ferrex-player-kit" }
+ferrex-player-mpv = { workspace = true, optional = true }
 ferrex-settings = { path = "../ferrex-settings" }
 # The same fork and features as the player UI, so both build the same Iced.
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [

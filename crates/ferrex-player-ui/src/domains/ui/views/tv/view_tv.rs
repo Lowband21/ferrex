@@ -6,6 +6,7 @@ use crate::{
             background_ui::BackgroundMessage,
             channels::{ChannelsMessage, authoring::personal},
             messages::UiMessage,
+            playback_ui::start::resume_policy,
             shell_ui::UiShellMessage,
             types::BackdropAspectMode,
             views::{
@@ -617,6 +618,11 @@ pub fn view_episode_detail(
     ));
     model.actions = actions;
     let media = MediaID::Episode(*episode_id);
+    crate::domains::ui::playback_ui::ordinary::cues::append_actions(
+        state,
+        media,
+        &mut model.actions,
+    );
     if let Some(item) =
         page::verified_watch_item(state, media).filter(|item| item.watched)
     {
@@ -735,16 +741,23 @@ fn season_entry_badge(state: &State, season: SeasonID) -> Option<String> {
         .unwrap_or_default();
     let mut watched = 0;
     let mut in_progress = 0;
+    let policy = resume_policy(state);
     for episode in &episodes {
         let fact = page::progress(state, MediaID::Episode(episode.id));
-        let completed = page::verified_watch_item(state, MediaID::Episode(episode.id)).map(|item| item.watched)
-            .unwrap_or_else(|| matches!(fact, play_intent::ProgressFact::Recorded { row } if play_intent::counts_as_watched(&row, &play_intent::ResumePolicy::SERVER_DEFAULT)));
+        let completed = page::verified_watch_item(
+            state,
+            MediaID::Episode(episode.id),
+        )
+        .map_or_else(
+            || {
+                matches!(fact, play_intent::ProgressFact::Recorded { row }
+                if play_intent::counts_as_watched(&row, &policy))
+            },
+            |item| item.watched,
+        );
         watched += u32::from(completed);
         in_progress += u32::from(matches!(
-            play_intent::start_choice(
-                &fact,
-                &play_intent::ResumePolicy::SERVER_DEFAULT
-            ),
+            play_intent::start_choice(&fact, &policy),
             play_intent::StartChoice::Resume { .. }
         ));
     }
@@ -775,14 +788,12 @@ fn decorate_episode_rail(
             _ => None,
         }
     });
+    let policy = resume_policy(state);
     for (item, episode) in rail.items.iter_mut().zip(episodes) {
         let fact = page::progress(state, MediaID::Episode(episode.id));
         let (watched, progress, position) = match fact {
             play_intent::ProgressFact::Recorded { row } => (
-                play_intent::counts_as_watched(
-                    &row,
-                    &play_intent::ResumePolicy::SERVER_DEFAULT,
-                ),
+                play_intent::counts_as_watched(&row, &policy),
                 row.duration_ms
                     .filter(|d| *d > 0)
                     .map(|d| row.position_ms as f32 / d as f32),
@@ -815,10 +826,7 @@ fn decorate_episode_rail(
         item.on_play = Some((
             detail_page::episode_play_label(
                 matches!(
-                    play_intent::start_choice(
-                        &fact,
-                        &play_intent::ResumePolicy::SERVER_DEFAULT
-                    ),
+                    play_intent::start_choice(&fact, &policy),
                     play_intent::StartChoice::Resume { .. }
                 ),
                 u32::from(episode.season_number.value()),
@@ -1174,7 +1182,7 @@ fn tv_action_view(
     input: &TvActionInput<'_>,
     site: page::DetailSite,
 ) -> (DetailPageView, page::Targets, Option<page::Gate>) {
-    let policy = crate::domains::ui::playback_ui::start::RESUME_POLICY;
+    let policy = input.state.map(resume_policy).unwrap_or_default();
     let target_media = input.target.map(|target| MediaID::Episode(target.id));
     let playback = match input.kind {
         DetailKind::Episode => PlaybackFacts::Item {
@@ -1819,6 +1827,7 @@ mod tests {
         watch.in_progress.insert(
             episodes[1].0,
             InProgressItem {
+                ending_file_id: None,
                 media_id: episodes[1].0,
                 position: 624.,
                 duration: 1_200.,
@@ -1961,6 +1970,7 @@ mod tests {
         watch.in_progress.insert(
             episodes[0].0,
             InProgressItem {
+                ending_file_id: None,
                 media_id: episodes[0].0,
                 position: 624.,
                 duration: 1200.,
@@ -2092,6 +2102,7 @@ mod tests {
                     watch.in_progress.insert(
                         episode_id.0,
                         InProgressItem {
+                            ending_file_id: None,
                             media_id: episode_id.0,
                             position,
                             duration: 1_200.0,

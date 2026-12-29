@@ -136,6 +136,9 @@ impl MpvPlaybackAdapter {
                 self.snapshot.first_playing_position = None;
                 self.snapshot.last_position_sequence = None;
                 self.snapshot.last_seek_completion_sequence = None;
+                self.snapshot.last_seek_landing = None;
+                self.snapshot.last_rejected_seek = None;
+                self.snapshot.film_reload = None;
                 // Never leave old capabilities on mpv's playlist.
                 if let Ok(worker) = self.worker() {
                     let request = worker.command_async(["playlist-clear"]);

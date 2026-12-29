@@ -438,6 +438,7 @@ fn apply_snapshot_to_domain(
         state.follow_film_note();
     }
 
+    settle_ordinary_seek(state, snapshot);
     state.seeking = backend_seeking;
     if !backend_seeking {
         state.seek_started_time = None;
@@ -446,6 +447,34 @@ fn apply_snapshot_to_domain(
         state.seeking = false;
         state.seek_started_time = None;
         state.dragging = false;
+    }
+}
+
+/// Retire the ordinary seek when this decoder confirms the landing or
+/// explicitly rejects the command before a physical seek. A timeout alone
+/// proves neither. Channel checkpoints own their own correlation fence.
+fn settle_ordinary_seek(
+    state: &mut PlayerDomainState,
+    snapshot: &PlaybackSnapshot,
+) {
+    if let Some(after) = state.channel_seek_after
+        && matches!(
+            state.identified_playback,
+            Some(IdentifiedPlaybackBinding::Ordinary(_))
+        )
+        && matches!(state.playback_context, PlaybackContext::Ordinary)
+        && snapshot.generation == state.playback_generation
+        && matches!(
+            snapshot.state,
+            PlaybackState::Playing | PlaybackState::Paused
+        )
+        && snapshot.capabilities.correlated_seek
+        && (state.ordinary_seek_confirmed(snapshot)
+            || snapshot
+                .last_rejected_seek
+                .is_some_and(|rejected| rejected > after))
+    {
+        state.channel_seek_after = None;
     }
 }
 
@@ -732,6 +761,9 @@ where
         }
     }
 
+    // Capture the sequence before dispatch. A no-op (e.g. rewind at zero)
+    // or synchronous failure must leave any earlier seek fence untouched.
+    let mut ordinary_seek_after = None;
     if matches!(
         state.identified_playback,
         Some(IdentifiedPlaybackBinding::Ordinary(_))
@@ -748,7 +780,7 @@ where
                 | PlayerMessage::SeekRelative(_)
                 | PlayerMessage::SeekRelativeWithoutControls(_)
         ) {
-            state.channel_seek_after =
+            ordinary_seek_after =
                 state.playback_snapshot().and_then(|s| s.last_sequence);
         }
     }
@@ -914,7 +946,9 @@ where
 
     match message {
         // Story actions require the shell's captured login and file revision.
-        PlayerMessage::Story(_) => DomainUpdateResult::task(Task::none()),
+        PlayerMessage::Story(_) | PlayerMessage::Cue(_) => {
+            DomainUpdateResult::task(Task::none())
+        }
         PlayerMessage::ToggleQueue
         | PlayerMessage::OpenOutputPicker
         | PlayerMessage::QueueJump(_, _)
@@ -1333,8 +1367,6 @@ where
                         "Starting seek to position: {:.2}s",
                         seek_position
                     );
-                    state.seeking = true;
-                    state.seek_started_time = Some(std::time::Instant::now());
                     let duration = Duration::try_from_secs_f64(seek_position)
                         .unwrap_or_default();
                     if let Err(err) = video.seek(duration, false) {
@@ -1343,6 +1375,12 @@ where
                             duration.as_secs_f64(),
                             err
                         );
+                    } else {
+                        if let Some(after) = ordinary_seek_after {
+                            state.channel_seek_after = Some(after);
+                        }
+                        state.seeking = true;
+                        state.seek_started_time = Some(Instant::now());
                     }
                 }
                 state.update_controls(true);
@@ -1466,6 +1504,9 @@ where
                         effective_delta, err
                     );
                 } else {
+                    if let Some(after) = ordinary_seek_after {
+                        state.channel_seek_after = Some(after);
+                    }
                     state.seeking = true;
                     state.seek_started_time = Some(Instant::now());
                     // Update position immediately for responsive controls. The
@@ -2084,6 +2125,9 @@ where
                     duration.as_secs_f64()
                 );
             } else {
+                if let Some(after) = ordinary_seek_after {
+                    state.channel_seek_after = Some(after);
+                }
                 state.dragging = false;
                 state.seeking = true;
                 state.seek_started_time = Some(Instant::now());
@@ -2584,10 +2628,21 @@ fn ordinary_snapshot_task<P: PlaybackUpdatePort + 'static>(
     snapshot: &PlaybackSnapshot,
     terminal: OrdinaryViewingTerminal,
 ) -> Task<P::AppMessage> {
+    capture_ordinary_snapshot(state, snapshot, terminal)
+        .map_or_else(Task::none, P::ordinary_viewing_observation)
+}
+
+fn capture_ordinary_snapshot(
+    state: &mut PlayerDomainState,
+    snapshot: &PlaybackSnapshot,
+    terminal: OrdinaryViewingTerminal,
+) -> Option<OrdinaryViewingObservationRequest> {
+    // Stop can drain the decoder before PlaybackEventsReady runs.
+    settle_ordinary_seek(state, snapshot);
     let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
         &state.identified_playback
     else {
-        return Task::none();
+        return None;
     };
     // An explicit replacement can retire a parent while its replay is
     // on screen. Only Stop may reuse the exact parked observation.
@@ -2599,7 +2654,7 @@ fn ordinary_snapshot_task<P: PlaybackUpdatePort + 'static>(
         })
         || state.current_media_id != Some(binding.media_id)
     {
-        return Task::none();
+        return None;
     }
     let position_sequence = snapshot.last_position_sequence;
     let position_confirmed = position_sequence.is_some()
@@ -2617,54 +2672,94 @@ fn ordinary_snapshot_task<P: PlaybackUpdatePort + 'static>(
                 PlaybackState::Playing | PlaybackState::Paused
             ))
     {
-        return Task::none();
+        return None;
     }
     if terminal == OrdinaryViewingTerminal::Eof
         && !(snapshot.state == PlaybackState::Ended
             && snapshot.end_reason == Some(EndReason::Eof))
     {
-        return Task::none();
+        return None;
     }
-    let Some(queue) = state.ordinary_observations.get_mut(&binding.delivery_id)
-    else {
-        return Task::none();
-    };
-    let sample =
-        if terminal == OrdinaryViewingTerminal::Stop && !position_confirmed {
-            // A pending seek/load cannot turn a requested cursor into evidence.
-            // Closure can still carry this delivery's last captured actual sample.
-            let Some(mut sample) = queue.last_sample().cloned() else {
-                return Task::none();
-            };
-            sample.terminal = OrdinaryViewingTerminal::Stop;
-            sample
-        } else {
-            let sequence = if terminal == OrdinaryViewingTerminal::Eof {
-                snapshot.last_sequence.or(position_sequence)
-            } else {
-                position_sequence
-            };
-            let Some(sequence) = sequence else {
-                return Task::none();
-            };
-            OrdinaryEngineObservation {
-                local_engine_generation: snapshot.generation.get(),
-                event_sequence: sequence.get(),
-                position_ms: snapshot.position.as_millis().min(u64::MAX as u128)
-                    as u64,
-                duration_ms: snapshot
-                    .duration
-                    .map(|d| d.as_millis().min(u64::MAX as u128) as u64),
-                terminal,
+    let queue = state.ordinary_observations.get_mut(&binding.delivery_id)?;
+    let sample = if !position_confirmed {
+        // A pending seek/load cannot turn a requested cursor into evidence.
+        // Closure can still carry this delivery's last captured actual sample.
+        let mut sample = queue.last_sample().cloned()?;
+        if terminal == OrdinaryViewingTerminal::Eof {
+            // EOF establishes a new terminal event only. It cannot attest
+            // to a landing or close a different decoder's observation.
+            let sequence = snapshot.last_sequence?;
+            if sample.local_engine_generation != snapshot.generation.get() {
+                return None;
             }
+            sample.event_sequence = sequence.get();
+        }
+        sample.terminal = terminal;
+        sample
+    } else {
+        let sequence = if terminal == OrdinaryViewingTerminal::Eof {
+            snapshot.last_sequence.or(position_sequence)
+        } else {
+            position_sequence
         };
+        let sequence = sequence?;
+        OrdinaryEngineObservation {
+            local_engine_generation: snapshot.generation.get(),
+            event_sequence: sequence.get(),
+            position_ms: snapshot.position.as_millis().min(u64::MAX as u128)
+                as u64,
+            duration_ms: snapshot
+                .duration
+                .map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+            terminal,
+        }
+    };
     let was_pending = queue.pending().is_some();
     if !queue.capture(sample) || was_pending {
-        return Task::none();
+        return None;
     }
-    queue
-        .dispatch()
-        .map_or_else(Task::none, P::ordinary_viewing_observation)
+    queue.dispatch()
+}
+
+/// Freeze the current local delivery before native shutdown. A preceding
+/// Stop or EOF may already have reset the player, leaving only its queue.
+/// Returning a copy lets the app finish it without running player effects.
+pub fn ordinary_shutdown_queue(
+    state: &mut PlayerDomainState,
+    binding: &crate::channel_mode::OrdinaryViewingBinding,
+) -> Option<OrdinaryObservationQueue> {
+    let delivery = binding.delivery_id;
+    let queue = state.ordinary_observations.get(&delivery)?;
+    if queue.binding() != binding || queue.is_closed() {
+        return None;
+    }
+    if let Some(terminal) = queue.terminal_drain() {
+        return Some(terminal);
+    }
+    if !matches!(&state.identified_playback,
+        Some(IdentifiedPlaybackBinding::Ordinary(active)) if active == binding)
+        || !matches!(state.playback_context, PlaybackContext::Ordinary)
+        || state.companion_start_unconfirmed
+        || state.pending_identified_playback.is_some()
+        || state.pending_channel_ticket.is_some()
+        || state.ordinary_recovery_pending
+        || state.untitled.is_some()
+    {
+        return None;
+    }
+    if let Some(video) = state.video_opt.as_mut() {
+        video.synchronize_snapshot();
+    }
+    let snapshot = state.playback_snapshot().cloned()?;
+    let terminal = if snapshot.state == PlaybackState::Ended
+        && snapshot.end_reason == Some(EndReason::Eof)
+    {
+        OrdinaryViewingTerminal::Eof
+    } else {
+        OrdinaryViewingTerminal::Stop
+    };
+    let _ = capture_ordinary_snapshot(state, &snapshot, terminal);
+    state.ordinary_observations.get(&delivery)?.terminal_drain()
 }
 
 fn ordinary_current_task<P: PlaybackUpdatePort + 'static>(
@@ -2701,8 +2796,22 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
         .filter(|snapshot| {
             snapshot.generation == state.playback_generation
                 && snapshot.last_position_sequence.is_some()
+                && state.ordinary_seek_confirmed(snapshot)
+                && !matches!(
+                    snapshot.state,
+                    PlaybackState::Loading
+                        | PlaybackState::Seeking
+                        | PlaybackState::Idle
+                )
         })
         .map(|snapshot| snapshot.position.as_secs_f32())
+        .or_else(|| {
+            state
+                .ordinary_observations
+                .get(&binding.delivery_id)?
+                .last_sample()
+                .map(|s| s.position_ms as f32 / 1000.0)
+        })
         .filter(|position| *position > 0.0);
     if let Some(position) = observed {
         state.pending_resume_position = Some(position);
@@ -5289,6 +5398,149 @@ mod tests {
         state
     }
 
+    /// A real file-backed decoder and a real, bounded EDL child use the
+    /// same production plan gate. The ticket service is local to the test.
+    #[cfg(all(feature = "mpv", feature = "test-support"))]
+    #[tokio::test]
+    #[ignore = "requires linked libmpv and FERREX_TEST_NULL_OUTPUT=1"]
+    async fn linked_exact_cue_seek_scene_restores_the_parked_decoder() {
+        use crate::{
+            film::tests::{opened, plays},
+            story::ReturnPoint,
+            video::open_playback_session,
+        };
+        use ferrex_core::player_prelude::{LibraryId, MediaFile};
+
+        assert_eq!(
+            std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref(),
+            Ok("1")
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ferrex-transcode/src/hardware/films/hd.mkv")
+            .canonicalize()
+            .unwrap();
+        let api = TestApiService::new("https://ferrex.example");
+        let plan = opened(&api, plays(None, serde_json::json!([])))
+            .await
+            .unwrap();
+        let session = plan.original_session().unwrap();
+        let local =
+            PlaybackSource::new(url::Url::from_file_path(path).unwrap())
+                .with_start_paused(true);
+        let mut state = m1_ordinary_state(m1_snapshot(2_000, Some(10_000)));
+        state.test_snapshot = None;
+        state.current_media = Some(MediaFile {
+            id: Uuid::from_u128(0x51),
+            media_id: state.current_media_id.unwrap(),
+            path: "hd.mkv".into(),
+            filename: "hd.mkv".into(),
+            size: 1,
+            discovered_at: Default::default(),
+            created_at: Default::default(),
+            media_file_metadata: None,
+            library_id: LibraryId(Uuid::new_v4()),
+        });
+        state.backend_request = BackendRequest::NativeWindowProbe;
+        state.video_opt = Some(
+            open_playback_session(
+                &local,
+                Duration::from_secs(2),
+                state.playback_generation,
+                state.backend_request,
+            )
+            .unwrap(),
+        );
+        state
+            .set_playback_source(local.with_film(plan.film().unwrap().clone()));
+        let owner = state.video_opt.as_ref().unwrap().native_owner_identity();
+        let binding = state.identified_playback.clone();
+
+        for natural_end in [false, true] {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let point = loop {
+                state.video_opt.as_mut().unwrap().synchronize_snapshot();
+                if let Some(point) = ReturnPoint::capture(&state, true) {
+                    break point;
+                }
+                assert!(Instant::now() < deadline, "parent failed to pause");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let parent = state.playback_snapshot().unwrap().clone();
+            assert!(
+                parent.position.abs_diff(Duration::from_secs(2))
+                    <= Duration::from_millis(42)
+            );
+            // A clamped seek has zero effective movement. The next pause
+            // and the parked preview must not wait for a phantom landing.
+            let _ = record_update(
+                &mut state,
+                &mut TestUi::default(),
+                PlayerMessage::SeekRelative(0.0),
+            );
+            assert!(state.channel_seek_after.is_none());
+            assert!(point.start_extra_scene(&mut state, session, 6_250, 7_500));
+            let mut duration = None;
+            let scene = loop {
+                let video = state.video_opt.as_mut().unwrap();
+                video.synchronize_snapshot();
+                assert_eq!(video.snapshot(), &parent);
+                let child = video.story_snapshot().unwrap();
+                assert_eq!(child.generation, point.child());
+                assert_ne!(child.generation, parent.generation);
+                duration = child.duration.or(duration);
+                if child.state == PlaybackState::Ended {
+                    assert_eq!(child.end_reason, Some(EndReason::Eof));
+                    assert!(natural_end, "the preview ended before Back");
+                    break child.clone();
+                }
+                if !natural_end && child.is_playing() && duration.is_some() {
+                    break child.clone();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "scene failed to play: {child:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            assert!(
+                duration.unwrap().abs_diff(Duration::from_millis(1_250))
+                    <= Duration::from_millis(42)
+            );
+            // A delayed parent heartbeat and a child EOF can coincide. Neither
+            // may publish a new ordinary position or close the main viewing.
+            for (snapshot, terminal) in [
+                (&parent, OrdinaryViewingTerminal::Heartbeat),
+                (
+                    &scene,
+                    if natural_end {
+                        OrdinaryViewingTerminal::Eof
+                    } else {
+                        OrdinaryViewingTerminal::Stop
+                    },
+                ),
+            ] {
+                let task = ordinary_snapshot_task::<RecordingPort>(
+                    &mut state, snapshot, terminal,
+                );
+                assert_eq!(task.units(), 0);
+            }
+            assert!(
+                state
+                    .ordinary_observations
+                    .values()
+                    .all(|q| q.pending().is_none())
+            );
+            assert!(point.restore(&mut state));
+            let restored = state.video_opt.as_ref().unwrap();
+            assert_eq!(restored.native_owner_identity(), owner);
+            assert!(restored.story_snapshot().is_none());
+            assert!(restored.snapshot().is_paused());
+            assert_eq!(restored.snapshot().position, parent.position);
+            assert_eq!(state.identified_playback, binding);
+            assert_eq!(state.original_session(), Some(session));
+        }
+    }
+
     #[cfg(feature = "mpv")]
     #[test]
     #[ignore = "requires FERREX_MPV_SMOKE_MEDIA and a working desktop VO"]
@@ -6117,6 +6369,181 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_seek_without_dispatch_preserves_the_previous_fence() {
+        use crate::contract::EventSequence;
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(0, Some(100_000)));
+        let mut ui = TestUi::default();
+        // The test decoder has a position but cannot dispatch commands.
+        for previous in [None, Some(EventSequence::new(1))] {
+            state.channel_seek_after = previous;
+            for message in [
+                PlayerMessage::SeekRelative(-10.0),
+                PlayerMessage::SeekRelativeWithoutControls(0.0),
+                PlayerMessage::SeekTo(Duration::from_secs(30)),
+            ] {
+                record_update(&mut state, &mut ui, message);
+                assert_eq!(state.channel_seek_after, previous);
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_rejection_releases_only_the_matching_seek_for_reports() {
+        use crate::contract::{
+            EventSequence, PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+        };
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for terminal in [
+            OrdinaryViewingTerminal::Heartbeat,
+            OrdinaryViewingTerminal::Stop,
+        ] {
+            let mut snapshot = m1_snapshot(10_000, Some(100_000));
+            let mut state = m1_ordinary_state(snapshot.clone());
+            let generation = snapshot.generation;
+            let event = |sequence, event| PlaybackEventEnvelope {
+                generation,
+                sequence: EventSequence::new(sequence),
+                event,
+            };
+            let after = EventSequence::new(3);
+            state.channel_seek_after = Some(after);
+            snapshot.last_rejected_seek = Some(EventSequence::new(2));
+            apply_snapshot_to_domain(&mut state, &snapshot);
+            assert_eq!(state.channel_seek_after, Some(after));
+            reduce_event(&mut snapshot, event(4, PlaybackEvent::SeekRejected));
+            let mut other = snapshot.clone();
+            other.generation = crate::contract::SessionGeneration::new(8);
+            apply_snapshot_to_domain(&mut state, &other);
+            assert_eq!(state.channel_seek_after, Some(after));
+            reduce_event(
+                &mut snapshot,
+                event(
+                    5,
+                    PlaybackEvent::PositionChanged(Duration::from_millis(
+                        10_100,
+                    )),
+                ),
+            );
+            if terminal == OrdinaryViewingTerminal::Heartbeat {
+                apply_snapshot_to_domain(&mut state, &snapshot);
+                assert!(state.channel_seek_after.is_none());
+            }
+            // Stop can receive the rejection and new frame in one drain.
+            RECORDS.lock().unwrap().clear();
+            drop(ordinary_snapshot_task::<RecordingPort>(
+                &mut state, &snapshot, terminal,
+            ));
+            assert!(state.channel_seek_after.is_none());
+            assert!(matches!(RECORDS.lock().unwrap().as_slice(),
+                [RecordedMessage::Ordinary(request)] if request.terminal == terminal
+                && request.position_ms == 10_100 && request.event_sequence == 5));
+            state.channel_seek_after = Some(EventSequence::new(5));
+            apply_snapshot_to_domain(&mut state, &snapshot);
+            assert!(!state.ordinary_seek_confirmed(&snapshot));
+        }
+        RECORDS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn ordinary_stop_after_quality_change_keeps_the_last_confirmed_position() {
+        use crate::contract::{
+            EventSequence, FilmReload, PlaybackEvent, PlaybackEventEnvelope,
+            reduce_event,
+        };
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for seek_landed_before_reload in [true, false] {
+            RECORDS.lock().unwrap().clear();
+            let mut snapshot = m1_snapshot(10_000, Some(100_000));
+            let mut state = m1_ordinary_state(snapshot.clone());
+            let generation = snapshot.generation;
+            let event = |sequence, event| PlaybackEventEnvelope {
+                generation,
+                sequence: EventSequence::new(sequence),
+                event,
+            };
+            state.channel_seek_after = Some(EventSequence::new(3));
+            if seek_landed_before_reload {
+                reduce_event(
+                    &mut snapshot,
+                    event(
+                        4,
+                        PlaybackEvent::SeekCompleted {
+                            position: Duration::from_secs(70),
+                        },
+                    ),
+                );
+                apply_snapshot_to_domain(&mut state, &snapshot);
+                assert!(state.channel_seek_after.is_none());
+            }
+            reduce_event(
+                &mut snapshot,
+                event(5, PlaybackEvent::StateChanged(PlaybackState::Loading)),
+            );
+            snapshot.film_reload =
+                Some(FilmReload::Pending(EventSequence::new(5)));
+            reduce_event(
+                &mut snapshot,
+                event(
+                    6,
+                    PlaybackEvent::PositionChanged(Duration::from_secs(70)),
+                ),
+            );
+            reduce_event(
+                &mut snapshot,
+                event(7, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+            );
+            apply_snapshot_to_domain(&mut state, &snapshot);
+            drop(ordinary_snapshot_task::<RecordingPort>(
+                &mut state,
+                &snapshot,
+                OrdinaryViewingTerminal::Heartbeat,
+            ));
+            assert!(
+                RECORDS.lock().unwrap().is_empty(),
+                "startup cursor was not a frame"
+            );
+            assert_eq!(
+                state.channel_seek_after.is_none(),
+                seek_landed_before_reload
+            );
+
+            reduce_event(
+                &mut snapshot,
+                event(
+                    8,
+                    PlaybackEvent::PositionChanged(Duration::from_secs(71)),
+                ),
+            );
+            snapshot.film_reload =
+                Some(FilmReload::Confirmed(EventSequence::new(5)));
+            apply_snapshot_to_domain(&mut state, &snapshot);
+            assert!(state.channel_seek_after.is_none());
+            reduce_event(
+                &mut snapshot,
+                event(
+                    9,
+                    PlaybackEvent::PositionChanged(Duration::from_secs(96)),
+                ),
+            );
+            drop(ordinary_snapshot_task::<RecordingPort>(
+                &mut state,
+                &snapshot,
+                OrdinaryViewingTerminal::Stop,
+            ));
+            assert!(
+                matches!(RECORDS.lock().unwrap().as_slice(), [RecordedMessage::Ordinary(request)]
+                if request.position_ms == 96_000 && request.event_sequence == 9)
+            );
+            // The same witness cannot release a later seek in this source.
+            state.channel_seek_after = Some(EventSequence::new(8));
+            apply_snapshot_to_domain(&mut state, &snapshot);
+            assert!(!state.ordinary_seek_confirmed(&snapshot));
+        }
+        RECORDS.lock().unwrap().clear();
+    }
+
+    #[test]
     fn m1_ordinary_seek_requires_new_actual_correlated_position_and_generation()
     {
         use crate::contract::{
@@ -6235,6 +6662,216 @@ mod tests {
             .is_empty()
         );
     }
+    #[test]
+    fn ordinary_eof_after_an_unconfirmed_seek_preserves_the_actual_sample() {
+        use crate::contract::{
+            EventSequence, PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+        };
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let target = Duration::from_secs(96);
+        for event in [
+            PlaybackEvent::SeekPreviewed { position: target },
+            PlaybackEvent::PositionChanged(target),
+        ] {
+            let mut snapshot = m1_snapshot(10_000, Some(100_000));
+            let mut state = m1_ordinary_state(snapshot.clone());
+            let mut ui = TestUi::default();
+            let records = record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ProgressHeartbeat,
+            );
+            let [RecordedMessage::Ordinary(first)] = records.as_slice() else {
+                panic!("missing actual sample");
+            };
+            state.channel_seek_after = snapshot.last_sequence;
+            let generation = snapshot.generation;
+            for (sequence, event) in
+                [(4, event), (5, PlaybackEvent::Ended(EndReason::Eof))]
+            {
+                reduce_event(
+                    &mut snapshot,
+                    PlaybackEventEnvelope {
+                        generation,
+                        sequence: EventSequence::new(sequence),
+                        event,
+                    },
+                );
+            }
+            drop(ordinary_snapshot_task::<RecordingPort>(
+                &mut state,
+                &snapshot,
+                OrdinaryViewingTerminal::Eof,
+            ));
+            state.reset();
+            let records = record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::OrdinaryViewingAcknowledged {
+                    request: first.clone(),
+                    receipt: m1_receipt(first, false),
+                },
+            );
+            let [RecordedMessage::Ordinary(eof)] = records.as_slice() else {
+                panic!("missing EOF after heartbeat receipt");
+            };
+            assert_eq!(eof.terminal, OrdinaryViewingTerminal::Eof);
+            assert_eq!(eof.event_sequence, 5);
+            assert_eq!(eof.local_engine_generation, generation.get());
+            assert_eq!(eof.position_ms, 10_000);
+            assert_eq!(eof.duration_ms, Some(100_000));
+        }
+    }
+
+    #[test]
+    fn ordinary_eof_never_invents_or_borrows_a_missing_position() {
+        use crate::contract::{EventSequence, SessionGeneration};
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for older_decoder in [false, true] {
+            let mut snapshot = m1_snapshot(10_000, Some(100_000));
+            let mut state = m1_ordinary_state(snapshot.clone());
+            RECORDS.lock().unwrap().clear();
+            if older_decoder {
+                drop(ordinary_snapshot_task::<RecordingPort>(
+                    &mut state,
+                    &snapshot,
+                    OrdinaryViewingTerminal::Heartbeat,
+                ));
+                snapshot.generation = SessionGeneration::new(8);
+                state.playback_generation = snapshot.generation;
+            }
+            snapshot.position = Duration::from_secs(96);
+            snapshot.last_position_sequence = None;
+            snapshot.last_sequence = Some(EventSequence::new(5));
+            snapshot.state = PlaybackState::Ended;
+            snapshot.end_reason = Some(EndReason::Eof);
+            drop(ordinary_snapshot_task::<RecordingPort>(
+                &mut state,
+                &snapshot,
+                OrdinaryViewingTerminal::Eof,
+            ));
+            let queue = state.ordinary_observations.values().next().unwrap();
+            assert_eq!(
+                queue.last_sample().map(|s| s.terminal),
+                older_decoder.then_some(OrdinaryViewingTerminal::Heartbeat),
+            );
+        }
+        RECORDS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn shutdown_prioritizes_latest_position_after_immutable_heartbeat() {
+        let mut snapshot = m1_snapshot(95_000, Some(100_000));
+        let mut state = m1_ordinary_state(snapshot.clone());
+        let first = capture_ordinary_snapshot(
+            &mut state,
+            &snapshot,
+            OrdinaryViewingTerminal::Heartbeat,
+        )
+        .unwrap();
+        snapshot.position = Duration::from_secs(98);
+        snapshot.last_sequence = Some(crate::contract::EventSequence::new(4));
+        snapshot.last_position_sequence = snapshot.last_sequence;
+        assert!(
+            capture_ordinary_snapshot(
+                &mut state,
+                &snapshot,
+                OrdinaryViewingTerminal::Heartbeat,
+            )
+            .is_none()
+        );
+        // A rewind reached the decoder after the last heartbeat. Ignore both
+        // the unsent sample and any newer, unobserved UI position.
+        snapshot.position = Duration::from_millis(72_430);
+        snapshot.last_sequence = Some(crate::contract::EventSequence::new(5));
+        snapshot.last_position_sequence = snapshot.last_sequence;
+        state.test_snapshot = Some(snapshot);
+        state.last_valid_position = 99.0;
+        let mut queue =
+            ordinary_shutdown_queue(&mut state, &first.binding).unwrap();
+        assert_eq!(queue.dispatch().as_ref(), Some(&first));
+        assert!(queue.acknowledge(&first, &m1_receipt(&first, false)));
+        let stop = queue.dispatch().unwrap();
+        assert_eq!(stop.terminal, OrdinaryViewingTerminal::Stop);
+        assert_eq!(stop.position_ms, 72_430);
+        assert_eq!(stop.event_sequence, 5);
+        assert_eq!(
+            stop.expected_viewing_revision,
+            first.expected_viewing_revision + 1
+        );
+        assert!(queue.acknowledge(&stop, &m1_receipt(&stop, true)));
+        assert!(queue.dispatch().is_none());
+    }
+
+    #[test]
+    fn shutdown_preserves_actual_eof_across_reset() {
+        let mut snapshot = m1_snapshot(99_940, Some(100_000));
+        snapshot.state = PlaybackState::Ended;
+        snapshot.end_reason = Some(EndReason::Eof);
+        snapshot.last_sequence = Some(crate::contract::EventSequence::new(4));
+        let mut state = m1_ordinary_state(snapshot);
+        let binding = state
+            .ordinary_observations
+            .values()
+            .next()
+            .unwrap()
+            .binding()
+            .clone();
+        let eof = ordinary_shutdown_queue(&mut state, &binding)
+            .unwrap()
+            .dispatch()
+            .unwrap();
+        assert_eq!(eof.terminal, OrdinaryViewingTerminal::Eof);
+        assert_eq!(eof.position_ms, 99_940);
+        assert_eq!(eof.event_sequence, 4);
+        state.reset();
+        assert_eq!(
+            ordinary_shutdown_queue(&mut state, &binding)
+                .unwrap()
+                .dispatch(),
+            Some(eof)
+        );
+    }
+
+    #[test]
+    fn shutdown_does_not_turn_an_unconfirmed_seek_into_progress() {
+        let mut snapshot = m1_snapshot(10_000, Some(100_000));
+        let mut state = m1_ordinary_state(snapshot.clone());
+        let first = capture_ordinary_snapshot(
+            &mut state,
+            &snapshot,
+            OrdinaryViewingTerminal::Heartbeat,
+        )
+        .unwrap();
+        let queue = state
+            .ordinary_observations
+            .get_mut(&first.binding.delivery_id)
+            .unwrap();
+        assert!(queue.acknowledge(&first, &m1_receipt(&first, false)));
+        snapshot.state = PlaybackState::Seeking;
+        snapshot.position = Duration::from_secs(96);
+        snapshot.last_sequence = Some(crate::contract::EventSequence::new(4));
+        snapshot.last_position_sequence = snapshot.last_sequence;
+        state.test_snapshot = Some(snapshot.clone());
+        let stop = ordinary_shutdown_queue(&mut state, &first.binding)
+            .unwrap()
+            .dispatch()
+            .unwrap();
+        assert_eq!(stop.terminal, OrdinaryViewingTerminal::Stop);
+        assert_eq!(stop.position_ms, 10_000);
+        assert_eq!(stop.event_sequence, first.event_sequence);
+        let mut fresh = m1_ordinary_state(snapshot);
+        let binding = fresh
+            .ordinary_observations
+            .values()
+            .next()
+            .unwrap()
+            .binding()
+            .clone();
+        assert!(ordinary_shutdown_queue(&mut fresh, &binding).is_none());
+        assert!(ordinary_shutdown_queue(&mut fresh, &first.binding).is_none());
+    }
+
     #[test]
     fn m1_stop_during_unconfirmed_seek_uses_last_actual_sample() {
         let _serial = RECORDING_TEST.lock().unwrap();

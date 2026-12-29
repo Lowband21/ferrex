@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", start_ms AS \"start_ms!\", end_ms AS \"end_ms!\",\n                      signature AS \"signature!\" FROM playback_marker_live_themes\n              WHERE library_id=$1 AND series_id=$2 AND season=$3\n                AND original IS DISTINCT FROM $4\n              ORDER BY id LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "start_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "end_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "signature!",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1b0be97679e251b0624c53ec6286dc26e15703dae4eb7ef8ffa393fc9c16a551"
+}

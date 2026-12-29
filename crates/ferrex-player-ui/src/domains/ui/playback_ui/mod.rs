@@ -9,6 +9,7 @@ use crate::domains::ui::messages::UiMessage;
 use ferrex_core::player_prelude::{MediaID, SeriesID};
 
 pub(crate) use ordinary::take_catch_up;
+pub use start::Point;
 pub(crate) use update::Starter;
 pub use update::update_playback_ui;
 
@@ -44,6 +45,7 @@ pub enum PlaybackMessage {
     /// A start that waited for a personal channel to close, for whoever asked.
     AfterChannel {
         starter: Starter,
+        point: Point,
         start: Box<PlaybackMessage>,
     },
     /// A title that this device did not hold when its start came.
@@ -116,7 +118,7 @@ impl std::fmt::Debug for PlaybackMessage {
             Self::PlaySeriesNextEpisode(series) => {
                 write!(f, "UI::PlaySeriesNextEpisode({:?})", series)
             }
-            Self::AfterChannel { starter, start } => {
+            Self::AfterChannel { starter, start, .. } => {
                 write!(f, "UI::PlayAfterChannel({starter:?}, {start:?})")
             }
             Self::Fetched(_) => f.write_str("UI::PlayFetchedTitle"),

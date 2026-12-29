@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT mf.id, mf.library_id, mf.file_path\n            FROM media_files mf\n            LEFT JOIN media_inspections i ON i.media_file_id = mf.id\n            WHERE mf.is_available\n              AND mf.tombstoned_at IS NULL\n              AND mf.missing_since IS NULL\n              AND mf.file_size > 0\n              AND (\n                i.media_file_id IS NULL\n                OR i.facts_version <> $1\n                OR NOT i.complete\n                OR i.retry_at <= now()\n                -- Only what a scan noticed after the inspection: otherwise a\n                -- file the scanner has not caught up with is inspected again\n                -- and again.\n                OR (\n                    mf.updated_at > i.inspected_at\n                    AND (\n                        mf.file_size <> i.source_size\n                        OR mf.fingerprint_mtime_ms <> i.source_modified_ms\n                    )\n                )\n              )\n            ORDER BY (i.media_file_id IS NULL) DESC, mf.discovered_at DESC, mf.id\n            LIMIT $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "file_path",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "797882590672ec18e69c23d5212b92ec86ed7359f7f8724c6818c2a7e54914f3"
+}

@@ -88,6 +88,8 @@ pub enum Untitled {
     Catalog,
     /// A trailer, with the words that say so: "Dune (2021) · Trailer".
     Trailer(String),
+    /// An EDL-bounded extra scene opened from details. No ordinary watch.
+    ExtraScene(String),
 }
 
 /// Logical pixels the pointer must move from where it last counted to be user
@@ -100,6 +102,7 @@ const NOTE_TIME: Duration = Duration::from_secs(6);
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
     pub story: crate::story::Controls,
+    pub cues: crate::cues::Controls,
     pub(crate) companion_worker_joins:
         crate::companion_receiver::worker_join::WorkerJoins,
     pub(crate) companion_epoch: u64,
@@ -386,6 +389,7 @@ impl Default for PlayerDomainState {
             companion_eof_broker: false,
             companion_eof_frame: None,
             story: Default::default(),
+            cues: Default::default(),
             playback_attempt: 0,
             last_finished_attempt: None,
             pending_source_attempt: None,
@@ -567,10 +571,17 @@ impl PlayerDomainState {
     /// A paused transport can still have an outstanding seek. Both
     /// progress and Story wait for the same correlated position.
     pub fn ordinary_seek_confirmed(&self, snapshot: &PlaybackSnapshot) -> bool {
+        use crate::contract::FilmReload;
+        let replacement = match snapshot.film_reload {
+            Some(FilmReload::Pending(_)) => return false,
+            Some(FilmReload::Confirmed(start)) => Some(start),
+            None => None,
+        };
         let position_sequence = snapshot.last_position_sequence;
         self.channel_seek_after.is_none_or(|after| {
             position_sequence.is_some_and(|position| position > after)
                 && (!snapshot.capabilities.correlated_seek
+                    || replacement.is_some_and(|start| start > after)
                     || snapshot.last_seek_completion_sequence.is_some_and(
                         |completed| {
                             completed > after
@@ -585,6 +596,7 @@ impl PlayerDomainState {
     /// Invalidate older network/terminal deliveries before a replacement starts.
     pub fn begin_playback_attempt(&mut self) -> Option<u64> {
         self.story = Default::default();
+        self.cues = Default::default();
         self.companion_start_unconfirmed = false;
         self.companion_eof_frame = None;
         self.invalidate_companion_execution();
@@ -615,7 +627,9 @@ impl PlayerDomainState {
     }
 
     pub(crate) fn named_title(&self) -> Option<&str> {
-        if let Some(Untitled::Trailer(words)) = &self.untitled {
+        if let Some(Untitled::Trailer(words) | Untitled::ExtraScene(words)) =
+            &self.untitled
+        {
             return Some(words);
         }
         self.presentation_title
@@ -843,6 +857,11 @@ impl PlayerDomainState {
             || self.show_subtitle_menu
             || self.show_quality_scale
             || self.show_film_details
+    }
+
+    /// The current direct-play plan, including a change of quality.
+    pub fn original_session(&self) -> Option<uuid::Uuid> {
+        self.film()?.original_session()
     }
 
     fn film(&self) -> Option<&OpenFilm> {

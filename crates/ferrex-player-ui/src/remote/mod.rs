@@ -684,6 +684,16 @@ pub(crate) fn standalone_output(state: &State) -> bool {
     state.remote.continuation.is_none() && local_output(state)
 }
 
+/// While the old renderer is still attached, only the accepted successor
+/// can open a new file-bound viewing. Scene replay still waits for the
+/// handoff to finish.
+pub(crate) fn local_viewing(state: &State, media: MediaID) -> bool {
+    local_output(state)
+        && state.remote.continuation.as_ref().is_none_or(|next| {
+            matches!(media, MediaID::Episode(id) if id.0 == next.target.id)
+        })
+}
+
 /// A local automatic continuation can temporarily retain the old renderer
 /// identity. It still yields to every remote owner and control transfer.
 pub(crate) fn local_output(state: &State) -> bool {

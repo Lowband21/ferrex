@@ -14,7 +14,7 @@ use ferrex_core::{
 };
 use ferrex_player_api::channels::{
     PersonalChannelApi, PersonalChannelCode, PersonalChannelError,
-    PersonalDelivery, PersonalResult, PreparedPersonal,
+    PersonalDelivery, PersonalResult, PreparedPersonal, ViewingConfirmation,
 };
 use ferrex_player_playback::{
     channel_mode::IdentifiedPlaybackBinding, contract::BackendRequest,
@@ -23,11 +23,16 @@ use iced::Task;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 mod catch_up;
+pub(crate) mod cues;
 pub mod finder;
+pub(crate) mod finish;
 pub use catch_up::CatchUp;
 pub(crate) use catch_up::take_catch_up;
 pub(crate) mod connected;
 pub mod legacy;
+mod rejection;
+mod shutdown;
+pub use shutdown::prepare_shutdown;
 
 #[derive(Debug, Clone)]
 pub struct Start {
@@ -39,20 +44,25 @@ pub struct Start {
     pub backend: BackendRequest,
     pub start_paused: bool,
     pub(crate) catch_up: Option<Box<CatchUp>>,
-    /// Nothing reads it. It is here so that only `super::update` makes a start.
+    /// Admission includes the optional bookmark proof required for this start.
     pub(crate) _admitted: super::update::Admitted,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Finder(Box<finder::Event>),
+    Cues(Box<cues::Event>),
+    Finish(Box<finish::Event>),
     Legacy(legacy::Message),
     Start(Start),
     Observe(OrdinaryViewingObservationRequest),
     Observed(Uuid, PersonalResult<OrdinaryViewingReceipt>),
     Recover(OrdinaryViewingBinding),
-    Ready(Uuid, PersonalResult<Option<Uuid>>),
-    Began(Uuid, PersonalResult<OrdinaryViewingBinding>),
+    Ready(Uuid, PersonalResult<Option<(Uuid, u64)>>),
+    Began(
+        Uuid,
+        PersonalResult<(OrdinaryViewingBinding, Option<ViewingConfirmation>)>,
+    ),
     Watch(
         Uuid,
         Result<ferrex_core::player_prelude::UserWatchState, ()>,
@@ -135,6 +145,7 @@ struct Begin {
     fence: Fence,
     api: PersonalChannelApi,
     device: Option<Uuid>,
+    item_revision: Option<u64>,
     prepared: Option<PreparedPersonal<OrdinaryViewingBinding>>,
     sending: bool,
     deliver: bool,
@@ -175,6 +186,8 @@ enum Projections {
 
 #[derive(Debug, Default)]
 pub(crate) struct Controller {
+    cues: cues::Controller,
+    finish: finish::Controller,
     finder: Option<Box<finder::Picker>>,
     restore: Option<finder::Restore>,
     catch_up: Option<Box<CatchUp>>,
@@ -325,6 +338,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         }
     }
     tasks.push(drain(state));
+    tasks.push(cues::synchronize(state));
     Task::batch(tasks)
 }
 
@@ -343,9 +357,11 @@ fn capture_api(state: &mut State) -> PersonalResult<PersonalChannelApi> {
 
 fn install(
     state: &mut State,
-    start: Start,
+    mut start: Start,
     binding: Option<OrdinaryViewingBinding>,
+    confirmation: Option<ViewingConfirmation>,
 ) -> Task<DomainMessage> {
+    start.position = start._admitted.position(start.position, confirmation);
     if let Some(request) = &start.catch_up
         && !request.accepts(state, &start)
     {
@@ -470,7 +486,7 @@ fn start(
                 && error.code == PersonalChannelCode::Unsupported
                 && !pending_samples(state) =>
         {
-            tasks.push(install(state, start, None));
+            tasks.push(install(state, start, None, None));
             return Task::batch(tasks);
         }
         Err(error) => {
@@ -507,6 +523,7 @@ fn start(
         fence,
         api,
         device: None,
+        item_revision: None,
         prepared: None,
         sending: false,
         deliver: true,
@@ -576,7 +593,7 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
     begin.sending = true;
     if let Some(prepared) = begin.prepared.clone() {
         return Task::perform(
-            async move { api.execute(&prepared).await },
+            async move { api.execute_viewing(&prepared).await },
             move |value| message(Message::Began(id, value)),
         );
     }
@@ -637,7 +654,7 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
             if device.is_nil() {
                 return Err(invalid(PersonalDelivery::ReadOnly));
             }
-            Ok(Some(device))
+            Ok(Some((device, global.items[0].revision)))
         },
         move |value| message(Message::Ready(id, value)),
     )
@@ -715,6 +732,8 @@ fn submit_sample(state: &mut State, delivery: Uuid) -> Task<DomainMessage> {
 pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
     let housekeeping = synchronize(state);
     let task = match value {
+        Message::Cues(event) => cues::update(state, *event),
+        Message::Finish(event) => finish::update(state, *event),
         Message::Finder(event) => {
             let mut outcome = finder::update(state, *event);
             outcome.task = Task::batch([housekeeping, outcome.task]);
@@ -732,6 +751,20 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 != Some(IdentifiedPlaybackBinding::Ordinary(binding.clone()))
             {
                 return result(housekeeping);
+            }
+            // A rejected observation can arrive before this queued recovery.
+            // A retired delivery may never be used to open a new decoder.
+            if !state
+                .domains
+                .player
+                .state
+                .ordinary_observations
+                .contains_key(&binding.delivery_id)
+            {
+                return result(Task::batch([
+                    housekeeping,
+                    rejection::abandon_recovery(state),
+                ]));
             }
             let Some(media) = state.domains.player.state.current_media.clone()
             else {
@@ -778,13 +811,27 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 ]));
             }
             match value {
-                Ok(None) => install(state, begin.start, None),
-                Ok(Some(device)) => {
+                Ok(None) => install(state, begin.start, None, None),
+                Ok(Some((device, revision))) => {
                     begin.device = Some(device);
-                    match begin.api.prepare_viewing(
-                        &begin.request,
-                        begin.channel_occurrence,
-                    ) {
+                    let prepared = if begin.channel_occurrence.is_none()
+                        && cues::can_bind_file(
+                            state,
+                            begin.start.media.media_id,
+                        ) {
+                        begin.item_revision = Some(revision);
+                        begin.api.prepare_file_viewing(
+                            &begin.request,
+                            begin.start.media.id,
+                            begin.start._admitted.resume_ms(),
+                        )
+                    } else {
+                        begin.api.prepare_viewing(
+                            &begin.request,
+                            begin.channel_occurrence,
+                        )
+                    };
+                    match prepared {
                         Ok(prepared) => {
                             begin.prepared = Some(prepared);
                             state.ordinary_playback.begin = Some(begin);
@@ -814,13 +861,29 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             let mut begin = state.ordinary_playback.begin.take().unwrap();
             begin.sending = false;
             match value {
-                Ok(binding) if valid_binding(&begin, &binding) => {
+                Ok((binding, confirmation))
+                    if valid_binding(&begin, &binding) =>
+                {
                     state.ordinary_playback.error = None;
                     retain_identified_item(state, binding.media_id);
                     if begin.deliver && begin.fence.is_current(state) {
                         state.ordinary_playback.connected_issued =
                             Some(binding.clone());
-                        install(state, begin.start, Some(binding))
+                        let confirmation = confirmation.unwrap_or_default();
+                        if let Some(revision) = begin.item_revision {
+                            finish::opened(
+                                state,
+                                &binding,
+                                confirmation.item_revision.unwrap_or(revision),
+                                confirmation.completion_recorded,
+                            );
+                        }
+                        install(
+                            state,
+                            begin.start,
+                            Some(binding),
+                            Some(confirmation),
+                        )
                     } else {
                         drain(state)
                     }
@@ -839,8 +902,12 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                             ),
                         ]));
                     }
-                    state.ordinary_playback.begin = Some(begin);
-                    failed(state, error)
+                    if rejection::terminal(&error, rejection::Stage::Begin) {
+                        rejection::begin(state, begin, error)
+                    } else {
+                        state.ordinary_playback.begin = Some(begin);
+                        failed(state, error)
+                    }
                 }
             }
         }
@@ -868,6 +935,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     state.ordinary_playback.error = None;
                 }
                 let receipt = value.unwrap();
+                let finish = finish::observed(state, &write.request, &receipt);
                 state.ordinary_playback.watch_revision = state
                     .ordinary_playback
                     .watch_revision
@@ -887,13 +955,17 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 let refresh = channels::personal_root::invalidate(state);
                 let watch =
                     refresh_watch(state, Projections::AlreadyInvalidated);
-                Task::batch([task, refresh, watch, drain(state)])
+                Task::batch([task, refresh, watch, finish, drain(state)])
             } else {
                 let error = value
                     .err()
                     .unwrap_or_else(|| invalid(PersonalDelivery::Uncertain));
-                state.ordinary_playback.writes.insert(delivery, write);
-                failed(state, error)
+                if rejection::terminal(&error, rejection::Stage::Observation) {
+                    rejection::observation(state, &write.request.binding)
+                } else {
+                    state.ordinary_playback.writes.insert(delivery, write);
+                    failed(state, error)
+                }
             }
         }
         Message::Retry => {

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE catalog_index_watch_sequence SET sequence=sequence+1 WHERE account_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1a008cdc2e849c3797d992923d62e4c8d5313175eb8bf70f8bb757911dc22b1d"
+}

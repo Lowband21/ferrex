@@ -1,5 +1,7 @@
 //! Files whose match is missing or doubtful, beside the titles they could be.
 
+mod markers;
+
 use super::{Parts, offered};
 use crate::window::{Message, Window};
 use ferrex_console::{
@@ -27,7 +29,7 @@ use uuid::Uuid;
 const LIST: Seam = list_seam("review.list");
 const DETAILS: Seam = companion_seam("review.details");
 /// Five groups below their heading.
-const GROUPS: Seam = Seam::units("review.groups", 228.0).min(80.0).rest(120.0);
+const GROUPS: Seam = Seam::units("review.groups", 228.0).min(80.0).rest(190.0);
 /// The names of what is compared.
 const NAMES: f32 = 122.0;
 /// The least width in which a title can be read beside others.
@@ -47,6 +49,9 @@ pub(super) fn view<'a>(
         && let Some(rows) = progress_review(desk, kit)
     {
         return Parts::new(panel(scroll(kit, rows))).map(Message::Desk);
+    }
+    if review.markers.library().is_some() {
+        return markers::view(desk, kit).map(Message::Desk);
     }
     if review.local.visible() {
         let (list, main) = local_review(desk, kit);
@@ -123,7 +128,8 @@ fn files<'a>(
         .related_label()
         .filter(|_| desk.may(&Do::PickRelated))
         .map(|label| {
-            action(kit, label)
+            action(kit, label.clone())
+                .explained(label)
                 .id("review:related")
                 .width(Length::Fill)
                 .on_press(Do::PickRelated)
@@ -146,9 +152,16 @@ fn files<'a>(
     });
     let rows =
         scroll(kit, Column::new().extend(releases).extend(rows).push(older));
+    let timing = desk.open_markers().map(|open| {
+        action(kit, "Playback markers")
+            .width(Length::Fill)
+            .id("review:markers")
+            .on_press(open)
+    });
     panel(
         Column::new()
             .push(libraries(desk, kit))
+            .push(timing)
             .push(related)
             .push(rows),
     )

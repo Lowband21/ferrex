@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH move AS (\n            SELECT * FROM unnest($1::uuid[], $2::uuid[]) AS one(old, new)\n        ),\n        progress AS (\n            INSERT INTO ferrex.user_watch_progress AS known (\n                user_id, media_uuid, media_type, position, duration,\n                last_watched, updated_at, ending_file_id, ending_source_revision, reached_credits\n            )\n            SELECT seen.user_id, move.new, seen.media_type, seen.position,\n                   seen.duration, seen.last_watched, seen.updated_at,\n                   seen.ending_file_id, seen.ending_source_revision, seen.reached_credits\n            FROM move\n            JOIN ferrex.user_watch_progress seen ON seen.media_uuid = move.old\n            ON CONFLICT (user_id, media_uuid) DO UPDATE\n            SET position = EXCLUDED.position, duration = EXCLUDED.duration,\n                last_watched = EXCLUDED.last_watched,\n                updated_at = EXCLUDED.updated_at,\n                reached_credits = EXCLUDED.reached_credits,\n                ending_source_revision = EXCLUDED.ending_source_revision,\n                ending_file_id = EXCLUDED.ending_file_id\n            WHERE EXCLUDED.position > known.position\n        )\n        INSERT INTO ferrex.user_resume_movies AS known (\n            user_id, media_uuid, media_type, position, duration, last_watched, ending_file_id, ending_source_revision\n        )\n        SELECT seen.user_id, move.new, seen.media_type, seen.position,\n               seen.duration, seen.last_watched, seen.ending_file_id, seen.ending_source_revision\n        FROM move\n        JOIN ferrex.user_resume_movies seen ON seen.media_uuid = move.old\n        ON CONFLICT (user_id, media_uuid) DO UPDATE\n        SET position = EXCLUDED.position, duration = EXCLUDED.duration,\n            last_watched = EXCLUDED.last_watched,\n            ending_source_revision = EXCLUDED.ending_source_revision,\n            ending_file_id = EXCLUDED.ending_file_id\n        WHERE EXCLUDED.position > known.position\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69d959f7ce3835e219b1abbadb334a80f34f22e54abebbbaf620f73dff917868"
+}

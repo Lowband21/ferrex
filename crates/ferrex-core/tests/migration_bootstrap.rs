@@ -436,7 +436,22 @@ async fn catalog_upgrade_keeps_ownership_offline_membership_and_resume() {
     sqlx::query("INSERT INTO user_resume_movies(user_id,media_uuid,media_type,position,duration,last_watched)
         VALUES($1,$2,0,18.5,90,12345)")
         .bind(actor).bind(file).execute(&old).await.unwrap();
-    let old_rows = catalog_inputs(&old).await;
+    // Compare complete rows on both restarts. Only the later migrations'
+    // explicit defaults may be added. In particular, a legacy bookmark
+    // cannot claim an ending on a cut it has never identified.
+    let mut expected = catalog_inputs(&old).await;
+    for row in expected["libraries"].as_array_mut().unwrap() {
+        row["private_owner_id"] = serde_json::Value::Null;
+        row["anime_profile"] = false.into();
+        row["anime_lookup"] = serde_json::Value::Null;
+    }
+    for row in expected["movies"].as_array_mut().unwrap() {
+        row["local_watch_id"] = serde_json::Value::Null;
+    }
+    for row in expected["resume"].as_array_mut().unwrap() {
+        row["ending_file_id"] = serde_json::Value::Null;
+        row["ending_source_revision"] = serde_json::Value::Null;
+    }
     let ledger = history(&old, "ferrex").await;
     old.close().await;
     for _ in 0..2 {
@@ -449,7 +464,7 @@ async fn catalog_upgrade_keeps_ownership_offline_membership_and_resume() {
             &after.1.as_array().unwrap()[..ledger.1.as_array().unwrap().len()],
             ledger.1.as_array().unwrap()
         );
-        assert_eq!(catalog_inputs(pool).await, old_rows);
+        assert_eq!(catalog_inputs(pool).await, expected);
         verify_receipt(pool, ids).await;
         let allowed: Vec<Uuid> =
             sqlx::query_scalar("SELECT ferrex.content_library_ids($1)")
@@ -475,7 +490,7 @@ async fn catalog_upgrade_keeps_ownership_offline_membership_and_resume() {
 
 async fn catalog_inputs(pool: &PgPool) -> serde_json::Value {
     sqlx::query_scalar("SELECT jsonb_build_object(
-         'libraries',(SELECT jsonb_agg(to_jsonb(l)-'private_owner_id' ORDER BY id) FROM ferrex.libraries l),
+         'libraries',(SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM ferrex.libraries l),
          'policy',(SELECT jsonb_agg(to_jsonb(p) ORDER BY account_id) FROM ferrex.account_content_policies p),
          'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY account_id,library_id) FROM ferrex.account_library_grants g),
          'movies',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM ferrex.movie_references m),

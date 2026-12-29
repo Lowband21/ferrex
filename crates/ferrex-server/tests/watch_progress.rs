@@ -1892,10 +1892,12 @@ async fn progress_race_cases(
                         .json(&body);
                     let pattern = if before_preparation {
                         "%SELECT sequence FROM catalog_index_watch_sequence%FOR UPDATE%"
-                    } else if position == 0.0 {
-                        "%DELETE FROM user_watch_progress%"
-                    } else {
+                    } else if position == 50.0 {
                         "%INSERT INTO user_watch_progress%"
+                    } else {
+                        // Reset and completion both delete the locked pending
+                        // row. Completion writes its final state directly.
+                        "%DELETE FROM user_watch_progress%"
                     };
                     let mutation = async {
                         let writer_pid =

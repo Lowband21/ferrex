@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT s.library_id AS \"library!\",s.id AS \"series!\",v.dialogue AS \"dialogue?\",\n                       CASE WHEN ferrex.catalog_index_number(f.technical_metadata->>'duration') BETWEEN 0.001 AND 86400\n                            THEN round(ferrex.catalog_index_number(f.technical_metadata->>'duration')*1000)::bigint END AS \"duration?\",\n                       -- An old ticket cannot bypass suppression or use superseded\n                       -- sidecar times. Preserve the existing ticket vocabulary.\n                       CASE WHEN NOT coalesce((ms.policy->>'offers')::boolean,true)\n                                 OR pm.stale OR pm.sidecar_pending\n                                 OR pm.edited IS NOT NULL OR pm.media_id<>f.media_id THEN NULL\n                            WHEN pm.file_id IS NOT NULL THEN\n                              (SELECT jsonb_agg(CASE WHEN v->>'kind'='extra_scene'\n                                          THEN jsonb_set(v,'{kind}','\"post_credits\"') ELSE v END ORDER BY n)\n                               FROM jsonb_array_elements(pm.sidecar->'segments') WITH ORDINALITY AS items(v,n))\n                            ELSE (SELECT jsonb_agg(m.source#>'{sidecar,anime,candidate_markers}' ORDER BY m.position)->0\n                          FROM ferrex.episode_file_memberships m WHERE m.file_id=f.id\n                        HAVING count(DISTINCT coalesce(m.source#>'{sidecar,anime,candidate_markers}','[]'::jsonb))=1) END AS \"candidates?\"\n                 FROM ferrex.media_files f\n                 JOIN ferrex.libraries l ON l.id=f.library_id\n                    AND l.enabled AND l.anime_profile\n                    AND l.library_type='tvshows' AND l.private_owner_id IS NULL\n                 JOIN ferrex.episode_references e ON e.file_id=f.id\n                 JOIN ferrex.series s ON s.id=e.series_id AND s.library_id=l.id AND (s.tmdb_id=e.tmdb_series_id OR\n                        (s.local_watch_id IS NOT NULL AND s.tmdb_id IS NULL AND e.tmdb_series_id IS NULL))\n                 LEFT JOIN ferrex.profile_series_orders v ON v.series_id=s.id AND v.account_id=$2\n                 LEFT JOIN ferrex.playback_marker_settings ms ON ms.library_id=f.library_id\n                 LEFT JOIN ferrex.playback_markers pm ON pm.file_id=f.id\n                WHERE f.id=$1 AND f.media_type='episode' AND f.is_available AND f.tombstoned_at IS NULL\n                  AND current_setting('ferrex.catalog_anime',true)='on'\n                  AND (f.media_id=e.id OR EXISTS (\n                      SELECT FROM ferrex.episode_file_memberships m WHERE m.episode_id=e.id AND m.file_id=f.id))\n                LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "series!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "dialogue?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "duration?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "candidates?",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "1d2d97ff94891cb8a807c473a40a46fc0cfd89c5105d7a8d35c094d2fa329b95"
+}

@@ -15,8 +15,8 @@ use crate::{
     contract::{
         BackendRequest, ChapterId, EditionId, EndReason, FilmQuality,
         PlaybackCommand, PlaybackError, PlaybackEventSignal, PlaybackFilePath,
-        PlaybackScreenshotMode, PlaybackSnapshot, PlaybackState,
-        PlaybackTarget, TrackCatalog, TrackId, VideoProfileName,
+        PlaybackScreenshotMode, PlaybackSnapshot, PlaybackSource,
+        PlaybackState, PlaybackTarget, TrackCatalog, TrackId, VideoProfileName,
     },
     diagnostics::PlaybackDiagnosticSnapshot,
     mpv_adapter::MpvPlaybackAdapter,
@@ -322,6 +322,25 @@ impl PlaybackSession {
     /// episode. Keep the way to stop a slow opening until output is ready.
     pub fn started_for_cut(&self) -> bool {
         self.story_parent.is_none() && self.backend.started_for_cut()
+    }
+
+    /// Only a settled main decoder can accept a contextual jump.
+    pub fn cue_position_ready(&self) -> bool {
+        self.story_parent.is_none() && self.backend.cue_position_ready()
+    }
+
+    pub(crate) fn scene_source(
+        &self,
+        selected: &PlaybackSource,
+        session: uuid::Uuid,
+        target_ms: u64,
+        end_ms: u64,
+    ) -> Option<PlaybackSource> {
+        if self.story_parent.is_some() {
+            return None;
+        }
+        self.backend
+            .scene_source(selected, session, target_ms, end_ms)
     }
 
     pub(crate) fn story_position_ready(&self) -> bool {

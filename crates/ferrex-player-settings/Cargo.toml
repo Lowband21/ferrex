@@ -30,6 +30,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+ferrex-client-core = { path = "../ferrex-client-core" }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [
   "rkyv",
 ] }

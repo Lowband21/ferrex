@@ -401,7 +401,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
                 let triangle_alpha = smoothstep(-0.005, 0.005, diagonal_dist);
 
                 var indicator_opacity = select(0.85, 0.6, input.progress > 0.0);
-                indicator_opacity = select(indicator_opacity, 0.2, input.progress >= 0.95);
+                indicator_opacity = select(indicator_opacity, 0.2, input.progress >= 1.0);
 
                 let ia = indicator_opacity * triangle_alpha;
                 let indicator_pm = vec4<f32>(input.progress_color * ia, ia);
@@ -410,7 +410,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
 
         // Progress bar at bottom after animation completes (extends to bottom edge)
-        if input.progress > 0.0 && input.progress < 0.95 && input.animation_progress >= 0.99 {
+        if input.progress > 0.0 && input.progress < 1.0 && input.animation_progress >= 0.99 {
             let bar_height = clamp(0.03 * (input.aspect_ratio / POSTER_REFERENCE_ASPECT), 0.02, 0.08);
             // Small epsilon buffer to avoid floating-point precision issues at boundary
             // (when geometry is pixel-aligned, some pixels exactly at the boundary may fail >= check)
@@ -510,7 +510,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Render watch status corner indicator for unwatched and in-progress items once animation completes
-    if input.progress >= 0.0 && input.progress < 0.95 && input.animation_progress >= 0.99 {
+    if input.progress >= 0.0 && input.progress < 1.0 && input.animation_progress >= 0.99 {
         let aspect_ratio = input.aspect_ratio;
 
         // Create a triangular indicator shaped like a folded corner
@@ -549,7 +549,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Render progress bar at bottom for in-progress media (extends to bottom edge)
-    if input.progress > 0.0 && input.progress < 0.95 && input.animation_progress >= 0.99 {
+    if input.progress > 0.0 && input.progress < 1.0 && input.animation_progress >= 0.99 {
         let bar_height = clamp(0.03 * (input.aspect_ratio / POSTER_REFERENCE_ASPECT), 0.02, 0.08);
         // Small epsilon buffer to avoid floating-point precision issues at boundary
         // (when geometry is pixel-aligned, some pixels exactly at the boundary may fail >= check)

@@ -51,6 +51,7 @@ enum Transition {
     Ordinary(
         crate::domains::ui::playback_ui::PlaybackMessage,
         crate::domains::ui::playback_ui::Starter,
+        crate::domains::ui::playback_ui::Point,
     ),
     Party(Uuid),
 }
@@ -887,8 +888,9 @@ pub(crate) fn start_ordinary(
     state: &mut State,
     message: crate::domains::ui::playback_ui::PlaybackMessage,
     starter: crate::domains::ui::playback_ui::Starter,
+    point: crate::domains::ui::playback_ui::Point,
 ) -> Task<DomainMessage> {
-    continue_after_exit(state, Transition::Ordinary(message, starter))
+    continue_after_exit(state, Transition::Ordinary(message, starter, point))
 }
 
 pub(crate) fn exit_for_party(
@@ -2027,12 +2029,14 @@ fn complete(
                             .into(),
                         ))
                     }
-                    Some(Transition::Ordinary(start, starter)) => {
+                    Some(Transition::Ordinary(start, starter, point)) => {
                         use crate::domains::ui::playback_ui::PlaybackMessage;
-                        // It is still the start of whoever asked for it.
+                        // A cold Home bookmark still needs verification
+                        // after the channel closes. A manual jump does not.
                         Some(DomainMessage::Ui(
                             PlaybackMessage::AfterChannel {
                                 starter,
+                                point,
                                 start: Box::new(start),
                             }
                             .into(),

@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT mr.id, mr.title, mm.primary_poster_image_id AS \"poster_iid?\",\n                      w.position, w.duration, w.last_watched, w.ending_file_id\n               FROM user_resume_movies w\n               JOIN movie_references mr ON (mr.id=w.media_uuid OR mr.id=(\n                   SELECT f.media_id FROM media_files f WHERE f.id=w.media_uuid))\n               JOIN media_files cf ON cf.id=mr.file_id AND cf.library_id=mr.library_id\n                   AND cf.is_available AND cf.tombstoned_at IS NULL\n               LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id\n                   AND mm.batch_id=mr.batch_id\n               WHERE w.user_id=$1 AND mr.library_id=ANY($2)\n                 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n                 AND (w.ending_file_id IS NULL OR w.ending_file_id=cf.id)\n               ORDER BY w.last_watched DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "poster_iid?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "position",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 4,
+        "name": "duration",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_watched",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "ending_file_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2931e5338b0e8f8dab3dcc379684c3bcbc8dfa8f7c71396beea92c8d1350df67"
+}

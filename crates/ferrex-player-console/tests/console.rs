@@ -207,6 +207,58 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     }
     show("review-together", &desk, &kit, usual);
 
+    {
+        use ferrex_console::{
+            review::markers::{Action, Field},
+            sample::{marker_file, marker_library, reported_marker_file},
+        };
+        let mut editor = self::desk();
+        go(&mut editor, Do::Open(Page::Review));
+        go(
+            &mut editor,
+            Do::MarkerReview(Action::Open(marker_library().library_id)),
+        );
+        show("markers-library", &editor, &kit, usual);
+        go(
+            &mut editor,
+            Do::MarkerReview(Action::Select(reported_marker_file().file_id)),
+        );
+        show("markers-reports", &editor, &kit, usual);
+        go(&mut editor, Do::MarkerReview(Action::DismissReports));
+        show("markers-dismissal", &editor, &kit, usual);
+        go(&mut editor, Do::MarkerReview(Action::Cancel));
+        go(
+            &mut editor,
+            Do::MarkerReview(Action::Select(marker_file().file_id)),
+        );
+        show("markers-file", &editor, &kit, usual);
+        show("markers-small", &editor, &kit, Size::new(900.0, 640.0));
+        go(
+            &mut editor,
+            Do::MarkerReview(Action::Audition(Field::Start(0))),
+        );
+        assert!(editor.console.review.markers.edge().is_some());
+        show("markers-boundary", &editor, &kit, Size::new(1440.0, 1550.0));
+
+        let series = ferrex_console::sample::marker_series();
+        go(
+            &mut editor,
+            Do::MarkerReview(Action::Open(series.library_id)),
+        );
+        go(
+            &mut editor,
+            Do::MarkerReview(Action::Select(series.files[0].file_id)),
+        );
+        show("markers-season", &editor, &kit, Size::new(900.0, 640.0));
+        go(
+            &mut editor,
+            Do::MarkerReview(Action::Season(
+                ferrex_console::review::markers::ScanMarkers::Analyze,
+            )),
+        );
+        show("markers-season-confirm", &editor, &kit, usual);
+    }
+
     act(&mut desk, Do::Open(Page::AllSettings));
     act(&mut desk, Do::Section("sign_in".into()));
     show("settings", &desk, &kit, usual);
@@ -679,6 +731,163 @@ fn a_file_gets_another_title() {
     press(&mut stage, &mut desk, "2019, short film");
     let effects = press(&mut stage, &mut desk, "Use The Fall (2019)");
     assert_eq!(asked(&effects), ["POST /api/v1/admin/review/decide"]);
+}
+
+#[test]
+fn playback_markers_ask_before_analyzing_a_whole_season() {
+    use ferrex_console::{review::markers::Action, sample::marker_series};
+    let series = marker_series();
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    go(&mut desk, Do::Open(Page::Review));
+    go(&mut desk, Do::MarkerReview(Action::Open(series.library_id)));
+    for button in [
+        series.files[0].name.as_str(),
+        "Cancel season scans",
+        "Go back",
+        "Analyze season",
+    ] {
+        assert!(asked(&press(&mut stage, &mut desk, button)).is_empty());
+    }
+    let effects = press(&mut stage, &mut desk, "Start season analysis");
+    assert_eq!(
+        asked(&effects),
+        [format!(
+            "POST /api/v1/admin/playback-markers/libraries/{}",
+            series.library_id
+        )]
+    );
+    settle(
+        &mut desk,
+        effects
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Desk(effect) => Some(effect),
+                Effect::KeepPanes(_) => None,
+            })
+            .collect(),
+    );
+    assert!(
+        desk.console
+            .review
+            .markers
+            .selected
+            .as_ref()
+            .unwrap()
+            .queued
+    );
+    assert_eq!(
+        desk.console.review.markers.page.as_ref().unwrap().queued,
+        12
+    );
+}
+
+#[test]
+fn playback_markers_and_related_releases_are_separate_actions() {
+    use ferrex_console::{review::Group, sample::review};
+    let mut stage = Stage::new(900.0, 640.0);
+    let mut desk = desk();
+    go(&mut desk, Do::Open(Page::Review));
+    let ask = act(&mut desk, Do::ReviewGroup(Group::Unmatched))
+        .into_iter()
+        .find_map(|effect| match effect {
+            desk::Effect::Ask(request) => Some(request.ask),
+            _ => None,
+        })
+        .unwrap();
+    let mut releases = review();
+    releases.items.truncate(2);
+    for item in &mut releases.items {
+        item.library = Uuid::from_u128(30);
+        item.local_episode_of = Some(Uuid::from_u128(31));
+        item.local_version = Some(4);
+    }
+    act(&mut desk, Do::Answered(ask, ok(&releases)));
+    let name = desk.console.review.related_label().unwrap();
+    assert!(asked(&press(&mut stage, &mut desk, &name)).is_empty());
+    assert_eq!(desk.console.review.picked().count(), 2);
+    assert!(desk.console.review.markers.library().is_none());
+    let effects = press(&mut stage, &mut desk, "Playback markers");
+    let library = ferrex_console::sample::marker_library().library_id;
+    assert_eq!(
+        asked(&effects),
+        [format!(
+            "GET /api/v1/admin/playback-markers/libraries/{library}"
+        )]
+    );
+    assert_eq!(desk.console.review.picked().count(), 0);
+    assert_eq!(desk.console.review.markers.library(), Some(library));
+}
+
+#[test]
+fn playback_markers_open_a_file_and_preview_a_split_credit_roll() {
+    use ferrex_console::sample::{marker_file, marker_library};
+    let mut stage = Stage::new(1440.0, 1800.0);
+    let mut desk = desk();
+    go(&mut desk, Do::Open(Page::Review));
+    let mut click = |name: &str, desk: &mut Window| {
+        let requests = press(&mut stage, desk, name);
+        let sent = asked(&requests);
+        let effects = requests
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Desk(effect) => Some(effect),
+                Effect::KeepPanes(_) => None,
+            })
+            .collect();
+        settle(desk, effects);
+        sent
+    };
+    let library = marker_library().library_id;
+    assert_eq!(
+        click("Playback markers", &mut desk),
+        [format!(
+            "GET /api/v1/admin/playback-markers/libraries/{library}"
+        )]
+    );
+    let reported = ferrex_console::sample::reported_marker_file().file_id;
+    let route = format!("/api/v1/admin/playback-markers/files/{reported}");
+    assert_eq!(click("After the Rain", &mut desk), [format!("GET {route}")]);
+    assert_eq!(
+        click("Check landing", &mut desk),
+        [format!("POST {route}/edge")]
+    );
+    assert!(
+        desk.console
+            .review
+            .markers
+            .edge()
+            .is_some_and(|edge| !edge.editable())
+    );
+    assert!(click("Back to reports", &mut desk).is_empty());
+    assert!(click("Dismiss reports", &mut desk).is_empty());
+    assert_eq!(
+        click("Keep timings and dismiss", &mut desk),
+        [format!("POST {route}")]
+    );
+    assert_eq!(
+        desk.console.review.markers.page.as_ref().unwrap().reported,
+        0
+    );
+
+    let file = marker_file().file_id;
+    let route = format!("/api/v1/admin/playback-markers/files/{file}");
+    assert_eq!(click("The Last Reel", &mut desk), [format!("GET {route}")]);
+    assert_eq!(
+        click("Check start", &mut desk),
+        [format!("POST {route}/edge")]
+    );
+    assert!(desk.console.review.markers.edge().is_some());
+    assert!(click("1:49:59.96", &mut desk).is_empty());
+    assert_eq!(
+        desk.console.review.markers.draft.rows[0].start,
+        "1:49:59.96"
+    );
+    assert!(desk.console.review.markers.edge().is_none());
+    assert!(click("Add to draft", &mut desk).is_empty());
+    assert_eq!(desk.console.review.markers.draft.rows.len(), 3);
+    assert_eq!(click("Preview", &mut desk), [format!("POST {route}")]);
+    assert!(desk.console.review.markers.preview().is_some());
 }
 
 #[test]

@@ -1,0 +1,97 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT settings.policy AS \"policy?\", totals.*,\n       coalesce((SELECT bytes FROM playback_marker_storage WHERE library_id=l.id),0) AS \"cache_bytes!\"\nFROM libraries l\nJOIN users u ON u.id=$1 AND u.is_active\nLEFT JOIN playback_marker_settings settings ON settings.library_id=l.id\nCROSS JOIN LATERAL (\n  -- Reuse the total scan to price all displayed seasons. A filtered or\n  -- paginated file list must not understate the cost of a season request.\n  SELECT GROUPING(f.series_id)=1 AS \"whole!\",\n      f.series_id AS \"series?\", f.season AS \"season?\",\n      count(*) AS \"total!\",\n      count(*) FILTER (WHERE jsonb_array_length(m.chapters)>0) AS \"with_chapters!\",\n      count(*) FILTER (WHERE jsonb_array_length(m.recognized)>0 OR (m.sidecar IS NOT NULL AND NOT m.sidecar_pending)) AS \"recognized!\",\n      count(*) FILTER (WHERE jsonb_array_length(m.suggestions)>0) AS \"with_suggestions!\",\n      count(*) FILTER (WHERE m.reports <> '[]') AS \"reported!\",\n      count(*) FILTER (WHERE j.attempts<4 OR (j.failure IS NULL AND j.available_at>now())) AS \"queued!\",\n      count(*) FILTER (WHERE j.attempts>=4 AND (j.failure IS NOT NULL OR j.available_at<=now())) AS \"failed!\",\n      -- Estimate compressed bytes by the bounded windows on this file's\n      -- average bitrate. Recurring endings share the tail read. VBR, seek\n      -- preroll, cached features and header probes affect actual storage I/O.\n      coalesce(sum(ceil(greatest(f.file_size,0)::numeric *\n          (least(1.0/3, 900.0/nullif(greatest(f.duration,0),0))\n           + CASE WHEN f.is_movie THEN 0\n                  ELSE least(1.0/3,240.0/nullif(greatest(f.duration,0),0)) END)\n         )),0)::bigint AS \"estimated_read_bytes!\"\n  FROM playback_marker_sources f\n  LEFT JOIN playback_markers m ON m.file_id=f.file_id AND m.media_id=f.media_id AND NOT m.stale\n  LEFT JOIN playback_marker_jobs j ON j.file_id=f.file_id\n  WHERE f.library_id=l.id\n  GROUP BY GROUPING SETS ((), (f.series_id,f.season))\n  HAVING GROUPING(f.series_id)=1 OR (f.series_id,f.season) IN (\n      SELECT * FROM unnest($3::uuid[],$4::smallint[])\n  )\n) AS totals\nWHERE l.id=$2 AND l.enabled AND l.library_type IN ('movies','tvshows')\n  AND ferrex.content_account_can_read_library(u.id,l.id)\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "policy?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "whole!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "series?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "season?",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "total!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "with_chapters!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "recognized!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "with_suggestions!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "reported!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "queued!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "failed!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "estimated_read_bytes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "cache_bytes!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Int2Array"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2ca2a12e602725c140cb92bfecec803c4a25d559b367a88f269caa7e440d59c7"
+}

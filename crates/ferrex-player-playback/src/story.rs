@@ -298,7 +298,40 @@ impl ReturnPoint {
         state: &mut PlayerDomainState,
         source: &PlaybackSource,
     ) -> bool {
-        if !source.is_direct_bridge() || !self.still_paused(state) {
+        source.is_direct_bridge() && self.start_child(state, source)
+    }
+
+    /// Only the same authorized direct-play source can be clipped. This
+    /// private worker uses the same isolation as a Story replay.
+    pub fn start_extra_scene(
+        &self,
+        state: &mut PlayerDomainState,
+        session: Uuid,
+        target_ms: u64,
+        end_ms: u64,
+    ) -> bool {
+        let Some(clip) = state.video_opt.as_ref().and_then(|video| {
+            video.scene_source(
+                state.current_source.as_ref()?,
+                session,
+                target_ms,
+                end_ms,
+            )
+        }) else {
+            return false;
+        };
+        self.start_child(
+            state,
+            &clip.with_track_intent(state.playback_track_intent()),
+        )
+    }
+
+    fn start_child(
+        &self,
+        state: &mut PlayerDomainState,
+        source: &PlaybackSource,
+    ) -> bool {
+        if !self.still_paused(state) {
             return false;
         }
         let Some(mut parent) = state.video_opt.take() else {
@@ -363,6 +396,12 @@ impl ReturnPoint {
         state.video_opt = Some(decoder);
         self.child = generation;
         true
+    }
+
+    /// When the output changes owner the parent must not restart.
+    pub fn restore_paused(mut self, state: &mut PlayerDomainState) -> bool {
+        self.paused = true;
+        self.restore(state)
     }
 
     /// A late completion cannot unpark a newer replay or a superseded file.

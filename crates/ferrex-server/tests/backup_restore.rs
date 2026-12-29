@@ -1053,9 +1053,15 @@ async fn nothing_in_a_backup_needs_what_is_left_out(
         "SELECT conrelid::regclass || '.' || conname FROM pg_constraint \
          WHERE contype = 'f' \
            AND confrelid IN ('ferrex.media_inspections'::regclass, \
-                             'ferrex.playbacks'::regclass) \
+                             'ferrex.playbacks'::regclass, \
+                             'ferrex.playback_marker_features'::regclass, \
+                             'ferrex.playback_marker_storage'::regclass, \
+                             'ferrex.playback_marker_imports'::regclass) \
            AND conrelid NOT IN ('ferrex.media_inspections'::regclass, \
-                                'ferrex.playbacks'::regclass)",
+                                'ferrex.playbacks'::regclass, \
+                                'ferrex.playback_marker_features'::regclass, \
+                                'ferrex.playback_marker_storage'::regclass, \
+                                'ferrex.playback_marker_imports'::regclass)",
     )
     .fetch_all(&pool)
     .await?;

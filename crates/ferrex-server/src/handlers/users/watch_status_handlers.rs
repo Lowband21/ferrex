@@ -3,6 +3,10 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
+use ferrex_core::database::repositories::{
+    playback_markers::PlaybackMarkers,
+    watch_status::PostgresWatchStatusRepository,
+};
 use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::types::watch::{
     EpisodeKey, NextEpisode, SeasonWatchStatus, SeriesWatchStatus,
@@ -651,6 +655,39 @@ pub async fn bulk_watch_handler(
 #[derive(Debug, Deserialize)]
 pub struct ViewingOrigin {
     channel_occurrence: Option<Uuid>,
+    cue_file_id: Option<Uuid>,
+    cue_resume_ms: Option<u64>,
+}
+
+/// A file-aware start also reports the watch recorded for this delivery,
+/// the revision for a possible manual Finish and any verified Resume point.
+/// Legacy clients keep their original binding and durable receipt.
+#[derive(Debug, serde::Serialize)]
+pub struct ViewingStart {
+    #[serde(flatten)]
+    binding: ferrex_core::domain::watch::OrdinaryViewingBinding,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cue_resume_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cue_last_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completion_recorded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item_revision: Option<u64>,
+}
+
+impl ViewingStart {
+    fn legacy(
+        binding: ferrex_core::domain::watch::OrdinaryViewingBinding,
+    ) -> Self {
+        Self {
+            binding,
+            cue_resume_ms: None,
+            cue_last_ms: None,
+            completion_recorded: None,
+            item_revision: None,
+        }
+    }
 }
 
 pub async fn ordinary_viewing_begin_handler(
@@ -663,7 +700,7 @@ pub async fn ordinary_viewing_begin_handler(
         ferrex_core::domain::watch::BeginOrdinaryViewingRequest,
     >,
 ) -> Result<
-    Json<ApiResponse<ferrex_core::domain::watch::OrdinaryViewingBinding>>,
+    Json<ApiResponse<ViewingStart>>,
     crate::handlers::channels::ChannelTransportError,
 > {
     let device = crate::handlers::channels::authenticated_client_device(
@@ -684,22 +721,80 @@ pub async fn ordinary_viewing_begin_handler(
         )
         .into());
     }
-    let binding = if let Some((_, Some(screen))) = occurrence {
-        state
-            .postgres()
-            .begin_channel_screen_authorized(&corpus, device, &request, screen)
-            .await?
-    } else {
-        state
-            .postgres()
-            .begin_ordinary_viewing_authorized(&corpus, device, &request)
-            .await?
+    // A channel or a group owns its own watch rules. The file id is a
+    // selector only. No client-supplied time can change a finish point.
+    let start = match (occurrence, origin.cue_file_id) {
+        (Some((_, Some(screen))), _) => ViewingStart::legacy(
+            state
+                .postgres()
+                .begin_channel_screen_authorized(
+                    &corpus, device, &request, screen,
+                )
+                .await?,
+        ),
+        (None, Some(file)) => {
+            let pool = state.postgres().pool().clone();
+            let ending = PlaybackMarkers::new(pool.clone())
+                .ending(&corpus, request.media_id, file)
+                .await?;
+            let issued = PostgresWatchStatusRepository::new(pool)
+                .begin_ordinary_for_file(
+                    &corpus,
+                    device,
+                    &request,
+                    file,
+                    ending,
+                    origin.cue_resume_ms,
+                )
+                .await?;
+            ViewingStart {
+                binding: issued.binding,
+                cue_resume_ms: issued.cue_resume_ms,
+                cue_last_ms: issued.cue_last_ms,
+                completion_recorded: Some(issued.completion_recorded),
+                item_revision: Some(issued.item_revision),
+            }
+        }
+        _ => ViewingStart::legacy(
+            state
+                .postgres()
+                .begin_ordinary_viewing_authorized(&corpus, device, &request)
+                .await?,
+        ),
     };
     if let Some((occurrence, _)) = occurrence {
-        groups.issued(user.id, &binding, occurrence);
+        groups.issued(user.id, &start.binding, occurrence);
     }
-    Ok(Json(ApiResponse::success(binding)))
+    Ok(Json(ApiResponse::success(start)))
 }
+
+/// A paused player can retain its delivery without extending watched time.
+pub async fn ordinary_viewing_renew_handler(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(device_session_id): Extension<Option<Uuid>>,
+    Path(viewing): Path<Uuid>,
+    Json(binding): Json<ferrex_core::domain::watch::OrdinaryViewingBinding>,
+) -> Result<StatusCode, crate::handlers::channels::ChannelTransportError> {
+    let device = crate::handlers::channels::authenticated_client_device(
+        &state,
+        &user,
+        device_session_id,
+    )
+    .await?;
+    if binding.viewing_id != viewing {
+        return Err(crate::infra::errors::AppError::conflict(
+            "watch_viewing_changed",
+        )
+        .into());
+    }
+    PostgresWatchStatusRepository::new(state.postgres().pool().clone())
+        .renew_ordinary_ending(&corpus, device, &binding)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn ordinary_viewing_observation_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,

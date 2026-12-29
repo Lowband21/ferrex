@@ -3400,6 +3400,7 @@ dependencies = [
 name = "ferrex-console"
 version = "0.1.2-alpha"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "ferrex-api-types",
  "ferrex-model",
@@ -3666,6 +3667,7 @@ dependencies = [
  "ferrex-api-types",
  "ferrex-console",
  "ferrex-player-kit",
+ "ferrex-player-mpv",
  "ferrex-settings",
  "iced",
  "iced_test",
@@ -3839,6 +3841,7 @@ dependencies = [
 name = "ferrex-player-settings"
 version = "0.1.2-alpha"
 dependencies = [
+ "ferrex-client-core",
  "ferrex-core",
  "ferrex-design",
  "ferrex-model",

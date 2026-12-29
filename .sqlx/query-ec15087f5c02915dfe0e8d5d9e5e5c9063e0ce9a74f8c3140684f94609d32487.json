@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.reports AS \"reports!\"\n               FROM playback_markers m\n               JOIN playback_marker_active a ON a.file_id=m.file_id AND a.revision=m.revision\n               JOIN playbacks d ON d.id=$3 AND d.user_id=$4 AND d.media_file_id=m.file_id\n                   AND d.marker_source_revision=m.source_revision\n                   AND d.stream IS NULL\n                   AND d.device_session_id IS NOT DISTINCT FROM $5\n                   AND d.used_at>now()-interval '1 day'\n               JOIN account_content_policies p ON p.account_id=d.user_id AND p.revision=$6\n               JOIN users u ON u.id=d.user_id AND u.is_active\n               JOIN content_access_server s ON s.server_id=$7 AND s.corpus_revision=$8\n               WHERE m.file_id=$1 AND m.revision=$2 AND NOT m.stale\n                   AND ferrex.content_account_can_read_library(u.id,a.library_id)\n                   AND coalesce((a.policy->>'offers')::boolean,true)\n                   AND (NOT $9 OR (a.approved=$10 AND NOT a.template_held\n                       AND (a.policy->>'use_templates')::boolean))\n               FOR UPDATE OF m",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reports!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ec15087f5c02915dfe0e8d5d9e5e5c9063e0ce9a74f8c3140684f94609d32487"
+}

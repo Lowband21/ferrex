@@ -40,7 +40,7 @@ use crate::common::messages::{
 use crate::common::{focus::FocusMessage, input_focus};
 use crate::domains::auth::update::update_auth;
 use crate::domains::library::update::update_library;
-use crate::domains::media::update::update_media;
+use crate::domains::media::{messages::MediaMessage, update::update_media};
 use crate::domains::metadata::update::update_metadata;
 use crate::domains::player::update::update_player;
 use crate::domains::search::update as search_update;
@@ -103,8 +103,15 @@ pub fn update(
         }
         message = *inner;
     }
-    if let DomainMessage::Media(crate::domains::media::messages::MediaMessage::SendProgressUpdateWithData(media, ..)) = &message
-        && crate::domains::ui::playback_ui::ordinary::refuses_unkeyed_progress(state, *media)
+    // A late acknowledgment is as unsafe as the original unkeyed write.
+    // The compatibility adapter validates its own delivery before dispatch.
+    if let DomainMessage::Media(
+        MediaMessage::SendProgressUpdateWithData(media, ..)
+        | MediaMessage::ProgressUpdateSent(media, ..),
+    ) = &message
+        && crate::domains::ui::playback_ui::ordinary::refuses_unkeyed_progress(
+            state, *media,
+        )
     {
         return Task::none();
     }

@@ -97,13 +97,14 @@ fn target(state: &State, media: MediaID, detail: bool) -> Option<Entry> {
     }
     let limit = if detail {
         use crate::domains::ui::playback_ui::start::{
-            RESUME_POLICY, progress_fact,
+            progress_fact, resume_policy,
         };
         let progress = progress_fact(
             state.domains.media.state.user_watch_state.as_ref(),
             media,
+            Some(file.id),
         );
-        match play_intent::start_choice(&progress, &RESUME_POLICY) {
+        match play_intent::start_choice(&progress, &resume_policy(state)) {
             StartChoice::Resume { position_ms } if position_ms > 0 => {
                 Some(position_ms)
             }

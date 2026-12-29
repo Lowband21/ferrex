@@ -301,6 +301,13 @@ pub fn update_player(
     state: &mut State,
     mut message: PlayerMessage,
 ) -> DomainUpdateResult {
+    if let Some(task) =
+        crate::domains::ui::playback_ui::ordinary::cues::intercept(
+            state, &message,
+        )
+    {
+        return DomainUpdateResult::task(task);
+    }
     if let Some(task) = super::cut::intercept(state, &message) {
         return DomainUpdateResult::task(task);
     }

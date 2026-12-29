@@ -203,6 +203,20 @@ async fn a_file_that_two_films_fit_gets_the_one_that_somebody_chose(
     let files = ["The Fall/The Fall.mkv", "Dune (1984)/Dune (1984).mkv"];
     let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
     let items = desk.wait(Group::Unmatched, 1).await?;
+    // The unmatched file can appear before the other film is catalogued.
+    // The marker worker is off in this fixture. A queued file only becomes
+    // eligible for analysis once the catalog identifies its title.
+    desk.rest().await?;
+    let marker_titles = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT m.tmdb_id FROM playback_marker_sources s
+             JOIN playback_marker_jobs j ON j.file_id=s.file_id
+             JOIN movie_references m ON m.id=s.media_id AND m.file_id=s.file_id
+             WHERE s.is_movie ORDER BY 1",
+        )
+        .fetch_all(&pool)
+    };
+    assert_eq!(marker_titles().await?, [841]);
     let [fall] = items.as_slice() else {
         bail!("{items:?}")
     };
@@ -253,6 +267,7 @@ async fn a_file_that_two_films_fit_gets_the_one_that_somebody_chose(
     let choose = Verdict::Choose { tmdb: 14784 };
     desk.decide(&items, choose).await?;
     assert_eq!(desk.numbers().await?, [841, 14784]);
+    assert_eq!(marker_titles().await?, [841, 14784]);
     desk.wait(Group::Unmatched, 0).await?;
     let decided = desk.wait(Group::Decided, 1).await?;
     assert_eq!(decided[0].id, fall.id);
@@ -266,6 +281,7 @@ async fn a_file_that_two_films_fit_gets_the_one_that_somebody_chose(
 
     desk.decide(&decided, Verdict::Undo).await?;
     assert_eq!(desk.numbers().await?, [841]);
+    assert_eq!(marker_titles().await?, [841]);
     let again = desk.wait(Group::Unmatched, 1).await?;
     assert_eq!(again, items);
     let unseen = reviews.unseen().await?;

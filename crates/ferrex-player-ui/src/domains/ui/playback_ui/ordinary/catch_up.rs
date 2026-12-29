@@ -32,8 +32,11 @@ impl std::fmt::Debug for CatchUp {
 }
 
 pub(super) fn local(state: &State) -> bool {
-    crate::remote::standalone_output(state)
-        && !state.domains.player.state.companion_start_pending()
+    crate::remote::standalone_output(state) && ordinary_output(state)
+}
+
+pub(super) fn ordinary_output(state: &State) -> bool {
+    !state.domains.player.state.companion_start_pending()
         && super::channels::playback_bridge::personal::retained_ticket(state)
             .is_none()
 }
@@ -47,7 +50,8 @@ fn has_earlier_episode(
     watch: &ferrex_core::player_prelude::UserWatchState,
     explicit: bool,
 ) -> bool {
-    use super::super::start::{RESUME_POLICY, progress_fact};
+    use super::super::start::progress_fact;
+    let policy = ferrex_player_media::selectors::resume_policy(Some(watch));
     let here = (
         episode.season_number.value(),
         episode.episode_number.value(),
@@ -85,8 +89,8 @@ fn has_earlier_episode(
                 && number < here
                 && (explicit
                     || play_intent::episode_watch(
-                        &progress_fact(Some(watch), id),
-                        &RESUME_POLICY,
+                        &progress_fact(Some(watch), id, Some(prior.file.id)),
+                        &policy,
                     ) != EpisodeWatch::Unwatched)
         }) {
             return true;
@@ -99,14 +103,19 @@ fn has_earlier_episode(
 // Never infer familiarity from an automatic series target. The server
 // still requires confirmation to include unwatched earlier episodes.
 fn target(state: &State, media: MediaID, position_ms: u64) -> Option<Uuid> {
-    use super::super::start::{RESUME_POLICY, progress_fact};
+    use super::super::start::progress_fact;
     let watch = state.domains.media.state.user_watch_state.as_ref()?;
-    let progress = progress_fact(Some(watch), media);
-    match play_intent::start_choice(&progress, &RESUME_POLICY) {
+    let policy = ferrex_player_media::selectors::resume_policy(Some(watch));
+    let progress = progress_fact(
+        Some(watch),
+        media,
+        super::super::start::file_id(state, media),
+    );
+    match play_intent::start_choice(&progress, &policy) {
         StartChoice::Resume { position_ms: at } if at == position_ms => {}
         StartChoice::Beginning
             if position_ms == 0
-                && play_intent::episode_watch(&progress, &RESUME_POLICY)
+                && play_intent::episode_watch(&progress, &policy)
                     == EpisodeWatch::Unwatched => {}
         _ => return None,
     }

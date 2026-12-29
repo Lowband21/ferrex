@@ -772,6 +772,7 @@ impl IndicesRepository for PostgresIndicesRepository {
                 ON uwp.media_uuid = mr.id
                AND uwp.media_type = 0
                AND uwp.user_id = $10
+               AND ferrex.watch_source_current(uwp.ending_file_id,uwp.ending_source_revision)
               LEFT JOIN user_completed_media ucm
                 ON ucm.media_uuid = mr.id
                AND ucm.media_type = 0

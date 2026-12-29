@@ -1,7 +1,10 @@
 //! Accepted personal receipts through the retained bridge and shared root queue.
 //! No HTTP dispatch, renderer, media engine, or live channel is used.
 use super::*;
-use crate::domains::ui::{playback_ui::origin, windows::WindowKind};
+use crate::domains::ui::{
+    playback_ui::{Point, origin},
+    windows::WindowKind,
+};
 use ferrex_core::player_prelude::AuthToken;
 use ferrex_model::channels::{
     CanonicalProvider, ChannelProgressPolicy, ChannelViewingBinding,
@@ -459,6 +462,7 @@ async fn a_start_behind_a_closing_channel_keeps_who_asked_for_it() {
             Some(Transition::Ordinary(
                 PlaybackMessage::PlayMediaWithId(title),
                 starter,
+                Point::Saved,
             ));
         let task = update(&mut state, Message::Completed(completion));
         let mut stream = iced_runtime::task::into_stream(task).unwrap();
@@ -469,7 +473,7 @@ async fn a_start_behind_a_closing_channel_keeps_who_asked_for_it() {
             panic!("{starter:?}: the start follows the channel")
         };
         assert!(
-            matches!(&start, PlaybackMessage::AfterChannel { starter: asked, .. }
+            matches!(&start, PlaybackMessage::AfterChannel { starter: asked, point: Point::Saved, .. }
                 if *asked == starter),
             "{starter:?}: {start:?}"
         );
@@ -479,6 +483,54 @@ async fn a_start_behind_a_closing_channel_keeps_who_asked_for_it() {
             drop(update_playback_ui(&mut state, start));
             assert_eq!(state.domains.player.state.playback_attempt, before);
         }
+    }
+}
+
+#[tokio::test]
+async fn channel_exit_preserves_a_cold_home_bookmark_and_manual_offsets() {
+    use crate::domains::ui::playback_ui::{
+        PlaybackMessage, Starter, update::launch_at,
+    };
+    let title = MediaID::Movie(ferrex_model::MovieID::new_uuid());
+    for expected in [
+        Point::Home(Some(7_200.)),
+        Point::LastPosition,
+        Point::Manual,
+    ] {
+        let (mut state, _, _) = pending(Case::Exit).await;
+        state.domains.media.state.user_watch_state = None;
+        drop(launch_at(&mut state, title, 7_150., expected));
+        let waiting = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .transition
+            .take();
+        assert!(matches!(&waiting,
+            Some(Transition::Ordinary(
+                PlaybackMessage::PlayMediaWithIdAt(id, position), Starter::Person, point,
+            )) if *id == title && *position == 7_150. && *point == expected
+        ));
+        // Complete the accepted exit through its normal continuation fence.
+        let (mut state, completion, _) = pending(Case::Continuation).await;
+        state.domains.ui.state.channels.personal_playback.transition = waiting;
+        let task = update(&mut state, Message::Completed(completion));
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Playback(PlaybackMessage::AfterChannel {
+                starter: Starter::Person,
+                point,
+                start,
+            }),
+        ))) = stream.next().await
+        else {
+            panic!("missing continuation for {expected:?}");
+        };
+        assert_eq!(point, expected);
+        assert!(matches!(*start, PlaybackMessage::PlayMediaWithIdAt(id, at)
+            if id == title && at == 7_150.));
     }
 }
 
@@ -506,6 +558,7 @@ async fn a_start_behind_a_closing_channel_comes_back_as_it_was_asked() {
                     ..
                 },
                 Starter::Device,
+                Point::Manual,
             ))
         ),
         "{waiting:?}"
@@ -522,6 +575,7 @@ async fn a_channel_that_closed_for_nothing_leaves_the_player() {
         Transition::Ordinary(
             PlaybackMessage::PlayMediaWithId(title),
             Starter::Device,
+            Point::Manual,
         ),
         Transition::Party(Uuid::new_v4()),
     ] {

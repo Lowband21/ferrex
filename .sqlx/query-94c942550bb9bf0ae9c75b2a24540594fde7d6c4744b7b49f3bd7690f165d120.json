@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT opening,ending FROM playback_marker_features\n             WHERE file_id=$1 AND source_stamp=$2 AND library_id=$3\n               AND (series_id,season,episode)=($4,$5,$6)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "opening",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 1,
+        "name": "ending",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "94c942550bb9bf0ae9c75b2a24540594fde7d6c4744b7b49f3bd7690f165d120"
+}

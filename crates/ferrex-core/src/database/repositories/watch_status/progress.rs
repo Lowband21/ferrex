@@ -22,6 +22,13 @@ use std::collections::HashMap;
 use tracing::info;
 use uuid::Uuid;
 
+#[derive(Clone, Copy)]
+pub(super) struct PendingEnding {
+    pub(super) file_id: Uuid,
+    pub(super) source_revision: Uuid,
+    pub(super) reached_credits: bool,
+}
+
 pub(super) struct PreparedProgress {
     pub(super) progress: UpdateProgressRequest,
     pub(super) cleanup_ids: Vec<Uuid>,
@@ -348,7 +355,20 @@ impl PostgresWatchStatusRepository {
     ) -> Result<()> {
         Self::lock_watch_account(tx, corpus.account_id()).await?;
         let prepared = prepare_on(tx, corpus, input).await?;
-        Self::apply_prepared_on(tx, corpus.account_id(), &prepared).await?;
+        if let Some(key) = prepared.canonical_key
+            && Self::protect_bound_progress_on(
+                tx,
+                corpus.account_id(),
+                key,
+                input.position,
+                input.duration,
+            )
+            .await?
+        {
+            return Ok(());
+        }
+        Self::apply_prepared_on(tx, corpus.account_id(), &prepared, None)
+            .await?;
         if let Some(key) = prepared.canonical_key {
             let media = super::ledger::prepared_media(&prepared)?;
             super::ledger::bump_ordinary_on(
@@ -373,10 +393,85 @@ impl PostgresWatchStatusRepository {
         Ok(())
     }
 
+    /// A duplicate, unkeyed progress path cannot retire a current delivery
+    /// or promote a pending point just because it crossed the old percentage.
+    /// Explicit manual edits and newly issued viewings use their own fences.
+    pub(super) async fn protect_bound_progress_on(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        key: CanonicalMediaKey,
+        position: f32,
+        duration: f32,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar!(
+            r#"WITH mutation AS MATERIALIZED (
+                SELECT revision,last_viewing_id,last_action_id
+                FROM watch_ordinary_mutations
+                WHERE owner_id=$1 AND canonical_media_key=$2
+            ), bound AS (
+                -- Begin captures the current revision before there is a first
+                -- sample. A new title may have no mutation row at all yet.
+                SELECT ending_file_id,ending_revision,ending_duration_ms
+                FROM watch_viewings
+                WHERE owner_id=$1 AND canonical_media_key=$2 AND NOT playback_closed
+                  AND channel_id IS NULL AND device_id IS NOT NULL AND ending_file_id IS NOT NULL
+                  AND ending_watch_revision=coalesce((SELECT revision FROM mutation),0)
+                  AND last_report_at >= statement_timestamp()-interval '10 minutes'
+                UNION ALL
+                -- A closed viewing owns only its last committed bookmark.
+                SELECT v.ending_file_id,v.ending_revision,v.ending_duration_ms
+                FROM mutation m
+                JOIN watch_viewings v ON v.owner_id=$1 AND v.viewing_id=m.last_viewing_id
+                WHERE m.revision=v.ending_watch_revision AND v.ending_file_id IS NOT NULL
+                  AND abs(v.duration_ms/1000.0-$3::real)<=1 AND (
+                      abs(v.position_ms/1000.0-$4::real)<0.01
+                      OR ($5 AND v.position_ms<v.finish_at_ms AND NOT v.completion_recorded)
+                  )
+            )
+            SELECT current_setting('ferrex.channel_progress',true) IS DISTINCT FROM 'on'
+              AND (EXISTS (
+                SELECT FROM bound v
+                JOIN playback_markers p ON p.file_id=v.ending_file_id AND p.source_revision=v.ending_revision
+                    AND NOT p.stale AND p.duration_ms=v.ending_duration_ms
+                JOIN ferrex.playback_marker_sources s ON s.file_id=p.file_id AND s.media_id=p.media_id
+              ) OR EXISTS (
+                -- Undo owns the mutation in place of a viewing. Match only a
+                -- duplicate of the restored point on its still-current cut.
+                SELECT FROM mutation m
+                JOIN watch_events a ON a.owner_id=$1 AND a.event_id=m.last_action_id
+                    AND a.kind='undo' AND a.canonical_media_key=$2
+                -- Channel playback can leave the restored direct bookmark
+                -- different from (or without) shared progress.
+                JOIN (
+                    SELECT user_id,media_uuid,position,duration,ending_file_id,ending_source_revision
+                    FROM user_watch_progress
+                    UNION ALL
+                    SELECT user_id,media_uuid,position,duration,ending_file_id,ending_source_revision
+                    FROM user_resume_movies
+                    UNION ALL
+                    SELECT user_id,episode_id,position,duration,ending_file_id,ending_source_revision
+                    FROM episode_resume_history WHERE NOT is_completed
+                ) w ON w.user_id=$1
+                  AND w.media_uuid=coalesce(a.media_id->>'Movie',a.media_id->>'Episode')::uuid
+                WHERE w.ending_file_id IS NOT NULL
+                  AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
+                  AND abs(w.duration-$3::real)<=1 AND abs(w.position-$4::real)<0.01
+              )) AS "protected!""#,
+            owner,
+            key.storage_key(),
+            duration,
+            position,
+            Self::is_completed_progress(position, duration)
+        )
+        .fetch_one(&mut **tx)
+        .await?)
+    }
+
     pub(super) async fn apply_prepared_on(
         tx: &mut Transaction<'_, Postgres>,
         user_id: Uuid,
         prepared: &PreparedProgress,
+        pending_ending: Option<PendingEnding>,
     ) -> Result<()> {
         let progress = &prepared.progress;
         let episode_key = progress.episode;
@@ -396,34 +491,14 @@ impl PostgresWatchStatusRepository {
             return Ok(());
         }
 
-        // Update or insert watch progress
-        sqlx::query!(
-            r#"
-            INSERT INTO user_watch_progress (
-                user_id, media_uuid, media_type, position, duration, last_watched, updated_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $6)
-            ON CONFLICT (user_id, media_uuid) DO UPDATE SET
-                media_type = EXCLUDED.media_type,
-                position = EXCLUDED.position,
-                duration = EXCLUDED.duration,
-                last_watched = EXCLUDED.last_watched,
-                updated_at = EXCLUDED.updated_at
-            "#,
-            user_id,
-            progress.media_id,
-            progress.media_type as i16,
-            progress.position,
-            progress.duration,
-            now
-        )
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| MediaError::Internal(format!("Failed to update watch progress: {}", e)))?;
-
-        // Check if we should mark as completed (default >=95% watched)
+        // A bound pending sample has already passed the millisecond check.
+        let is_completed = pending_ending.is_none()
+            && Self::is_completed_progress(
+                progress.position,
+                progress.duration,
+            );
         let completion_ratio = progress.position / progress.duration;
-        if Self::is_completed_progress(progress.position, progress.duration) {
+        if is_completed {
             info!(
                 "Media {} ({}) is {}% complete, marking as completed",
                 progress.media_id,
@@ -435,7 +510,8 @@ impl PostgresWatchStatusRepository {
                 r#"
                 INSERT INTO user_completed_media (user_id, media_uuid, media_type, completed_at)
                 VALUES ($1, $2, $3, $4)
-                ON CONFLICT (user_id, media_uuid) DO NOTHING
+                ON CONFLICT (user_id, media_uuid) DO UPDATE
+                SET completed_at = EXCLUDED.completed_at
                 "#,
                 user_id,
                 progress.media_id,
@@ -457,6 +533,39 @@ impl PostgresWatchStatusRepository {
                 ))
             })?;
         } else {
+            // Write progress only for pending samples. A completed update
+            // must never pass through Resume or the alias cleanup twice.
+            sqlx::query!(
+                r#"
+                INSERT INTO user_watch_progress (
+                    user_id, media_uuid, media_type, position, duration, last_watched, updated_at,
+                    ending_file_id, ending_source_revision, reached_credits
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9)
+                ON CONFLICT (user_id, media_uuid) DO UPDATE SET
+                    media_type = EXCLUDED.media_type,
+                    position = EXCLUDED.position,
+                    duration = EXCLUDED.duration,
+                    last_watched = EXCLUDED.last_watched,
+                    updated_at = EXCLUDED.updated_at,
+                    ending_source_revision = EXCLUDED.ending_source_revision,
+                    ending_file_id = EXCLUDED.ending_file_id,
+                    reached_credits = EXCLUDED.reached_credits
+                "#,
+                user_id,
+                progress.media_id,
+                progress.media_type as i16,
+                progress.position,
+                progress.duration,
+                now,
+                pending_ending.map(|end| end.file_id),
+                pending_ending.map(|end| end.source_revision),
+                pending_ending.map(|end| end.reached_credits)
+            )
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| MediaError::Internal(format!("Failed to update watch progress: {}", e)))?;
+
             // A below-threshold update represents active progress, so remove any
             // completed state for the same logical media or stale playback ids.
             sqlx::query!("DELETE FROM user_completed_media WHERE user_id=$1 AND media_uuid=ANY($2)", user_id, &prepared.cleanup_ids)
@@ -473,22 +582,22 @@ impl PostgresWatchStatusRepository {
         // For episodes, also upsert identity-based state.
         if matches!(progress.media_type, VideoMediaType::Episode) {
             if let Some(key) = episode_key {
-                let is_completed = Self::is_completed_progress(
-                    progress.position,
-                    progress.duration,
-                );
                 sqlx::query!(
                     r#"
                     INSERT INTO user_episode_state (
                         user_id, tmdb_series_id, season_number, episode_number,
-                        position, duration, last_watched, is_completed, last_media_uuid
-                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                        position, duration, last_watched, is_completed, last_media_uuid,
+                        ending_file_id, ending_source_revision, reached_credits
+                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
                     ON CONFLICT (user_id, tmdb_series_id, season_number, episode_number)
                     DO UPDATE SET
                         position = EXCLUDED.position,
                         duration = EXCLUDED.duration,
                         last_watched = EXCLUDED.last_watched,
                         is_completed = EXCLUDED.is_completed,
+                        ending_source_revision = EXCLUDED.ending_source_revision,
+                        ending_file_id = EXCLUDED.ending_file_id,
+                        reached_credits = EXCLUDED.reached_credits,
                         last_media_uuid = COALESCE(EXCLUDED.last_media_uuid, user_episode_state.last_media_uuid)
                     "#,
                     user_id,
@@ -499,7 +608,10 @@ impl PostgresWatchStatusRepository {
                     progress.duration,
                     now,
                     is_completed,
-                    progress.last_media_uuid.unwrap_or(progress.media_id)
+                    progress.last_media_uuid.unwrap_or(progress.media_id),
+                    pending_ending.map(|end| end.file_id),
+                    pending_ending.map(|end| end.source_revision),
+                    pending_ending.map(|end| end.reached_credits)
                 )
                     .execute(&mut **tx)
                     .await

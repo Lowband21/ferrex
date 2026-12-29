@@ -52,6 +52,7 @@ pub struct Film {
 /// A file the background inspection has to look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
+    pub library_id: LibraryId,
     pub media_file_id: Uuid,
     pub path: PathBuf,
 }
@@ -237,7 +238,7 @@ impl MediaInspections {
     pub async fn waiting(&self, limit: i64) -> Result<Vec<Waiting>> {
         let rows = sqlx::query!(
             r#"
-            SELECT mf.id, mf.file_path
+            SELECT mf.id, mf.library_id, mf.file_path
             FROM media_files mf
             LEFT JOIN media_inspections i ON i.media_file_id = mf.id
             WHERE mf.is_available
@@ -271,6 +272,7 @@ impl MediaInspections {
         Ok(rows
             .into_iter()
             .map(|row| Waiting {
+                library_id: LibraryId(row.library_id),
                 media_file_id: row.id,
                 path: PathBuf::from(row.file_path),
             })

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,\n                                    count_contribution,status_contribution,viewing_id)\n           VALUES($1,$2,$3,$4,'completion',1,true,$5) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76e9fb28ca9b0608001532d82fdc7876601eecd6fd11d3ddffc33406b1d40420"
+}

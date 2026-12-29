@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT v.completion_recorded, coalesce(g.revision,0) AS \"revision!\"\n                             FROM watch_viewings v\n                             LEFT JOIN user_global_watch_state g ON g.owner_id=v.owner_id\n                               AND g.canonical_media_key=v.canonical_media_key\n                            WHERE v.owner_id=$1 AND v.viewing_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "completion_recorded",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "e20c018a6d44201495552eeaf862799c9b68c512c53a462e946854964f23361a"
+}

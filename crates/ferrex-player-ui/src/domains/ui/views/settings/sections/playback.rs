@@ -110,9 +110,95 @@ pub(in super::super) fn playback<'a>(
             "With Shift and the arrow keys.",
             [&NUDGE_BACK, &NUDGE_FORWARD],
         ))
+        .push(skips(kit, settings.playback.cues))
         // Not every server has it, so nothing may come after it.
         .push(story::row(state).map(|panel| story_row(kit, panel)));
     super::super::scrolls(state, kit, rows)
+}
+
+/// These choices apply on this desktop even before opening a video.
+fn skips<'a>(
+    kit: &Kit,
+    prefs: ferrex_client_core::playback::cues::Preferences,
+) -> Element<'a, UiMessage> {
+    use ferrex_client_core::playback::cues::Mode;
+    let choose = |mode| {
+        UiMessage::from(SettingsUiMessage::Playback(
+            PlaybackMessage::SetOpening(mode),
+        ))
+    };
+    let modes = segments(
+        kit,
+        [
+            (Mode::Off, "Off"),
+            (Mode::Ask, "Ask"),
+            (Mode::AfterFirst, "Watch once"),
+            (Mode::Automatic, "Auto"),
+        ],
+        &prefs.opening,
+        choose,
+    )
+    .id("settings-opening-skips");
+    let help = match prefs.opening {
+        Mode::Off => "Hide the opening button.",
+        Mode::Ask => {
+            "Show Skip opening when a safe jump is available. Press J to skip or undo."
+        }
+        Mode::AfterFirst => {
+            "Ask until you watch this version of the opening through during this sign-in. Then give you five seconds to cancel."
+        }
+        Mode::Automatic => {
+            "Skip verified openings after five seconds. Choose Stay to cancel."
+        }
+    };
+    let opening = setting(kit, "Openings", modes).help(help);
+    let mut rows = Column::new()
+        .push(statement(kit, "Skips & scenes").note("On this device", Ink::Dim))
+        .push(changed(
+            opening,
+            (prefs.opening != Mode::Ask).then(|| choose(Mode::Ask)),
+        ));
+    let switches: [(_, _, _, _, fn(bool) -> PlaybackMessage); 4] = [
+        (
+            "Recap button",
+            "recaps",
+            prefs.recap,
+            true,
+            PlaybackMessage::ShowRecaps,
+        ),
+        (
+            "Ending song button",
+            "endings",
+            prefs.ending,
+            true,
+            PlaybackMessage::ShowEndings,
+        ),
+        (
+            "Credits button",
+            "credits",
+            prefs.credits,
+            true,
+            PlaybackMessage::ShowCredits,
+        ),
+        (
+            "Scene hints",
+            "scene-hints",
+            prefs.hints,
+            false,
+            PlaybackMessage::ShowSceneHints,
+        ),
+    ];
+    for (name, key, on, usual, action) in switches {
+        let toggle =
+            move |on| UiMessage::from(SettingsUiMessage::Playback(action(on)));
+        let control = switch(kit, on, toggle).id(format!("settings-{key}"));
+        let mut row = setting(kit, name, control);
+        if key == "scene-hints" {
+            row = row.help("Say Jump to scene when there’s more to see. Extra scenes stays available in the player and on the title.");
+        }
+        rows = rows.push(changed(row, (on != usual).then(|| toggle(usual))));
+    }
+    rows.into()
 }
 
 /// Whether the server remembers which scenes this account has seen.

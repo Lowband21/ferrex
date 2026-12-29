@@ -33,6 +33,7 @@ LEFT JOIN LATERAL (
           FROM unnest(e.watch_ids) wid
           LEFT JOIN user_completed_media c ON c.user_id=$2 AND c.media_uuid=wid AND c.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
           LEFT JOIN user_watch_progress p ON p.user_id=$2 AND p.media_uuid=wid AND p.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
+            AND ferrex.watch_source_current(p.ending_file_id,p.ending_source_revision)
           WHERE $19::boolean) facts
     LEFT JOIN user_completed_media direct ON direct.user_id=$2 AND direct.media_uuid=e.media_id AND direct.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END
     JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$2

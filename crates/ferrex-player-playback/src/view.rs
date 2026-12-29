@@ -292,6 +292,16 @@ impl PlayerDomainState {
             // when the menu closes instead of competing underneath its content.
             let menu_open = self.menu_is_open() && !self.show_quality_scale;
             let mut children = vec![clickable_video.map(emit)];
+            if self.cues.replaying {
+                if let Some(overlay) = self.cue_overlay(size, scale, false) {
+                    children.push(overlay.map(emit));
+                }
+                return mapped_mouse_area(
+                    iced::widget::Stack::with_children(children),
+                    self.controls || self.cues.replay_paused,
+                    emit,
+                );
+            }
             let replay_visible = self.story.replay_controls_visible();
             if replay_visible {
                 children.push(self.story_strip(scale, None).map(emit));
@@ -302,20 +312,21 @@ impl PlayerDomainState {
                     playback_status_overlay_at_scale(status, scale).map(emit),
                 );
             }
+            let mut attached_cue = false;
             if self.controls && !menu_open {
-                children.push(self.controls_overlay(
-                    size,
-                    scale,
-                    transport,
-                    emit,
-                    actions(size),
-                ));
+                let row = actions(size);
+                attached_cue = row.is_some();
+                children.push(
+                    self.controls_overlay(size, scale, transport, emit, row),
+                );
             } else if !menu_open && let Some(note) = self.new_film_note() {
                 children.push(note_overlay(note, scale).map(emit));
             }
             if !menu_open
                 && self.track_notification.is_none()
                 && self.story.replay.is_none()
+                && self.cues.prompt.is_none()
+                && self.cues.undo.is_none()
                 && let Some(card) = self.pause_card(size, scale, false, None)
             {
                 children.push(card.map(emit));
@@ -324,6 +335,14 @@ impl PlayerDomainState {
                 children.push(
                     self.notification_overlay(notification, scale).map(emit),
                 );
+            }
+            if !menu_open
+                && self.story.replay.is_none()
+                && transport == Transport::Local
+                && !attached_cue
+                && let Some(overlay) = self.cue_overlay(size, scale, false)
+            {
+                children.push(overlay.map(emit));
             }
             let background = iced::widget::Stack::with_children(children);
 
@@ -374,7 +393,10 @@ impl PlayerDomainState {
             let pointer = if self.story.replay.is_some() {
                 replay_visible
             } else {
-                self.controls || menu_open
+                self.controls
+                    || menu_open
+                    || self.cues.undo.is_some()
+                    || self.cues.prompt.is_some()
             };
             let interactive =
                 mapped_mouse_area(player_with_notification, pointer, emit);

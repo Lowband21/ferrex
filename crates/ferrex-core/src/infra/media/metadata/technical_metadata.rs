@@ -1,4 +1,5 @@
 use crate::error::Result;
+use ferrex_transcode::inspect::Chapter;
 use std::path::Path;
 #[cfg(not(feature = "ffmpeg"))]
 use tracing::warn;
@@ -61,19 +62,18 @@ impl TechnicalMetadataExtractor {
     }
 
     /// Extract technical metadata using FFmpeg
-    pub fn extract_metadata<P: AsRef<Path>>(
+    pub(super) fn extract_metadata(
         &mut self,
-        file_path: P,
-    ) -> Result<TechnicalMetadata> {
-        let file_path = file_path.as_ref();
-
+        file_path: &Path,
+        include_chapters: bool,
+    ) -> Result<(TechnicalMetadata, Option<Vec<Chapter>>)> {
         // Ensure FFmpeg is initialized
         self.init()?;
 
         #[cfg(not(feature = "ffmpeg"))]
         {
-            let _ = file_path;
-            return Ok(TechnicalMetadata::default());
+            let _ = (file_path, include_chapters);
+            return Ok((TechnicalMetadata::default(), None));
         }
 
         #[cfg(feature = "ffmpeg")]
@@ -203,7 +203,122 @@ impl TechnicalMetadataExtractor {
             }
 
             debug!("Technical metadata extracted: {:?}", technical);
-            Ok(technical)
+            let chapters = if include_chapters && technical.width.is_some() {
+                header_chapters(&input)
+            } else {
+                None
+            };
+            Ok((technical, chapters))
         }
+    }
+}
+
+/// Read only the chapter table already owned by the demuxer. No packets,
+/// extra input handles, seeks or additional invocations of FFprobe.
+#[cfg(feature = "ffmpeg")]
+fn header_chapters(
+    input: &ffmpeg::format::context::Input,
+) -> Option<Vec<Chapter>> {
+    use ferrex_transcode::inspect::{ChapterTicks, chapters_from_ticks};
+    use std::{ffi::CStr, ptr};
+
+    // SAFETY: Input owns a live AVFormatContext throughout this read. Its
+    // start_time is expressed in AV_TIME_BASE microseconds. Borrowing that
+    // value directly avoids guessing the presentation origin from a track.
+    let header = unsafe { &*input.as_ptr() };
+    let origin = (header.start_time != ffmpeg::ffi::AV_NOPTS_VALUE)
+        .then_some(header.start_time);
+    let count = header.nb_chapters as usize;
+    if count != 0 && header.chapters.is_null() {
+        return None;
+    }
+    chapters_from_ticks(
+        origin,
+        (0..count).map(|index| {
+            // SAFETY: FFmpeg owns nb_chapters entries. No mutation or
+            // decoder call occurs until the borrowed table is released.
+            let chapter = unsafe { (*header.chapters.add(index)).as_ref()? };
+            // SAFETY: av_dict_get accepts a null dictionary and returns
+            // either null or a borrowed entry of this same chapter. Decode
+            // the NUL-terminated value fallibly, including malformed tags.
+            let tag = unsafe {
+                ffmpeg::ffi::av_dict_get(
+                    chapter.metadata,
+                    c"title".as_ptr(),
+                    ptr::null(),
+                    0,
+                )
+                .as_ref()
+            };
+            let title = if let Some(tag) = tag {
+                if tag.value.is_null() {
+                    return None;
+                }
+                // SAFETY: The dictionary owns its value for this entire
+                // call. chapters_from_ticks copies only validated titles.
+                unsafe { CStr::from_ptr(tag.value) }.to_str().ok()?
+            } else {
+                ""
+            };
+            Some(ChapterTicks {
+                start: chapter.start,
+                end: chapter.end,
+                numerator: chapter.time_base.num.try_into().ok()?,
+                denominator: chapter.time_base.den.try_into().ok()?,
+                title,
+            })
+        }),
+    )
+}
+
+#[cfg(all(test, feature = "ffmpeg"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_demuxer_reads_private_chapters_only_when_requested()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("chapters.mkv");
+        let table = dir.path().join("chapters.ffmeta");
+        std::fs::write(
+            &table,
+            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=Private name\n\
+             [CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=3000\ntitle=End Credits\n",
+        )?;
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=64x48:rate=5:duration=3",
+                "-f",
+                "ffmetadata",
+                "-i",
+            ])
+            .arg(table)
+            .args(["-map", "0:v", "-map_chapters", "1", "-c:v", "ffv1"])
+            .arg(&file)
+            .status()?;
+        assert!(status.success());
+        let mut reader = TechnicalMetadataExtractor::new();
+        let (metadata, rows) = reader.extract_metadata(&file, true)?;
+        let rows = rows.expect("a complete container chapter table");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1].start_ms, rows[1].end_ms), (2000, 3000));
+        assert_eq!(rows[0].title, "Private name");
+        assert_eq!(rows[1].title, "End Credits");
+        assert!(!format!("{metadata:?} {rows:?}").contains("Private name"));
+        assert_eq!(
+            ferrex_transcode::inspect::chapter_duration_ms(
+                metadata.duration,
+                &rows,
+            ),
+            Some(3000)
+        );
+        assert_eq!(reader.extract_metadata(&file, false)?.1, None);
+        Ok(())
     }
 }

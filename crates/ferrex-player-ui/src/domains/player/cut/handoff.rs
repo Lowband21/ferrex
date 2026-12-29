@@ -541,6 +541,11 @@ impl Ending {
                         .as_mut()
                         .is_some_and(|v| v.request_cut_frame(ticket));
                     self.frozen = Some(Frozen {
+                        file: p
+                            .current_media
+                            .as_ref()
+                            .filter(|f| Some(f.media_id) == p.current_media_id)
+                            .map(|f| f.id),
                         at,
                         ticket,
                         requested,
@@ -646,6 +651,9 @@ impl Ending {
         action: Action,
         now: Instant,
     ) -> DomainUpdateResult {
+        if state.domains.player.state.cues.replaying {
+            return none();
+        }
         if self.clip.is_some() {
             if action == Action::Activate
                 && let Some(Clip::Playing(active)) = &mut self.clip
@@ -665,7 +673,7 @@ impl Ending {
             return self.done(state, now);
         }
         if self.phase == Phase::Linked {
-            if action != Action::Return {
+            if action != Action::Return || !controls_available(state) {
                 return none();
             }
             self.selected = self.previous.pictures.len().saturating_sub(1);
@@ -762,13 +770,18 @@ impl Ending {
                 else {
                     return none();
                 };
+                let Some(file) = frozen.file else {
+                    self.error = Some("Reopen the episode from its details.");
+                    return none();
+                };
+                // This is the frame the viewer just chose. A saved point
+                // on the same episode may be several heartbeats older.
                 self.closed = true;
-                return playback_ui::update_playback_ui(
+                return playback_ui::update::launch_at(
                     state,
-                    PlaybackMessage::PlayMediaWithIdAt(
-                        key.media,
-                        frozen.at.as_secs_f32(),
-                    ),
+                    key.media,
+                    frozen.at.as_secs_f32(),
+                    playback_ui::Point::HeldFrame(file),
                 );
             }
             Action::Forward if self.phase == Phase::Held => {

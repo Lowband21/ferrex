@@ -249,6 +249,73 @@ async fn local_play_caches_cancelled_load_across_reconnect_and_resend() {
 }
 
 #[tokio::test]
+async fn autoplay_checks_the_saved_frame_while_the_old_renderer_is_attached() {
+    use crate::domains::ui::{
+        messages::UiMessage,
+        playback_ui::{self, PlaybackMessage, ordinary},
+        views::tenfoot::detail::tests::story_details,
+    };
+    use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
+    use futures::StreamExt;
+
+    let (mut app, _, episodes) = story_details().await;
+    let current = MediaID::Episode(episodes[0]);
+    let target = MediaID::Episode(episodes[1]);
+    let file = playback_ui::start::file_id(&app, target).unwrap();
+    let mut leader = tests::session();
+    leader.item.id = *current.as_uuid();
+    app.remote.template = Some(leader.clone());
+    app.domains.player.state.current_media_id = Some(current);
+    app.interface_mode = crate::state::InterfaceMode::Desktop;
+    let mut watch = UserWatchState {
+        in_progress: Default::default(),
+        completed: Default::default(),
+        resume_policy: Default::default(),
+    };
+    watch.in_progress.insert(
+        *target.as_uuid(),
+        InProgressItem {
+            media_id: *target.as_uuid(),
+            ending_file_id: Some(file),
+            position: 7150.,
+            duration: 7200.,
+            last_watched: 0,
+        },
+    );
+    app.domains.media.state.user_watch_state = Some(watch);
+    let attempt = app.domains.player.state.playback_attempt;
+    let result = playback_ui::update_playback_ui(
+        &mut app,
+        PlaybackMessage::ContinueMedia {
+            media_id: target,
+            attempt,
+        },
+    );
+    let mut messages = iced_runtime::task::into_stream(result.task).unwrap();
+    let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+        UiMessage::Playback(PlaybackMessage::Ordinary(
+            ordinary::Message::Start(start),
+        )),
+    ))) = messages.next().await
+    else {
+        panic!("expected ordinary successor admission");
+    };
+    assert_eq!(start.media.id, file);
+    assert_eq!(start.position, Some(7150.));
+    assert_eq!(app.domains.player.state.pending_resume_position, None);
+    assert_eq!(app.domains.media.state.pending_resume_position, None);
+    assert!(app.remote.continuation.is_some());
+    assert!(ordinary::cues::can_bind_file(&app, target));
+    assert!(!ordinary::cues::can_bind_file(&app, current));
+    assert!(!ordinary::cues::local(&app));
+    app.interface_mode = crate::state::InterfaceMode::TenFoot;
+    assert!(ordinary::cues::can_bind_file(&app, target));
+    assert!(!ordinary::cues::local(&app));
+    follower(&mut app, leader);
+    assert!(!ordinary::cues::can_bind_file(&app, target));
+}
+
+#[tokio::test]
 async fn accepted_series_continuation_waits_for_new_native_then_keeps_session()
 {
     let (mut app, s) = fixture();

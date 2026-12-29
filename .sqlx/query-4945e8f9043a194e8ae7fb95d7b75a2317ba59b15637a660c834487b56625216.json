@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_viewings SET playback_closed=true,revision=revision+1,\n                  completion_recorded=completion_recorded OR $3\n           WHERE owner_id=$1 AND viewing_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4945e8f9043a194e8ae7fb95d7b75a2317ba59b15637a660c834487b56625216"
+}

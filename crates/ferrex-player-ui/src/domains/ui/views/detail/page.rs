@@ -333,9 +333,8 @@ pub(crate) fn readiness(state: &State) -> Readiness {
 /// has loaded.
 pub(crate) fn progress(state: &State, media: MediaID) -> ProgressFact {
     match state.domains.media.state.user_watch_state.as_ref() {
-        Some(watch) => crate::domains::ui::playback_ui::start::progress_fact(
-            Some(watch),
-            media,
+        Some(_) => crate::domains::ui::playback_ui::start::current_progress(
+            state, media,
         ),
         None => ProgressFact::Unread,
     }
@@ -350,7 +349,7 @@ pub(crate) fn start_elsewhere(
     use ferrex_remote_core::wire::From;
     match start_choice(
         &progress(state, media),
-        &crate::domains::ui::playback_ui::start::RESUME_POLICY,
+        &crate::domains::ui::playback_ui::start::resume_policy(state),
     ) {
         StartChoice::Resume { position_ms } => From::At {
             us: position_ms * 1_000,
@@ -1218,7 +1217,7 @@ mod tests {
                     network_message: None,
                     substrate: true,
                 },
-                policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+                policy: Default::default(),
                 mpv: false,
                 recovery: Vec::new(),
                 sections: Vec::new(),
@@ -1336,7 +1335,7 @@ mod tests {
                 network_message: None,
                 substrate: true,
             },
-            policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+            policy: Default::default(),
             mpv: false,
             recovery: Vec::new(),
             sections: Vec::new(),
@@ -1517,7 +1516,7 @@ mod tests {
                     network_message: None,
                     substrate: true,
                 },
-                policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+                policy: Default::default(),
                 mpv: false,
                 recovery: Vec::new(),
                 sections: Vec::new(),

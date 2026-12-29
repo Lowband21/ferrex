@@ -551,6 +551,19 @@ impl PlayerDomainState {
                 .center_x(Length::Fill)
                 .align_bottom(NOTE_HEIGHT * scale)
         }));
+        // At large text sizes a second action row can occupy the narrow
+        // gap above the seek bar. Keep the cue in the same scrolling
+        // layout so neither button can cover the other.
+        let cue = if actions.is_some()
+            && controls == Transport::Local
+            && self.story.replay.is_none()
+        {
+            self.cue_overlay(bounds, scale, true)
+        } else {
+            None
+        };
+        let cue_height = if cue.is_some() { 54. * scale } else { 0. };
+        let header = header.push(cue);
         let title_inset =
             inset.min(((bounds.width - 126. * scale) / 2.).max(0.));
         let seek_gap = player_controls::SEEK_BAR_SPACING * scale;
@@ -586,8 +599,9 @@ impl PlayerDomainState {
             + seek_gap
             + player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale;
         let top = player_controls::TOP_BAR_PADDING * scale;
-        let title_height =
-            top + (if stacked { 88. } else { 44. } + note_height) * scale;
+        let title_height = top
+            + (if stacked { 88. } else { 44. } + note_height) * scale
+            + cue_height;
         // Use the same button and title heights as the transport, including
         // the extra rows for Restore, the clock and separate volume controls.
         // In a short viewport give up the fades before asking for a scroll.
@@ -1319,6 +1333,12 @@ impl PlayerDomainState {
     ) -> iced::Element<'_, PlayerMessage, Theme, iced::Renderer> {
         let mut shortcuts =
             shortcuts(self.seek_controls_enabled(), self.story.available);
+        if self.cues.visit.is_some() {
+            shortcuts.insert(
+                shortcuts.len().saturating_sub(1),
+                ("J", "Skip or undo"),
+            );
+        }
         if self.story.tools && self.story.available {
             shortcuts.insert(
                 shortcuts.len().saturating_sub(1),
@@ -1395,6 +1415,7 @@ impl PlayerDomainState {
                 // Subtitle controls
                 self.build_subtitle_controls(scale),
                 Space::new().height(Length::Fixed(10.0 * scale)),
+                self.cues.settings(scale),
                 // Chapters and editions exposed by the active backend
                 self.build_media_structure_controls(scale),
                 Space::new().height(Length::Fixed(10.0 * scale)),

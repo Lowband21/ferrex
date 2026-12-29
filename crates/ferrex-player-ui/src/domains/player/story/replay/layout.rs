@@ -55,6 +55,23 @@ fn screen(
     let mut frame = Vec::new();
     let mut cursor = mouse::Cursor::Unavailable;
     for pass in 0..3 {
+        if pass == 1 && name.starts_with("cue-menu-") {
+            // Scroll the real settings panel to the viewer's choices.
+            let position =
+                iced::Point::new(size.width - 145. * scale, size.height / 2.);
+            ui.update(
+                &[iced::Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Pixels {
+                        x: 0.,
+                        y: -240. * scale,
+                    },
+                })],
+                mouse::Cursor::Available(position),
+                renderer,
+                &mut clipboard::Null,
+                &mut vec![],
+            );
+        }
         if pass == 1
             && matches!(
                 name,
@@ -178,6 +195,99 @@ fn screen(
                 "compact reminder overlaps playback controls: {shown:?}"
             );
         }
+        if name.starts_with("cue-") {
+            use ferrex_player_playback::cues::Action as Cue;
+            let controls = &state.domains.player.state.cues;
+            let action = match label {
+                "Stay" | "Dismiss" => Cue::Dismiss(controls.prompt.unwrap().id),
+                "Replay start" => Cue::Replay(controls.replay.unwrap()),
+                "Landed late · Undo   J" => {
+                    Cue::Undo(controls.undo.unwrap().0)
+                }
+                "Extra scenes" => Cue::Scenes,
+                "Wrong timing" => {
+                    let Some(ferrex_player_playback::cues::Timing::Ready(id)) =
+                        controls.timing
+                    else {
+                        panic!("no reportable skip")
+                    };
+                    Cue::WrongTiming(id)
+                }
+                "Finish & exit" => Cue::Finish,
+                "Too early" | "Too late" | "Missed scene" | "Cancel" => {
+                    use ferrex_client_core::playback::cues::TimingIssue;
+                    let Some(ferrex_player_playback::cues::Timing::Choosing(
+                        id,
+                        _,
+                    )) = controls.timing
+                    else {
+                        panic!("missing issue choice")
+                    };
+                    match label {
+                        "Too early" => Cue::Report(id, TimingIssue::TooEarly),
+                        "Too late" => Cue::Report(id, TimingIssue::TooLate),
+                        "Missed scene" => {
+                            Cue::Report(id, TimingIssue::MissedScene)
+                        }
+                        _ => Cue::WrongTiming(id),
+                    }
+                }
+                label if label.starts_with("Preview scene") => {
+                    let (id, preview, _) = controls
+                        .scenes
+                        .iter()
+                        .find(|(_, _, s)| s == label)
+                        .unwrap();
+                    Cue::Scene(*id, *preview)
+                }
+                "Return to video" => Cue::Back,
+                _ => Cue::Activate(controls.prompt.unwrap().id),
+            };
+            if !name.starts_with("cue-menu-") {
+                assert!(
+                    shown.y + shown.height < size.height * 0.4,
+                    "{name} covers subtitles"
+                );
+                if size.width == 640. && !controls.replaying {
+                    assert!(
+                        shown.y - 5. * scale >= 55. * scale
+                            && shown.y + shown.height + 5. * scale < 115.,
+                        "{name} overlaps compact transport: {shown:?}"
+                    );
+                }
+            }
+            let position = shown.center();
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::CursorMoved { position },
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                ui.update(
+                    &[iced::Event::Mouse(event)],
+                    mouse::Cursor::Available(position),
+                    renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+            }
+            let hits = messages
+                .into_iter()
+                .filter_map(|m| match m {
+                    PlayerMessage::Cue(input) => Some(input),
+                    PlayerMessage::VideoClicked | PlayerMessage::PlayPause => {
+                        panic!("click passed through {label}")
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                hits,
+                vec![controls.input(action).unwrap()],
+                "{name} {label}"
+            );
+            continue;
+        }
         // Exercise the actual iced hit targets, including propagation to the
         // background on disabled rows and on a click inside the pause card.
         let press = match (name, label) {
@@ -264,9 +374,7 @@ fn screen(
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires a headless WGPU renderer and linked libmpv with FERREX_TEST_NULL_OUTPUT=1"]
-async fn story_layout_in_desktop_and_couch_players() {
+async fn desktop_player() -> (State, iced::Renderer) {
     assert_eq!(std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref(), Ok("1"));
     {
         let mut fonts =
@@ -281,7 +389,7 @@ async fn story_layout_in_desktop_and_couch_players() {
         );
         fonts.load_font(lucide_icons::lucide_font_bytes().into());
     }
-    let mut renderer = <iced::Renderer as Headless>::new(
+    let renderer = <iced::Renderer as Headless>::new(
         iced::Font::with_name("Inter"),
         iced::Pixels(16.0),
         None,
@@ -325,6 +433,121 @@ async fn story_layout_in_desktop_and_couch_players() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     state.domains.player.state.controls = true;
+    (state, renderer)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a headless WGPU renderer and linked libmpv with FERREX_TEST_NULL_OUTPUT=1"]
+async fn cue_layout_in_desktop_player() {
+    use ferrex_client_core::playback::cues::Prompt;
+    let (mut state, mut renderer) = desktop_player().await;
+    state.domains.player.state.story.open = false;
+    let cues = &mut state.domains.player.state.cues;
+    let id = Uuid::new_v4();
+    cues.visit = Some(Uuid::new_v4());
+    cues.prompt = Some(Prompt {
+        id,
+        label: "Jump to scene",
+        countdown: None,
+    });
+    screen(
+        &state,
+        &mut renderer,
+        "cue-scene",
+        false,
+        1.,
+        &["Jump to scene   J", "Dismiss"],
+    );
+    state.window_size = iced::Size::new(640., 360.);
+    state.domains.player.state.cues.prompt = Some(Prompt {
+        id,
+        label: "Skip opening",
+        countdown: Some(5),
+    });
+    screen(
+        &state,
+        &mut renderer,
+        "cue-compact",
+        false,
+        1.25,
+        &["Skip opening in 5 s", "Stay"],
+    );
+    state.domains.player.state.cues.undo = Some((id, "Landed late · Undo"));
+    state.domains.player.state.cues.replay = Some(id);
+    screen(
+        &state,
+        &mut renderer,
+        "cue-undo",
+        false,
+        1.25,
+        &["Replay start", "Landed late · Undo   J"],
+    );
+    state.domains.player.state.cues.replaying = true;
+    screen(
+        &state,
+        &mut renderer,
+        "cue-return",
+        false,
+        1.25,
+        &["Return to video"],
+    );
+    use ferrex_client_core::playback::cues::CueKind;
+    use ferrex_player_playback::cues::{Controls, Timing};
+    state.window_size = iced::Size::new(880., 720.);
+    let p = &mut state.domains.player.state;
+    p.show_settings = true;
+    let report = Uuid::new_v4();
+    let first = "Preview scene 1  ·  01:55:00";
+    let second = "Preview scene 2  ·  01:59:25";
+    p.cues = Controls {
+        visit: Some(Uuid::new_v4()),
+        timing: Some(Timing::Ready(report)),
+        can_finish: true,
+        scene_status: Some("Preview returns here and keeps your place."),
+        scenes: vec![
+            (Uuid::new_v4(), true, first.to_owned()),
+            (Uuid::new_v4(), true, second.to_owned()),
+        ],
+        ..Default::default()
+    };
+    screen(
+        &state,
+        &mut renderer,
+        "cue-menu-scenes",
+        false,
+        1.,
+        &[
+            "Extra scenes",
+            first,
+            second,
+            "Wrong timing",
+            "Finish & exit",
+        ],
+    );
+    let p = &mut state.domains.player.state;
+    p.cues.scenes.clear();
+    p.cues.scene_status = None;
+    p.cues.timing = Some(Timing::Choosing(report, CueKind::Opening));
+    screen(
+        &state,
+        &mut renderer,
+        "cue-menu-timing",
+        false,
+        1.,
+        &[
+            "Too early",
+            "Too late",
+            "Missed scene",
+            "Cancel",
+            "Finish & exit",
+        ],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a headless WGPU renderer and linked libmpv with FERREX_TEST_NULL_OUTPUT=1"]
+async fn story_layout_in_desktop_and_couch_players() {
+    let (mut state, mut renderer) = desktop_player().await;
     {
         let story = &mut state.domains.player.state.story;
         story.tools = true;

@@ -220,6 +220,34 @@ async fn a_film_opens_in_the_form_the_server_names() {
 }
 
 #[tokio::test]
+async fn a_scene_keeps_the_original_ticket_and_isolates_the_parent_session() {
+    let api = api();
+    let source = opened(&api, plays(None, json!([]))).await.unwrap();
+    let session = source.original_session().unwrap();
+    assert!(source.scene_source(Uuid::new_v4(), 1_800, 3_200).is_none());
+    assert!(source.scene_source(session, 3_200, 3_200).is_none());
+    let clip = source.scene_source(session, 1_800, 3_200).unwrap();
+    assert_eq!(clip.uri(), source.uri());
+    assert_eq!(clip.headers(), source.headers());
+    assert_eq!(clip.video_interval, Some((1_800, 1_400)));
+    assert_eq!(clip.title(), Some("Extra scene"));
+    assert!(
+        clip.original_session().is_none() && clip.episode_sequence().is_none()
+    );
+    assert!(clip.scene_source(session, 200, 500).is_none());
+    assert!(source.video_interval.is_none());
+    assert_eq!(source.original_session(), Some(session));
+
+    let converted =
+        opened(&api, plays(Some("other"), json!([]))).await.unwrap();
+    assert!(converted.original_session().is_none());
+    assert!(converted.scene_source(session, 1_800, 3_200).is_none());
+    let legacy = opened(&api, says(404, None)).await.unwrap();
+    assert!(legacy.original_session().is_none());
+    assert!(legacy.scene_source(session, 1_800, 3_200).is_none());
+}
+
+#[tokio::test]
 async fn the_server_hears_when_nobody_plays_the_film_any_more() {
     let api = api();
     let source = opened(&api, plays(Some("a"), json!([]))).await.unwrap();

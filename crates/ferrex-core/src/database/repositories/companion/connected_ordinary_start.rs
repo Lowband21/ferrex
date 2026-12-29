@@ -1,7 +1,9 @@
 //! Ordinary start uses the existing watch writer and normal resume policy.
 use super::*;
 use crate::{
-    database::repositories::watch_status::ledger,
+    database::repositories::watch_status::{
+        PostgresWatchStatusRepository, ledger,
+    },
     domain::{content_access::AuthorizedCorpus, watch::*},
 };
 use ferrex_model::MediaID;
@@ -58,24 +60,29 @@ async fn resume_hint(
     if request.intent == OrdinaryViewingStartIntent::ReplayFromBeginning {
         return Ok(0);
     }
-    let sample: Option<(f32, f32, bool)> = match request.media_id {
+    let sample: Option<(f32, f32, bool, bool)> = match request.media_id {
         MediaID::Movie(id) => sqlx::query!(
-            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",false AS \"completed!\" FROM user_resume_movies w JOIN movie_references m ON m.id=$2 WHERE w.user_id=$1 AND w.media_type=$3 AND (w.media_uuid=m.id OR EXISTS(SELECT 1 FROM media_files f WHERE f.id=w.media_uuid AND f.media_id=m.id AND f.media_type='movie' AND f.library_id=m.library_id)) ORDER BY w.last_watched DESC LIMIT 1",
+            "SELECT w.ending_file_id IS NOT NULL AS \"mapped!\",w.position::real AS \"position!\",w.duration::real AS \"duration!\",false AS \"completed!\" FROM user_resume_movies w JOIN movie_references m ON m.id=$2 WHERE w.user_id=$1 AND w.media_type=$3 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision) AND (w.ending_file_id IS NULL OR w.ending_file_id=m.file_id) AND (w.media_uuid=m.id OR EXISTS(SELECT 1 FROM media_files f WHERE f.id=w.media_uuid AND f.media_id=m.id AND f.media_type='movie' AND f.library_id=m.library_id)) ORDER BY w.last_watched DESC LIMIT 1",
             corpus.account_id(), id.0, ferrex_model::VideoMediaType::Movie as i16,
-        ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
+        ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed, r.mapped)),
         MediaID::Episode(id) => sqlx::query!(
-            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM ferrex.episode_resume_history w WHERE w.user_id=$1 AND w.episode_id=$2",
+            "SELECT w.ending_file_id IS NOT NULL AS \"mapped!\",w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM ferrex.episode_resume_history w WHERE w.user_id=$1 AND w.episode_id=$2 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision) AND (w.ending_file_id IS NULL OR w.ending_file_id=w.file_id)",
             corpus.account_id(), id.0,
-        ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
+        ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed, r.mapped)),
         _ => return Err(CompanionError::Conflict("unsupported_context")),
     };
-    let Some((position, duration, completed)) = sample else {
+    let Some((position, duration, completed, mapped)) = sample else {
         return Ok(0);
     };
     if completed
         || !position.is_finite()
         || !duration.is_finite()
-        || !WatchResumePolicy::from_env().is_resume_eligible(position, duration)
+        || !PostgresWatchStatusRepository::is_resume_eligible(
+            &WatchResumePolicy::from_env(),
+            position,
+            duration,
+            mapped,
+        )
     {
         return Ok(0);
     }

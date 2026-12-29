@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH mutation AS MATERIALIZED (\n                SELECT revision,last_viewing_id,last_action_id\n                FROM watch_ordinary_mutations\n                WHERE owner_id=$1 AND canonical_media_key=$2\n            ), bound AS (\n                -- Begin captures the current revision before there is a first\n                -- sample. A new title may have no mutation row at all yet.\n                SELECT ending_file_id,ending_revision,ending_duration_ms\n                FROM watch_viewings\n                WHERE owner_id=$1 AND canonical_media_key=$2 AND NOT playback_closed\n                  AND channel_id IS NULL AND device_id IS NOT NULL AND ending_file_id IS NOT NULL\n                  AND ending_watch_revision=coalesce((SELECT revision FROM mutation),0)\n                  AND last_report_at >= statement_timestamp()-interval '10 minutes'\n                UNION ALL\n                -- A closed viewing owns only its last committed bookmark.\n                SELECT v.ending_file_id,v.ending_revision,v.ending_duration_ms\n                FROM mutation m\n                JOIN watch_viewings v ON v.owner_id=$1 AND v.viewing_id=m.last_viewing_id\n                WHERE m.revision=v.ending_watch_revision AND v.ending_file_id IS NOT NULL\n                  AND abs(v.duration_ms/1000.0-$3::real)<=1 AND (\n                      abs(v.position_ms/1000.0-$4::real)<0.01\n                      OR ($5 AND v.position_ms<v.finish_at_ms AND NOT v.completion_recorded)\n                  )\n            )\n            SELECT current_setting('ferrex.channel_progress',true) IS DISTINCT FROM 'on'\n              AND (EXISTS (\n                SELECT FROM bound v\n                JOIN playback_markers p ON p.file_id=v.ending_file_id AND p.source_revision=v.ending_revision\n                    AND NOT p.stale AND p.duration_ms=v.ending_duration_ms\n                JOIN ferrex.playback_marker_sources s ON s.file_id=p.file_id AND s.media_id=p.media_id\n              ) OR EXISTS (\n                -- Undo owns the mutation in place of a viewing. Match only a\n                -- duplicate of the restored point on its still-current cut.\n                SELECT FROM mutation m\n                JOIN watch_events a ON a.owner_id=$1 AND a.event_id=m.last_action_id\n                    AND a.kind='undo' AND a.canonical_media_key=$2\n                -- Channel playback can leave the restored direct bookmark\n                -- different from (or without) shared progress.\n                JOIN (\n                    SELECT user_id,media_uuid,position,duration,ending_file_id,ending_source_revision\n                    FROM user_watch_progress\n                    UNION ALL\n                    SELECT user_id,media_uuid,position,duration,ending_file_id,ending_source_revision\n                    FROM user_resume_movies\n                    UNION ALL\n                    SELECT user_id,episode_id,position,duration,ending_file_id,ending_source_revision\n                    FROM episode_resume_history WHERE NOT is_completed\n                ) w ON w.user_id=$1\n                  AND w.media_uuid=coalesce(a.media_id->>'Movie',a.media_id->>'Episode')::uuid\n                WHERE w.ending_file_id IS NOT NULL\n                  AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n                  AND abs(w.duration-$3::real)<=1 AND abs(w.position-$4::real)<0.01\n              )) AS \"protected!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "protected!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Float4",
+        "Float4",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "792c2b7cb17d62c3368c7098f72ed1d6988aff182e684ce2d5c0ec2f9f5393df"
+}

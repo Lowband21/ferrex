@@ -257,6 +257,39 @@ impl PostgresWatchStatusRepository {
         sqlx::query!("DELETE FROM user_watch_progress p USING jsonb_to_recordset($2) t(aliases uuid[]) WHERE p.user_id=$1 AND p.media_uuid=ANY(t.aliases)",owner,&data).execute(&mut **tx).await?;
         sqlx::query!("DELETE FROM user_completed_media p USING jsonb_to_recordset($2) t(aliases uuid[]) WHERE p.user_id=$1 AND p.media_uuid=ANY(t.aliases)",owner,&data).execute(&mut **tx).await?;
         sqlx::query!("DELETE FROM user_episode_state p USING jsonb_to_recordset($2) t(media_type smallint,provider_id bigint,season smallint,episode smallint) WHERE p.user_id=$1 AND t.media_type=3 AND p.tmdb_series_id=t.provider_id AND p.season_number=t.season AND p.episode_number=t.episode",owner,&data).execute(&mut **tx).await?;
+        if !request.watched && !changed.is_empty() {
+            // A channel reset may already have deleted every row whose
+            // trigger normally clears direct Resume. Remove only leftovers
+            // for this selection and invalidate the same Home snapshot.
+            sqlx::query!(
+                r#"WITH selected AS (
+                    SELECT * FROM jsonb_to_recordset($2) AS t(
+                        media_type smallint, aliases uuid[], provider_id bigint,
+                        season smallint, episode smallint)
+                ), movies AS (
+                    DELETE FROM user_resume_movies r USING selected s
+                    WHERE r.user_id=$1 AND s.media_type=0 AND r.media_uuid=ANY(s.aliases)
+                    RETURNING r.user_id
+                ), local_episodes AS (
+                    DELETE FROM user_resume_local_episodes r USING selected s
+                    WHERE r.user_id=$1 AND s.media_type=3 AND s.provider_id IS NULL
+                      AND r.episode_id=ANY(s.aliases)
+                    RETURNING r.user_id
+                ), episodes AS (
+                    DELETE FROM user_resume_episodes r USING selected s
+                    WHERE r.user_id=$1 AND s.media_type=3 AND r.tmdb_series_id=s.provider_id
+                      AND r.season_number=s.season AND r.episode_number=s.episode
+                    RETURNING r.user_id
+                )
+                UPDATE catalog_index_watch_sequence SET sequence=sequence+1
+                WHERE account_id=$1 AND (EXISTS (SELECT FROM movies)
+                    OR EXISTS (SELECT FROM local_episodes) OR EXISTS (SELECT FROM episodes))"#,
+                owner,
+                &data
+            )
+            .execute(&mut **tx)
+            .await?;
+        }
         if request.watched {
             sqlx::query!("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) SELECT $1,id,media_type,$3 FROM jsonb_to_recordset($2) t(id uuid,media_type smallint)",owner,&data,chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
             sqlx::query!("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) SELECT $1,provider_id,season,episode,0,0,$3,true,id FROM jsonb_to_recordset($2) t(id uuid,media_type smallint,provider_id bigint,season smallint,episode smallint) WHERE media_type=3 AND provider_id IS NOT NULL",owner,&data,chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;

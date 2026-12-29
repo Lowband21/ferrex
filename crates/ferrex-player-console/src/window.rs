@@ -25,10 +25,14 @@ pub struct Window {
     pub(crate) times: [String; 5],
     /// Artwork by its address.
     pictures: BTreeMap<String, Handle>,
+    /// Temporary stills for the open filmstrip only.
+    pub(crate) frames: Vec<Handle>,
+    #[cfg(feature = "mpv")]
+    pub(crate) audition: Option<crate::audition::Audition>,
 }
 
 /// Something happened in the window.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Message {
     /// Something happened on the desk.
     Desk(desk::Message),
@@ -38,6 +42,23 @@ pub enum Message {
     Moved(Change),
     /// Opens or closes the log below every page.
     Strip,
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A response can contain account details or a private filmstrip.
+        match self {
+            Self::Desk(desk::Message::Answered(ask, _)) => {
+                f.debug_tuple("Answered").field(ask).finish()
+            }
+            Self::Desk(event) => f.debug_tuple("Desk").field(event).finish(),
+            Self::Picture(_, _) => f.write_str("Picture"),
+            Self::Moved(change) => {
+                f.debug_tuple("Moved").field(change).finish()
+            }
+            Self::Strip => f.write_str("Strip"),
+        }
+    }
 }
 
 /// Something that the app around the window has to do.
@@ -73,6 +94,30 @@ impl Window {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         match message {
             Message::Desk(message) => {
+                #[cfg(feature = "mpv")]
+                if let desk::Message::MarkerReview(event) = &message {
+                    use ferrex_console::review::markers::Action;
+                    match event {
+                        Action::Listen if self.desk.may(&message) => {
+                            if let Some(sample) = self
+                                .desk
+                                .console
+                                .review
+                                .markers
+                                .edge()
+                                .and_then(crate::audition::Audition::start)
+                            {
+                                self.audition = Some(sample);
+                            }
+                            return Vec::new();
+                        }
+                        Action::StopListening => {
+                            self.audition = None;
+                            return Vec::new();
+                        }
+                        _ => {}
+                    }
+                }
                 let news = match &message {
                     desk::Message::Answered(ask, _) => Some(ask.clone()),
                     _ => None,
@@ -81,6 +126,25 @@ impl Window {
                 self.desk.console.open_log(open);
                 let effects = self.desk.update(message);
                 let console = &self.desk.console;
+                if let Some(edge) = console.review.markers.edge() {
+                    if self.frames.is_empty() {
+                        self.frames = edge
+                            .frames
+                            .iter()
+                            .map(|frame| {
+                                Handle::from_bytes(frame.jpeg().to_vec())
+                            })
+                            .collect();
+                    }
+                } else {
+                    self.frames.clear();
+                }
+                #[cfg(feature = "mpv")]
+                if console.review.markers.edge().is_none()
+                    || !console.access.has("media:stream")
+                {
+                    self.audition = None;
+                }
                 match news {
                     Some(Ask::Machine) => {
                         self.lanes = console.machine.samples()

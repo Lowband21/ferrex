@@ -33,6 +33,13 @@ wasm-bindgen-futures = "0.4"
 version = "0.3"
 features = [
   "AddEventListenerOptions",
+  "AudioBuffer",
+  "AudioBufferSourceNode",
+  "AudioContext",
+  "AudioDestinationNode",
+  "AudioNode",
+  "AudioScheduledSourceNode",
+  "BaseAudioContext",
   "Clipboard",
   "CssStyleDeclaration",
   "Document",

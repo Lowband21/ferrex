@@ -22,7 +22,7 @@ use ferrex_player_api::media_references::{
     ReferenceHydrationRequest, ReferenceHydrationResponse,
 };
 use iced::Task;
-pub use layout_actions::{poster_action, wide_action};
+pub use layout_actions::{finish_action, poster_action, wide_action};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

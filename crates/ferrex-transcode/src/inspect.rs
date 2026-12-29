@@ -23,6 +23,113 @@ use std::{
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+/// Private, transient evidence for the background indexer. Times are relative
+/// to the presentation origin. Never put chapter names in playback facts.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Chapter {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub title: String,
+}
+
+impl std::fmt::Debug for Chapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Chapter")
+            .field("start_ms", &self.start_ms)
+            .field("end_ms", &self.end_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A borrowed container chapter before presentation-clock conversion.
+/// Its title is deliberately absent from Debug, playback facts and logs.
+pub struct ChapterTicks<'a> {
+    pub start: i64,
+    pub end: i64,
+    pub numerator: u32,
+    pub denominator: u32,
+    pub title: &'a str,
+}
+
+impl std::fmt::Debug for ChapterTicks<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChapterTicks")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("numerator", &self.numerator)
+            .field("denominator", &self.denominator)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) const MAX_TITLE: usize = 512;
+
+/// Both the open FFmpeg header and FFprobe must make the identical decision.
+/// Reject the entire table on malformed entries. Omitting even one chapter
+/// could turn an intervening scene into an apparent final credit roll.
+pub fn chapters_from_ticks<'a>(
+    origin_us: Option<i64>,
+    entries: impl ExactSizeIterator<Item = Option<ChapterTicks<'a>>>,
+) -> Option<Vec<Chapter>> {
+    const MAX_CHAPTERS: usize = 512;
+    const MAX_TITLE_BYTES: usize = 64 << 10;
+    if entries.len() > MAX_CHAPTERS {
+        return None;
+    }
+    let mut chapters = Vec::with_capacity(entries.len());
+    let mut bytes = 0;
+    let mut previous_end = 0;
+    for entry in entries {
+        let entry = entry?;
+        let origin = i128::from(origin_us?);
+        let num = i128::from(entry.numerator);
+        let den = i128::from(entry.denominator);
+        if num == 0 || den == 0 || entry.title.len() > MAX_TITLE {
+            return None;
+        }
+        let millis = |ticks: i64| {
+            let us = i128::from(ticks) * num * 1_000_000 - origin * den;
+            (us >= 0)
+                .then(|| (us + den * 500) / (den * 1000))
+                .and_then(|ms| u64::try_from(ms).ok())
+        };
+        let start_ms = millis(entry.start)?;
+        let end_ms = millis(entry.end)?;
+        bytes += entry.title.len();
+        if bytes > MAX_TITLE_BYTES
+            || start_ms < previous_end
+            || start_ms >= end_ms
+            || end_ms > crate::editing::MAX_SOURCE_MS
+        {
+            return None;
+        }
+        previous_end = end_ms;
+        chapters.push(Chapter {
+            start_ms,
+            end_ms,
+            title: entry.title.to_owned(),
+        });
+    }
+    Some(chapters)
+}
+
+/// Only cache chapter evidence on a known presentation clock, including
+/// explicit empty lists. An overlong final entry makes the table unusable.
+pub fn chapter_duration_ms(
+    duration: Option<f64>,
+    chapters: &[Chapter],
+) -> Option<u64> {
+    let millis = (duration? * 1000.).round();
+    if !(1.0..=crate::editing::MAX_SOURCE_MS as f64).contains(&millis) {
+        return None;
+    }
+    let millis = millis as u64;
+    chapters
+        .last()
+        .is_none_or(|last| last.end_ms <= millis)
+        .then_some(millis)
+}
+
 /// Raised when inspection records something new. Files inspected by an older
 /// version are inspected again in the background.
 /// Optional mix matches use a targeted refresh in migration 133. Other
@@ -128,12 +235,44 @@ pub async fn from_handle(
         .ok_or(InspectError::NotVideo)
 }
 
+/// Explicit backfill of an already authorized descriptor. Only ask for the
+/// chapter table and clock. Never attempt a keyframe scan on this route.
+#[cfg(target_os = "linux")]
+pub async fn chapters_from_handle(
+    tools: &Tools,
+    file: &File,
+) -> Result<Vec<Chapter>, InspectError> {
+    Ok(
+        crate::probe::inherited_chapters(tools, file.try_clone()?, QUICK)
+            .await?,
+    )
+}
+
+/// For an already scheduled background inspection. `Some([])` is a complete
+/// negative observation. `None` means the table was unavailable or invalid.
+/// A missing result must never trigger a Thorough pass just for chapters.
+pub async fn inspect_with_chapters(
+    tools: &Tools,
+    path: &Path,
+) -> Result<(Inspection, Option<Vec<Chapter>>), InspectError> {
+    inspect_inner(tools, path, Effort::Thorough, true).await
+}
+
 /// Inspects one file. Only background inspection may sample audio with FFmpeg.
 pub async fn inspect(
     tools: &Tools,
     path: &Path,
     effort: Effort,
 ) -> Result<Inspection, InspectError> {
+    Ok(inspect_inner(tools, path, effort, false).await?.0)
+}
+
+async fn inspect_inner(
+    tools: &Tools,
+    path: &Path,
+    effort: Effort,
+    chapters: bool,
+) -> Result<(Inspection, Option<Vec<Chapter>>), InspectError> {
     let probe = Probe {
         tools,
         path,
@@ -144,11 +283,13 @@ pub async fn inspect(
         background: effort == Effort::Thorough,
     };
     let stamp = Stamp::of(path).await?;
-    let mut facts = probe
-        .streams()
-        .await?
-        .facts()
-        .ok_or(InspectError::NotVideo)?;
+    let mut report = if chapters {
+        probe.streams_with_chapters().await?
+    } else {
+        probe.streams().await?
+    };
+    let chapters = report.take_chapters();
+    let mut facts = report.facts().ok_or(InspectError::NotVideo)?;
     let mut keyframes;
     (facts, keyframes) = structure(path.to_owned(), facts).await?;
 
@@ -185,11 +326,14 @@ pub async fn inspect(
     if Stamp::of(path).await? != stamp {
         return Err(InspectError::Changed);
     }
-    Ok(Inspection {
-        stamp,
-        facts,
-        keyframes,
-    })
+    Ok((
+        Inspection {
+            stamp,
+            facts,
+            keyframes,
+        },
+        chapters,
+    ))
 }
 
 fn has_hdr_metadata(track: &VideoTrack) -> bool {
@@ -450,6 +594,78 @@ mod tests {
             .iter()
             .map(|point| point.time_ms)
             .collect()
+    }
+
+    #[test]
+    fn header_chapters_need_a_complete_table_and_a_usable_runtime() {
+        let tick = || {
+            Some(ChapterTicks {
+                start: 45_000,
+                end: 135_000,
+                numerator: 1,
+                denominator: 90_000,
+                title: "A",
+            })
+        };
+        let one =
+            chapters_from_ticks(Some(500_000), [tick()].into_iter()).unwrap();
+        assert_eq!(one[0].start_ms, 0);
+        assert_eq!(one[0].end_ms, 1000);
+        assert_eq!(chapter_duration_ms(Some(0.99), &one), None);
+        assert_eq!(chapter_duration_ms(Some(1.), &one), Some(1000));
+        assert_eq!(chapter_duration_ms(Some(1.), &[]), Some(1000));
+        assert_eq!(chapter_duration_ms(None, &[]), None);
+        assert_eq!(chapter_duration_ms(Some(f64::NAN), &[]), None);
+        assert_eq!(chapters_from_ticks(None, [tick()].into_iter()), None);
+        assert_eq!(
+            chapters_from_ticks(Some(0), [tick(), None].into_iter()),
+            None
+        );
+        assert_eq!(chapters_from_ticks(None, [].into_iter()), Some(vec![]));
+        assert_eq!(
+            chapters_from_ticks(Some(0), (0..513).map(|_| tick())),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn background_chapters_preserve_the_foreground_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let raw = film(directory.path(), "plain.mkv", VIDEO).await;
+        let (_, empty) = inspect_with_chapters(&tools(), &raw).await.unwrap();
+        assert_eq!(empty, Some(vec![]));
+        let metadata = directory.path().join("table.txt");
+        std::fs::write(
+            &metadata,
+            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=8000\ntitle=Main\n\
+             [CHAPTER]\nTIMEBASE=1/1000\nSTART=8000\nEND=12000\ntitle=End Credits\n",
+        ).unwrap();
+        let path = directory.path().join("chapters.mkv");
+        let mut command = tools().ffmpeg();
+        command
+            .args(["-v", "error", "-i"])
+            .arg(&raw)
+            .args(["-f", "ffmetadata", "-i"])
+            .arg(&metadata)
+            .args(["-map", "0", "-map_chapters", "1", "-c", "copy"])
+            .arg(&path);
+        Tools::output(command, 4096, QUICK).await.unwrap();
+        let quick = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+        let (background, entries) =
+            inspect_with_chapters(&tools(), &path).await.unwrap();
+        assert_eq!(quick, background);
+        let rows = entries.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].title, "End Credits");
+        assert_eq!(rows[1].start_ms, 8000);
+        assert_eq!(rows[1].end_ms, 12000);
+        #[cfg(target_os = "linux")]
+        {
+            let input = File::open(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let checked = chapters_from_handle(&tools(), &input).await.unwrap();
+            assert_eq!(checked, rows);
+        }
     }
 
     /// The containers disagree about edit lists, reordering and time scales.

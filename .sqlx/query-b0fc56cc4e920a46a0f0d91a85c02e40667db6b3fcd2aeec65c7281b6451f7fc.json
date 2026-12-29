@@ -1,0 +1,91 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Resolve both projections once, within this series. Joining an unscoped\n-- union here can make the planner rescan every bookmark for every episode.\nWITH displaced AS MATERIALIZED (\n    SELECT * FROM ferrex.displaced_episodes($1,$3,$2,$4)\n), local_stops AS MATERIALIZED (\n    SELECT episode_id,position,duration,last_watched,is_completed,ending_file_id,ending_source_revision\n    FROM ferrex.local_episode_progress WHERE user_id=$1 AND series_id=$4\n)\nSELECT id AS \"id!\",tmdb_series_id AS \"tmdb_series_id?\",season_number AS \"season_number!\",episode_number AS \"episode_number!\",\n       position AS \"position!\",duration AS \"duration!\",is_completed AS \"is_completed!\", finished_here AS \"finished_here!\",\n       included AS \"included!\",mapped AS \"mapped!\",displaced AS \"displaced!\",\n       last_watched AS \"last_watched!\"\n  FROM (\n    SELECT DISTINCT ON (er.season_number,er.episode_number)\n           er.id,er.tmdb_series_id,er.season_number,er.episode_number,ranked.priority,\n           coalesce(ranked.included,er.season_number>0) AS included,\n           coalesce(w.position,lp.position,0)::real AS position,coalesce(w.duration,lp.duration,0)::real AS duration,\n           coalesce(shared.is_watched,w.is_completed,lp.is_completed,false) AS is_completed,\n           coalesce(w.is_completed,lp.is_completed,false) AS finished_here,\n           coalesce(w.ending_file_id,lp.ending_file_id) IS NOT NULL AS mapped,\n           d.series_id IS NOT NULL AS displaced,\n           coalesce(w.last_watched,lp.last_watched,0) AS last_watched\n      FROM episode_references er\n      JOIN series s ON s.id=er.series_id\n      JOIN media_files f ON f.id=er.file_id\n      LEFT JOIN user_episode_state w ON w.user_id=$1 AND w.tmdb_series_id=er.tmdb_series_id\n        AND w.season_number=er.season_number AND w.episode_number=er.episode_number\n        AND (w.ending_file_id IS NULL OR w.ending_file_id=er.file_id)\n        AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n      LEFT JOIN local_stops lp ON lp.episode_id=er.id\n        AND (lp.ending_file_id IS NULL OR lp.ending_file_id=er.file_id)\n        AND ferrex.watch_source_current(lp.ending_file_id,lp.ending_source_revision)\n      -- Use the two indexed sides of a review link for this one series.\n      -- A generic detail plan can otherwise rebuild all distinct link keys\n      -- once per episode. Ordinary episode keys use the v1 namespace.\n      LEFT JOIN ferrex.user_global_watch_state shared ON shared.owner_id=$1\n        AND shared.canonical_media_key=ferrex.episode_watch_key(er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number)\n        AND EXISTS (SELECT FROM ferrex.reviewed_watch_links link\n                    WHERE link.source_key=shared.canonical_media_key OR link.target_key=shared.canonical_media_key)\n      LEFT JOIN displaced d ON d.series_id=er.series_id\n        AND d.season_number=er.season_number AND d.episode_number=er.episode_number\n        AND d.stopped_at=coalesce(w.last_watched,lp.last_watched)\n      LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id\n     WHERE (($4::uuid IS NULL AND s.tmdb_id=$2 AND s.tmdb_id>0)\n         OR (s.id=$4 AND (s.tmdb_id>0 OR s.local_watch_id>0)))\n       AND s.library_id=ANY($3::uuid[]) AND f.library_id=s.library_id\n       AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m\n             WHERE m.file_id=f.id AND m.episode_id=er.id))\n       AND f.media_type='episode' AND f.is_available AND f.tombstoned_at IS NULL\n       AND er.tmdb_series_id IS NOT DISTINCT FROM s.tmdb_id AND er.season_number>=0 AND er.episode_number>=0\n     ORDER BY er.season_number,er.episode_number,coalesce(w.ending_file_id,lp.ending_file_id) NULLS LAST,ranked.priority NULLS LAST,er.id\n  ) chosen\n ORDER BY priority NULLS LAST,season_number,episode_number,id\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "tmdb_series_id?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "season_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "episode_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 5,
+        "name": "duration!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 6,
+        "name": "is_completed!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "finished_here!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "included!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "mapped!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "displaced!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "last_watched!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "b0fc56cc4e920a46a0f0d91a85c02e40667db6b3fcd2aeec65c7281b6451f7fc"
+}

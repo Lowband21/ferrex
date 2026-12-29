@@ -15,9 +15,7 @@ pub(crate) fn can_cross(state: &State) -> bool {
     let p = &state.domains.player.state;
     state.cut.end.as_ref().is_some_and(|end| {
         end.phase == Phase::Linked && end.successor == Key::current(state)
-    }) && !p.menu_is_open()
-        && !p.seeking
-        && !p.dragging
+    }) && controls_available(state)
         && state.playback_runtime.dispatching.is_none()
         && !p.show_diagnostics
         && !crate::domains::ui::channels::player_recovery_visible(state)
@@ -66,12 +64,7 @@ fn controls(state: &State, direction: SpatialAction) -> Option<DomainMessage> {
     use SpatialAction::*;
     use SpatialDirection::*;
     let p = &state.domains.player.state;
-    if state.cut.watch.is_none()
-        || !p.controls
-        || p.menu_is_open()
-        || p.dragging
-        || p.seeking
-    {
+    if state.cut.watch.is_none() || !p.controls || !controls_available(state) {
         return None;
     }
     let key = Key::current(state)?;
@@ -104,7 +97,8 @@ pub(crate) fn spatial(
 ) -> Option<DomainUpdateResult> {
     use SpatialAction::*;
     use SpatialDirection::*;
-    if state.domains.search.state.presentation.is_open()
+    if state.domains.player.state.cues.replaying
+        || state.domains.search.state.presentation.is_open()
         || crate::domains::ui::messages::subscriptions::covered(state)
     {
         return None;
@@ -135,7 +129,9 @@ pub(crate) fn spatial(
 /// an ordinary transport seek as a request to switch episodes.
 pub(crate) fn local_input(state: &State, message: &mut DomainMessage) {
     use PlayerMessage as M;
-    if state.playback_runtime.dispatching.is_some() {
+    if state.playback_runtime.dispatching.is_some()
+        || state.domains.player.state.cues.replaying
+    {
         return;
     }
     let Some(end) = &state.cut.end else {
@@ -231,6 +227,9 @@ fn key_action(key: Named, shift: bool) -> Option<Action> {
 }
 
 pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
+    if state.domains.player.state.cues.replaying {
+        return Subscription::none();
+    }
     let mut subscriptions = Vec::new();
     let now = Instant::now();
     let end = state.cut.end.as_deref();
@@ -362,6 +361,9 @@ pub(super) fn keyboard(
 ) -> DomainUpdateResult {
     use SpatialAction::*;
     use SpatialDirection::*;
+    if state.domains.player.state.cues.replaying {
+        return DomainUpdateResult::task(Task::none());
+    }
     if !state.domains.player.state.controls {
         state.domains.player.state.update_controls(true);
         return DomainUpdateResult::task(Task::none());

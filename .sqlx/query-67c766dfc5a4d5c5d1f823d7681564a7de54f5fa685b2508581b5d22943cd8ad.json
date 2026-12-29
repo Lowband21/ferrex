@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO playback_marker_features AS f\n         (file_id,library_id,series_id,season,episode,source_stamp,opening,ending)\n         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\n         ON CONFLICT (file_id) DO UPDATE SET used_at=now(),source_stamp=excluded.source_stamp,\n           series_id=excluded.series_id,season=excluded.season,episode=excluded.episode,\n           opening=excluded.opening,ending=excluded.ending\n         WHERE (f.source_stamp,f.series_id,f.season,f.episode,f.opening,f.ending)\n           IS DISTINCT FROM (excluded.source_stamp,excluded.series_id,excluded.season,\n                excluded.episode,excluded.opening,excluded.ending)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Int2",
+        "Text",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "67c766dfc5a4d5c5d1f823d7681564a7de54f5fa685b2508581b5d22943cd8ad"
+}

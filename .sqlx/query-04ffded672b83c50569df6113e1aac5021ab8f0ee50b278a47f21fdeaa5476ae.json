@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM playback_marker_jobs\n                     WHERE library_id=$1 AND ($2::uuid IS NULL OR file_id=$2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "04ffded672b83c50569df6113e1aac5021ab8f0ee50b278a47f21fdeaa5476ae"
+}

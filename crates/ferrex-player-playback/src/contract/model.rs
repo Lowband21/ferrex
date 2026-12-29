@@ -237,6 +237,34 @@ impl PlaybackSource {
         self.film.as_ref()
     }
 
+    /// Isolate one bounded scene on the original clock. A child must never
+    /// replan, select the parent's queue or publish the parent's session.
+    pub fn scene_source(
+        &self,
+        session: uuid::Uuid,
+        target_ms: u64,
+        end_ms: u64,
+    ) -> Option<Self> {
+        let film = self.film()?;
+        if film.start().stream.is_some()
+            || film.original_session() != Some(session)
+            || target_ms >= end_ms
+            || self.video_interval.is_some()
+        {
+            return None;
+        }
+        let mut clip = self.clone();
+        clip.film = None;
+        clip.episode_sequence = None;
+        clip.video_interval = Some((target_ms, end_ms - target_ms));
+        clip.start_paused = false;
+        Some(clip.with_title("Extra scene"))
+    }
+
+    pub fn original_session(&self) -> Option<uuid::Uuid> {
+        self.film()?.original_session()
+    }
+
     pub fn with_track_intent(
         mut self,
         intent: Option<TrackPreferenceIntent>,
@@ -1085,10 +1113,17 @@ pub enum PresenterEvent {
 pub enum PlaybackEvent {
     StateChanged(PlaybackState),
     PositionChanged(Duration),
+    /// A cursor requested while a new source is opening. It can update the
+    /// controls without supplying any evidence of where playback landed.
+    SeekPreviewed {
+        position: Duration,
+    },
     /// A backend-correlated seek restart followed by a fresh position query.
     SeekCompleted {
         position: Duration,
     },
+    /// The latest physical seek was explicitly rejected before any move.
+    SeekRejected,
     DurationChanged(Option<Duration>),
     BufferChanged(BufferState),
     TracksChanged(TrackCatalog),
@@ -1132,8 +1167,17 @@ pub struct NativePositionSample {
     pub uncertainty: Duration,
 }
 
+/// Same-generation replacement of a film's source. Only a new, observed
+/// position after the replacement decoder restarts can retire an older seek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilmReload {
+    Pending(EventSequence),
+    Confirmed(EventSequence),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackSnapshot {
+    pub(crate) film_reload: Option<FilmReload>,
     pub native_sample: Option<NativePositionSample>,
     pub generation: SessionGeneration,
     pub last_sequence: Option<EventSequence>,
@@ -1142,6 +1186,10 @@ pub struct PlaybackSnapshot {
     /// in the same batch. An interval must never straddle that event.
     pub last_continuity_break: Option<EventSequence>,
     pub last_seek_completion_sequence: Option<EventSequence>,
+    /// Keep the first decoder observation even when a newer time-pos event
+    /// is in the same batch. This is what verifies a guarded landing.
+    pub last_seek_landing: Option<Duration>,
+    pub last_rejected_seek: Option<EventSequence>,
     /// First accepted position event while Playing in this session generation.
     /// Read-only evidence: loading cursors and the phase transition itself do
     /// not establish this observation. Ordinary playback decisions ignore it.
@@ -1186,6 +1234,9 @@ impl PlaybackSnapshot {
             last_position_sequence: None,
             last_continuity_break: None,
             last_seek_completion_sequence: None,
+            last_seek_landing: None,
+            last_rejected_seek: None,
+            film_reload: None,
             first_playing_position: None,
             target,
             state: PlaybackState::Idle,

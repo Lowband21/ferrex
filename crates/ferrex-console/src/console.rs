@@ -375,6 +375,20 @@ impl Console {
                             .review
                             .progress_answer(*number, read(answer));
                     }
+                    About::MarkerLibrary => {
+                        return self
+                            .review
+                            .markers
+                            .hear_library(*number, read(answer));
+                    }
+                    About::MarkerFile => {
+                        self.review.markers.hear_file(*number, read(answer));
+                        return Vec::new();
+                    }
+                    About::MarkerEdge => {
+                        self.review.markers.hear_edge(*number, answer);
+                        return Vec::new();
+                    }
                     About::Local => {
                         self.review.local.hear(*number, read(answer));
                         return Vec::new();

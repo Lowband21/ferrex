@@ -198,12 +198,11 @@ pub(crate) fn hold(state: &mut State) {
 /// Step one Play activation.
 pub(crate) fn activate(state: &mut State, request: Request) -> Outcome {
     synchronize(state);
-    let watch = state.domains.media.state.user_watch_state.as_ref();
     let (target, start, requested) = match request {
         Request::Media(media, start) => (
             PlayTarget::Media {
                 media: MediaKey(*media.as_uuid()),
-                progress: start::progress_fact(watch, media),
+                progress: start::current_progress(state, media),
             },
             start,
             Some(media),
@@ -217,8 +216,8 @@ pub(crate) fn activate(state: &mut State, request: Request) -> Outcome {
                 rows.and_then(|rows| next_episode(&rows, None))
                     .map(|media| EpisodeChoice {
                         media,
-                        progress: start::progress_fact(
-                            watch,
+                        progress: start::current_progress(
+                            state,
                             MediaID::Episode(EpisodeID(media.0)),
                         ),
                     });
@@ -237,7 +236,7 @@ pub(crate) fn activate(state: &mut State, request: Request) -> Outcome {
         target,
         start,
         readiness: readiness(state),
-        policy: start::RESUME_POLICY,
+        policy: start::resume_policy(state),
     };
     state.domains.ui.state.play_intent.awaiting = None;
     state.domains.ui.state.play_intent.requested = requested;
@@ -287,10 +286,8 @@ fn run(state: &mut State, effects: Vec<PlayIntentEffect>) -> Outcome {
     while let Some(effect) = queue.pop_front() {
         match effect {
             PlayIntentEffect::ReadProgress { op, media, .. } => {
-                let fact = start::progress_fact(
-                    state.domains.media.state.user_watch_state.as_ref(),
-                    media_id(state, media),
-                );
+                let fact =
+                    start::current_progress(state, media_id(state, media));
                 let next = apply(
                     state,
                     PlayIntentEvent::Effect {

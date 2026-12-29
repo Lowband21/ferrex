@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH selected AS (\n                    SELECT * FROM jsonb_to_recordset($2) AS t(\n                        media_type smallint, aliases uuid[], provider_id bigint,\n                        season smallint, episode smallint)\n                ), movies AS (\n                    DELETE FROM user_resume_movies r USING selected s\n                    WHERE r.user_id=$1 AND s.media_type=0 AND r.media_uuid=ANY(s.aliases)\n                    RETURNING r.user_id\n                ), local_episodes AS (\n                    DELETE FROM user_resume_local_episodes r USING selected s\n                    WHERE r.user_id=$1 AND s.media_type=3 AND s.provider_id IS NULL\n                      AND r.episode_id=ANY(s.aliases)\n                    RETURNING r.user_id\n                ), episodes AS (\n                    DELETE FROM user_resume_episodes r USING selected s\n                    WHERE r.user_id=$1 AND s.media_type=3 AND r.tmdb_series_id=s.provider_id\n                      AND r.season_number=s.season AND r.episode_number=s.episode\n                    RETURNING r.user_id\n                )\n                UPDATE catalog_index_watch_sequence SET sequence=sequence+1\n                WHERE account_id=$1 AND (EXISTS (SELECT FROM movies)\n                    OR EXISTS (SELECT FROM local_episodes) OR EXISTS (SELECT FROM episodes))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "379ccd59bbb6b82a1e9770fb101316d9a1ced241c11dc9eb894630de8c3bd66f"
+}

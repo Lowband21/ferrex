@@ -609,6 +609,7 @@ mod tests {
         let media_uuid = Uuid::from_u128(40);
         let in_progress = ItemWatchStatus::InProgress(InProgressItem {
             media_id: media_uuid,
+            ending_file_id: None,
             position: 45.0,
             duration: 90.0,
             last_watched: 1_700_000_300,

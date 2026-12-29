@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.id FROM libraries l JOIN users u ON u.id=$1 AND u.is_active\n              WHERE l.id=$2 AND l.enabled AND l.library_type IN ('movies','tvshows')\n              AND ferrex.content_account_can_read_library(u.id,l.id) FOR SHARE OF l",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9403f95f7258633d5239482fdde29e9fcc7ba46ac61434b76dbabb8e066b6ccd"
+}

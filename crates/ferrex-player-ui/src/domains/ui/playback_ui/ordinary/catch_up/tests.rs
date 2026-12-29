@@ -38,6 +38,7 @@ async fn catch_up_only_follows_the_selected_ordinary_file_and_attempt_once() {
     watch.in_progress.insert(
         episode.0,
         InProgressItem {
+            ending_file_id: None,
             media_id: episode.0,
             position: 83.125,
             duration: 1_800.0,
@@ -179,7 +180,7 @@ async fn catch_up_at_an_automatic_series_opening_needs_prior_progress_and_stays_
     let ordinary = start(&mut state, request).await;
     assert_eq!(ordinary.position, Some(0.0));
     assert!(ordinary.start_paused && !ordinary.replay);
-    drop(ordinary::install(&mut state, ordinary, None));
+    drop(ordinary::install(&mut state, ordinary, None, None));
     assert!(state.domains.player.state.start_paused);
     assert_eq!(
         state.domains.player.state.pending_resume_position,

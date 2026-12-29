@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.file_path AS \"file_path!\", a.source_stamp AS \"source_stamp!\",\n       a.duration_ms AS \"duration_ms!\", a.revision AS \"revision!\",\n       a.warning AS \"warning!\", a.policy AS \"policy?\", a.approved AS \"approved?\",\n       m.recognized AS \"recognized!\", m.sidecar AS \"sidecar?\", m.edited AS \"edited?\",\n       m.sidecar_pending AS \"sidecar_pending!\", m.edit_stamp AS \"edit_stamp?\", m.previous_edit AS \"previous_edit?\",\n       m.suggestions AS \"suggestions!\", m.reports AS \"reports!\", a.template_held AS \"template_held!\"\nFROM playback_marker_active a\nJOIN playback_markers m ON m.file_id=a.file_id AND m.revision=a.revision\nJOIN users u ON u.id=$1 AND u.is_active\nWHERE a.file_id=$2 AND ferrex.content_account_can_read_library(u.id,a.library_id)\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file_path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_stamp!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "warning!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "policy?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "approved?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "recognized!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 8,
+        "name": "sidecar?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "edited?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 10,
+        "name": "sidecar_pending!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "edit_stamp?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "previous_edit?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 13,
+        "name": "suggestions!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 14,
+        "name": "reports!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 15,
+        "name": "template_held!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "30de58970fb0be8055b6d2d24e9bb14209c1807f2ee0b90436dedb3e006a9ea0"
+}

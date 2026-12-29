@@ -14,6 +14,30 @@ use ferrex_presentation::play_intent::{
     self, EpisodeRow, MediaKey, ProgressFact, ProgressRow, ResumePolicy,
 };
 
+/// Express the policy delivered with the watch cache in the units used by
+/// the shared presentation code. Older servers supply the default policy.
+pub fn resume_policy(watch: Option<&UserWatchState>) -> ResumePolicy {
+    let Some(watch) = watch else {
+        return ResumePolicy::SERVER_DEFAULT;
+    };
+    let policy = watch.resume_policy;
+    let defaults = ResumePolicy::SERVER_DEFAULT;
+    let basis_points =
+        |ratio: f32| (ratio.clamp(0.0, 1.0) * 10_000.0).round() as u32;
+    ResumePolicy {
+        completion_bp: basis_points(policy.completion_threshold),
+        min_progress_bp: basis_points(policy.resume_min_progress_ratio),
+        min_position_ms: play_intent::ms_from_seconds(f64::from(
+            policy.resume_min_position_seconds,
+        ))
+        .unwrap_or(defaults.min_position_ms),
+        min_remaining_ms: play_intent::ms_from_seconds(f64::from(
+            policy.resume_min_remaining_seconds,
+        ))
+        .unwrap_or(defaults.min_remaining_ms),
+    }
+}
+
 pub fn select_next_episode_for_series_with_repo(
     accessor: &Accessor<ReadOnly>,
     watch_state: Option<&UserWatchState>,
@@ -76,6 +100,7 @@ pub fn episode_rows(
     watch_state: Option<&UserWatchState>,
     episodes: &[ferrex_core::player_prelude::EpisodeReference],
 ) -> Vec<EpisodeRow> {
+    let policy = resume_policy(watch_state);
     episodes
         .iter()
         .map(|episode| EpisodeRow {
@@ -84,7 +109,7 @@ pub fn episode_rows(
             media: MediaKey(episode.id.to_uuid()),
             watch: play_intent::episode_watch(
                 &episode_progress(watch_state, episode),
-                &ResumePolicy::SERVER_DEFAULT,
+                &policy,
             ),
         })
         .collect()
@@ -101,16 +126,27 @@ fn episode_progress(
     let id = episode.id.to_uuid();
     let completed = watch.completed.contains(&id);
     match watch.in_progress.get(&id) {
+        Some(item)
+            if item
+                .ending_file_id
+                .is_some_and(|file| file != episode.file.id) =>
+        {
+            ProgressFact::Absent
+        }
         Some(item) => ProgressFact::Recorded {
-            row: ProgressRow::from_seconds(
-                f64::from(item.position),
-                f64::from(item.duration),
-                completed,
-                false,
-            ),
+            row: ProgressRow {
+                protected_ending: item.ending_file_id.is_some(),
+                ..ProgressRow::from_seconds(
+                    f64::from(item.position),
+                    f64::from(item.duration),
+                    completed,
+                    false,
+                )
+            },
         },
         None if completed => ProgressFact::Recorded {
             row: ProgressRow {
+                protected_ending: false,
                 position_ms: 0,
                 duration_ms: None,
                 completed: true,

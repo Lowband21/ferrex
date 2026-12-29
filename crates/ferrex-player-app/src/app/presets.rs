@@ -1528,9 +1528,11 @@ fn tenfoot_series_run_state(config: &AppConfig) -> State {
     };
     let running = season(2);
     state.domains.media.state.user_watch_state = Some(UserWatchState {
+        resume_policy: Default::default(),
         in_progress: HashMap::from([(
             running[2],
             InProgressItem {
+                ending_file_id: None,
                 media_id: running[2],
                 position: 1_104.0,
                 duration: 2_880.0,

@@ -252,6 +252,8 @@ pub enum Message {
     LocalReview(crate::review::local::Action),
     /// Preview, filter, or explicitly confirm a watched-status change.
     ReviewProgress(crate::review::progress::Action),
+    /// Cut-specific playback timing and library analysis controls.
+    MarkerReview(crate::review::markers::Action),
     /// Goes further back in them.
     OlderReview,
     /// Looks at one of them.
@@ -421,6 +423,20 @@ impl Desk {
 
     /// What nobody has saved and would be lost with this.
     fn loses(&self, message: &Message) -> Option<Lost> {
+        let editor = &self.console.review.markers;
+        if self.page() == Page::Review
+            && editor.unsaved()
+            && (self.ends_form(message)
+                || matches!(message, Message::ReviewLibrary(_))
+                || matches!(message, Message::MarkerReview(action) if action.navigates()))
+        {
+            let what = "your playback marker changes".to_owned();
+            return Some(if editor.busy() {
+                Lost::Sent(what)
+            } else {
+                Lost::Typed(what)
+            });
+        }
         if !self.ends_form(message) {
             return None;
         }
@@ -580,7 +596,10 @@ impl Desk {
                 }
                 requests
             }
-            Message::Leave | Message::SignOut => return vec![Effect::Leave],
+            Message::Leave | Message::SignOut => {
+                self.console.review.markers.dismiss_edge();
+                return vec![Effect::Leave];
+            }
             Message::Open(page) => self.open(page),
             Message::Search(text) => {
                 self.subject = None;
@@ -767,6 +786,7 @@ impl Desk {
                 self.console.review.progress.close();
                 self.console.review.local.act(action)
             }
+            Message::MarkerReview(action) => self.marker_action(action),
             Message::ReviewGroup(group) => self.console.review.open(group),
             Message::ReviewLibrary(library) => {
                 // The page asks for all of them if it is not open yet.
@@ -1166,6 +1186,7 @@ impl Desk {
     }
 
     fn open(&mut self, page: Page) -> Vec<Request> {
+        self.console.review.markers.close();
         self.search.clear();
         self.question = None;
         self.revealed = None;
@@ -1190,6 +1211,62 @@ impl Desk {
             .and_then(|id| self.console.libraries.as_ref()?.library(id))
             .map(|l| l.kind);
         self.console.review.select_library(library, kind)
+    }
+
+    /// Regular video libraries available through the Review picker.
+    pub fn marker_libraries(
+        &self,
+    ) -> impl Iterator<Item = &libraries::Library> {
+        self.console
+            .libraries
+            .iter()
+            .flat_map(|all| &all.all)
+            .filter(|lib| {
+                lib.on
+                    && matches!(
+                        lib.kind,
+                        libraries::Kind::Films | libraries::Kind::Series
+                    )
+            })
+    }
+
+    /// Prefer the selected library. The editor always identifies it explicitly.
+    pub fn open_markers(&self) -> Option<Message> {
+        let selected = self.console.review.library();
+        let library = self
+            .marker_libraries()
+            .find(|lib| Some(lib.id) == selected)
+            .or_else(|| self.marker_libraries().next())?;
+        let action = Message::MarkerReview(
+            crate::review::markers::Action::Open(library.id),
+        );
+        self.may(&action).then_some(action)
+    }
+
+    fn marker_action(
+        &mut self,
+        action: crate::review::markers::Action,
+    ) -> Vec<Request> {
+        use crate::review::markers::Action;
+        if self.page() != Page::Review
+            || !self.may(&Message::MarkerReview(action.clone()))
+        {
+            return vec![];
+        }
+        if let Action::Open(id) = action {
+            let kind = self
+                .marker_libraries()
+                .find(|lib| lib.id == id)
+                .map(|lib| lib.kind);
+            if let Some(kind) = kind {
+                return self
+                    .console
+                    .review
+                    .open_markers(id, kind == libraries::Kind::Series);
+            }
+            return vec![];
+        }
+        self.console.review.markers.act(action)
     }
 
     fn save_account(&mut self) -> Vec<Request> {

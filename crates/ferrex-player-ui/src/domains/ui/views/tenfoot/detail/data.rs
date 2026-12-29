@@ -11,7 +11,7 @@ use crate::{
         media::selectors,
         ui::{
             messages::UiMessage,
-            playback_ui::{PlaybackMessage, trailers},
+            playback_ui::{PlaybackMessage, start::resume_policy, trailers},
             shell_ui::UiShellMessage,
             types::ViewState,
             views::detail::page::{self, DetailSite, PersonalWatch, Targets},
@@ -35,8 +35,7 @@ use ferrex_presentation::{
         SectionKind,
     },
     play_intent::{
-        self, EpisodeWatch, MediaKey, ProgressFact, ResumePolicy, StartChoice,
-        StartRequest,
+        self, EpisodeWatch, MediaKey, ProgressFact, StartChoice, StartRequest,
     },
     watch_bar::{
         self, BarControl, BarIcon, BarPlace, BarRoom, BarScope, BarSlot,
@@ -45,9 +44,6 @@ use ferrex_presentation::{
 };
 use lucide_icons::Icon;
 use uuid::Uuid;
-
-const POLICY: ResumePolicy =
-    crate::domains::ui::playback_ui::start::RESUME_POLICY;
 
 /// The title's own artwork.
 #[derive(Debug, Clone, Copy)]
@@ -719,10 +715,10 @@ impl Page {
         controls.extend(trailer(state, media));
         let mut page = Self::unavailable("");
         page.media = Some(media);
-        page.progress = played(&progress);
+        page.progress = played(state, &progress);
         page.status = match view.item_note.map(|note| note.watch) {
             Some(EpisodeWatch::Completed) => Some("Watched".into()),
-            _ => time_left(&progress),
+            _ => time_left(state, &progress),
         };
         page.set_bar(controls, BarScope::Title);
         page.notices.extend(refused(state, media));
@@ -814,7 +810,7 @@ impl Page {
             icon: Icon::Tv,
         };
         page.progress = next.and_then(|id| {
-            played(&page::progress(state, MediaID::Episode(id)))
+            played(state, &page::progress(state, MediaID::Episode(id)))
         });
         page.status = Some(
             next.and_then(|id| {
@@ -824,7 +820,7 @@ impl Page {
             .filter(|name| !name.is_empty())
             .into_iter()
             .chain(next.and_then(|id| {
-                time_left(&page::progress(state, MediaID::Episode(id)))
+                time_left(state, &page::progress(state, MediaID::Episode(id)))
             }))
             .chain(walk.watched(state))
             .collect::<Vec<_>>()
@@ -923,7 +919,7 @@ impl Page {
             icon: Icon::Tv,
         };
         page.progress = next.and_then(|id| {
-            played(&page::progress(state, MediaID::Episode(id)))
+            played(state, &page::progress(state, MediaID::Episode(id)))
         });
         page.status = view.status.map(|status| status.en);
         page.set_bar(controls, BarScope::Episodes);
@@ -1008,7 +1004,7 @@ fn controls(
             network_gated: false,
         }),
         readiness: page::readiness(state),
-        policy: POLICY,
+        policy: resume_policy(state),
         mpv: false,
         recovery: Vec::new(),
         sections: Vec::new(),
@@ -1123,7 +1119,7 @@ fn name_episode(
             resume,
             season,
             number,
-            position(&page::progress(state, MediaID::Episode(id))),
+            position(state, &page::progress(state, MediaID::Episode(id))),
         );
     }
 }
@@ -1228,7 +1224,7 @@ fn episodes_playback(
         // D7 picks the first episode only when every episode counts as watched.
         completed: next_is_first
             && progress.is_some_and(|fact| {
-                play_intent::episode_watch(&fact, &POLICY)
+                play_intent::episode_watch(&fact, &resume_policy(state))
                     == EpisodeWatch::Completed
             }),
         // D12 waits for progress on a season; a series start asks the server.
@@ -1293,7 +1289,7 @@ fn trailer(state: &State, media: MediaID) -> Option<Control> {
 fn episode_card(state: &State, episode: &EpisodeReference) -> EpisodeCard {
     let progress = page::progress(state, MediaID::Episode(episode.id));
     let watched = is_watched(state, episode.id);
-    let share = played(&progress);
+    let share = played(state, &progress);
     let number = episode.episode_number.value();
     EpisodeCard {
         id: episode.id,
@@ -1322,23 +1318,23 @@ fn is_watched(state: &State, episode: EpisodeID) -> bool {
             matches!(
                 page::progress(state, media),
                 ProgressFact::Recorded { row }
-                    if play_intent::counts_as_watched(&row, &POLICY)
+                    if play_intent::counts_as_watched(&row, &resume_policy(state))
             )
         },
         |item| item.watched,
     )
 }
 
-fn position(progress: &ProgressFact) -> Option<u64> {
-    match play_intent::start_choice(progress, &POLICY) {
+fn position(state: &State, progress: &ProgressFact) -> Option<u64> {
+    match play_intent::start_choice(progress, &resume_policy(state)) {
         StartChoice::Resume { position_ms } => Some(position_ms),
         StartChoice::Beginning => None,
     }
 }
 
 /// A resumable item's position and length.
-fn extent(progress: &ProgressFact) -> Option<(u64, u64)> {
-    let position = position(progress)?;
+fn extent(state: &State, progress: &ProgressFact) -> Option<(u64, u64)> {
+    let position = position(state, progress)?;
     let ProgressFact::Recorded { row } = progress else {
         return None;
     };
@@ -1347,13 +1343,13 @@ fn extent(progress: &ProgressFact) -> Option<(u64, u64)> {
 }
 
 /// The share of a resumable item that has been played.
-fn played(progress: &ProgressFact) -> Option<f32> {
-    let (position, duration) = extent(progress)?;
+fn played(state: &State, progress: &ProgressFact) -> Option<f32> {
+    let (position, duration) = extent(state, progress)?;
     Some((position as f32 / duration as f32).clamp(0.0, 1.0))
 }
 
-fn time_left(progress: &ProgressFact) -> Option<String> {
-    let (position, duration) = extent(progress)?;
+fn time_left(state: &State, progress: &ProgressFact) -> Option<String> {
+    let (position, duration) = extent(state, progress)?;
     couch_detail::time_left(position, duration).map(|left| left.en)
 }
 

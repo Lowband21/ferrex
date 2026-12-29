@@ -94,9 +94,18 @@ impl PostgresCatalogRepository {
             r#"SELECT DISTINCT s.library_id AS "library!",s.id AS "series!",v.dialogue AS "dialogue?",
                        CASE WHEN ferrex.catalog_index_number(f.technical_metadata->>'duration') BETWEEN 0.001 AND 86400
                             THEN round(ferrex.catalog_index_number(f.technical_metadata->>'duration')*1000)::bigint END AS "duration?",
-                       (SELECT jsonb_agg(m.source#>'{sidecar,anime,candidate_markers}' ORDER BY m.position)->0
+                       -- An old ticket cannot bypass suppression or use superseded
+                       -- sidecar times. Preserve the existing ticket vocabulary.
+                       CASE WHEN NOT coalesce((ms.policy->>'offers')::boolean,true)
+                                 OR pm.stale OR pm.sidecar_pending
+                                 OR pm.edited IS NOT NULL OR pm.media_id<>f.media_id THEN NULL
+                            WHEN pm.file_id IS NOT NULL THEN
+                              (SELECT jsonb_agg(CASE WHEN v->>'kind'='extra_scene'
+                                          THEN jsonb_set(v,'{kind}','"post_credits"') ELSE v END ORDER BY n)
+                               FROM jsonb_array_elements(pm.sidecar->'segments') WITH ORDINALITY AS items(v,n))
+                            ELSE (SELECT jsonb_agg(m.source#>'{sidecar,anime,candidate_markers}' ORDER BY m.position)->0
                           FROM ferrex.episode_file_memberships m WHERE m.file_id=f.id
-                        HAVING count(DISTINCT coalesce(m.source#>'{sidecar,anime,candidate_markers}','[]'::jsonb))=1) AS "candidates?"
+                        HAVING count(DISTINCT coalesce(m.source#>'{sidecar,anime,candidate_markers}','[]'::jsonb))=1) END AS "candidates?"
                  FROM ferrex.media_files f
                  JOIN ferrex.libraries l ON l.id=f.library_id
                     AND l.enabled AND l.anime_profile
@@ -105,6 +114,8 @@ impl PostgresCatalogRepository {
                  JOIN ferrex.series s ON s.id=e.series_id AND s.library_id=l.id AND (s.tmdb_id=e.tmdb_series_id OR
                         (s.local_watch_id IS NOT NULL AND s.tmdb_id IS NULL AND e.tmdb_series_id IS NULL))
                  LEFT JOIN ferrex.profile_series_orders v ON v.series_id=s.id AND v.account_id=$2
+                 LEFT JOIN ferrex.playback_marker_settings ms ON ms.library_id=f.library_id
+                 LEFT JOIN ferrex.playback_markers pm ON pm.file_id=f.id
                 WHERE f.id=$1 AND f.media_type='episode' AND f.is_available AND f.tombstoned_at IS NULL
                   AND current_setting('ferrex.catalog_anime',true)='on'
                   AND (f.media_id=e.id OR EXISTS (

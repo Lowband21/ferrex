@@ -1,5 +1,8 @@
 use ferrex_model::{MediaFileMetadata, MediaID, VideoMediaType};
 
+use crate::database::repositories::playback_markers::{
+    PlaybackMarkers, source_stamp,
+};
 use crate::domain::scan::AnalyzeScanHierarchy;
 use crate::domain::scan::orchestration::job::MediaAnalyzeJob;
 use crate::{
@@ -47,18 +50,20 @@ pub trait MediaAnalyzeActor: Send + Sync {
     async fn analyze(&self, command: MediaAnalyzeJob) -> Result<MediaAnalyzed>;
 }
 
-#[derive(Debug)]
-pub struct DefaultMediaAnalyzeActor;
-
-impl Default for DefaultMediaAnalyzeActor {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Debug, Default)]
+pub struct DefaultMediaAnalyzeActor {
+    markers: Option<PlaybackMarkers>,
 }
 
 impl DefaultMediaAnalyzeActor {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    pub fn with_markers(markers: PlaybackMarkers) -> Self {
+        Self {
+            markers: Some(markers),
+        }
     }
 }
 
@@ -98,11 +103,28 @@ impl MediaAnalyzeActor for DefaultMediaAnalyzeActor {
             | VideoMediaType::Episode => LibraryType::Series,
         };
         let path_for_probe = command.path_norm.clone();
+        let collect_chapters = self.markers.is_some();
         let extraction = tokio::task::spawn_blocking(move || {
             let path = PathBuf::from(&path_for_probe);
             let mut extractor =
                 MetadataExtractor::with_library_type(library_type);
-            extractor.extract_metadata(&path)
+            let before = collect_chapters
+                .then(|| path.metadata().ok())
+                .flatten()
+                .map(|meta| source_stamp(&path, &meta));
+            let (metadata, chapters) =
+                extractor.extract_with_chapters(&path, before.is_some())?;
+            // Do not bind evidence to a file replaced under a long probe.
+            let observed = before.zip(chapters).and_then(|(stamp, rows)| {
+                let after = path.metadata().ok()?;
+                let duration = ferrex_transcode::inspect::chapter_duration_ms(
+                    metadata.duration,
+                    &rows,
+                )?;
+                (stamp == source_stamp(&path, &after))
+                    .then_some((stamp, duration, rows))
+            });
+            Ok::<_, MediaError>((metadata, observed))
         })
         .await
         .map_err(|e| {
@@ -112,7 +134,26 @@ impl MediaAnalyzeActor for DefaultMediaAnalyzeActor {
         })?;
 
         let (technical, probe_error) = match extraction {
-            Ok(metadata) => (Some(metadata), None),
+            Ok((metadata, observed)) => {
+                if let Some((stamp, duration, chapters)) = observed
+                    && let Some(store) = &self.markers
+                    && store
+                        .stage(
+                            command.library_id.0,
+                            &stamp,
+                            duration,
+                            &chapters,
+                        )
+                        .await
+                        .is_err()
+                {
+                    warn!(
+                        library = %command.library_id.0,
+                        "Could not store the scan's chapter table"
+                    );
+                }
+                (Some(metadata), None)
+            }
             Err(err) => {
                 warn!(
                     "Metadata extraction failed for {}: {}",

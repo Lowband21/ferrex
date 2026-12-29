@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_viewings SET revision=revision+1,\n                      local_engine_generation=$3,event_sequence=$4\n               WHERE owner_id=$1 AND viewing_id=$2 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "38b13c58e38129d256ad387a82185d7f8308b48bd7485c267eb94bb1e6e72849"
+}

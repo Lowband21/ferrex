@@ -35,6 +35,7 @@ fn offline() -> Readiness {
 fn row(position_ms: u64, duration_ms: Option<u64>) -> ProgressFact {
     ProgressFact::Recorded {
         row: ProgressRow {
+            protected_ending: false,
             position_ms,
             duration_ms,
             completed: false,
@@ -46,6 +47,7 @@ fn row(position_ms: u64, duration_ms: Option<u64>) -> ProgressFact {
 fn completed() -> ProgressFact {
     ProgressFact::Recorded {
         row: ProgressRow {
+            protected_ending: false,
             position_ms: 0,
             duration_ms: Some(6_000_000),
             completed: true,
@@ -416,6 +418,7 @@ fn d5_item_notes(f: &mut Fixtures) {
     // Updating… and keeps the recorded row's classification.
     let pending = |position_ms, duration_ms| ProgressFact::Recorded {
         row: ProgressRow {
+            protected_ending: false,
             position_ms,
             duration_ms,
             completed: false,

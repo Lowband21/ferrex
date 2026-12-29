@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Never expand a stale file selection to an entire series or library.\n-- A moved, unavailable, reassigned or ambiguous anchor admits no work.\nWITH members AS MATERIALIZED (\n    SELECT f.file_id\n    FROM playback_marker_sources anchor\n    JOIN playback_marker_sources f USING(library_id,series_id,season)\n    WHERE anchor.library_id=$1 AND anchor.file_id=$2\n      AND anchor.series_id=$3 AND anchor.season=$4 AND anchor.season>0\n), cancelled AS (\n    DELETE FROM playback_marker_jobs j USING members c\n    WHERE $5::text='cancel' AND j.library_id=$1 AND j.file_id=c.file_id\n), scheduled AS (\n    INSERT INTO playback_marker_jobs(file_id,library_id,kind,priority)\n    SELECT file_id,$1,$5,2 FROM members WHERE $5<>'cancel' ORDER BY file_id\n    ON CONFLICT(file_id) DO UPDATE SET token=gen_random_uuid(),\n        kind=excluded.kind,priority=excluded.priority,requested_at=now(),\n        attempts=0,available_at=now(),failure=NULL,opening_retry_stamp=NULL\n    WHERE playback_marker_jobs.library_id=excluded.library_id\n)\nSELECT EXISTS(SELECT FROM members) AS \"current!\"\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "current!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a549a9d85aafa2bcdaa50271263d25ae9fb115af6b96419583efa3f2c33bb619"
+}

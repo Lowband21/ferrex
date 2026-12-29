@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.file_path AS \"path!\", a.paths AS \"roots!\",\n                      a.duration_ms AS \"duration!\", a.source_stamp AS \"stamp!\"\n               FROM playback_marker_active a\n               JOIN users u ON u.id=$1 AND u.is_active\n               WHERE a.file_id=$2 AND a.revision=$3\n                 AND ferrex.content_account_can_read_library(u.id,a.library_id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "roots!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "stamp!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "cd2f724881991814ea20dfd96444a7c8b37422641724682e3f3c8daa1bc49569"
+}

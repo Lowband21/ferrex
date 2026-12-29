@@ -1483,6 +1483,10 @@ where
         Arc::clone(state.inspector()),
         shutdown.child_token(),
     );
+    let markers = ferrex_server::infra::playback::markers::spawn(
+        state.clone(),
+        shutdown.child_token(),
+    );
     let playbacks = ferrex_server::infra::playback::service::spawn(
         Arc::clone(state.playbacks()),
         shutdown.child_token(),
@@ -1608,6 +1612,7 @@ where
         orchestrator.shutdown_filesystem_watchers(),
         catalog_worker.shutdown(),
         async { drop(inspection.await) },
+        async { drop(markers.await) },
         async { drop(playbacks.await) },
         async { drop(hardware.await) }
     );

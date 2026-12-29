@@ -189,7 +189,12 @@ async fn each_administrative_route_asks_for_its_own_permission(
     let id = Uuid::now_v7().to_string();
     let of = |route: &str| {
         let names = ["{id}", "{user_id}", "{session_id}", "{device}"];
-        let names = names.iter().chain(&["{name}", "{task}"]);
+        let names = names.iter().chain(&[
+            "{name}",
+            "{task}",
+            "{file_id}",
+            "{library_id}",
+        ]);
         names.fold(route.to_owned(), |route, name| route.replace(name, &id))
     };
     // Whoever looks again gets an answer from here.
@@ -352,6 +357,31 @@ async fn each_administrative_route_asks_for_its_own_permission(
             M::GET,
             libraries::FOLDERS.into(),
             &["libraries:create", "libraries:update"],
+        ),
+        (
+            M::GET,
+            of(v1::admin::playback_markers::LIBRARY),
+            &["libraries:update"],
+        ),
+        (
+            M::POST,
+            of(v1::admin::playback_markers::LIBRARY),
+            &["libraries:update"],
+        ),
+        (
+            M::GET,
+            of(v1::admin::playback_markers::FILE),
+            &["libraries:update"],
+        ),
+        (
+            M::POST,
+            of(v1::admin::playback_markers::FILE),
+            &["libraries:update"],
+        ),
+        (
+            M::POST,
+            of(v1::admin::playback_markers::EDGE),
+            &["libraries:update"],
         ),
         (M::GET, review::REVIEW.into(), TITLES),
         (M::GET, of(review::CASE), TITLES),

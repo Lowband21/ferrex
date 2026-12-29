@@ -2,6 +2,7 @@
 
 use crate::{
     codec_string,
+    inspect::{Chapter, ChapterTicks, chapters_from_ticks},
     tools::{ToolError, Tools, local_file},
 };
 use ferrex_model::playback::facts::{
@@ -16,7 +17,8 @@ use std::{collections::HashMap, path::Path, time::Duration};
 use tokio::process::Command;
 
 const OUTPUT_LIMIT: usize = 8 << 20;
-const MAX_TRACKS: usize = 512;
+pub(crate) const MAX_TRACKS: usize = 512;
+const CHAPTERS: &str = "chapter=time_base,start,end:chapter_tags=title";
 
 /// Asks FFprobe about one file.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +59,22 @@ impl Probe<'_> {
         self.json(&["-show_streams", "-show_format"]).await
     }
 
+    pub(crate) async fn streams_with_chapters(
+        &self,
+    ) -> Result<Report, ToolError> {
+        let result = self
+            .json(&["-show_streams", "-show_format", "-show_entries", CHAPTERS])
+            .await;
+        match result {
+            // A huge or malformed table cannot cost us the inspection.
+            // Discard diagnostics from the request that included titles.
+            Err(ToolError::TooMuchOutput | ToolError::Failed(_)) => {
+                self.streams().await
+            }
+            other => other,
+        }
+    }
+
     /// Side data of the first picture. HDR10+ exists only inside the video,
     /// and some files describe their grading display only there.
     pub(crate) async fn first_picture(
@@ -93,12 +111,22 @@ impl Probe<'_> {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct Report {
+    chapters: Option<Vec<ChapterEntry>>,
     #[serde(default)]
     streams: Vec<Stream>,
     #[serde(default)]
     format: Format,
+}
+
+#[derive(Deserialize)]
+struct ChapterEntry {
+    time_base: String,
+    start: i64,
+    end: i64,
+    #[serde(default)]
+    tags: HashMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -198,11 +226,7 @@ where
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) async fn inherited_video(
-    tools: &Tools,
-    input: std::fs::File,
-    timeout: Duration,
-) -> Result<Option<MediaFacts>, ToolError> {
+fn inherited_probe(tools: &Tools, input: std::fs::File) -> Command {
     let mut command = tools.ffprobe();
     command.stdin(std::process::Stdio::from(input)).args([
         "-v",
@@ -217,6 +241,104 @@ pub(crate) async fn inherited_video(
         "5000000",
         "-max_alloc",
         "67108864",
+    ]);
+    command
+}
+
+#[cfg(target_os = "linux")]
+fn marker_probe(tools: &Tools, input: std::fs::File) -> Command {
+    let mut command = inherited_probe(tools, input);
+    Tools::in_background(&mut command);
+    // The job already carries the duration. Avoid a second seek to
+    // estimate it on MPEG transport and program streams.
+    command.args([
+        "-threads",
+        "1",
+        "-max_streams",
+        &MAX_TRACKS.to_string(),
+        "-skip_estimate_duration_from_pts",
+        "1",
+    ]);
+    command
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn inherited_chapters(
+    tools: &Tools,
+    input: std::fs::File,
+    timeout: Duration,
+) -> Result<Vec<Chapter>, ToolError> {
+    let mut command = marker_probe(tools, input);
+    command.args([
+        "-show_entries",
+        &format!("format=start_time:{CHAPTERS}"),
+        "-of",
+        "json",
+        "file:/proc/self/fd/0",
+    ]);
+    let invalid = || ToolError::Failed("invalid chapter table".into());
+    let data = Tools::output(command, 512 << 10, timeout).await.map_err(
+        |e| match e {
+            ToolError::Failed(_) => invalid(),
+            _ => e,
+        },
+    )?;
+    serde_json::from_slice::<Report>(&data)
+        .ok()
+        .and_then(|mut report| report.take_chapters())
+        .ok_or_else(invalid)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn analysis_facts(
+    tools: &Tools,
+    input: std::fs::File,
+) -> Result<MediaFacts, ToolError> {
+    let mut command = marker_probe(tools, input);
+    command.args([
+        "-max_pixels",
+        &crate::editing::MAX_PIXELS.to_string(),
+        "-show_entries",
+        "format=format_name,start_time:stream=index,codec_name,codec_type,\
+        width,height,pix_fmt,color_transfer,channels,sample_rate:\
+        stream_disposition:stream_tags=language,title:\
+        stream_side_data=side_data_type,dv_version_major,dv_profile,dv_level,\
+        dv_bl_signal_compatibility_id,el_present_flag",
+        "-of",
+        "json",
+        "file:/proc/self/fd/0",
+    ]);
+    let data =
+        Tools::output(command, 512 << 10, Duration::from_secs(15)).await?;
+    let invalid =
+        || ToolError::Failed("unsupported media clock or streams".into());
+    let report: Report =
+        serde_json::from_slice(&data).map_err(|_| invalid())?;
+    if report.streams.len() > MAX_TRACKS
+        || !report.format.start_time.is_some_and(f64::is_finite)
+    {
+        return Err(invalid());
+    }
+    // A file with an unreadable soundtrack isn't a silent film.
+    let tracks = report
+        .streams
+        .iter()
+        .filter(|s| s.codec_type == "audio")
+        .count();
+    report
+        .facts()
+        .filter(|facts| facts.audio.len() == tracks)
+        .ok_or_else(invalid)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn inherited_video(
+    tools: &Tools,
+    input: std::fs::File,
+    timeout: Duration,
+) -> Result<Option<MediaFacts>, ToolError> {
+    let mut command = inherited_probe(tools, input);
+    command.args([
         "-show_streams",
         "-show_format",
         "-of",
@@ -236,6 +358,35 @@ pub(crate) async fn inherited_video(
 }
 
 impl Report {
+    /// Reject the entire list on bad timing or overflow. Dropping a single
+    /// row could turn a scene between two credit blocks into an apparent end.
+    pub(crate) fn take_chapters(&mut self) -> Option<Vec<Chapter>> {
+        let entries = self.chapters.take()?;
+        let origin_us = self
+            .format
+            .start_time
+            .filter(|t| t.is_finite())
+            .map(|t| (t * 1_000_000.0).round() as i64);
+        chapters_from_ticks(
+            origin_us,
+            entries.iter().map(|entry| {
+                let (num, den) = entry.time_base.split_once('/')?;
+                Some(ChapterTicks {
+                    start: entry.start,
+                    end: entry.end,
+                    numerator: num.parse().ok()?,
+                    denominator: den.parse().ok()?,
+                    title: entry
+                        .tags
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case("title"))
+                        .map(|(_, text)| text.as_str())
+                        .unwrap_or_default(),
+                })
+            }),
+        )
+    }
+
     /// `None` when the file has no moving picture.
     pub(crate) fn facts(self) -> Option<MediaFacts> {
         let mut facts = MediaFacts {
@@ -611,6 +762,41 @@ mod tests {
             Some("English Stereo")
         );
         assert!(facts.audio[2].label.commentary);
+    }
+
+    #[test]
+    fn chapter_table_is_complete_private_and_on_the_playback_clock() {
+        let read = |rows: serde_json::Value| {
+            let value = serde_json::json!({
+                "format": { "start_time": "1.250000" },
+                "chapters": rows,
+            });
+            serde_json::from_value::<Report>(value)
+                .unwrap()
+                .take_chapters()
+        };
+        let row = serde_json::json!({
+            "time_base": "1/90000", "start": 112500, "end": 292500,
+            "tags": {"TITLE": "Private name"}
+        });
+        let rows = read(serde_json::json!([row])).unwrap();
+        assert_eq!(rows[0].start_ms, 0);
+        assert_eq!(rows[0].end_ms, 2000);
+        assert_eq!(rows[0].title, "Private name");
+        assert!(!format!("{rows:?}").contains("Private name"));
+        assert_eq!(read(serde_json::json!([])), Some(vec![]));
+        assert_eq!(read(serde_json::Value::Null), None);
+        assert_eq!(read(serde_json::json!([row, row])), None);
+        let mut invalid = row.clone();
+        invalid["tags"]["TITLE"] =
+            "a".repeat(crate::inspect::MAX_TITLE + 1).into();
+        assert_eq!(read(serde_json::json!([invalid])), None);
+        let mut bad_clock = row.clone();
+        bad_clock["time_base"] = "1/0".into();
+        assert_eq!(read(serde_json::json!([bad_clock])), None);
+        let mut negative = row;
+        negative["start"] = 112499.into();
+        assert_eq!(read(serde_json::json!([negative])), None);
     }
 
     #[test]

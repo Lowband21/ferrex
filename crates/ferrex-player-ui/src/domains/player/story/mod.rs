@@ -219,6 +219,7 @@ fn eligible(state: &State) -> Option<Uuid> {
         || p.current_source.is_none()
         || p.is_resolving_stream_url
         || p.untitled.is_some()
+        || p.cues.replaying
         || p.companion_start_pending()
         || p.ordinary_recovery_pending
         || p.pending_identified_playback.is_some()

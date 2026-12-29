@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE playback_marker_jobs j SET available_at=now()+interval '2 minutes'\n              FROM playback_marker_sources s\n              LEFT JOIN playback_marker_settings p ON p.library_id=s.library_id\n             WHERE j.file_id=$1 AND j.token=$2 AND s.file_id=j.file_id\n               AND j.available_at>now() AND ferrex.marker_work_allowed(p.policy)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2ee6a1b7fc9900804fdd13b38f17a321baec1602f419acc18ed5da86e215bcad"
+}

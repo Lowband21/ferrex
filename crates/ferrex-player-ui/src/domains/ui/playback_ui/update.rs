@@ -10,6 +10,7 @@ use crate::{
     state::State,
 };
 use ferrex_core::player_prelude::{EpisodeLike, Media, MediaID, MovieLike};
+use ferrex_player_api::channels::ViewingConfirmation;
 use ferrex_player_api::media_references::{
     ReferenceHydrationRequest, ReferenceHydrationResponse,
 };
@@ -27,16 +28,55 @@ const TITLE_WAIT: Duration = Duration::from_secs(15);
 /// Shows that a start came through [`start`]. Only this module can make one,
 /// so no screen can hand the player a title by itself.
 #[derive(Debug, Clone, Copy)]
-pub struct Admitted(());
+pub struct Admitted {
+    protected_ms: Option<u64>,
+    last_position: bool,
+}
 
 impl Admitted {
+    fn new(protected_ms: Option<u64>, point: super::start::Point) -> Self {
+        Self {
+            protected_ms,
+            last_position: matches!(point, super::start::Point::LastPosition),
+        }
+    }
+
+    /// A late or protected bookmark remains provisional until Begin checks
+    /// the stored source revision on the server.
+    pub(super) fn resume_ms(self) -> Option<u64> {
+        self.protected_ms
+    }
+
+    pub(super) fn position(
+        self,
+        requested: Option<f32>,
+        confirmation: Option<ViewingConfirmation>,
+    ) -> Option<f32> {
+        if self.protected_ms.is_none() && !self.last_position {
+            return requested;
+        }
+        let expected = self.protected_ms?;
+        let proof = confirmation?;
+        // Never infer that a completed title is still resumable. Require the
+        // one echo corresponding to the action that supplied this offset.
+        let verified = match (
+            self.last_position,
+            proof.cue_resume_ms,
+            proof.cue_last_ms,
+        ) {
+            (false, Some(ms), None) | (true, None, Some(ms)) => ms,
+            _ => return None,
+        };
+        requested.filter(|_| expected == verified)
+    }
+
     /// The viewing that plays goes on under a new delivery.
     pub(super) fn recovered() -> Self {
-        Self(())
+        Self::new(None, super::start::Point::Saved)
     }
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        Self(())
+        Self::recovered()
     }
 }
 
@@ -46,6 +86,7 @@ pub struct Opening {
     media: MediaID,
     /// The position the action showed. Without one the shared rule decides.
     at: Option<f32>,
+    point: super::start::Point,
     attempt: u64,
     replay: bool,
     decision: Option<LaunchDecision>,
@@ -95,14 +136,42 @@ pub(crate) fn start(
     message: PlaybackMessage,
     starter: Starter,
 ) -> DomainUpdateResult {
-    let (message, starter) = match message {
-        PlaybackMessage::AfterChannel { starter, start } => {
+    start_from(state, message, starter, super::start::Point::Saved)
+}
+
+/// Keep the provenance of an explicit offset through admission and hydration.
+pub(crate) fn launch_at(
+    state: &mut State,
+    media: MediaID,
+    seconds: f32,
+    point: super::start::Point,
+) -> DomainUpdateResult {
+    start_from(
+        state,
+        PlaybackMessage::PlayMediaWithIdAt(media, seconds),
+        Starter::Person,
+        point,
+    )
+}
+
+fn start_from(
+    state: &mut State,
+    message: PlaybackMessage,
+    starter: Starter,
+    point: super::start::Point,
+) -> DomainUpdateResult {
+    let (message, starter, point) = match message {
+        PlaybackMessage::AfterChannel {
+            starter,
+            point,
+            start,
+        } => {
             if !still_asked(state, &start, starter) {
                 return DomainUpdateResult::task(nothing_follows(state));
             }
-            (*start, starter)
+            (*start, starter, point)
         }
-        message => (message, starter),
+        message => (message, starter, point),
     };
     if starter == Starter::Person
         && let Some(offer) =
@@ -118,6 +187,16 @@ pub(crate) fn start(
         )
         .is_some()
         .then(|| message.clone());
+    let point = if starter != Starter::Person
+        || matches!(
+            &message,
+            PlaybackMessage::CatchUp(_)
+                | PlaybackMessage::PlayMediaWithOptions { .. }
+        ) {
+        super::start::Point::Manual
+    } else {
+        point
+    };
     let (message, start_paused, catch_up) = match message {
         PlaybackMessage::CatchUp(request) => {
             let Some(start) = request.activation(state) else {
@@ -153,6 +232,7 @@ pub(crate) fn start(
                 let opening = Opening {
                     media: media_id,
                     at: None,
+                    point: super::start::Point::Saved,
                     attempt: state.domains.player.state.playback_attempt,
                     replay: false,
                     decision: Some(decision),
@@ -210,7 +290,7 @@ pub(crate) fn start(
         // The personal channel path owns this start; abandon the controller's.
         super::intent::back(state);
         let start = super::super::channels::personal_playback::start_ordinary(
-            state, asked, starter,
+            state, asked, starter, point,
         );
         return DomainUpdateResult::task(Task::batch([local, start]));
     }
@@ -272,6 +352,7 @@ pub(crate) fn start(
                 let opening = Opening {
                     media,
                     at,
+                    point,
                     attempt,
                     replay,
                     decision: activation.and_then(Result::ok),
@@ -421,6 +502,13 @@ fn hand_over(
             return unavailable(state);
         }
     };
+    // A failed presenter can require a fresh catalog read. The paused
+    // frame belongs only to the selected file, including after hydration.
+    if let super::start::Point::HeldFrame(expected) = opening.point
+        && (expected != file.id || file.media_id != id || expected.is_nil())
+    {
+        return unavailable(state);
+    }
     let recorded = file
         .media_file_metadata
         .as_ref()
@@ -432,30 +520,71 @@ fn hand_over(
         None => {
             let watched = watch
                 .and_then(|watch| watch.get_by_media_id(id.as_uuid()))
-                .filter(|item| item.duration > 0.0)
+                .filter(|item| {
+                    item.duration > 0.0
+                        && item.ending_file_id.is_none_or(|cut| cut == file.id)
+                })
                 .map(|item| f64::from(item.duration));
             // The shared start rule (D2) decides the resume position.
-            let saved = super::start::saved_start_seconds(watch, id);
+            let saved =
+                super::start::saved_start_seconds(watch, id, Some(file.id));
             (saved, watched.or(recorded))
         }
     };
-    // Seed the player so that its controls show the position at once.
-    let duration = duration.unwrap_or(0.0);
-    let player = &mut state.domains.player.state;
-    player.last_valid_position = position.map_or(0.0, f64::from);
-    player.last_valid_duration = duration;
-    player.pending_resume_position = position;
-    let (backend, start_paused) = (player.backend_request, player.start_paused);
-    state.domains.media.state.pending_resume_position = position;
     // The controller's decision is the start. An automatic continuation has
     // none and goes by the saved position.
     let decision = opening.decision.as_ref();
     let replay = decision.map_or(opening.replay, super::intent::replays);
     let position = match decision.map(super::intent::start_seconds) {
+        // A deferred title lookup may have chosen a different file. Recheck
+        // an edition-specific bookmark after hydration, even on Resume.
+        Some(Some(decided))
+            if !replay
+                && !opening.point.explicit()
+                && decided > 0.0
+                && watch
+                    .and_then(|w| w.get_by_media_id(id.as_uuid()))
+                    .is_some_and(|item| {
+                        item.ending_file_id.is_some_and(|cut| cut != file.id)
+                            && (item.position - decided).abs() < 0.01
+                    }) =>
+        {
+            // Continue Watching supplies the disclosed position explicitly.
+            // It is still a saved point on one cut, even after hydration.
+            None
+        }
+        Some(_)
+            if decision.is_some_and(|d| {
+                d.source != play_intent::StartSource::Explicit
+            }) && !replay
+                && watch
+                    .and_then(|w| w.get_by_media_id(id.as_uuid()))
+                    .is_some_and(|item| item.ending_file_id.is_some()) =>
+        {
+            super::start::saved_start_seconds(watch, id, Some(file.id))
+        }
         Some(decided) => decided,
         None if replay => Some(0.0),
         None => position,
     };
+    let duration = duration.unwrap_or(0.0);
+    // An edition-bound offset always needs proof. A change of renderer
+    // can prevent file-aware admission, but cannot turn a saved point into
+    // an unchecked seek.
+    let protected = if !replay {
+        opening.point.protected_ms(watch, id, position, duration)
+    } else {
+        None
+    };
+    let admission = Admitted::new(protected, opening.point);
+    // Never let a pending decoder see a provisional offset.
+    let seed = admission.position(position, None);
+    let player = &mut state.domains.player.state;
+    player.last_valid_position = seed.map_or(0.0, f64::from);
+    player.last_valid_duration = duration;
+    player.pending_resume_position = seed;
+    let (backend, start_paused) = (player.backend_request, player.start_paused);
+    state.domains.media.state.pending_resume_position = seed;
     let start = super::ordinary::Start {
         media: file,
         attempt: opening.attempt,
@@ -465,7 +594,7 @@ fn hand_over(
         backend,
         start_paused,
         catch_up: opening.catch_up,
-        _admitted: Admitted(()),
+        _admitted: admission,
     };
     DomainUpdateResult::task(Task::done(DomainMessage::Ui(
         PlaybackMessage::Ordinary(super::ordinary::Message::Start(start))
@@ -495,6 +624,7 @@ fn follow(state: &mut State, message: PlaybackMessage) -> DomainUpdateResult {
             let opening = Opening {
                 media: media_id,
                 at: None,
+                point: super::start::Point::Saved,
                 attempt,
                 replay: false,
                 decision: None,
@@ -549,5 +679,133 @@ fn follow(state: &mut State, message: PlaybackMessage) -> DomainUpdateResult {
         }
         // Starts and lookups were settled above.
         _ => DomainUpdateResult::task(Task::none()),
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::super::start::Point;
+    use super::{Admitted, ViewingConfirmation};
+
+    #[tokio::test]
+    async fn a_held_frame_is_an_explicit_offset_only_on_the_same_file() {
+        use super::{DomainMessage, Opening, hand_over};
+        use crate::domains::ui::{
+            messages::UiMessage,
+            playback_ui::{PlaybackMessage, ordinary, start},
+            types::ViewState,
+            views::tenfoot::detail::tests::story_details,
+        };
+        use ferrex_core::player_prelude::{
+            InProgressItem, MediaID, UserWatchState,
+        };
+        use futures::StreamExt;
+        use uuid::Uuid;
+
+        let (mut state, _, episodes) = story_details().await;
+        let media = MediaID::Episode(episodes[1]);
+        let file = start::file_id(&state, media).unwrap();
+        let mut watch = UserWatchState {
+            in_progress: Default::default(),
+            completed: Default::default(),
+            resume_policy: Default::default(),
+        };
+        watch.in_progress.insert(
+            *media.as_uuid(),
+            InProgressItem {
+                media_id: *media.as_uuid(),
+                position: 7150.,
+                duration: 7200.,
+                last_watched: 0,
+                ending_file_id: Some(file),
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
+        let attempt = state.domains.player.state.playback_attempt;
+        let opening = |point, at| Opening {
+            media,
+            at: Some(at),
+            point,
+            attempt,
+            replay: false,
+            decision: None,
+            catch_up: None,
+        };
+        for (point, at, proof) in [
+            (Point::Saved, 7150., Some(7_150_000)),
+            (Point::HeldFrame(file), 7153., None),
+        ] {
+            let episode =
+                state.domains.ui.state.repo_accessor.get(&media).unwrap();
+            let start = hand_over(&mut state, opening(point, at), episode);
+            let mut messages =
+                iced_runtime::task::into_stream(start.task).unwrap();
+            let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+                UiMessage::Playback(PlaybackMessage::Ordinary(
+                    ordinary::Message::Start(start),
+                )),
+            ))) = messages.next().await
+            else {
+                panic!("expected ordinary admission");
+            };
+            assert_eq!(start._admitted.resume_ms(), proof);
+            let position = proof.is_none().then_some(at);
+            assert_eq!(
+                state.domains.player.state.pending_resume_position,
+                position
+            );
+            assert_eq!(
+                start._admitted.position(start.position, None),
+                position
+            );
+        }
+        let episode = state.domains.ui.state.repo_accessor.get(&media).unwrap();
+        let other = opening(Point::HeldFrame(Uuid::new_v4()), 7153.);
+        let rejected = hand_over(&mut state, other, episode);
+        assert!(iced_runtime::task::into_stream(rejected.task).is_none());
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::VideoError { .. }
+        ));
+    }
+
+    #[test]
+    fn only_the_matching_action_can_use_a_verified_offset() {
+        let saved = Some(7150.);
+        let at = Some(7_150_000);
+        let proof = |cue_resume_ms, cue_last_ms| {
+            Some(ViewingConfirmation {
+                cue_resume_ms,
+                cue_last_ms,
+                ..Default::default()
+            })
+        };
+        for point in [Point::Saved, Point::Home(Some(7200.))] {
+            let guarded = Admitted::new(at, point);
+            assert_eq!(guarded.position(saved, proof(at, None)), saved);
+            assert_eq!(
+                guarded.position(saved, proof(Some(7_149_999), None)),
+                None
+            );
+            assert_eq!(guarded.position(saved, proof(None, at)), None);
+            assert_eq!(guarded.position(saved, proof(at, at)), None);
+            assert_eq!(guarded.position(saved, None), None);
+        }
+        let last = Admitted::new(at, Point::LastPosition);
+        assert_eq!(last.position(saved, proof(None, at)), saved);
+        assert_eq!(last.position(saved, proof(at, None)), None);
+        assert_eq!(last.position(saved, proof(at, at)), None);
+        assert_eq!(last.position(saved, proof(None, Some(7_149_999))), None);
+        assert_eq!(last.position(saved, None), None);
+        assert_eq!(
+            Admitted::new(None, Point::LastPosition).position(saved, None),
+            None
+        );
+        assert_eq!(Admitted::recovered().position(saved, None), saved);
+        assert_eq!(
+            Admitted::new(None, Point::Manual).position(saved, None),
+            saved
+        );
+        assert_eq!(Admitted::recovered().position(None, proof(at, None)), None);
     }
 }

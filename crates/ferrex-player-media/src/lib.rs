@@ -85,6 +85,7 @@ impl MediaDomainState {
             state.in_progress.insert(
                 id.to_uuid(),
                 InProgressItem {
+                    ending_file_id: None,
                     media_id: id.to_uuid(),
                     position,
                     duration,

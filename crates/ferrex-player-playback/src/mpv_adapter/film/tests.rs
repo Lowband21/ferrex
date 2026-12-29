@@ -243,6 +243,9 @@ async fn an_interrupted_film_only_waits_and_goes_on_as_the_viewer_wants() {
     let there = Duration::from_secs(1190);
     assert_eq!(adapter.snapshot.state, PlaybackState::Paused);
     assert_eq!(adapter.snapshot.position, there);
+    assert!(adapter.snapshot.last_position_sequence.is_none());
+    assert!(adapter.snapshot.last_seek_completion_sequence.is_none());
+    assert!(adapter.snapshot.last_seek_landing.is_none());
     assert_eq!(adapter.snapshot.tracks.selected_audio, Some(spanish));
 
     until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
@@ -397,6 +400,8 @@ async fn a_jump_is_not_lost_while_mpv_opens_the_film() {
     // mpv still says where it was told to begin.
     adapter.handle_event(tells("time-pos", json!(HERE.as_secs_f64())));
     assert_eq!(adapter.snapshot.position, there);
+    assert!(adapter.snapshot.last_position_sequence.is_none());
+    assert!(adapter.snapshot.last_seek_completion_sequence.is_none());
     let deadline = Instant::now() + Duration::from_secs(5);
     let (id, seek) = (uuid::Uuid::from_u128(1), NativeAction::Seek(HERE));
     let busy = Err(ReceiverRejection::Busy);
@@ -503,6 +508,53 @@ async fn the_last_choice_of_subtitles_counts() {
     let (id, hide) = (uuid::Uuid::from_u128(1), NativeAction::Subtitle(None));
     let refused = adapter.submit_companion_control(id, hide, deadline);
     assert_eq!(refused, Err(ReceiverRejection::Unsupported));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_preview_follows_the_same_film_back_to_original_quality() {
+    let api = api();
+    let mut adapter = playing(&api, plays(Some("a"), json!([]))).await;
+    let selected = film(&adapter).source.clone();
+    let session = uuid::Uuid::from_u128(7);
+    let scene = |adapter: &MpvPlaybackAdapter| {
+        adapter.scene_source(&selected, session, 1_800, 3_200)
+    };
+    assert!(scene(&adapter).is_none());
+
+    api.answer_film_requests([plays(None, json!([]))]);
+    adapter
+        .apply_command(PlaybackCommand::ChooseQuality(FilmQuality::Original))
+        .unwrap();
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    assert!(
+        scene(&adapter).is_none(),
+        "the replacement is still pending"
+    );
+    let direct = goes_on(&mut adapter);
+    adapter.handle_event(MpvEvent::PlaybackRestart);
+    adapter.handle_event(tells("time-pos", json!(HERE.as_secs_f64())));
+    assert_eq!(selected.original_session(), Some(session));
+    assert!(selected.scene_source(session, 1_800, 3_200).is_none());
+    let clip = scene(&adapter).unwrap();
+    assert_eq!(clip.uri(), direct.uri());
+    assert_ne!(clip.uri(), selected.uri());
+    assert_eq!(clip.headers(), direct.headers());
+    assert_eq!(clip.video_interval, Some((1_800, 1_400)));
+    assert!(clip.original_session().is_none());
+
+    // Even an identical server session number cannot cross film ownership.
+    let other = opened(&api, plays(None, json!([]))).await.unwrap();
+    assert_eq!(other.original_session(), Some(session));
+    assert!(
+        adapter
+            .scene_source(&other, session, 1_800, 3_200)
+            .is_none()
+    );
+    assert!(
+        adapter
+            .scene_source(&selected, uuid::Uuid::new_v4(), 1_800, 3_200)
+            .is_none()
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -854,4 +906,52 @@ fn a_missing_part_and_a_slow_computer_are_noticed_once() {
     };
     assert_eq!(twenty(shown(7)), []);
     assert_eq!(noticed((0..20).map(shown).collect()), [(9, slow)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacement_cursor_waits_for_a_post_restart_frame_even_while_paused() {
+    use crate::contract::{FilmReload, NativePositionSample};
+    for paused in [false, true] {
+        let mut adapter = playing(&api(), plays(None, json!([]))).await;
+        adapter.playing.as_mut().unwrap().again = true;
+        adapter.mapper.first_restart = None;
+        adapter.mapper.seeking = false;
+        adapter.record(PlaybackEvent::StateChanged(PlaybackState::Loading));
+        let start = adapter.snapshot.last_sequence.unwrap();
+        adapter.begin_film_reload();
+        assert!(adapter.snapshot.last_position_sequence.is_none());
+        adapter.record(PlaybackEvent::PositionChanged(HERE));
+        adapter.confirm_film_reload();
+        assert_eq!(
+            adapter.snapshot.film_reload,
+            Some(FilmReload::Pending(start))
+        );
+        let restart = Instant::now();
+        adapter.mapper.first_restart = Some((adapter.next_sequence, restart));
+        adapter.confirm_film_reload();
+        assert_eq!(
+            adapter.snapshot.film_reload,
+            Some(FilmReload::Pending(start))
+        );
+        let actual = HERE + Duration::from_millis(42);
+        if paused {
+            adapter.mapper.paused = true;
+            adapter.snapshot.native_sample = Some(NativePositionSample {
+                position: actual,
+                requested_at: restart,
+                sampled_at: restart,
+                uncertainty: Duration::ZERO,
+            });
+        } else {
+            adapter.record(PlaybackEvent::PositionChanged(actual));
+        }
+        adapter.confirm_film_reload();
+        assert_eq!(
+            adapter.snapshot.film_reload,
+            Some(FilmReload::Confirmed(start))
+        );
+        assert_eq!(adapter.snapshot.position, actual);
+        assert!(adapter.snapshot.last_seek_completion_sequence.is_none());
+        assert!(adapter.snapshot.last_position_sequence > Some(start));
+    }
 }

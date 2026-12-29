@@ -53,10 +53,22 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             || (state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(state)),
         seek_amounts: state.runtime_config.seek_amounts(),
+        cue_shortcut: (!player.menu_is_open()).then(|| player.cues.shortcut()).flatten(),
     };
 
     let mut subscriptions =
         vec![playback_subscription(snapshot).map(DomainMessage::Player)];
+    if let Some(binding) =
+        crate::domains::ui::playback_ui::ordinary::cues::paused_viewing(state)
+    {
+        subscriptions.push(
+            iced::time::every(std::time::Duration::from_secs(60))
+                .with(binding)
+                .map(|(id, _)| {
+                    crate::domains::ui::playback_ui::ordinary::cues::renew(id)
+                }),
+        );
+    }
     if state.interface_mode.is_tenfoot()
         && !crate::domains::player::cut::modal(state)
         && !crate::domains::ui::channels::player_recovery_visible(state)

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE playback_marker_jobs SET opening_retry_stamp=$2 WHERE file_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b7bdb6272f6b73152db6f8ce90e85e36ec3be160dccef1a7c68469ea4759eddb"
+}

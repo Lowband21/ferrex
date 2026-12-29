@@ -17,6 +17,7 @@ use runtime::layout::{self, OccurrenceKey};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CardAction {
     Inline(WideAction),
+    Finish,
     Poster(Action),
 }
 
@@ -24,7 +25,7 @@ impl CardAction {
     fn action(self) -> Action {
         match self {
             Self::Poster(action) => action,
-            Self::Inline(WideAction::Play) => Action::Play,
+            Self::Inline(WideAction::Play) | Self::Finish => Action::Play,
             Self::Inline(WideAction::Details) => Action::Details,
             Self::Inline(WideAction::Save) => Action::Save,
         }
@@ -38,6 +39,16 @@ impl CardAction {
         let (row, item) = layout::row_item(state, occurrence)?;
         if matches!(self, Self::Poster(_))
             != layout::uses_poster_menu(state, row.kind)
+        {
+            return None;
+        }
+        if self == Self::Finish
+            && (row.kind
+                != ferrex_core::api::types::home::HomeRowKind::ContinueWatching
+                || !item.playback.is_some_and(|playback| {
+                    playback.hint == DiscoveryPlaybackHint::Resume
+                })
+                || !playback_ui::ordinary::finish::can_offer(state))
         {
             return None;
         }
@@ -168,6 +179,12 @@ pub fn wide_action(
     action: WideAction,
 ) -> Option<UiMessage> {
     command(state, layout::visit(state), key, CardAction::Inline(action))
+}
+
+/// A Continue card may represent a series. Bind Finish to the very same
+/// episode, occurrence, position and view generation as Resume.
+pub fn finish_action(state: &State, key: &OccurrenceKey) -> Option<UiMessage> {
+    command(state, layout::visit(state), key, CardAction::Finish)
 }
 
 pub fn poster_action(
@@ -365,6 +382,18 @@ pub(super) fn loaded(
             state.domains.ui.state.episode_yoke_cache.remove(&id.0);
         }
     }
+    if read.selection.command == CardAction::Finish {
+        let last_watched = layout::row_item(state, &read.selection.occurrence)
+            .and_then(|(_, item)| item.watch?.last_watched_epoch_seconds);
+        return DomainUpdateResult::task(
+            playback_ui::ordinary::finish::from_home(
+                state,
+                read.selection.target,
+                read.selection.position,
+                last_watched,
+            ),
+        );
+    }
     match (read.selection.command.action(), read.selection.target) {
         (Action::Details, MediaID::Movie(id)) => shell_ui::update_shell_ui(
             state,
@@ -405,14 +434,23 @@ pub(super) fn loaded(
                 };
             collection_save::update(state, command)
         }
-        (Action::Play, id) => playback_ui::update_playback_ui(
-            state,
-            read.selection
-                .position
-                .map(|position| {
-                    PlaybackMessage::PlayMediaWithIdAt(id, position)
-                })
-                .unwrap_or(PlaybackMessage::PlayMediaWithId(id)),
-        ),
+        (Action::Play, id) => {
+            if let Some(position) = read.selection.position {
+                let duration =
+                    layout::row_item(state, &read.selection.occurrence)
+                        .and_then(|(_, item)| item.watch?.duration_seconds);
+                playback_ui::update::launch_at(
+                    state,
+                    id,
+                    position,
+                    playback_ui::start::Point::Home(duration),
+                )
+            } else {
+                playback_ui::update_playback_ui(
+                    state,
+                    PlaybackMessage::PlayMediaWithId(id),
+                )
+            }
+        }
     }
 }

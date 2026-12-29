@@ -555,11 +555,34 @@ fn continue_card<'a>(
         return Space::new().into();
     };
     let id = occurrence.presentation_id();
-    let controls =
-        library_surface::view::wide_actions(state, "Play", |action| {
-            let message = actions::wide_action(state, occurrence, action)?;
-            Some((format!("desktop-home-action:{id}:{action:?}"), message))
-        });
+    let mut controls =
+        row![].spacing(state.domains.ui.state.size_provider.scale(8.));
+    use library_surface::WideAction;
+    for (action, label) in [
+        (WideAction::Play, "Play"),
+        (WideAction::Details, "Details"),
+        (WideAction::Save, "Save"),
+    ] {
+        if let Some(message) = actions::wide_action(state, occurrence, action) {
+            controls = controls.push(library_surface::view::wide_action(
+                state,
+                format!("desktop-home-action:{id}:{action:?}"),
+                label,
+                action == WideAction::Play,
+                message,
+            ));
+        }
+    }
+    if let Some(finish) = actions::finish_action(state, occurrence) {
+        controls = controls.push(library_surface::view::wide_action(
+            state,
+            format!("desktop-home-action:{id}:Finish"),
+            "Finish",
+            false,
+            finish,
+        ));
+    }
+    let controls = controls.wrap();
     let scale = state.domains.ui.state.scaled_layout.scale;
     let mut reading = column![].spacing(8.0 * scale);
     if let Some(progress) = item

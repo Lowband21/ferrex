@@ -754,6 +754,7 @@ mod tests {
         let next = episodes[257].to_uuid();
         state.domains.media.state.user_watch_state =
             Some(ferrex_core::domain::watch::UserWatchState {
+                resume_policy: Default::default(),
                 in_progress: Default::default(),
                 completed: std::collections::HashSet::from([next]),
             });
@@ -769,6 +770,7 @@ mod tests {
         watch.in_progress.insert(
             next,
             ferrex_core::domain::watch::InProgressItem {
+                ending_file_id: None,
                 media_id: next,
                 position: 70.0,
                 duration: 100.0,

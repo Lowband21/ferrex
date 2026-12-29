@@ -248,7 +248,7 @@ fn runs(
 
 type Pair = (Range<u64>, Range<u64>);
 
-fn aligned(a: &[Sound], b: &[Sound]) -> Option<Pair> {
+pub(super) fn aligned(a: &[Sound], b: &[Sound]) -> Option<Pair> {
     let mut winner: Option<Pair> = None;
     for offset in offsets(a, b) {
         for (x, y) in runs(a, b, offset) {
@@ -264,7 +264,7 @@ fn aligned(a: &[Sound], b: &[Sound]) -> Option<Pair> {
     winner
 }
 
-fn close(a: &Range<u64>, b: &Range<u64>) -> bool {
+pub(super) fn close(a: &Range<u64>, b: &Range<u64>) -> bool {
     a.start.abs_diff(b.start) <= 1_500 && a.end.abs_diff(b.end) <= 1_500
 }
 

@@ -692,6 +692,31 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .groups .scroll .selected .warn { font-weight: 600; color: var(--attention); }
 .list .filters { padding: 8px 12px; }
 .list .filters .choice { width: 100%; }
+#review-related { white-space: normal; height: auto; min-height: 36px; padding-block: 5px; }
+.review > .pane.list { overflow-y: auto; }
+.review > .pane.list > .scroll { min-height: 62px; }
+
+.marker-section { display: grid; gap: 14px; padding: var(--edge) var(--rest) var(--edge) var(--edge); min-width: 0; }
+.marker-section + .marker-section { border-top: 1px solid var(--seam-strong); }
+.marker-section h3, .marker-section p, .marker-evidence b { overflow-wrap: anywhere; }
+.marker-section .dim { font-size: 13px; line-height: 1.45; }
+.marker-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); gap: 18px; }
+.marker-counts dd { margin: 2px 0 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.marker-row, .marker-actions, .marker-evidence { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.marker-row, .marker-evidence { border-bottom: 1px solid var(--seam); padding-bottom: 14px; }
+.marker-row { align-items: start; }
+.marker-filmstrip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; max-width: 680px; }
+.marker-frame { display: grid; gap: 4px; color: inherit; border: 1px solid var(--seam); background: transparent; padding: 4px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.marker-frame:hover, .marker-frame:focus-visible { outline: 2px solid currentColor; }
+.marker-frame img { width: 100%; height: auto; }
+.marker-actions .action { max-width: 100%; }
+.marker-time { display: grid; gap: 4px; width: 140px; max-width: 100%; }
+.marker-time:has(.choice) { width: 158px; }
+.marker-time .field input { font-variant-numeric: tabular-nums; }
+.marker-flag, .marker-evidence { display: flex; align-items: center; gap: 14px; }
+.marker-evidence > :first-child { flex: 1 1 220px; }
+.marker-flag > span { flex: 1; }
+.marker-flag { min-height: 38px; max-width: 620px; }
 
 .file { display: flex; border-bottom: 1px solid var(--seam); }
 .file > button:first-child { flex: 1; min-width: 0; min-height: 62px; display: flex; align-items: center; gap: 14px; padding: 7px 0 7px var(--edge); }

@@ -61,6 +61,11 @@ pub struct ProgressRow {
     pub completed: bool,
     /// A watched/unwatched write is in flight.
     pub pending_mutation: bool,
+    /// The server kept this item pending on the selected cut. No guessed
+    /// percentage or minimum remaining time can override that decision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub protected_ending: bool,
 }
 
 impl ProgressRow {
@@ -77,6 +82,7 @@ impl ProgressRow {
             duration_ms: ms_from_seconds(duration_seconds).filter(|ms| *ms > 0),
             completed,
             pending_mutation,
+            protected_ending: false,
         }
     }
 }
@@ -99,9 +105,9 @@ pub enum ProgressFact {
 
 /// The server's resume thresholds (D9), as data.
 ///
-/// No server response carries the policy yet, so hosts pass
-/// [`ResumePolicy::SERVER_DEFAULT`], the server's default values. Ratios are
-/// basis points (1/100 of a percent), so every comparison is exact.
+/// Hosts can use the policy supplied with watch state. Older servers and
+/// hosts without a watch cache use [`ResumePolicy::SERVER_DEFAULT`].
+/// Ratios are basis points (1/100 of a percent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ResumePolicy {
@@ -160,11 +166,12 @@ pub fn counts_as_watched(row: &ProgressRow, policy: &ResumePolicy) -> bool {
     row.completed
         || row.duration_ms.is_some_and(|duration| {
             row.position_ms >= duration
-                || share_at_least(
-                    row.position_ms,
-                    duration,
-                    policy.completion_bp,
-                )
+                || !row.protected_ending
+                    && share_at_least(
+                        row.position_ms,
+                        duration,
+                        policy.completion_bp,
+                    )
         })
 }
 
@@ -184,12 +191,12 @@ pub enum StartChoice {
 
 /// The shared resume rule (D2, D9, D16).
 ///
-/// Resume at the recorded position iff it is above zero and at least the
-/// policy's minimum, the item does not count as watched and no watch write is
-/// pending. With a known duration the position must also reach the minimum
-/// share and leave the minimum remaining; a position at or past the duration
-/// counts as watched and restarts (D16). With an unknown duration only the
-/// minimum position applies (D2).
+/// Respect the starting bounds and pending writes on every cut. A direct
+/// completion clears that cut's bookmark. A reviewed link can still supply
+/// a watched badge while a confirmed return on this cut remains pending.
+/// Otherwise require an unwatched position with enough time remaining.
+/// Never resume at or past the duration (D16). A normal bookmark without a
+/// known duration uses the minimum position alone (D2).
 pub fn start_choice(fact: &ProgressFact, policy: &ResumePolicy) -> StartChoice {
     let ProgressFact::Recorded { row } = fact else {
         return StartChoice::Beginning;
@@ -197,10 +204,15 @@ pub fn start_choice(fact: &ProgressFact, policy: &ResumePolicy) -> StartChoice {
     let resumable = row.position_ms > 0
         && !at_beginning(row.position_ms, row.duration_ms, policy)
         && !row.pending_mutation
-        && !counts_as_watched(row, policy)
-        && row.duration_ms.is_none_or(|duration| {
-            duration - row.position_ms >= policy.min_remaining_ms
-        });
+        && if row.protected_ending {
+            row.duration_ms
+                .is_some_and(|duration| row.position_ms < duration)
+        } else {
+            !counts_as_watched(row, policy)
+                && row.duration_ms.is_none_or(|duration| {
+                    duration - row.position_ms >= policy.min_remaining_ms
+                })
+        };
     if resumable {
         StartChoice::Resume {
             position_ms: row.position_ms,
@@ -287,6 +299,32 @@ pub fn progress_label(
     };
     match start_choice(fact, policy) {
         StartChoice::Resume { position_ms } => Some(match row.duration_ms {
+            Some(duration)
+                if row.protected_ending
+                    && (duration - position_ms < policy.min_remaining_ms
+                        || share_at_least(
+                            position_ms,
+                            duration,
+                            policy.completion_bp,
+                        )) =>
+            {
+                // Seconds matter when a scene is in the last minute. Truncate
+                // the share so a pending bookmark can never read as 100%.
+                let seconds = position_ms / 1_000;
+                let tenths =
+                    u128::from(position_ms) * 1_000 / u128::from(duration);
+                CopyText::new(
+                    copy::RESUME_AT_SHARE,
+                    format!(
+                        "Resume at {}:{:02}:{:02} • {}.{}% watched",
+                        seconds / 3_600,
+                        seconds / 60 % 60,
+                        seconds % 60,
+                        tenths / 10,
+                        tenths % 10,
+                    ),
+                )
+            }
             Some(duration) => CopyText::new(
                 copy::RESUME_AT_SHARE,
                 format!(

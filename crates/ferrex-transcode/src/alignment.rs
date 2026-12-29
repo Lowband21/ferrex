@@ -10,6 +10,8 @@
 //! used to fill such a gap. Signatures stay in memory only for this request.
 
 #[cfg(target_os = "linux")]
+pub mod markers;
+#[cfg(target_os = "linux")]
 pub mod recurring;
 mod scan;
 mod signatures;

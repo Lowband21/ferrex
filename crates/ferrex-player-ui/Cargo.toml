@@ -209,7 +209,7 @@ ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"
 # Opt-in private diagnostics; never enabled by the normal player package.
 discovery-diagnostics = ["ferrex-player-api/discovery-diagnostics"]
 default = []
-mpv = ["ferrex-player-playback/mpv"]
+mpv = ["ferrex-player-playback/mpv","ferrex-player-console/mpv"]
 mpv-vulkan-composited = [
     "mpv",
     "ferrex-player-playback/mpv-vulkan-composited",

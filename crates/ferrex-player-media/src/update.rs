@@ -46,8 +46,6 @@ where
 
                 if let Some(watch_state) = &mut state.user_watch_state {
                     let media_uuid = media_id.to_uuid();
-                    let progress_ratio = (position / duration).clamp(0.0, 1.0);
-                    let reached_completion = progress_ratio >= 0.95;
                     let was_completed =
                         watch_state.completed.contains(media_id.as_uuid());
                     let was_in_progress = watch_state
@@ -68,7 +66,7 @@ where
 
                     let bypass_debounce = (was_completed != is_completed)
                         || (was_in_progress != is_in_progress)
-                        || reached_completion;
+                        || is_completed;
                     let allow_debounce_refresh =
                         state.last_ui_refresh_for_progress.is_none_or(|last| {
                             last.elapsed() > std::time::Duration::from_secs(2)

@@ -86,6 +86,7 @@ pub(super) async fn fixture() -> (State, Begin, OrdinaryViewingBinding) {
         fence: Fence::capture(&state).unwrap(),
         api,
         device: Some(binding.device_id),
+        item_revision: None,
         sending: true,
         deliver: true,
         previous: None,
@@ -114,7 +115,7 @@ async fn ordinary_root_uncertain_begin_keeps_replay_identity_and_rejects_unrelat
     let _ = update(&mut state, Message::Ready(Uuid::new_v4(), Ok(None)));
     let _ = update(
         &mut state,
-        Message::Began(Uuid::new_v4(), Ok(binding.clone())),
+        Message::Began(Uuid::new_v4(), Ok((binding.clone(), None))),
     );
     let _ = update(&mut state, Message::Retry);
     let retry = state.ordinary_playback.begin.as_ref().unwrap();
@@ -127,8 +128,10 @@ async fn ordinary_root_uncertain_begin_keeps_replay_identity_and_rejects_unrelat
     assert!(retry.sending);
     // A later navigation settles the receipt without opening the old decoder.
     state.domains.player.state.begin_playback_attempt();
-    let _ =
-        update(&mut state, Message::Began(original.command_id, Ok(binding)));
+    let _ = update(
+        &mut state,
+        Message::Began(original.command_id, Ok((binding, None))),
+    );
     assert!(state.ordinary_playback.begin.is_none());
     assert!(state.domains.player.state.identified_playback.is_none());
     assert!(state.domains.player.state.current_media_id.is_none());
@@ -147,7 +150,7 @@ async fn cancelling_a_failed_start_cannot_block_a_later_play() {
     cancel_pending(&mut state);
     assert!(state.ordinary_playback.error.is_none());
     assert!(!state.ordinary_playback.retry_available());
-    let _ = update(&mut state, Message::Began(command, Ok(binding)));
+    let _ = update(&mut state, Message::Began(command, Ok((binding, None))));
     assert!(state.domains.player.state.current_media_id.is_none());
 }
 
@@ -303,7 +306,7 @@ async fn ordinary_root_replacement_account_revokes_pending_begin_and_old_unkeyed
     state.ordinary_playback.begin = Some(begin);
     state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     crate::connection::testing::bind(&mut state);
-    let _ = update(&mut state, Message::Began(id, Ok(binding)));
+    let _ = update(&mut state, Message::Began(id, Ok((binding, None))));
     assert!(state.ordinary_playback.begin.is_none());
     assert!(state.ordinary_playback.identified_media.is_empty());
     assert!(state.domains.player.state.identified_playback.is_none());
@@ -386,7 +389,7 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
             for invalid_binding in [invalid_generation, invalid_revision] {
                 drop(update(
                     &mut state,
-                    Message::Began(command, Ok(invalid_binding)),
+                    Message::Began(command, Ok((invalid_binding, None))),
                 ));
                 assert!(
                     state.domains.player.state.identified_playback.is_none(),
@@ -406,8 +409,10 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
             }
             // Keep the original normal Begin case. Its returned source-resolution
             // task is deliberately not polled.
-            let _ =
-                update(&mut state, Message::Began(command, Ok(issued.clone())));
+            let _ = update(
+                &mut state,
+                Message::Began(command, Ok((issued.clone(), None))),
+            );
         }
         let context = Some(PlaybackContext::Ordinary {
             binding: issued.clone(),
@@ -776,4 +781,173 @@ async fn ready_after_unavailable_shows_the_watch_progress_recorded_meanwhile_on_
         state.domains.ui.state.view,
         ViewState::MovieDetail { movie_id: shown } if shown == movie_id
     ));
+}
+
+#[test]
+fn only_a_matching_stamped_mutation_rejection_retires_a_delivery() {
+    use rejection::{Stage::*, terminal};
+    let error = |code, status| {
+        PersonalChannelError::from_server_code(code, status, true, true)
+    };
+    let stale = error("watch_stale_observation", 409);
+    assert!(terminal(&stale, Observation));
+    assert!(!terminal(&stale, Begin));
+    assert!(terminal(
+        &error("watch_observation_bounds", 400),
+        Observation
+    ));
+    assert!(terminal(&error("watch_ending_changed", 409), Begin));
+    assert!(!terminal(
+        &error("watch_stale_observation", 503),
+        Observation
+    ));
+    assert!(!terminal(&error("watch_retry", 503), Observation));
+    assert!(!terminal(&error("watch_retry", 503), Begin));
+    assert!(!terminal(
+        &PersonalChannelError::from_server_code(
+            "watch_stale_observation",
+            409,
+            true,
+            false,
+        ),
+        Observation
+    ));
+    assert!(!terminal(
+        &PersonalChannelError::from_server_code(
+            "watch_ending_changed",
+            409,
+            false,
+            true,
+        ),
+        Begin
+    ));
+}
+
+#[tokio::test]
+async fn stale_recovery_releases_the_attempt_without_reusing_the_old_offset() {
+    let (mut state, mut begin, binding) = fixture().await;
+    let id = begin.request.command_id;
+    begin.request.resume_viewing_id = Some(binding.viewing_id);
+    begin.request.intent = OrdinaryViewingStartIntent::Resume;
+    begin.prepared =
+        Some(begin.api.prepare_ordinary_viewing(&begin.request).unwrap());
+    begin.previous = Some(binding.clone());
+    let p = &mut state.domains.player.state;
+    p.identified_playback =
+        Some(IdentifiedPlaybackBinding::Ordinary(binding.clone()));
+    p.ordinary_observations.insert(
+        binding.delivery_id,
+        OrdinaryObservationQueue::new(binding.clone()),
+    );
+    p.current_media_id = Some(binding.media_id);
+    p.current_media = Some(begin.start.media.clone());
+    p.ordinary_recovery_pending = true;
+    p.pending_resume_position = Some(98.0);
+    state.domains.media.state.pending_resume_position = Some(98.0);
+    state.domains.ui.state.view = crate::domains::ui::types::ViewState::Player;
+    state.ordinary_playback.begin = Some(begin);
+    let _ = update(
+        &mut state,
+        Message::Began(
+            id,
+            Err(PersonalChannelError::from_server_code(
+                "watch_viewing_resume_unavailable",
+                409,
+                true,
+                true,
+            )),
+        ),
+    );
+    let p = &state.domains.player.state;
+    assert!(!p.ordinary_recovery_pending);
+    assert!(p.ordinary_observations.is_empty());
+    assert!(p.pending_resume_position.is_none());
+    assert!(p.current_media_id.is_none());
+    assert!(state.domains.media.state.pending_resume_position.is_none());
+    assert!(!state.ordinary_playback.retry_available());
+    assert!(state.ordinary_playback.begin.is_none());
+    assert!(state.ordinary_playback.watch_read.is_some());
+    assert!(
+        state
+            .ordinary_playback
+            .identified_media
+            .contains(&binding.media_id)
+    );
+}
+
+#[tokio::test]
+async fn stale_observation_stops_only_its_writer_and_keeps_the_legacy_fence() {
+    let (mut state, _, binding) = fixture().await;
+    let mut queue = OrdinaryObservationQueue::new(binding.clone());
+    let sample = OrdinaryEngineObservation {
+        local_engine_generation: 3,
+        event_sequence: 7,
+        position_ms: 42_000,
+        duration_ms: Some(100_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+    };
+    assert!(queue.capture(sample.clone()));
+    let request = queue.dispatch().unwrap();
+    assert!(queue.capture(OrdinaryEngineObservation {
+        event_sequence: 8,
+        position_ms: 45_000,
+        ..sample
+    }));
+    let delivery = binding.delivery_id;
+    let identified = IdentifiedPlaybackBinding::Ordinary(binding.clone());
+    let p = &mut state.domains.player.state;
+    p.ordinary_observations.insert(delivery, queue);
+    p.identified_playback = Some(identified.clone());
+    p.current_media_id = Some(binding.media_id);
+    finish::opened(&mut state, &binding, 42, false);
+    let _ = observe(&mut state, request.clone());
+    let _ = update(
+        &mut state,
+        Message::Observed(
+            delivery,
+            Err(PersonalChannelError::from_server_code(
+                "watch_retry",
+                503,
+                true,
+                true,
+            )),
+        ),
+    );
+    assert!(state.ordinary_playback.retry_available());
+    let _ = update(&mut state, Message::Retry);
+    assert_eq!(state.ordinary_playback.writes[&delivery].request, request);
+    let _ = update(
+        &mut state,
+        Message::Observed(
+            delivery,
+            Err(PersonalChannelError::from_server_code(
+                "watch_viewing_binding_changed",
+                409,
+                true,
+                true,
+            )),
+        ),
+    );
+    // A delayed dispatch and periodic reconciliation cannot revive the write.
+    let _ = update(&mut state, Message::Observe(request));
+    let _ = synchronize(&mut state);
+    assert!(!pending_samples(&state));
+    assert!(state.ordinary_playback.writes.is_empty());
+    assert!(!state.ordinary_playback.retry_available());
+    assert!(!state.ordinary_playback.finish.owns(delivery));
+    assert!(state.ordinary_playback.watch_read.is_some());
+    assert!(
+        state
+            .ordinary_playback
+            .identified_media
+            .contains(&binding.media_id)
+    );
+    assert_eq!(
+        state.domains.player.state.identified_playback,
+        Some(identified)
+    );
+    assert_eq!(
+        state.domains.player.state.current_media_id,
+        Some(binding.media_id)
+    );
 }

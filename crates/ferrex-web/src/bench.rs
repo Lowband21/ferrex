@@ -73,6 +73,7 @@ impl Bench {
             return;
         }
         *self.visit.write() += 1;
+        self.desk.write().console.review.markers.dismiss_edge();
         self.keeping_codes.set(false);
         if let State::In(Person { name, access }) = &state {
             look::welcome(name);
@@ -107,6 +108,7 @@ impl Bench {
         if security
             || matches!(&*self.state.peek(), State::In(p) if !p.access.looks_after())
         {
+            self.desk.write().console.review.markers.dismiss_edge();
             return;
         }
         if returning {

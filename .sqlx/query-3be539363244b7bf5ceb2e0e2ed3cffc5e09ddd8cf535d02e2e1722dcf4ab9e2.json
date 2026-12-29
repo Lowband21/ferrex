@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.file_path AS \"file_path!\", m.media_id AS \"media_id!\",\n       m.source_stamp AS \"source_stamp!\", m.is_movie AS \"is_movie!\",\n       m.revision AS \"revision!\", m.duration_ms AS \"duration_ms!\",\n       m.source_revision AS \"source_revision!\",\n       m.published AS \"published!\", m.policy AS \"policy?\",\n       -- A suppressed or withdrawn roll cannot orphan an active delivery\n       -- or a real bookmark on this clock. Unbound titles and live cue\n       -- reads never need the slower last-position lookup.\n       ($7::uuid IS NULL AND EXISTS (\n           SELECT FROM watch_viewings v\n           WHERE v.owner_id=$1 AND v.ending_file_id=$5\n             AND v.ending_revision=m.source_revision\n             AND (v.last_confirmed_at IS NOT NULL OR NOT v.playback_closed)\n       )) AS \"prior_clock!\",\n       m.warning AS \"warning!\", CASE WHEN NOT m.template_held THEN m.approved END AS \"approved?\",\n       t.id AS \"example?\", t.start_ms AS \"example_start?\",t.end_ms AS \"example_end?\"\nFROM playback_marker_active m\nLEFT JOIN playback_marker_themes t ON t.original=m.file_id AND t.library_id=m.library_id\n  AND t.series_id=m.series_id AND t.season=m.season\nJOIN account_content_policies p ON p.account_id=$1 AND p.revision=$2\nJOIN users u ON u.id=p.account_id AND u.is_active\nJOIN content_access_server a ON a.server_id=$3 AND a.corpus_revision=$4\nWHERE m.file_id=$5 AND m.library_id=ANY($6::uuid[])\n  AND ferrex.content_account_can_read_library($1,m.library_id)\n  AND ($7::uuid IS NULL OR EXISTS (\n      SELECT FROM playbacks d WHERE d.id=$7 AND d.user_id=$1\n      AND d.media_file_id=m.file_id AND d.marker_source_revision=m.source_revision\n      AND d.stream IS NULL\n      AND d.device_session_id IS NOT DISTINCT FROM $8\n      AND d.used_at>now()-interval '1 day'))\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file_path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "media_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "source_stamp!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_movie!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "revision!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "duration_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "source_revision!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "published!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 8,
+        "name": "policy?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "prior_clock!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "warning!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "approved?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 12,
+        "name": "example?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "example_start?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 14,
+        "name": "example_end?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "UuidArray",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      null,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3be539363244b7bf5ceb2e0e2ed3cffc5e09ddd8cf535d02e2e1722dcf4ab9e2"
+}

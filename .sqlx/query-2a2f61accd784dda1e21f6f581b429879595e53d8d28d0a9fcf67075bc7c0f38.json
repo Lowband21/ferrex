@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                season_number AS \"season_number!\",\n                episode_number AS \"episode_number!\",\n                last_media_uuid\n            FROM user_episode_state w\n            WHERE user_id = $1\n              AND tmdb_series_id = $2\n              AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n              AND NOT is_completed\n              AND ferrex.can_resume_watch(position,duration,ending_file_id IS NOT NULL,$3,$4,$5,$6)\n              AND NOT EXISTS (SELECT FROM ferrex.displaced_episodes($1,ferrex.content_library_ids($1),$2) d\n                   WHERE d.season_number=w.season_number AND d.episode_number=w.episode_number\n                     AND d.stopped_at=w.last_watched)\n            ORDER BY last_watched DESC\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "season_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "episode_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "last_media_uuid",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2a2f61accd784dda1e21f6f581b429879595e53d8d28d0a9fcf67075bc7c0f38"
+}

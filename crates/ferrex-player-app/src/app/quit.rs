@@ -2,18 +2,19 @@
 //! requiring a new displayed frame; retain deliberate blocking Drop backstops.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::{Subscription, Task, window};
 
 use ferrex_player_ui::common::messages::DomainMessage;
 use ferrex_player_ui::common::quit::{Message, Stage};
 use ferrex_player_ui::domains::ui::{
-    shell_ui::UiShellMessage, windows::WindowKind,
+    playback_ui::ordinary, shell_ui::UiShellMessage, windows::WindowKind,
 };
 use ferrex_player_ui::state::State;
 
 const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(4);
+const WATCH_DRAIN_BUDGET: Duration = Duration::from_millis(750);
 static RUNTIME_FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// Called only after the blocking Iced runtime, including its GPU drops,
@@ -115,6 +116,12 @@ pub(crate) fn intercept(
         DomainMessage::AppQuit(Message::Request) => {
             Some(begin(state, "app_request"))
         }
+        DomainMessage::AppQuit(Message::WatchDrained) => {
+            if let Some(quit) = state.app_quit.as_mut() {
+                quit.watch_deadline = None;
+            }
+            Some(poll(state))
+        }
         DomainMessage::AppQuit(Message::Poll) => Some(poll(state)),
         DomainMessage::Ui(
             ferrex_player_ui::domains::ui::messages::UiMessage::Shell(
@@ -135,12 +142,15 @@ fn begin(state: &mut State, source: &str) -> Task<DomainMessage> {
         return Task::none();
     }
     arm_watchdog();
+    let deadline = Instant::now() + WATCH_DRAIN_BUDGET;
     log::info!("FERREX_QUIT milestone=begin source={source} watchdog_ms=4000");
     let window = state.windows.get(WindowKind::Main);
+    let watch = ordinary::prepare_shutdown(state);
     state.app_quit = Some(ferrex_player_ui::common::quit::State {
         window,
         stage: Stage::ReleasingMpv,
         native_error: false,
+        watch_deadline: watch.as_ref().map(|_| deadline),
     });
     #[cfg(all(
         feature = "mpv-vulkan-composited",
@@ -159,13 +169,46 @@ fn begin(state: &mut State, source: &str) -> Task<DomainMessage> {
     // A closing client must not require compositor visibility or a frame
     // callback. Offscreen/occluded Wayland surfaces may never receive one.
     // The compositor owns output color/scanout restoration on unmap.
-    poll(state)
+    let native = poll(state);
+    let Some(watch) = watch else {
+        return native;
+    };
+    Task::batch([
+        native,
+        Task::perform(bounded_watch(deadline, watch), |_| {
+            DomainMessage::AppQuit(Message::WatchDrained)
+        }),
+    ])
+}
+
+async fn bounded_watch(deadline: Instant, watch: impl Future<Output = ()>) {
+    if Instant::now() < deadline {
+        let _ = tokio::time::timeout_at(deadline.into(), watch).await;
+    }
+}
+
+fn finish_quit(
+    quit: &mut ferrex_player_ui::common::quit::State,
+) -> Task<DomainMessage> {
+    // Keep the event-loop deadline independent of the HTTP executor. Even a
+    // task dropped before its first poll must not hold the native owners.
+    if quit.stage == Stage::DrainingWatch
+        && quit.watch_deadline.is_none_or(|end| Instant::now() >= end)
+    {
+        quit.stage = Stage::Exiting;
+        log::info!("FERREX_QUIT milestone=exit_requested");
+        return iced::exit();
+    }
+    Task::none()
 }
 
 fn poll(state: &mut State) -> Task<DomainMessage> {
     let Some(quit) = state.app_quit.as_mut() else {
         return Task::none();
     };
+    if quit.stage != Stage::ReleasingMpv {
+        return finish_quit(quit);
+    }
     // Drive the two native shutdown owners while the event loop remains
     // serviceable. Errors never become a false completion witness.
     let native_stopped = match state.domains.player.state.video_opt.as_mut() {
@@ -191,16 +234,14 @@ fn poll(state: &mut State) -> Task<DomainMessage> {
     if let Some(broker) = &state.domains.player.state.mpv_vulkan_compositor {
         owners_released &= broker.shutdown_native_owners_released();
     }
-    if quit.stage == Stage::ReleasingMpv && owners_released {
+    if owners_released {
         log::info!("FERREX_QUIT milestone=mpv_render_contexts_freed");
         // The worker has joined; removing the session cannot start an unseen
         // native reaper. The GPU graph remains held by the compositor.
         state.domains.player.state.video_opt.take();
-        quit.stage = Stage::Exiting;
-        log::info!("FERREX_QUIT milestone=exit_requested");
-        return iced::exit();
+        quit.stage = Stage::DrainingWatch;
     }
-    Task::none()
+    finish_quit(quit)
 }
 
 pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
@@ -280,6 +321,76 @@ mod tests {
     ))]
     mod native_startup {
         include!("quit/native_startup_tests.rs");
+    }
+
+    #[tokio::test]
+    async fn watch_completion_never_replaces_native_release() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.app_quit = Some(ferrex_player_ui::common::quit::State {
+            window: None,
+            stage: Stage::ReleasingMpv,
+            native_error: true,
+            watch_deadline: Some(Instant::now()),
+        });
+        let done = DomainMessage::AppQuit(Message::WatchDrained);
+        let task = intercept(&mut state, &done).unwrap();
+        assert!(iced_runtime::task::into_stream(task).is_none());
+        assert_eq!(state.app_quit.as_ref().unwrap().stage, Stage::ReleasingMpv);
+        assert!(state.app_quit.as_ref().unwrap().watch_deadline.is_none());
+    }
+
+    #[tokio::test]
+    async fn quit_releases_native_first_and_exits_on_drain_or_deadline() {
+        for complete in [false, true] {
+            let mut state = State::new("http://127.0.0.1:9".into());
+            state.app_quit = Some(ferrex_player_ui::common::quit::State {
+                window: None,
+                stage: Stage::ReleasingMpv,
+                native_error: false,
+                watch_deadline: Some(Instant::now() + WATCHDOG_TIMEOUT),
+            });
+            assert!(
+                iced_runtime::task::into_stream(poll(&mut state)).is_none()
+            );
+            assert_eq!(
+                state.app_quit.as_ref().unwrap().stage,
+                Stage::DrainingWatch
+            );
+            let next = if complete {
+                Message::WatchDrained
+            } else {
+                state.app_quit.as_mut().unwrap().watch_deadline =
+                    Some(Instant::now());
+                Message::Poll
+            };
+            let task =
+                intercept(&mut state, &DomainMessage::AppQuit(next)).unwrap();
+            let mut actions = iced_runtime::task::into_stream(task).unwrap();
+            assert!(matches!(
+                actions.next().await,
+                Some(iced_runtime::Action::Exit)
+            ));
+            assert_eq!(state.app_quit.as_ref().unwrap().stage, Stage::Exiting);
+            assert!(
+                iced_runtime::task::into_stream(poll(&mut state)).is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn watch_deadline_cancels_stalled_work_and_skips_late_dispatch() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+        let stalled = async move {
+            let _sender = sender;
+            std::future::pending::<()>().await;
+        };
+        bounded_watch(Instant::now() + Duration::from_millis(10), stalled)
+            .await;
+        assert!(receiver.await.is_err());
+        bounded_watch(Instant::now(), async {
+            panic!("expired watch drain must not start");
+        })
+        .await;
     }
 
     #[tokio::test]

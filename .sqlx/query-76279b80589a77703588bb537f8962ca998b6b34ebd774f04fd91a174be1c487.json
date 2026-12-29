@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Set-based Continue identity/target eligibility. No summary or rich metadata.\n-- $1 account, $2 permitted libraries, $3 position, $4 ratio, $5 remaining,\n-- $6 completion: all thresholds are captured from WatchResumePolicy once.\nWITH permitted AS (\n    SELECT e.kind,e.media_id,e.library_id\n    FROM catalog_index_entries e\n    JOIN catalog_index_ready r\n      ON r.library_id=e.library_id AND r.storage_generation=e.generation\n    WHERE e.library_id=ANY($2::uuid[])\n), movie_aliases AS (\n    SELECT mr.id media_id,mr.library_id,w.position,w.duration,w.last_watched,\n           true logical,w.media_uuid alias_id,w.ending_file_id\n    FROM user_resume_movies w\n    JOIN movie_references mr ON mr.id=w.media_uuid\n    JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id\n      AND f.library_id=mr.library_id AND f.media_type='movie'\n      AND f.is_available AND f.tombstoned_at IS NULL\n    JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id\n      AND p.library_id=mr.library_id\n    WHERE w.user_id=$1 AND w.media_type=0\n      AND (w.ending_file_id IS NULL OR w.ending_file_id=f.id)\n      AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n    UNION ALL\n    SELECT mr.id,mr.library_id,w.position,w.duration,w.last_watched,\n           false,w.media_uuid,w.ending_file_id\n    FROM user_resume_movies w\n    JOIN media_files f ON f.id=w.media_uuid AND f.media_type='movie'\n      AND f.is_available AND f.tombstoned_at IS NULL\n    JOIN movie_references mr ON mr.file_id=f.id AND mr.id=f.media_id\n      AND mr.library_id=f.library_id\n    JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id\n      AND p.library_id=mr.library_id\n    WHERE w.user_id=$1 AND w.media_type=0\n      AND (w.ending_file_id IS NULL OR w.ending_file_id=f.id)\n      AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n), movie_latest AS (\n    SELECT DISTINCT ON (media_id,library_id) * FROM movie_aliases\n    ORDER BY media_id,library_id,last_watched DESC,logical DESC,alias_id\n), continue_items AS (\n    SELECT 'movie'::text kind,media_id,library_id,media_id target_id,\n      true resume,position,duration,last_watched\n    FROM movie_latest\n    WHERE ferrex.can_resume_watch(position,duration,ending_file_id IS NOT NULL,$3,$4,$5,$6)\n    UNION ALL\n    SELECT 'series',target.series_id,target.library_id,target.episode_id,\n           target.is_resume,target.elapsed,target.runtime,target.last_watched\n    FROM ferrex.continue_episodes($1,$2,$3,$4,$5,$6) target\n    JOIN permitted p ON p.kind='series' AND p.media_id=target.series_id\n      AND p.library_id=target.library_id\n)\n SELECT count(*) AS \"count!\" FROM continue_items",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "76279b80589a77703588bb537f8962ca998b6b34ebd774f04fd91a174be1c487"
+}

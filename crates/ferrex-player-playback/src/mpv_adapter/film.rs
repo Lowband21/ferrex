@@ -423,6 +423,28 @@ impl Beside {
 }
 
 impl MpvPlaybackAdapter {
+    /// The launch source can describe a different delivery after a quality
+    /// or subtitle change. Clip the accepted form of the very same film.
+    pub(crate) fn scene_source(
+        &self,
+        selected: &PlaybackSource,
+        session: uuid::Uuid,
+        target_ms: u64,
+        end_ms: u64,
+    ) -> Option<PlaybackSource> {
+        if !self.cue_position_ready() {
+            return None;
+        }
+        let current = match &self.playing {
+            Some(playing) if playing.film.goes_on_as(selected.film()?) => {
+                &playing.source
+            }
+            Some(_) => return None,
+            None => selected,
+        };
+        current.scene_source(session, target_ms, end_ms)
+    }
+
     pub(crate) fn can_park_film(&self) -> bool {
         self.playing.as_ref().is_none_or(|playing| {
             !playing.interrupted
@@ -504,6 +526,57 @@ impl MpvPlaybackAdapter {
                 Some(event)
             }
             event => Some(event),
+        }
+    }
+
+    /// A replacement can absorb an in-flight seek into its starting offset.
+    /// The new load itself only proves that a different source was requested.
+    pub(super) fn begin_film_reload(&mut self) {
+        self.snapshot.film_reload = None;
+        if self.playing.as_ref().is_some_and(|p| p.again)
+            && let Some(start) = self.snapshot.last_sequence
+        {
+            self.snapshot.film_reload =
+                Some(crate::contract::FilmReload::Pending(start));
+            self.snapshot.last_position_sequence = None;
+            self.snapshot.native_sample = None;
+        }
+    }
+
+    pub(super) fn confirm_film_reload(&mut self) {
+        use crate::contract::FilmReload;
+        let Some(FilmReload::Pending(start)) = self.snapshot.film_reload else {
+            return;
+        };
+        let Some((first, since)) = self.mapper.first_restart else {
+            return;
+        };
+        if first <= start
+            || self.mapper.seeking
+            || self.absolute_seeks.active.is_some()
+            || !self.playing.as_ref().is_some_and(|p| {
+                p.stage == Stage::Open && !p.sought && !p.interrupted
+            })
+        {
+            return;
+        }
+        // A paused replacement can report its new frame only in the explicit
+        // time-pos reply, without another property change for that frame.
+        if self
+            .snapshot
+            .last_position_sequence
+            .is_none_or(|s| s < first)
+            && let Some(sample) = &self.snapshot.native_sample
+            && sample.requested_at >= since
+        {
+            self.record(PlaybackEvent::PositionChanged(sample.position));
+        }
+        if self
+            .snapshot
+            .last_position_sequence
+            .is_some_and(|s| s >= first)
+        {
+            self.snapshot.film_reload = Some(FilmReload::Confirmed(start));
         }
     }
 
@@ -651,7 +724,7 @@ impl MpvPlaybackAdapter {
         }
         playing.sought = true;
         let position = playing.position;
-        self.publish(PlaybackEvent::SeekCompleted { position });
+        self.publish(PlaybackEvent::SeekPreviewed { position });
         None
     }
 

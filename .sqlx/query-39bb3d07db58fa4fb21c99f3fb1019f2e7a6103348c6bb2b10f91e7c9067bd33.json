@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Resolve direct Resume and Next Up for the entire authorized library set.\n-- Activity includes completed episodes even if the file later disappeared.\n-- An actual target must still be playable in that same library.\nWITH targets AS (\n    SELECT p.*,rank() OVER (PARTITION BY p.library_id ORDER BY p.last_watched DESC) AS ranking\n    FROM ferrex.continue_episodes($1,$2,$3,$4,$5,$6) p\n)\nSELECT t.series_id AS \"series_id!\", t.library_id AS \"library_id!\",\n       t.episode_id AS \"episode_id!\",\n       t.is_resume AS \"is_resume!\", t.elapsed AS \"position!\", t.runtime AS \"duration!\",\n       t.season_number AS \"season_number!\", t.episode_number AS \"episode_number!\",\n       t.last_watched AS \"last_watched!\", coalesce(m.name,s.title) AS \"title!\",\n       m.primary_poster_image_id AS \"poster_iid?\"\nFROM targets t\nJOIN series s ON s.id=t.series_id\nLEFT JOIN series_metadata m ON m.series_id=s.id\n-- Include ties at the boundary. Rust applies the same title and ID comparison\n-- to library rows regardless of the database's locale.\nWHERE t.ranking <= $7::bigint\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "series_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "episode_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_resume!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 5,
+        "name": "duration!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 6,
+        "name": "season_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "episode_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "last_watched!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "poster_iid?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "39bb3d07db58fa4fb21c99f3fb1019f2e7a6103348c6bb2b10f91e7c9067bd33"
+}

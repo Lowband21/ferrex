@@ -936,6 +936,28 @@ async fn unreachable_server_blocks_play_with_rust_copy() {
     assert!(!state.domains.ui.state.navigation.playing());
 }
 
+#[tokio::test]
+async fn play_uses_the_servers_completion_threshold_for_a_saved_start() {
+    use super::intent;
+    use ferrex_core::player_prelude::UserWatchState;
+    use ferrex_presentation::play_intent::StartRequest;
+
+    let mut state = fixture().await;
+    let media = MediaID::Episode(EPISODE);
+    let mut watch = UserWatchState::new();
+    watch.resume_policy.completion_threshold = 0.98;
+    watch.update_progress(EPISODE.to_uuid(), 6_912., 7_200.);
+    state.domains.media.state.user_watch_state = Some(watch);
+    let intent::Outcome::Launch(id, decision) = intent::activate(
+        &mut state,
+        intent::Request::Media(media, StartRequest::Saved),
+    ) else {
+        panic!("a verified 96% bookmark should still resume");
+    };
+    assert_eq!(id, media);
+    assert_eq!(intent::start_seconds(&decision), Some(6_912.));
+}
+
 /// S7, desktop half: every golden activation and saved-progress fact that the
 /// desktop can express (its watch cache has no pending-write flag and its
 /// transport is always configured) decides the same start, classification
@@ -979,6 +1001,7 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
             }
             let id = MediaID::Movie(MovieID(Uuid::from_u128(0x501)));
             let mut watch = UserWatchState {
+                resume_policy: Default::default(),
                 in_progress: Default::default(),
                 completed: Default::default(),
             };
@@ -992,6 +1015,7 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
                 watch.in_progress.insert(
                     *id.as_uuid(),
                     InProgressItem {
+                        ending_file_id: None,
                         media_id: *id.as_uuid(),
                         position: seconds_from_ms(row.position_ms) as f32,
                         duration: row
@@ -1002,13 +1026,15 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
                 );
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let desktop = start::progress_fact(Some(&watch), id);
+            let policy =
+                ferrex_player_media::selectors::resume_policy(Some(&watch));
+            let desktop = start::progress_fact(Some(&watch), id, None);
             assert_eq!(desktop, fact, "{name}: desktop cache conversion");
             let expected: StartChoice =
                 serde_json::from_value(golden_file["start_choice"].clone())
                     .unwrap();
             assert_eq!(
-                start::saved_start_seconds(Some(&watch), id),
+                start::saved_start_seconds(Some(&watch), id, None),
                 match expected {
                     StartChoice::Resume { position_ms } => {
                         Some(seconds_from_ms(position_ms) as f32)
@@ -1018,20 +1044,13 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
                 "{name}: start"
             );
             assert_eq!(
-                serde_json::to_value(episode_watch(
-                    &desktop,
-                    &start::RESUME_POLICY
-                ))
-                .unwrap(),
+                serde_json::to_value(episode_watch(&desktop, &policy)).unwrap(),
                 golden_file["episode_watch"],
                 "{name}: classification"
             );
             assert_eq!(
-                serde_json::to_value(progress_label(
-                    &desktop,
-                    &start::RESUME_POLICY
-                ))
-                .unwrap(),
+                serde_json::to_value(progress_label(&desktop, &policy))
+                    .unwrap(),
                 golden_file["progress_label"],
                 "{name}: label"
             );
@@ -1067,6 +1086,7 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
         }
         let id = MediaID::Movie(MovieID(media.0));
         let mut watch = UserWatchState {
+            resume_policy: Default::default(),
             in_progress: Default::default(),
             completed: Default::default(),
         };
@@ -1074,6 +1094,7 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
             watch.in_progress.insert(
                 media.0,
                 InProgressItem {
+                    ending_file_id: None,
                     media_id: media.0,
                     position: seconds_from_ms(row.position_ms) as f32,
                     duration: row
@@ -1091,7 +1112,8 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
         assert_eq!(
             start::progress_fact(
                 state.domains.media.state.user_watch_state.as_ref(),
-                id
+                id,
+                None
             ),
             progress,
             "{name}: desktop cache conversion"

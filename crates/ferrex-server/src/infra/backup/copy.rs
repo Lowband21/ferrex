@@ -22,8 +22,15 @@ use std::{borrow::Cow, path::Path};
 use tracing::warn;
 
 /// Tables whose rows the server finds out again by itself.
-const LEFT_OUT: [(&str, &str); 2] =
-    [("ferrex", "media_inspections"), ("ferrex", "playbacks")];
+/// Keep the reviewed templates, published markers, edits and library
+/// settings. Header staging and the budgeted cache can be rebuilt together.
+const LEFT_OUT: [(&str, &str); 5] = [
+    ("ferrex", "media_inspections"),
+    ("ferrex", "playbacks"),
+    ("ferrex", "playback_marker_imports"),
+    ("ferrex", "playback_marker_features"),
+    ("ferrex", "playback_marker_storage"),
+];
 
 /// A table and the columns that were copied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

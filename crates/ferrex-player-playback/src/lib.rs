@@ -17,6 +17,8 @@ pub mod contract;
 /// UI controls for playback overlays.
 #[cfg(feature = "ui")]
 pub mod controls;
+/// File-bound jumps, scene replay and timing controls.
+pub mod cues;
 /// Isolated, interval-bounded playback of a recently seen shot.
 pub mod cut;
 mod diagnostics;

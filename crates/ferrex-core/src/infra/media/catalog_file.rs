@@ -87,7 +87,7 @@ pub async fn open_checked(
 }
 
 #[cfg(feature = "scan-runtime")]
-pub(crate) async fn read_bounded(
+pub async fn read_bounded(
     root: &Path,
     relative: &Path,
     cap: usize,

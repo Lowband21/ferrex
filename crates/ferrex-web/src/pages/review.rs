@@ -1,5 +1,7 @@
 //! Files whose match is missing or doubtful, beside the titles they could be.
 
+mod markers;
+
 use super::Parts;
 use crate::{
     bench::Bench,
@@ -33,6 +35,9 @@ pub fn view(bench: Bench) -> Parts {
     if review.managing_history() {
         return Parts::new(rsx! {div{class:"scroll",{progress_review(bench)}}});
     }
+    if review.markers.library().is_some() {
+        return markers::view(bench);
+    }
     if review.local.visible() {
         return local_review(bench);
     }
@@ -54,7 +59,12 @@ pub fn view(bench: Bench) -> Parts {
     let related = review
         .related_label()
         .filter(|_| desk.may(&Message::PickRelated))
-        .map(|label| action(label).on_press(Message::PickRelated).view(bench));
+        .map(|label| {
+            action(label)
+                .id("review-related")
+                .on_press(Message::PickRelated)
+                .view(bench)
+        });
     let releases=known.releases.iter().map(|r|{
         let id=r.library;
         let name=r.label();
@@ -63,6 +73,14 @@ pub fn view(bench: Bench) -> Parts {
         }}
     });
     let files = known.items.iter().map(|item| file(bench, item));
+    let timing = desk.open_markers().map(|open| {
+        footer(
+            bench,
+            [action("Playback markers")
+                .id("review-markers")
+                .on_press(open)],
+        )
+    });
     let older = known.next.is_some().then(|| {
         let older = action("Show older ones").busy(review.is_waiting());
         footer(bench, [older.on_press(Message::OlderReview)])
@@ -74,6 +92,7 @@ pub fn view(bench: Bench) -> Parts {
         }
         Line { seam: GROUPS, down: true }
         {libraries(bench)}
+        {timing}
         {related}
         div { class: "scroll", {releases} {files} {older} }
     };

@@ -1448,6 +1448,7 @@ impl MpvPlaybackAdapter {
             )));
         }
         self.follow_film();
+        self.confirm_film_reload();
     }
 
     #[cfg(feature = "mpv-vulkan-composited")]
@@ -1621,6 +1622,7 @@ impl MpvPlaybackAdapter {
         self.record(PlaybackEvent::VideoParametersChanged(None));
         self.record(PlaybackEvent::DurationChanged(None));
         self.record(PlaybackEvent::StateChanged(PlaybackState::Loading));
+        self.begin_film_reload();
         let request = self.worker()?.command_node_async(command);
         self.track_request(request, PendingAction::Load)
     }
@@ -1667,6 +1669,16 @@ impl MpvPlaybackAdapter {
             self.absolute_seeks.clear();
             log::warn!("could not submit coalesced mpv seek: {error}");
         }
+    }
+
+    /// A seek during a replacement is only an instruction for the next
+    /// source. A skip must go straight to this open decoder.
+    pub(crate) fn cue_position_ready(&self) -> bool {
+        self.story_position_ready()
+            && self.can_park_film()
+            && self.film_takes_seeks()
+            && self.absolute_seeks.active.is_none()
+            && !self.mapper.seeking
     }
 
     pub(crate) fn story_position_ready(&self) -> bool {
@@ -1814,6 +1826,20 @@ impl MpvPlaybackAdapter {
                                 uncertainty: elapsed / 2,
                             });
                     }
+                    // An outstanding probe from the previous source may have
+                    // prevented the paused replacement's one-shot query.
+                    if self.mapper.paused
+                        && matches!(
+                            self.snapshot.film_reload,
+                            Some(crate::contract::FilmReload::Pending(_))
+                        )
+                        && self
+                            .mapper
+                            .first_restart
+                            .is_some_and(|(_, restart)| sent < restart)
+                    {
+                        self.request_position_sample();
+                    }
                     return;
                 }
                 if action == Some(PendingAction::CompanionStart) {
@@ -1857,6 +1883,20 @@ impl MpvPlaybackAdapter {
                         self.absolute_seeks.accepted(reply.id);
                         self.query_completed_seek();
                     } else {
+                        if reply.result.is_err()
+                            && self.absolute_seeks.active == Some(reply.id)
+                            && self.absolute_seeks.queued.is_none()
+                            && !self.absolute_seeks.saw_seek
+                        {
+                            self.record(PlaybackEvent::SeekRejected);
+                            if self.mapper.file_loaded && !self.mapper.terminal
+                            {
+                                self.mapper.seeking = false;
+                                self.record(PlaybackEvent::StateChanged(
+                                    self.mapper.normal_state(),
+                                ));
+                            }
+                        }
                         self.finish_seek(reply.id);
                     }
                 }
@@ -5743,6 +5783,114 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+
+    /// The 24 fps fixture has keyframes every two seconds. Seek inside a GOP
+    /// to a frame at 6.25 s and retain the guard before a nominal scene edge.
+    #[cfg(all(feature = "mpv", feature = "test-support"))]
+    #[test]
+    #[ignore = "requires linked libmpv and FERREX_TEST_NULL_OUTPUT=1"]
+    fn linked_exact_cue_seek_waits_for_a_physical_landing() {
+        use ferrex_client_core::playback::cues::CUE_GUARD_MS;
+        use std::time::Instant;
+
+        assert_eq!(
+            std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref(),
+            Ok("1")
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ferrex-transcode/src/hardware/films/hd.mkv")
+            .canonicalize()
+            .unwrap();
+        let source =
+            PlaybackSource::new(url::Url::from_file_path(path).unwrap())
+                .with_start_paused(true);
+        let mut adapter = MpvPlaybackAdapter::open(
+            &source,
+            Duration::from_secs(2),
+            SessionGeneration::INITIAL,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            adapter.poll_events();
+            if adapter.cue_position_ready()
+                && adapter.snapshot().is_paused()
+                && adapter.snapshot().last_position_sequence.is_some()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "opening the fixture: {:?}",
+                adapter.snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let before = adapter.snapshot().last_sequence.unwrap();
+        let target = Duration::from_millis(6_250);
+        // A real frame boundary 20 frames later. The guarded ideal
+        // target at 6.283 s rounds down to the frame at 6.250 s.
+        let onset = Duration::from_millis(7_083);
+        adapter
+            .apply_command(PlaybackCommand::SeekAbsolute(target))
+            .unwrap();
+        let seek = adapter.absolute_seeks.active.expect("submitted exact seek");
+        assert!(!adapter.cue_position_ready());
+        assert!(adapter.snapshot().last_seek_landing.is_none());
+        assert!(adapter.snapshot().last_seek_completion_sequence.is_none());
+
+        // Process real replies individually so a command acceptance and its
+        // subsequent position query cannot be confused in a coalesced batch.
+        let mut accepted = false;
+        let mut moved = false;
+        let mut restarted = false;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let landing = 'wait: loop {
+            let events = adapter.worker.as_ref().unwrap().drain_events();
+            for event in events {
+                match &event {
+                    MpvEvent::Seek => moved = true,
+                    MpvEvent::PlaybackRestart if moved => restarted = true,
+                    MpvEvent::AsyncReply(reply) if reply.id == seek => {
+                        assert!(reply.result.is_ok());
+                        accepted = true;
+                    }
+                    _ => {}
+                }
+                let position_reply = matches!(&event, MpvEvent::AsyncReply(reply)
+                    if Some(reply.id) == adapter.absolute_seeks.query);
+                adapter.handle_event(event);
+                let snapshot = adapter.snapshot();
+                if position_reply {
+                    assert!(accepted && moved && restarted);
+                    let done = snapshot.last_seek_completion_sequence.unwrap();
+                    assert!(done > before);
+                    assert_eq!(snapshot.last_position_sequence, Some(done));
+                    assert_eq!(
+                        snapshot.last_seek_landing,
+                        Some(snapshot.position)
+                    );
+                    break 'wait snapshot.position;
+                }
+                assert!(snapshot.last_seek_completion_sequence.is_none());
+                assert!(snapshot.last_seek_landing.is_none());
+                assert!(!adapter.cue_position_ready());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for landing: {:?}",
+                adapter.snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let frame = Duration::from_millis(42);
+        assert!(landing.abs_diff(target) <= frame, "landing {landing:?}");
+        assert!(
+            landing + Duration::from_millis(CUE_GUARD_MS) <= onset,
+            "late scene landing {landing:?}"
+        );
+        adapter.apply_command(PlaybackCommand::Stop).unwrap();
     }
 
     #[test]

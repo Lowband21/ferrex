@@ -165,6 +165,23 @@ const TABLE: &[Row] = &[
     (Delete, &[libraries::LIBRARY], &["libraries:delete"]),
     (Post, &[libraries::RESET], &["libraries:delete"]),
     (Post, &[libraries::SCAN], &["libraries:scan"]),
+    (
+        Get,
+        &[
+            admin::playback_markers::LIBRARY,
+            admin::playback_markers::FILE,
+        ],
+        &["libraries:update"],
+    ),
+    (
+        Post,
+        &[
+            admin::playback_markers::LIBRARY,
+            admin::playback_markers::FILE,
+            admin::playback_markers::EDGE,
+        ],
+        &["libraries:update"],
+    ),
     // To choose the folders of a library.
     (
         Get,
@@ -313,6 +330,17 @@ impl Access {
 
     /// Whether the server lets them do this at an address.
     pub fn allows(&self, method: Method, address: &str) -> bool {
+        // Looking at protected media requires both rights, including when
+        // the caller already has permission to correct its metadata.
+        if method == Post
+            && !self.has("media:stream")
+            && holds(
+                admin::playback_markers::EDGE,
+                address.split('?').next().unwrap_or_default(),
+            )
+        {
+            return false;
+        }
         let needed = needed_at(method, address);
         debug_assert!(needed.is_some(), "{address} is not in the table");
         let mut enough = needed.unwrap_or_default().iter();
@@ -443,6 +471,12 @@ impl Desk {
             | Message::ChooseTitle(_) => (Get, review::REVIEW),
             // Several are picked, and other titles searched for, to decide.
             Message::ReviewProgress(_) => (Post, review::progress::PATH),
+            Message::MarkerReview(
+                review::markers::Action::Audition(_)
+                | review::markers::Action::Listen
+                | review::markers::Action::UseFrame(_),
+            ) => (Post, admin::playback_markers::EDGE),
+            Message::MarkerReview(_) => (Post, admin::playback_markers::FILE),
             Message::LocalReview(_)
             | Message::Also(_)
             | Message::PickRelated
@@ -678,6 +712,20 @@ mod tests {
             for right in *rights {
                 assert!(rights::title(right).is_some(), "{right}");
             }
+        }
+    }
+
+    #[test]
+    fn playback_markers_require_both_editor_and_stream_access_to_audition() {
+        let route = admin::playback_markers::EDGE;
+        let path = route.replace("{file_id}", "1");
+        for address in [route, &path] {
+            assert!(!somebody(&["libraries:update"]).allows(Post, address));
+            assert!(!somebody(&["media:stream"]).allows(Post, address));
+            assert!(
+                somebody(&["libraries:update", "media:stream"])
+                    .allows(Post, address)
+            );
         }
     }
 

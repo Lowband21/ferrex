@@ -812,9 +812,7 @@ impl Layout {
 
 fn hints_allowed(state: &State) -> bool {
     let p = &state.domains.player.state;
-    !p.menu_is_open()
-        && !p.dragging
-        && !p.seeking
+    controls_available(state)
         && !p.show_diagnostics
         && !crate::domains::ui::messages::subscriptions::covered(state)
         && !crate::domains::ui::channels::player_recovery_visible(state)
@@ -855,12 +853,14 @@ fn hint(state: &State, size: Size, scale: f32, now: Instant) -> Face {
     {
         let transient = now.saturating_duration_since(end.since) < OFFER
             && !p.subtitles_enabled
+            && p.cues.prompt.is_none()
+            && p.cues.undo.is_none()
             && p.track_notification.is_none()
             && !p.story.pause.visible(controls)
             && p.new_film_note().is_none()
             && p.playback_snapshot().is_some_and(|s| {
                 s.tracks.selected_subtitle.is_none()
-                    && !in_marker(p, s.position)
+                    && !in_marker(state, s.position)
             });
         if controls || transient {
             let episode = end.previous.episode.map_or_else(

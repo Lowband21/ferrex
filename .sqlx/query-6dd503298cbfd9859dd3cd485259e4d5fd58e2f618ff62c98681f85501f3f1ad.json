@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.event_id FROM user_global_watch_state g\n                               JOIN watch_events e ON e.owner_id=g.owner_id\n                                 AND e.event_id=g.latest_status_event_id AND e.kind='completion'\n                               JOIN watch_ordinary_mutations m ON m.owner_id=g.owner_id\n                                 AND m.canonical_media_key=g.canonical_media_key\n                                 AND m.last_viewing_id=e.viewing_id\n                               JOIN watch_viewings v ON v.owner_id=g.owner_id AND v.viewing_id=e.viewing_id\n                               WHERE g.owner_id=$1 AND g.canonical_media_key=$2 AND v.media_id=$3\n                                 AND v.ending_file_id IS NOT NULL AND v.playback_closed AND v.completion_recorded",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "event_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6dd503298cbfd9859dd3cd485259e4d5fd58e2f618ff62c98681f85501f3f1ad"
+}

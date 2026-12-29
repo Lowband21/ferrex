@@ -2029,6 +2029,7 @@ struct FenceActivity {
     wait_type: Option<String>,
     wait_event: Option<String>,
     blocking_pids: Vec<i32>,
+    holds_watch_share: bool,
     matches_pattern: bool,
 }
 
@@ -2043,8 +2044,32 @@ async fn observed_fence_barrier(
     let mut last = Vec::<FenceActivity>::new();
     let outcome = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            last = sqlx::query_as::<_,FenceActivity>("SELECT pid,query,state,wait_event_type AS wait_type,wait_event,pg_blocking_pids(pid) AS blocking_pids,coalesce(query LIKE $1,false) AS matches_pattern FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() ORDER BY pid")
-                .bind(pattern).fetch_all(&mut *observer).await?;
+            // Both readers must wait for the actual projection lock.
+            // The catalog SELECT list alone can exceed PostgreSQL's
+            // activity text limit before the FROM clause appears.
+            last = sqlx::query_as::<_, FenceActivity>(
+                r#"SELECT a.pid,a.query,a.state,a.wait_event_type AS wait_type,
+                          a.wait_event,pg_blocking_pids(a.pid) AS blocking_pids,
+                          EXISTS (
+                              SELECT FROM pg_locks w
+                              WHERE w.pid=a.pid AND w.locktype='relation'
+                                AND w.relation='catalog_index_watch_sequence'::regclass
+                                AND w.mode='RowShareLock' AND w.granted
+                          ) AS holds_watch_share,
+                          CASE WHEN $2 THEN EXISTS (
+                              SELECT FROM pg_locks l
+                              WHERE l.pid=a.pid AND l.locktype='relation'
+                                AND l.relation='catalog_index_entries'::regclass
+                                AND l.mode='AccessShareLock' AND NOT l.granted
+                          ) ELSE coalesce(a.query LIKE $1,false) END AS matches_pattern
+                   FROM pg_stat_activity a
+                   WHERE a.datname=current_database() AND a.pid<>pg_backend_pid()
+                   ORDER BY a.pid"#,
+            )
+            .bind(pattern)
+            .bind(phase == "readers")
+            .fetch_all(&mut *observer)
+            .await?;
             if last.iter().filter(|r| r.matches_pattern && r.wait_type.as_deref()==Some("Lock")).count() >= count {
                 return Ok::<_,anyhow::Error>(());
             }
@@ -2142,7 +2167,7 @@ async fn home_rows_fence_case_observed(pool: PgPool) -> Result<()> {
             &mut observer,
             &pool,
             "readers",
-            "%FROM catalog_index_entries e%",
+            "catalog_index_entries AccessShareLock",
             2,
             &[blocker_context.0],
         )
@@ -2153,7 +2178,13 @@ async fn home_rows_fence_case_observed(pool: PgPool) -> Result<()> {
             1,
             "identify the actual Home count backend before requiring its watch fence"
         );
-        let home_pid = home_readers[0].pid;
+        // Save and Home now both take FOR SHARE on the owner's watch
+        // sequence. PostgreSQL can report just the first transaction that
+        // a writer waits for. Check both readers' locks independently.
+        assert!(
+            readers.iter().all(|r| r.holds_watch_share),
+            "Home and Save must each hold the watch fence"
+        );
         let reader_pids = readers.iter().map(|r| r.pid).collect::<Vec<_>>();
         let catalog = sqlx::query(
             "UPDATE movie_references SET title='After Home fence' WHERE id=$1",
@@ -2203,7 +2234,7 @@ async fn home_rows_fence_case_observed(pool: PgPool) -> Result<()> {
                 "episode",
                 "INSERT INTO user_episode_state%",
                 1,
-                &[home_pid],
+                &reader_pids,
             )
             .await?;
             observed_fence_barrier(

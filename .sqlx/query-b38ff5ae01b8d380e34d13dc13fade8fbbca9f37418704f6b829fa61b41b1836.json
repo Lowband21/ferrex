@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.media_uuid,w.position,w.duration,w.last_watched,w.ending_file_id\n               FROM user_watch_progress w WHERE w.user_id=$1\n                 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n                 AND (EXISTS (SELECT FROM media_files f\n                      WHERE (f.id=w.media_uuid OR f.media_id=w.media_uuid)\n                        AND f.library_id=ANY($2)\n                        AND (w.ending_file_id IS NULL OR\n                             (w.ending_file_id=f.id AND f.is_available AND f.tombstoned_at IS NULL)))\n                   OR EXISTS (SELECT FROM series s WHERE s.id=w.media_uuid AND s.library_id=ANY($2)))\n               ORDER BY w.last_watched DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_uuid",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "position",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_watched",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "ending_file_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "b38ff5ae01b8d380e34d13dc13fade8fbbca9f37418704f6b829fa61b41b1836"
+}

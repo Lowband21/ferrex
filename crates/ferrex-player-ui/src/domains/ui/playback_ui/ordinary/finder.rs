@@ -669,9 +669,11 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
 
 fn launch(state: &mut State, entry: Entry, ms: u64) -> Task<DomainMessage> {
     let position = ferrex_presentation::play_intent::seconds_from_ms(ms) as f32;
-    super::super::update_playback_ui(
+    super::super::update::launch_at(
         state,
-        PlaybackMessage::PlayMediaWithIdAt(entry.media, position),
+        entry.media,
+        position,
+        super::super::start::Point::Manual,
     )
     .task
 }

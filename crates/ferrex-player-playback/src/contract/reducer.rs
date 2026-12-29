@@ -42,7 +42,9 @@ pub fn reduce_event(
         PlaybackEvent::PositionChanged(position) => {
             *position < snapshot.position
         }
-        PlaybackEvent::SeekCompleted { .. }
+        PlaybackEvent::SeekPreviewed { .. }
+        | PlaybackEvent::SeekCompleted { .. }
+        | PlaybackEvent::SeekRejected
         | PlaybackEvent::Ended(_)
         | PlaybackEvent::Error(_)
         | PlaybackEvent::Presenter(PresenterEvent::Failure(_)) => true,
@@ -75,6 +77,7 @@ pub fn reduce_event(
                     | PlaybackState::Stopping
             ) {
                 snapshot.last_seek_completion_sequence = None;
+                snapshot.last_seek_landing = None;
             }
             if !matches!(state, PlaybackState::Ended) {
                 snapshot.end_reason = None;
@@ -87,10 +90,21 @@ pub fn reduce_event(
             snapshot.position = position;
             snapshot.last_position_sequence = Some(envelope.sequence);
         }
+        PlaybackEvent::SeekPreviewed { position } => {
+            snapshot.position = position;
+            snapshot.last_position_sequence = None;
+            snapshot.last_seek_completion_sequence = None;
+            snapshot.last_seek_landing = None;
+            snapshot.native_sample = None;
+        }
         PlaybackEvent::SeekCompleted { position } => {
             snapshot.position = position;
             snapshot.last_position_sequence = Some(envelope.sequence);
             snapshot.last_seek_completion_sequence = Some(envelope.sequence);
+            snapshot.last_seek_landing = Some(position);
+        }
+        PlaybackEvent::SeekRejected => {
+            snapshot.last_rejected_seek = Some(envelope.sequence);
         }
         PlaybackEvent::DurationChanged(duration) => {
             snapshot.duration = duration;
@@ -444,6 +458,30 @@ mod tests {
             state.last_seek_completion_sequence, None,
             "new seek invalidates prior completion even when its reply was drained immediately before command dispatch"
         );
+    }
+
+    #[test]
+    fn landing_survives_coalesced_positions_and_rejection_is_never_a_landing() {
+        let mut state = snapshot();
+        let landing = Duration::from_millis(89_200);
+        reduce_event(
+            &mut state,
+            event(1, PlaybackEvent::SeekCompleted { position: landing }),
+        );
+        reduce_event(
+            &mut state,
+            event(2, PlaybackEvent::PositionChanged(Duration::from_secs(91))),
+        );
+        assert_eq!(state.last_seek_landing, Some(landing));
+        assert_eq!(state.position, Duration::from_secs(91));
+        reduce_event(
+            &mut state,
+            event(3, PlaybackEvent::StateChanged(PlaybackState::Seeking)),
+        );
+        reduce_event(&mut state, event(4, PlaybackEvent::SeekRejected));
+        assert_eq!(state.last_rejected_seek, Some(EventSequence::new(4)));
+        assert!(state.last_seek_landing.is_none());
+        assert!(state.last_seek_completion_sequence.is_none());
     }
 
     #[test]

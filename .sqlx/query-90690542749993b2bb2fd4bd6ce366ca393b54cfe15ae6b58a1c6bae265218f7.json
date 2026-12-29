@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO playback_marker_themes\n         (library_id,series_id,season,original,start_ms,end_ms,signature)\n         SELECT f.library_id,f.series_id,f.season,f.file_id,$2,$3,f.opening\n           FROM playback_marker_features f JOIN playback_marker_active a USING (file_id,source_stamp)\n          WHERE f.file_id=$1 AND f.opening IS NOT NULL AND f.season>0\n          AND a.series_id=f.series_id AND a.season=f.season\n         ON CONFLICT (original) DO UPDATE SET id=gen_random_uuid(),signature=excluded.signature,\n            start_ms=excluded.start_ms,end_ms=excluded.end_ms,series_id=excluded.series_id,\n            season=excluded.season,library_id=excluded.library_id\n         RETURNING library_id,series_id,season",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "series_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "season",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "90690542749993b2bb2fd4bd6ce366ca393b54cfe15ae6b58a1c6bae265218f7"
+}

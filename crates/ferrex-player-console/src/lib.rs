@@ -7,6 +7,8 @@
 //! The app that shows a [`Window`] passes messages to [`Window::update`] and
 //! carries out the [`Effect`]s it returns.
 
+#[cfg(feature = "mpv")]
+mod audition;
 mod frame;
 mod pages;
 mod window;

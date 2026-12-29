@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT position, duration, last_watched, ending_file_id\n            FROM user_watch_progress\n            WHERE user_id = $1\n                AND ferrex.watch_source_current(ending_file_id,ending_source_revision)\n                AND media_uuid = $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "position",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 1,
+        "name": "duration",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "last_watched",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "ending_file_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "01b0645abb2545abb9dbac00c96a5b90a93542308773359ed29faacf0147b6ed"
+}

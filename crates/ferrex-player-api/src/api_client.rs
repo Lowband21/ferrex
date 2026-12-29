@@ -531,6 +531,38 @@ impl ApiClient {
         mutation: bool,
         response_limit: usize,
     ) -> crate::channels::PersonalResult<T> {
+        use crate::channels::{PersonalChannelError, PersonalDelivery};
+        self.personal_optional(
+            lineage,
+            method,
+            path,
+            query,
+            body,
+            mutation,
+            response_limit,
+        )
+        .await?
+        .ok_or_else(|| {
+            PersonalChannelError::protocol(if mutation {
+                PersonalDelivery::Uncertain
+            } else {
+                PersonalDelivery::ReadOnly
+            })
+        })
+    }
+
+    /// Endpoints that explicitly allow an empty 204. The strict wrapper
+    /// above still requires a complete envelope for every ordinary receipt.
+    pub(crate) async fn personal_optional<T: DeserializeOwned>(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+        response_limit: usize,
+    ) -> crate::channels::PersonalResult<Option<T>> {
         use crate::channels::{
             PersonalChannelCode, PersonalChannelError, PersonalDelivery,
         };
@@ -676,6 +708,9 @@ impl ApiClient {
             };
             return Err(failure(code, after_dispatch, Some(status.as_u16())));
         }
+        if status == reqwest::StatusCode::NO_CONTENT && bytes.is_empty() {
+            return Ok(None);
+        }
         let envelope: ApiResponse<T> = serde_json::from_slice(&bytes)
             .map_err(|_| PersonalChannelError::protocol(after_dispatch))?;
         let result = decode_api_response(envelope)
@@ -687,7 +722,7 @@ impl ApiClient {
                 Some(status.as_u16()),
             ));
         }
-        Ok(result)
+        Ok(Some(result))
     }
 
     /// Isolated no-redirect JSON transport; unrelated endpoint semantics stay intact.

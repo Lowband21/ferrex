@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.position AS \"position!\",r.duration AS \"duration!\",\n                      r.ending_file_id AS \"ending_file_id?\",s.duration AS \"clock?\"\n               FROM (\n                   SELECT w.position,w.duration,w.ending_file_id,w.last_watched,w.media_uuid=$2 AS logical\n                   FROM user_resume_movies w\n                   WHERE $4::boolean AND w.user_id=$1 AND w.media_type=0\n                     AND w.media_uuid IN ($2,$3)\n                     AND EXISTS (SELECT FROM movie_references m WHERE m.id=$2 AND m.file_id=$3)\n                   UNION ALL\n                   SELECT e.position,e.duration,e.ending_file_id,e.last_watched,true\n                   FROM ferrex.episode_resume_history e\n                   WHERE NOT $4 AND e.user_id=$1 AND e.episode_id=$2\n                     AND e.file_id=$3 AND NOT e.is_completed\n               ) r\n               JOIN ferrex.playback_marker_sources s\n                 ON s.media_id=$2 AND s.file_id=$3 AND s.is_movie=$4 AND s.library_id=ANY($5)\n               ORDER BY r.last_watched DESC,r.logical DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 1,
+        "name": "duration!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "ending_file_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "clock?",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "a781bab22aeef329bfd7b70e7db74acf3745956e750ecce3a1834056abc503ab"
+}

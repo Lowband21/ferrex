@@ -241,6 +241,11 @@ impl OpenFilm {
         &self.start
     }
 
+    /// Follow replans in the same film. An unsupported delivery hides cues.
+    pub(crate) fn original_session(&self) -> Option<Uuid> {
+        lock(&self.film.playback).original_session()
+    }
+
     /// Whether `other` is this film again, in whatever form.
     pub(crate) fn goes_on_as(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.film, &other.film)

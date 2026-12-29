@@ -12,6 +12,10 @@ def snake(name):
 
 
 def lookup(name, variant, key, source):
+    # Older fixtures omit optional per-cut Resume protection, as does
+    # serde when a progress row follows the standard percentage policy.
+    if name == "ProgressRow" and key == "protectedEnding":
+        return f'{source}["protected_ending"] ?? NSNumber(value: false)'
     # These fields predate the coordinate addition; serde has explicit defaults.
     if name == "EpisodeRow" or (name == "EffectResult" and variant == "nextUp"):
         if key in ("seasonNumber", "episodeNumber"):

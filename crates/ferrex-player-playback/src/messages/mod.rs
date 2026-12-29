@@ -17,6 +17,7 @@ use std::time::Duration;
 #[derive(Clone)]
 pub enum PlayerMessage {
     Story(crate::story::Action),
+    Cue(crate::cues::Input),
     /// Foundation must pass only the current acknowledged executable delivery.
     PlayPersonalChannelDirective {
         ticket: crate::channel_mode::PersonalChannelPlaybackTicket,
@@ -372,6 +373,7 @@ impl fmt::Debug for PlayerMessage {
             }
             PlayerMessage::ProgressHeartbeat => write!(f, "ProgressHeartbeat"),
             PlayerMessage::Story(_) => write!(f, "Story"),
+            PlayerMessage::Cue(_) => write!(f, "Cue"),
         }
     }
 }

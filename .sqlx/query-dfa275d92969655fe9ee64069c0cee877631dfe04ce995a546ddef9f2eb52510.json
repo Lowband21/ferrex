@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT v.season_number AS \"season_number!\",v.episode_number AS \"episode_number!\",\n                   v.position AS \"position!\",v.duration AS \"duration!\",v.is_completed AS \"is_completed!\",\n                   coalesce(w.last_watched,v.last_watched) AS \"last_watched!\",v.last_media_uuid,\n                   coalesce(w.is_completed,false) AS \"finished_here!\",w.ending_file_id IS NOT NULL AS \"mapped!\",\n                   EXISTS (SELECT FROM ferrex.displaced_episodes($1,ferrex.content_library_ids($1),$2) d\n                        WHERE d.season_number=w.season_number AND d.episode_number=w.episode_number\n                          AND d.stopped_at=w.last_watched) AS \"displaced!\"\n            FROM ferrex.visible_episode_state v\n            LEFT JOIN user_episode_state w USING(user_id,tmdb_series_id,season_number,episode_number)\n            WHERE v.user_id = $1 AND v.tmdb_series_id = $2\n              AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "season_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "episode_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 3,
+        "name": "duration!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 4,
+        "name": "is_completed!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_watched!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "last_media_uuid",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "finished_here!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "mapped!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "displaced!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "dfa275d92969655fe9ee64069c0cee877631dfe04ce995a546ddef9f2eb52510"
+}

@@ -43,6 +43,14 @@ async fn ordinary_legacy_same_title_new_delivery_keeps_progress_and_refuses_old_
         // This is the actual typed admission hook, which revokes all older
         // legacy delivery tokens for A while retaining the identified-media set.
         retain_identified_item(&mut state, media);
+        let before = state.domains.media.state.last_progress_sent;
+        drop(crate::update::update(
+            &mut state,
+            DomainMessage::Media(MediaMessage::ProgressUpdateSent(
+                media, 99., 100.,
+            )),
+        ));
+        assert_eq!(state.domains.media.state.last_progress_sent, before);
         state.domains.player.state.identified_playback =
             Some(IdentifiedPlaybackBinding::Ordinary(binding));
         after_player_update(&mut state);
@@ -57,7 +65,7 @@ async fn ordinary_legacy_same_title_new_delivery_keeps_progress_and_refuses_old_
         state.interface_mode = mode;
         let mut start = begin.start;
         start.attempt = state.domains.player.state.playback_attempt;
-        let _ = super::super::install(&mut state, start, None);
+        let _ = super::super::install(&mut state, start, None, None);
         let new = capture(&mut state)
             .expect("accepted compatibility start has distinct provenance");
         assert_ne!(old.delivery, new.delivery);

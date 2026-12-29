@@ -223,12 +223,16 @@ fn tag() -> u64 {
     TAG.fetch_add(1, Ordering::Relaxed)
 }
 
-fn in_marker(
-    p: &ferrex_player_playback::PlayerDomainState,
-    position: Duration,
-) -> bool {
+fn in_marker(state: &State, position: Duration) -> bool {
+    if playback_ui::ordinary::cues::inside_offer(state, position) {
+        return true;
+    }
     let at = position.as_millis() as u64;
-    p.current_source
+    state
+        .domains
+        .player
+        .state
+        .current_source
         .as_ref()
         .and_then(|s| s.episode_sequence())
         .is_some_and(|order| {
@@ -294,6 +298,13 @@ fn observe(state: &mut State, now: Instant) {
             });
     }
     let visible = super::foreground(state);
+    let marked = visible
+        && state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .is_some_and(|s| in_marker(state, s.position));
     let Some(watch) = &mut state.cut.watch else {
         return;
     };
@@ -313,8 +324,9 @@ fn observe(state: &mut State, now: Instant) {
         || p.seeking
         || p.dragging
         || p.story.open
+        || p.cues.replaying
         || !p.ordinary_seek_confirmed(s)
-        || in_marker(p, s.position)
+        || marked
     {
         reel.interrupt();
         return;
@@ -467,6 +479,7 @@ enum Phase {
 }
 
 struct Frozen {
+    file: Option<Uuid>,
     at: Duration,
     ticket: u64,
     image: Option<Handle>,
@@ -505,6 +518,13 @@ struct Ending {
     clip_since: Instant,
     error: Option<&'static str>,
     closed: bool,
+}
+
+/// A private scene can be preparing before it has its own decoder. The
+/// successor remains linked, but its controls cannot borrow this surface.
+fn controls_available(state: &State) -> bool {
+    let p = &state.domains.player.state;
+    !p.cues.replaying && !p.menu_is_open() && !p.dragging && !p.seeking
 }
 
 pub(crate) fn controls_label(state: &State) -> Option<&'static str> {
@@ -585,6 +605,7 @@ pub(crate) fn update(
         }
         Event::ToggleStop(key) => {
             if eligible(state)
+                && !state.domains.player.state.cues.replaying
                 && Key::current(state) == Some(key)
                 && let Some(watch) = &mut state.cut.watch
                 && watch.key == key
@@ -597,7 +618,10 @@ pub(crate) fn update(
         }
         Event::Tick => empty(),
         Event::Focus(key, focus) => {
-            if Key::current(state) == Some(key) && !modal(state) {
+            if Key::current(state) == Some(key)
+                && !modal(state)
+                && controls_available(state)
+            {
                 state.cut.action_focus = focus;
                 state.domains.player.state.update_controls(true);
             }
@@ -645,9 +669,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     if !modal(state) {
         observe(state, now);
     }
-    if !state.domains.player.state.controls
-        || state.domains.player.state.menu_is_open()
-    {
+    if !state.domains.player.state.controls || !controls_available(state) {
         state.cut.action_focus = None;
     }
     let Some(mut end) = state.cut.end.take() else {

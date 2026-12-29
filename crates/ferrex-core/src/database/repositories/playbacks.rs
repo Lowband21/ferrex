@@ -91,9 +91,11 @@ impl Playbacks {
             r#"
             INSERT INTO playbacks (
                 id, user_id, device_session_id, media_file_id, request, plan,
-                stream
+                stream, marker_source_revision
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, $5, $6, $7,
+                    (SELECT source_revision FROM playback_markers
+                     WHERE file_id=$4 AND NOT stale))
             "#,
             playback.id,
             playback.user_id,

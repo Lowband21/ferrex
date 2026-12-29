@@ -33,6 +33,7 @@ pub struct PlaybackSubscriptionState {
     pub keyboard_owned_by_overlay: bool,
     /// Configured distances for the arrow-key seek shortcuts.
     pub seek_amounts: SeekAmounts,
+    pub cue_shortcut: Option<crate::cues::Input>,
 }
 
 /// Creates all core playback subscriptions (keyboard + overlay timers).
@@ -166,17 +167,23 @@ fn keyboard_shortcuts(
     let Some(window) = state.input_window else {
         return Subscription::none();
     };
+    let keys = PlayerKeys {
+        amounts: state.seek_amounts,
+        rewind_boundary: state.rewind_boundary,
+        cue: state.cue_shortcut,
+    };
     event::listen_with(|event, status, id| Some((event, status, id)))
-        .with((window, state.seek_amounts, state.rewind_boundary))
-        .filter_map(|((window, amounts, boundary), (event, status, id))| {
-            // Only the unmodified key belongs to the app's return action.
-            // A fine seek may have the same configured distance as a normal
-            // one. Never try to identify the key from its resulting distance.
-            if boundary && matches!(&event, Event::Keyboard(keyboard::Event::KeyPressed {
-                key: Key::Named(Named::ArrowLeft), modifiers, ..
-            }) if modifiers.is_empty()) { return None; }
-            player_key_event(window, id, event, status, amounts)
+        .with((window, keys))
+        .filter_map(|((window, keys), (event, status, id))| {
+            player_key_event(window, id, event, status, keys)
         })
+}
+
+#[derive(Clone, Copy, Debug, Default, Hash)]
+struct PlayerKeys {
+    amounts: SeekAmounts,
+    rewind_boundary: bool,
+    cue: Option<crate::cues::Input>,
 }
 
 fn player_key_event(
@@ -184,7 +191,7 @@ fn player_key_event(
     event_window: window::Id,
     event: Event,
     status: Status,
-    amounts: SeekAmounts,
+    keys: PlayerKeys,
 ) -> Option<PlayerMessage> {
     if input_window != event_window || status == Status::Captured {
         return None;
@@ -198,10 +205,24 @@ fn player_key_event(
     else {
         return None;
     };
-    if repeat && key == Key::Named(Named::Escape) {
-        return None;
+    match &key {
+        Key::Named(Named::Escape) if repeat => None,
+        // Only a plain Left belongs to Previous ending, even if the
+        // configured fine and ordinary seek distances happen to match.
+        Key::Named(Named::ArrowLeft)
+            if keys.rewind_boundary && modifiers.is_empty() =>
+        {
+            None
+        }
+        Key::Character(c)
+            if c.as_str().eq_ignore_ascii_case("j")
+                && modifiers.is_empty()
+                && !repeat =>
+        {
+            keys.cue.map(PlayerMessage::Cue)
+        }
+        _ => handle_player_key_press(key, modifiers, keys.amounts),
     }
-    handle_player_key_press(key, modifiers, amounts)
 }
 
 /// Every key that does something in the player, for the list in Player
@@ -320,7 +341,7 @@ mod tests {
                 owner,
                 event(false),
                 Status::Ignored,
-                SeekAmounts::default()
+                PlayerKeys::default()
             ),
             Some(PlayerMessage::NavigateBack)
         ));
@@ -330,7 +351,7 @@ mod tests {
                 other,
                 event(false),
                 Status::Ignored,
-                SeekAmounts::default()
+                PlayerKeys::default()
             )
             .is_none()
         );
@@ -340,7 +361,7 @@ mod tests {
                 owner,
                 event(false),
                 Status::Captured,
-                SeekAmounts::default()
+                PlayerKeys::default()
             )
             .is_none()
         );
@@ -350,10 +371,63 @@ mod tests {
                 owner,
                 event(true),
                 Status::Ignored,
-                SeekAmounts::default()
+                PlayerKeys::default()
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn an_opening_and_previous_ending_have_distinct_shortcuts() {
+        use crate::cues::{Action, Input};
+        use iced_core::keyboard::key::{Code, Physical};
+        use uuid::Uuid;
+
+        let owner = window::Id::unique();
+        let cue = Input {
+            visit: Uuid::new_v4(),
+            action: Action::Activate(Uuid::new_v4()),
+        };
+        let keys = PlayerKeys {
+            rewind_boundary: true,
+            cue: Some(cue),
+            ..Default::default()
+        };
+        let press = |key: Key, modifiers, repeat, status| {
+            let code = match &key {
+                Key::Named(Named::ArrowLeft) => Code::ArrowLeft,
+                _ => Code::KeyJ,
+            };
+            let event = Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: Physical::Code(code),
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat,
+            });
+            player_key_event(owner, owner, event, status, keys)
+        };
+        let letter = Key::Character("j".into());
+        let plain = Modifiers::default();
+        assert!(matches!(
+            press(letter.clone(), plain, false, Status::Ignored),
+            Some(PlayerMessage::Cue(actual)) if actual == cue
+        ));
+        assert!(press(letter.clone(), plain, true, Status::Ignored).is_none());
+        assert!(
+            press(letter.clone(), plain, false, Status::Captured).is_none()
+        );
+        assert!(
+            press(letter, Modifiers::CTRL, false, Status::Ignored).is_none()
+        );
+        let left = Key::Named(Named::ArrowLeft);
+        assert!(press(left.clone(), plain, false, Status::Ignored).is_none());
+        assert!(matches!(
+            press(left, Modifiers::SHIFT, false, Status::Ignored),
+            Some(PlayerMessage::SeekRelative(amount)) if amount == -keys.amounts.backward_fine
+        ));
     }
 
     fn seek_for(

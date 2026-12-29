@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+mod endings;
+pub use endings::{FileViewingStart, OrdinaryEnding};
+
 type Tx<'a> = Transaction<'a, Postgres>;
 
 /// Recheck membership after serializing watch writes, including on retries.
@@ -269,6 +272,40 @@ async fn snapshot_on(
         resume: Some(resume),
     })
 }
+
+/// A channel can already have removed the shared progress row. In that
+/// case its DELETE trigger won't run on a subsequent direct clear, and a
+/// later Undo must still be able to restore the saved direct bookmark.
+async fn clear_uuid_resume_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    media: MediaID,
+    cleanup_ids: &[Uuid],
+) -> Result<()> {
+    sqlx::query!(
+        r#"WITH movies AS (
+               DELETE FROM user_resume_movies
+               WHERE user_id=$1 AND $3::boolean AND media_uuid=ANY($4)
+                 AND current_setting('ferrex.channel_progress',true) IS DISTINCT FROM 'on'
+               RETURNING user_id
+           ), episodes AS (
+               DELETE FROM user_resume_local_episodes
+               WHERE user_id=$1 AND NOT $3 AND episode_id=$2
+                 AND current_setting('ferrex.channel_progress',true) IS DISTINCT FROM 'on'
+               RETURNING user_id
+           )
+           UPDATE catalog_index_watch_sequence SET sequence=sequence+1
+           WHERE account_id=$1 AND (EXISTS (SELECT FROM movies) OR EXISTS (SELECT FROM episodes))"#,
+        owner,
+        media.as_uuid(),
+        matches!(media, MediaID::Movie(_)),
+        cleanup_ids
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn clear_ordinary_on(
     tx: &mut Tx<'_>,
     owner: Uuid,
@@ -278,6 +315,9 @@ async fn clear_ordinary_on(
     sqlx::query!("DELETE FROM user_completed_media WHERE user_id=$1 AND media_uuid=ANY($2)" ,owner,&p.cleanup_ids).execute(&mut **tx).await?;
     if let Some(k) = p.progress.episode {
         sqlx::query!("DELETE FROM user_episode_state WHERE user_id=$1 AND tmdb_series_id=$2 AND season_number=$3 AND episode_number=$4" ,owner,signed(k.tmdb_series_id)?,k.season_number as i16,k.episode_number as i16).execute(&mut **tx).await?;
+    } else {
+        clear_uuid_resume_on(tx, owner, prepared_media(p)?, &p.cleanup_ids)
+            .await?;
     }
     Ok(())
 }
@@ -304,6 +344,9 @@ async fn restore_ordinary_on(
     snapshot: OrdinarySnapshot,
 ) -> Result<()> {
     clear_ordinary_on(tx, owner, p).await?;
+    let direct_only = snapshot.progress.is_empty()
+        && snapshot.completed.is_empty()
+        && snapshot.episode.is_none();
     if snapshot.resume.is_some() {
         channel_progress_on(tx, true).await?;
     }
@@ -318,6 +361,15 @@ async fn restore_ordinary_on(
     }
     if let Some(resume) = snapshot.resume {
         channel_progress_on(tx, false).await?;
+        // No shared-table trigger advances Home's revision in this case.
+        if direct_only && !resume.is_empty() {
+            sqlx::query!(
+                "UPDATE catalog_index_watch_sequence SET sequence=sequence+1 WHERE account_id=$1",
+                owner
+            )
+            .execute(&mut **tx)
+            .await?;
+        }
         for v in resume {
             if p.progress.episode.is_some() {
                 sqlx::query!("INSERT INTO user_resume_episodes SELECT (jsonb_populate_record(NULL::user_resume_episodes,$1)).*", v).execute(&mut **tx).await?;
@@ -381,13 +433,40 @@ pub(crate) struct ViewingRow {
     pub duration_ms: Option<i64>,
     pub completion_recorded: bool,
     pub playback_closed: bool,
+    ending_file_id: Option<Uuid>,
+    ending_revision: Option<Uuid>,
+    ending_duration_ms: Option<i64>,
+    finish_at_ms: Option<i64>,
+    first_roll_ms: Option<i64>,
+    has_confirmed_sample: bool,
+    current_watch_revision: bool,
+    expired: bool,
 }
 pub(crate) async fn viewing_on(
     tx: &mut Tx<'_>,
     owner: Uuid,
     id: Uuid,
 ) -> Result<ViewingRow> {
-    sqlx::query_as!(ViewingRow, "SELECT channel_screen,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,server_generation,local_engine_generation,event_sequence,revision,position_ms,duration_ms,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("watch_viewing_unavailable"))
+    sqlx::query_as!(
+        ViewingRow,
+        r#"SELECT channel_screen,viewing_id,canonical_media_key,media_id,progress_policy,
+                  channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,
+                  server_generation,local_engine_generation,event_sequence,revision,position_ms,
+                  duration_ms,completion_recorded,playback_closed,ending_file_id,ending_revision,
+                  ending_duration_ms,finish_at_ms,first_roll_ms,
+                  last_confirmed_at IS NOT NULL AS "has_confirmed_sample!",
+                  coalesce(last_report_at < statement_timestamp()-interval '10 minutes',false) AS "expired!",
+                  (ending_file_id IS NULL OR ending_watch_revision=coalesce((
+                      SELECT m.revision FROM watch_ordinary_mutations m
+                      WHERE m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key
+                  ),0)) AS "current_watch_revision!"
+           FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE"#,
+        owner,
+        id
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| conflict("watch_viewing_unavailable"))
 }
 /// Immutable target supplied only after channel repository validation against
 /// the committed turn, not from a request's policy or canonical fields.
@@ -508,7 +587,8 @@ async fn observe_bound_on(
     let mut observation = observation.clone();
     let duration = observation
         .duration_ms
-        .or(row.duration_ms.map(unsigned).transpose()?);
+        .or(row.duration_ms.map(unsigned).transpose()?)
+        .or(row.ending_duration_ms.map(unsigned).transpose()?);
     if matches!(observation.intent, WatchObservationIntent::Eof) {
         if let Some(duration) = duration {
             observation.position_ms = observation.position_ms.min(duration);
@@ -639,6 +719,20 @@ async fn apply_observation_on(
     if key.storage_key() != row.canonical_media_key {
         return Err(conflict("watch_identity_changed"));
     }
+    if let Some(ending) = row.ending()
+        && party_completion.is_none()
+    {
+        return endings::apply_on(
+            tx,
+            corpus,
+            &row,
+            ending,
+            observation,
+            resolved,
+            key,
+        )
+        .await;
+    }
     let duration = observation
         .duration_ms
         .or(row.duration_ms.map(unsigned).transpose()?);
@@ -701,7 +795,7 @@ async fn apply_observation_on(
                     observation.position_ms as f32 / 1000.;
                 prepared.progress.duration = duration as f32 / 1000.;
                 PostgresWatchStatusRepository::apply_prepared_on(
-                    tx, owner, &prepared,
+                    tx, owner, &prepared, None,
                 )
                 .await?;
             }
@@ -835,7 +929,15 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
     device: Uuid,
     request: &BeginOrdinaryViewingRequest,
 ) -> Result<OrdinaryViewingBinding> {
-    begin_screen_on(tx, corpus, device, request, None).await
+    begin_screen_on(tx, corpus, device, request, None, None)
+        .await
+        .map(|(binding, _)| binding)
+}
+
+#[derive(Clone, Copy)]
+struct SelectedFile {
+    file_id: Uuid,
+    ending: Option<OrdinaryEnding>,
 }
 
 async fn begin_screen_on(
@@ -844,7 +946,8 @@ async fn begin_screen_on(
     device: Uuid,
     request: &BeginOrdinaryViewingRequest,
     screen: Option<ChannelScreen>,
-) -> Result<OrdinaryViewingBinding> {
+    selected: Option<SelectedFile>,
+) -> Result<(OrdinaryViewingBinding, Option<OrdinaryEnding>)> {
     let policy = screen.map(serde_json::to_value).transpose()?;
     PostgresWatchStatusRepository::lock_identified_on(tx, corpus).await?;
     if let Some(screen) = screen.filter(|s| s.shared) {
@@ -856,7 +959,23 @@ async fn begin_screen_on(
         .await?;
     }
     let (media, key) = resolve_on(tx, corpus, request.media_id).await?;
-    let input = json!({"begin_ordinary_viewing":request,"device_id":device});
+    let mut input =
+        json!({"begin_ordinary_viewing":request,"device_id":device});
+    // Only the selector is client input. A marker can arrive, disappear
+    // or be edited between a committed start and its transport retry.
+    let ending = selected.and_then(|file| file.ending);
+    if let Some(file) = selected {
+        if screen.is_some() {
+            return Err(conflict("watch_ending_changed"));
+        }
+        if let Some(end) = ending
+            && (end.file_id != file.file_id
+                || !endings::current_cut_on(tx, media, end).await?)
+        {
+            return Err(conflict("watch_ending_changed"));
+        }
+        input["cue_file_id"] = json!(file.file_id);
+    }
     if let Some(response) = receipt_on::<OrdinaryViewingBinding>(
         tx,
         corpus.account_id(),
@@ -868,13 +987,23 @@ async fn begin_screen_on(
         require_ready_on(tx, corpus.account_id()).await?;
         let current =
             viewing_on(tx, corpus.account_id(), response.viewing_id).await?;
+        let pinned = current.ending();
         if current.delivery_id != Some(response.delivery_id)
+            || response.media_id != media
+            || response.canonical_media_key != key
             || current.playback_closed
+            || current.expired
+            || !current.current_watch_revision
+            || (pinned.is_some()
+                && pinned.map(OrdinaryEnding::source)
+                    != ending.map(OrdinaryEnding::source))
             || (policy.is_some() && current.channel_screen != policy)
         {
             return Err(conflict("watch_receipt_reconcile_required"));
         }
-        return Ok(response);
+        // A retry of an unbound start stays unbound even if the selected
+        // file now has a map. Never grant a seek on its new clock.
+        return Ok((response, pinned));
     }
     require_ready_on(tx, corpus.account_id()).await?;
     let owner = corpus.account_id();
@@ -883,51 +1012,64 @@ async fn begin_screen_on(
     {
         return Err(invalid("watch_replay_resume_conflict"));
     }
-    let existing = if let Some(id) = request.resume_viewing_id {
+    let mut existing = if let Some(id) = request.resume_viewing_id {
+        Some(id)
+    } else {
+        open_ordinary_on(tx, owner, key, device).await?
+    };
+    // Only a live viewing of the same presentation may rotate delivery.
+    let mut pinned = ending;
+    if let Some(id) = existing {
         let row = viewing_on(tx, owner, id).await?;
         if row.channel_id.is_some()
             || row.progress_policy != "ordinary"
-            || row.channel_screen != policy
             || row.canonical_media_key != key.storage_key()
             || row.playback_closed
         {
             return Err(conflict("watch_viewing_resume_unavailable"));
         }
-        Some(row.viewing_id)
-    } else {
-        open_ordinary_on(tx, owner, key, device).await?
-    };
-    // A new room play cannot inherit a completed ordinary delivery or an
-    // independent rerun's policy. Keep this decision inside the account lock.
-    let switching = if let Some(id) = existing {
-        viewing_on(tx, owner, id).await?.channel_screen != policy
-    } else {
-        false
-    };
-    let existing = if switching
-        || request.intent == OrdinaryViewingStartIntent::ReplayFromBeginning
-    {
-        if let Some(id) = existing {
-            let row = viewing_on(tx, owner, id).await?;
-            if row.device_id.is_some_and(|id| id != device) {
-                return Err(conflict("watch_playback_owned_by_another_device"));
-            }
-            sqlx::query!("UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2" ,owner,id).execute(&mut **tx).await?;
-        }
-        None
-    } else {
-        existing
-    };
-    if let Some(id) = existing {
-        let row = viewing_on(tx, owner, id).await?;
         if row.device_id.is_some_and(|id| id != device) {
             return Err(conflict("watch_playback_owned_by_another_device"));
         }
+        if row.channel_screen != policy
+            || request.intent == OrdinaryViewingStartIntent::ReplayFromBeginning
+            || row.ending().map(OrdinaryEnding::source)
+                != ending.map(OrdinaryEnding::source)
+            || row.expired
+            || !row.current_watch_revision
+            || (ending.is_some()
+                && row.media_id != serde_json::to_value(media)?)
+        {
+            // An explicit recovery must rotate this exact viewing or fail.
+            // Issuing a different one would create a receipt the recovering
+            // player cannot install, even on an identical retry.
+            if request.resume_viewing_id.is_some() {
+                return Err(conflict("watch_viewing_resume_unavailable"));
+            }
+            endings::retire_on(tx, corpus, &row).await?;
+            existing = None;
+        } else {
+            pinned = row.ending();
+        }
+    }
+    if screen.is_none() {
+        endings::retire_replaced_on(
+            tx,
+            corpus,
+            device,
+            key,
+            existing,
+            pinned.is_some(),
+        )
+        .await?;
     }
     let viewing = existing.unwrap_or_else(Uuid::now_v7);
     sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id) VALUES($1,$2,$3,$4,'ordinary',$5) ON CONFLICT DO NOTHING" ,owner,viewing,key.storage_key(),serde_json::to_value(media)?,device).execute(&mut **tx).await?;
     let delivery = Uuid::now_v7();
     let revision=sqlx::query!("UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,channel_screen=$6,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision" ,owner,viewing,serde_json::to_value(media)?,device,delivery,policy).fetch_one(&mut **tx).await?;
+    if let Some(end) = pinned {
+        endings::bind_on(tx, owner, viewing, end).await?;
+    }
     let response = OrdinaryViewingBinding {
         version: 1,
         viewing_id: viewing,
@@ -940,7 +1082,7 @@ async fn begin_screen_on(
         progress_policy: ChannelProgressPolicy::Ordinary,
     };
     store_receipt_on(tx, corpus, request.command_id, input, &response).await?;
-    Ok(response)
+    Ok((response, pinned))
 }
 
 /// Reconcile only a fresh first ordinary issuance with proven no native dispatch.
@@ -1169,7 +1311,9 @@ impl PostgresWatchStatusRepository {
                 let corpus = corpus.clone();
                 let request = request.clone();
                 Box::pin(async move {
-                    begin_screen_on(tx, &corpus, device, &request, screen).await
+                    begin_screen_on(tx, &corpus, device, &request, screen, None)
+                        .await
+                        .map(|(binding, _)| binding)
                 })
             },
         )
@@ -1309,12 +1453,62 @@ impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
             } => {
                 let current =
                     global_item_on(&mut tx, owner, media, key).await?;
-                if current.revision != expected_revision {
-                    return Err(conflict("watch_revision_changed"));
-                }
                 let watched =
                     matches!(request.command, WatchCommand::MarkWatched { .. });
+                if current.revision != expected_revision {
+                    // A Stop/EOF or expiry can win the Finish race. Reconcile
+                    // only the very next revision of the same mapped viewing.
+                    // Never count it twice or present it as a manual Undo.
+                    if watched
+                        && current.is_watched
+                        && expected_revision.checked_add(1)
+                            == Some(current.revision)
+                        && let Some(event) = sqlx::query_scalar!(
+                            r#"SELECT e.event_id FROM user_global_watch_state g
+                               JOIN watch_events e ON e.owner_id=g.owner_id
+                                 AND e.event_id=g.latest_status_event_id AND e.kind='completion'
+                               JOIN watch_ordinary_mutations m ON m.owner_id=g.owner_id
+                                 AND m.canonical_media_key=g.canonical_media_key
+                                 AND m.last_viewing_id=e.viewing_id
+                               JOIN watch_viewings v ON v.owner_id=g.owner_id AND v.viewing_id=e.viewing_id
+                               WHERE g.owner_id=$1 AND g.canonical_media_key=$2 AND v.media_id=$3
+                                 AND v.ending_file_id IS NOT NULL AND v.playback_closed AND v.completion_recorded"#,
+                            owner, key.storage_key(), serde_json::to_value(media)?
+                        )
+                        .fetch_optional(&mut *tx)
+                        .await?
+                    {
+                        let response = WatchCommandResponse {
+                            command_id: request.command_id,
+                            action_id: event,
+                            undone_action_id: None,
+                            items: vec![current],
+                            ordinary_watch_revision: 0,
+                            count_delta: 0,
+                            committed: true,
+                        };
+                        store_receipt_on(
+                            &mut tx, corpus, request.command_id, input, &response,
+                        )
+                        .await?;
+                        tx.commit().await?;
+                        return Ok(response);
+                    }
+                    return Err(conflict("watch_revision_changed"));
+                }
                 let before = snapshot_on(&mut tx, owner, &prepared).await?;
+                // A manual decision supersedes any unclosed mapped sample.
+                // The compensating event can restore its snapshot, never
+                // the old delivery's authority to publish further reports.
+                sqlx::query!(
+                    r#"UPDATE watch_viewings SET playback_closed=true,revision=revision+1
+                       WHERE owner_id=$1 AND canonical_media_key=$2 AND ending_file_id IS NOT NULL
+                         AND NOT playback_closed"#,
+                    owner,
+                    key.storage_key()
+                )
+                .execute(&mut *tx)
+                .await?;
                 if watched {
                     mark_ordinary_on(&mut tx, owner, &prepared, 0, None)
                         .await?;
@@ -1453,6 +1647,12 @@ pub(crate) async fn legacy_raw_on(
         )
     };
     bump_ordinary_on(tx, corpus.account_id(), key, None, None).await?;
+    if watched == Some(false)
+        && (matches!(media, MediaID::Movie(_)) || r.provider_id.is_none())
+    {
+        clear_uuid_resume_on(tx, corpus.account_id(), media, &[raw, r.id])
+            .await?;
+    }
     if let Some(watched) = watched {
         legacy_status_on(tx, corpus.account_id(), media, key, watched).await?;
     }

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM playback_marker_themes WHERE original=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ad532fe6bcce65b5863f446ac0625c31ec3cba3acd7ae64fae2e88b993742737"
+}

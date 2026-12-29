@@ -77,6 +77,12 @@ The two moves below describe provider-matched Films and Series. For **local** an
 
 A library needs at least one folder. To join two libraries with one folder each, start with the one you no longer need and replace its folder with any other that contains a file. Add the original folder to the library you keep. Delete the other library when that scan has finished. Deleting it earlier loses your decisions about its titles and their places in collections.
 
+## Correct an opening or the end of a film
+
+To add an intro, set a finish point or mark a scene after the credits,
+[review the file’s playback markers](/operator/playback-markers/). You can
+check chapters on an existing library without matching its titles again.
+
 ## How Ferrex chooses a title
 
 A match you confirmed in Ferrex comes first. Next, the scanner checks title IDs from a [connected program](/operator/connections/#programs-that-bring-films-and-series), then IDs in filenames, NFO files or `.plexmatch`. It can also match by name.

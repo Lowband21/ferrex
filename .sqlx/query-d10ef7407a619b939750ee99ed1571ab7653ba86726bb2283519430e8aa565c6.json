@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE playback_markers SET reports='[]',revision=gen_random_uuid(),updated_at=now()\n                         WHERE file_id=$1 AND revision=$2 AND NOT stale RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d10ef7407a619b939750ee99ed1571ab7653ba86726bb2283519430e8aa565c6"
+}

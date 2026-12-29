@@ -175,6 +175,15 @@ fn reduce_playback(
         PlaybackMessage::SetAutoPlayNext(enabled) => {
             playback.auto_play_next = enabled
         }
+        PlaybackMessage::SetOpening(mode) => playback.cues.opening = mode,
+        PlaybackMessage::ShowRecaps(enabled) => playback.cues.recap = enabled,
+        PlaybackMessage::ShowEndings(enabled) => playback.cues.ending = enabled,
+        PlaybackMessage::ShowCredits(enabled) => {
+            playback.cues.credits = enabled
+        }
+        PlaybackMessage::ShowSceneHints(enabled) => {
+            playback.cues.hints = enabled
+        }
     }
 
     SettingsUpdate::none()

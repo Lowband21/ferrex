@@ -39,7 +39,8 @@ pub const DEFAULT_RESUME_MIN_PROGRESS_RATIO: f32 = 0.02;
 pub const DEFAULT_RESUME_MIN_REMAINING_SECONDS: f32 = 60.0;
 
 /// Server-configurable watch-state thresholds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WatchResumePolicy {
     pub completion_threshold: f32,
     pub resume_min_position_seconds: f32,
@@ -122,10 +123,13 @@ fn parse_watch_threshold_env(name: &str, default: f32) -> f32 {
 /// - `in_progress`: Active items being watched (limited to ~50 items)
 /// - `completed`: Set of completed media for efficient lookup
 ///
-/// The system automatically moves items between states based on
-/// viewing progress (95% threshold for completion).
+/// The server can keep a late bookmark for a cut with extra scenes.
 #[derive(Debug, Clone)]
 pub struct UserWatchState {
+    /// Applies to ordinary progress without a verified ending. Older
+    /// servers send no policy and retain the shared defaults.
+    pub resume_policy: WatchResumePolicy,
+
     /// List of actively watching items (typically 10-50 items)
     ///
     /// Ordered by last_watched timestamp (most recent first)
@@ -149,9 +153,14 @@ impl Serialize for UserWatchState {
         let in_progress_vec: Vec<&InProgressItem> =
             self.in_progress.values().collect();
 
-        let mut state = serializer.serialize_struct("UserWatchState", 2)?;
+        let custom = self.resume_policy != WatchResumePolicy::default();
+        let mut state = serializer
+            .serialize_struct("UserWatchState", 2 + usize::from(custom))?;
         state.serialize_field("in_progress", &in_progress_vec)?;
         state.serialize_field("completed", &self.completed)?;
+        if custom {
+            state.serialize_field("resume_policy", &self.resume_policy)?;
+        }
         state.end()
     }
 }
@@ -163,6 +172,8 @@ impl<'de> Deserialize<'de> for UserWatchState {
     {
         #[derive(Debug, Deserialize)]
         struct UserWatchStateHelper {
+            #[serde(default)]
+            resume_policy: WatchResumePolicy,
             in_progress: Vec<InProgressItem>,
             completed: Vec<Uuid>,
         }
@@ -175,6 +186,7 @@ impl<'de> Deserialize<'de> for UserWatchState {
         }
 
         Ok(UserWatchState {
+            resume_policy: helper.resume_policy,
             in_progress: in_progress_map,
             completed: helper.completed.into_iter().collect(),
         })
@@ -219,7 +231,7 @@ impl ItemWatchStatus {
 /// Item currently being watched
 ///
 /// Represents a single media item with viewing progress.
-/// Automatically removed when progress reaches 95%.
+/// The server keeps it until the cut-specific or configured finish time.
 ///
 /// # Example
 ///
@@ -235,6 +247,10 @@ impl ItemWatchStatus {
 pub struct InProgressItem {
     /// The media being watched
     pub media_id: Uuid,
+    /// Only this file has a verified ending that may override the usual
+    /// percentage or remaining-time cutoff. Older servers omit the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending_file_id: Option<Uuid>,
     /// Current playback position in seconds
     pub position: f32,
     /// Total duration in seconds
@@ -381,9 +397,9 @@ impl CompletedItem {
 pub enum WatchStatusFilter {
     /// Media never watched by the user
     Unwatched,
-    /// Media currently being watched (0% < progress < 95%)
+    /// Media currently being watched, including unfinished late scenes
     InProgress,
-    /// Media watched to completion (progress >= 95%)
+    /// Media watched to completion
     Completed,
     /// Media watched within the specified number of days
     RecentlyWatched {
@@ -449,33 +465,44 @@ pub struct WatchProgressInput {
 
 /// Watch progress percentage
 #[derive(Debug, Clone, Copy)]
-pub struct WatchProgress(f32);
+pub struct WatchProgress {
+    fraction: f32,
+    completed: bool,
+}
 
 impl WatchProgress {
     /// Create a new watch progress, clamping between 0.0 and 1.0
     pub fn new(progress: f32) -> Self {
-        WatchProgress(progress.clamp(0.0, 1.0))
+        Self {
+            fraction: progress.clamp(0.0, 1.0),
+            completed: progress >= DEFAULT_COMPLETION_THRESHOLD,
+        }
     }
 
     /// Get the progress as a percentage (0.0 to 1.0)
     pub fn as_percentage(&self) -> f32 {
-        self.0
+        self.fraction
     }
 
-    /// Check if this item is considered completed (>=95%).
+    /// The server can preserve a position beyond the default threshold.
     pub fn is_completed(&self) -> bool {
-        self.0 >= DEFAULT_COMPLETION_THRESHOLD
+        self.completed
     }
 
     /// Check if this item has been started
     pub fn is_started(&self) -> bool {
-        self.0 > 0.0
+        self.fraction > 0.0
     }
 }
 
 impl From<&InProgressItem> for WatchProgress {
     fn from(item: &InProgressItem) -> Self {
-        WatchProgress::new(item.position / item.duration)
+        // InProgressItem is an explicit decision. Keep the true percentage
+        // for the bar, even if an extra scene is in the last few seconds.
+        Self {
+            fraction: (item.position / item.duration).clamp(0.0, 1.0),
+            completed: false,
+        }
     }
 }
 
@@ -489,6 +516,7 @@ impl UserWatchState {
     /// Create a new empty watch state
     pub fn new() -> Self {
         Self {
+            resume_policy: WatchResumePolicy::default(),
             in_progress: HashMap::new(),
             completed: HashSet::new(),
         }
@@ -501,26 +529,20 @@ impl UserWatchState {
         position: f32,
         duration: f32,
     ) -> InProgressItem {
-        let progress = WatchProgress::new(position / duration);
         let progress_item = InProgressItem {
             media_id,
+            ending_file_id: None,
             position,
             duration,
             last_watched: chrono::Utc::now().timestamp(),
         };
 
-        if progress.is_completed() {
-            // Move to completed
-            self.in_progress.retain(|k, _| k != &media_id);
+        if self.resume_policy.is_completed_progress(position, duration) {
+            self.in_progress.remove(&media_id);
             self.completed.insert(media_id);
-        } else if progress.is_started() {
-            // Update or insert in progress
-            if let Some(item) = self.in_progress.get_mut(&media_id) {
-                item.position = position;
-                item.last_watched = chrono::Utc::now().timestamp();
-            } else {
-                self.in_progress.insert(media_id, progress_item.clone()); // TODO: Clone
-            }
+        } else if position > 0.0 && duration > 0.0 {
+            self.completed.remove(&media_id);
+            self.in_progress.insert(media_id, progress_item.clone());
         }
         progress_item
     }
@@ -532,9 +554,7 @@ impl UserWatchState {
 
     /// Get progress for a specific media item
     pub fn get_progress(&self, media_id: &Uuid) -> Option<WatchProgress> {
-        self.in_progress
-            .get(media_id)
-            .map(|item| WatchProgress::new(item.position / item.duration))
+        self.in_progress.get(media_id).map(WatchProgress::from)
     }
 
     /// Get continue watching items (sorted by last watched)
@@ -565,6 +585,64 @@ impl Default for UserWatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_resume_keeps_its_position_and_pending_status() {
+        let item = InProgressItem {
+            media_id: Uuid::nil(),
+            ending_file_id: Some(Uuid::new_v4()),
+            position: 7150.0,
+            duration: 7200.0,
+            last_watched: 1,
+        };
+        let mut state = UserWatchState::new();
+        state.in_progress.insert(item.media_id, item.clone());
+        for progress in [
+            item.to_watch_progress(),
+            state.get_progress(&item.media_id).unwrap(),
+            state.get_watch_progress(&item.media_id).unwrap(),
+        ] {
+            assert!(!progress.is_completed());
+            assert!(progress.as_percentage() > 0.99);
+        }
+    }
+
+    #[test]
+    fn watch_state_carries_only_overridden_policy_and_keeps_the_same_cutoff() {
+        let mut state = UserWatchState::new();
+        let old = serde_json::to_value(&state).unwrap();
+        assert!(old.get("resume_policy").is_none());
+        let old: UserWatchState = serde_json::from_value(old).unwrap();
+        assert_eq!(old.resume_policy, WatchResumePolicy::default());
+
+        state.resume_policy.completion_threshold = 0.98;
+        let id = Uuid::new_v4();
+        state.update_progress(id, 6912., 7200.);
+        let mut read: UserWatchState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap())
+                .unwrap();
+        assert_eq!(read.resume_policy, state.resume_policy);
+        assert!(read.resume_policy.is_resume_eligible(6912., 7200.));
+        assert!(!read.get_progress(&id).unwrap().is_completed());
+
+        for (ms, done) in [(7_055_999, false), (7_056_000, true)] {
+            for intent in [
+                WatchObservationIntent::Heartbeat,
+                WatchObservationIntent::Stop,
+            ] {
+                assert_eq!(
+                    intent.qualifies_completion(
+                        ms,
+                        Some(7_200_000),
+                        read.resume_policy
+                    ),
+                    done
+                );
+            }
+            read.update_progress(id, ms as f32 / 1000., 7200.);
+            assert_eq!(read.is_completed(&id), done);
+        }
+    }
 
     #[test]
     fn watch_resume_policy_has_exact_server_defaults() {
@@ -756,9 +834,13 @@ impl WatchObservationIntent {
             Self::Skip => false,
             Self::Eof => true,
             Self::Heartbeat | Self::Stop => duration_ms.is_some_and(|d| {
-                d > 0
-                    && position_ms as f64 / d as f64
-                        >= policy.completion_threshold as f64
+                // Use the same seconds and precision as ordinary progress.
+                // Widening just the policy would move an exact 98% stop
+                // below its own threshold. Bound endings use integer clocks.
+                policy.is_completed_progress(
+                    position_ms as f32 / 1000.,
+                    d as f32 / 1000.,
+                )
             }),
         }
     }

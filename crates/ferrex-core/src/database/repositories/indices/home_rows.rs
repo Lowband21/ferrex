@@ -49,7 +49,7 @@ WITH permitted AS (
     WHERE e.library_id=ANY($2::uuid[])
 ), movie_aliases AS (
     SELECT mr.id media_id,mr.library_id,w.position,w.duration,w.last_watched,
-           true logical,w.media_uuid alias_id
+           true logical,w.media_uuid alias_id,w.ending_file_id
     FROM user_resume_movies w
     JOIN movie_references mr ON mr.id=w.media_uuid
     JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id
@@ -58,9 +58,11 @@ WITH permitted AS (
     JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id
       AND p.library_id=mr.library_id
     WHERE w.user_id=$1 AND w.media_type=0
+      AND (w.ending_file_id IS NULL OR w.ending_file_id=f.id)
+      AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
     UNION ALL
     SELECT mr.id,mr.library_id,w.position,w.duration,w.last_watched,
-           false,w.media_uuid
+           false,w.media_uuid,w.ending_file_id
     FROM user_resume_movies w
     JOIN media_files f ON f.id=w.media_uuid AND f.media_type='movie'
       AND f.is_available AND f.tombstoned_at IS NULL
@@ -69,82 +71,22 @@ WITH permitted AS (
     JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id
       AND p.library_id=mr.library_id
     WHERE w.user_id=$1 AND w.media_type=0
+      AND (w.ending_file_id IS NULL OR w.ending_file_id=f.id)
+      AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
 ), movie_latest AS (
     SELECT DISTINCT ON (media_id,library_id) * FROM movie_aliases
     ORDER BY media_id,library_id,last_watched DESC,logical DESC,alias_id
-), episode_history AS (
-    SELECT er.series_id,er.id episode_id,s.library_id,er.file_id,
-           er.discovered_at,ues.position,ues.duration,ues.last_watched,
-           ues.is_completed
-    FROM ferrex.episode_resume_history ues
-    JOIN episode_references er ON er.id=ues.episode_id
-    JOIN series s ON s.id=er.series_id
-    JOIN season_references sr ON sr.id=er.season_id
-      AND sr.series_id=s.id AND sr.library_id=s.library_id
-      AND sr.season_number=er.season_number AND sr.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id
-    JOIN permitted p ON p.kind='series' AND p.media_id=s.id
-      AND p.library_id=s.library_id
-    WHERE ues.user_id=$1
-), series_activity AS (
-    SELECT series_id,library_id,bool_or(is_completed) has_completed,
-      max(last_watched) FILTER (WHERE is_completed OR (
-        duration>0 AND duration<'Infinity'::real
-        AND position>=0 AND position<'Infinity'::real AND (
-          position/nullif(duration,0)>=$6::real OR (
-            position>=$3::real AND position/nullif(duration,0)>=$4::real
-            AND duration-position>=$5::real
-            AND position/nullif(duration,0)<$6::real)))) last_watched
-    FROM episode_history GROUP BY series_id,library_id
-), resume_ranked AS (
-    SELECT h.*,row_number() OVER (PARTITION BY h.series_id,h.library_id
-      ORDER BY h.last_watched DESC,h.discovered_at,h.episode_id) ranking
-    FROM episode_history h
-    JOIN media_files f ON f.id=h.file_id AND f.library_id=h.library_id
-      AND (f.media_id=h.episode_id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=h.episode_id)) AND f.media_type='episode'
-      AND f.is_available AND f.tombstoned_at IS NULL
-    WHERE NOT h.is_completed AND h.duration>0
-      AND h.duration<'Infinity'::real AND h.position<'Infinity'::real
-      AND h.position>=$3::real
-      AND h.position/nullif(h.duration,0)>=$4::real
-      AND h.duration-h.position>=$5::real
-      AND h.position/nullif(h.duration,0)<$6::real
-), next_ranked AS (
-    SELECT er.series_id,s.library_id,er.id episode_id,
-      row_number() OVER (PARTITION BY er.series_id,s.library_id
-        ORDER BY ranked.priority NULLS LAST,er.season_number,er.episode_number,er.discovered_at,er.id) ranking
-    FROM series_activity a
-    JOIN series s ON s.id=a.series_id AND s.library_id=a.library_id
-    JOIN episode_references er ON er.series_id=s.id
-    JOIN season_references sr ON sr.id=er.season_id
-      AND sr.series_id=s.id AND sr.library_id=s.library_id
-      AND sr.season_number=er.season_number AND sr.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id
-    JOIN media_files f ON f.id=er.file_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id))
-      AND f.library_id=s.library_id AND f.media_type='episode'
-      AND f.is_available AND f.tombstoned_at IS NULL
-    LEFT JOIN ferrex.episode_resume_history ues ON ues.user_id=$1 AND ues.episode_id=er.id
-    LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id
-    WHERE a.has_completed AND ues.is_completed IS DISTINCT FROM true
-      AND coalesce(ranked.included,true)
 ), continue_items AS (
     SELECT 'movie'::text kind,media_id,library_id,media_id target_id,
       true resume,position,duration,last_watched
     FROM movie_latest
-    WHERE duration>0 AND duration<'Infinity'::real
-      AND position<'Infinity'::real AND position>=$3::real
-      AND position/nullif(duration,0)>=$4::real
-      AND duration-position>=$5::real
-      AND position/nullif(duration,0)<$6::real
+    WHERE ferrex.can_resume_watch(position,duration,ending_file_id IS NOT NULL,$3,$4,$5,$6)
     UNION ALL
-    SELECT 'series',a.series_id,a.library_id,
-      coalesce(r.episode_id,n.episode_id),r.episode_id IS NOT NULL,
-      coalesce(r.position,0)::real,coalesce(r.duration,0)::real,a.last_watched
-    FROM series_activity a
-    LEFT JOIN resume_ranked r ON r.series_id=a.series_id
-      AND r.library_id=a.library_id AND r.ranking=1
-    LEFT JOIN next_ranked n ON n.series_id=a.series_id
-      AND n.library_id=a.library_id AND n.ranking=1
-    WHERE a.last_watched IS NOT NULL
-      AND coalesce(r.episode_id,n.episode_id) IS NOT NULL
+    SELECT 'series',target.series_id,target.library_id,target.episode_id,
+           target.is_resume,target.elapsed,target.runtime,target.last_watched
+    FROM ferrex.continue_episodes($1,$2,$3,$4,$5,$6) target
+    JOIN permitted p ON p.kind='series' AND p.media_id=target.series_id
+      AND p.library_id=target.library_id
 )
 "# $($post)*)
     };
@@ -219,6 +161,7 @@ CASE WHEN $15::text='resolution' AND $16::bool THEN CASE WHEN e.resolution>=0 TH
           FROM unnest(e.watch_ids) wid
           LEFT JOIN user_completed_media c ON c.user_id=watch_owner.id AND c.media_uuid=wid AND c.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
           LEFT JOIN user_watch_progress p ON p.user_id=watch_owner.id AND p.media_uuid=wid AND p.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
+            AND ferrex.watch_source_current(p.ending_file_id,p.ending_source_revision)
           WHERE true) facts
     LEFT JOIN user_completed_media direct ON direct.user_id=watch_owner.id AND direct.media_uuid=e.media_id AND direct.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END
     JOIN catalog_index_watch_sequence ctx ON ctx.account_id=watch_owner.id

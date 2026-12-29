@@ -207,13 +207,13 @@ pub(super) async fn admitted_replacement(identified: bool) -> Box<State> {
         &mut state,
         ordinary::Message::Ready(
             command,
-            Ok(identified.then_some(binding.device_id)),
+            Ok(identified.then_some((binding.device_id, 0))),
         ),
     ));
     if identified {
         drop(ordinary::update(
             &mut state,
-            ordinary::Message::Began(command, Ok(binding)),
+            ordinary::Message::Began(command, Ok((binding, None))),
         ));
     }
     tick(&mut state, &mut vec![]);

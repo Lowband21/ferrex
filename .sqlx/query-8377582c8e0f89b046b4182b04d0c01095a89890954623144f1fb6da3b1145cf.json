@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.ending_file_id IS NOT NULL AS \"mapped!\",w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM ferrex.episode_resume_history w WHERE w.user_id=$1 AND w.episode_id=$2 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision) AND (w.ending_file_id IS NULL OR w.ending_file_id=w.file_id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mapped!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 3,
+        "name": "completed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8377582c8e0f89b046b4182b04d0c01095a89890954623144f1fb6da3b1145cf"
+}

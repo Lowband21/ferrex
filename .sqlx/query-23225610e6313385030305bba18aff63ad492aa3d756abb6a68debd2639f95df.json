@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT duration_ms AS \"duration!\", chapters AS \"labels!\" FROM (\n                  SELECT duration_ms,chapters,0 AS priority FROM playback_marker_imports\n                   WHERE library_id=$1 AND stamp=$2\n                  UNION ALL\n                  SELECT duration_ms,chapters,1 FROM playback_markers\n                   WHERE file_id=$3 AND source_stamp=$2 AND chapters IS NOT NULL\n                ) src ORDER BY priority LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "duration!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "labels!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "23225610e6313385030305bba18aff63ad492aa3d756abb6a68debd2639f95df"
+}

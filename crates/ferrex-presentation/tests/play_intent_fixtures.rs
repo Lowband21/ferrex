@@ -43,6 +43,7 @@ const POLICY: ResumePolicy = ResumePolicy::SERVER_DEFAULT;
 fn row(position_ms: Ms, duration_ms: Option<Ms>) -> ProgressFact {
     ProgressFact::Recorded {
         row: ProgressRow {
+            protected_ending: false,
             position_ms,
             duration_ms,
             completed: false,
@@ -59,6 +60,7 @@ fn flagged(
 ) -> ProgressFact {
     ProgressFact::Recorded {
         row: ProgressRow {
+            protected_ending: false,
             position_ms,
             duration_ms,
             completed,
@@ -887,4 +889,74 @@ fn transport_beginning_uses_only_shared_starting_bounds() {
     };
     assert!(at_beginning(49_999, Some(1_000_000), &custom));
     assert!(!at_beginning(50_000, Some(1_000_000), &custom));
+}
+
+#[test]
+fn pending_scene_keeps_exact_seconds_without_overriding_start_or_mutation_protections()
+ {
+    let row = ProgressRow {
+        protected_ending: true,
+        ..ProgressRow::from_seconds(7_150., 7_200., false, false)
+    };
+    let fact = ProgressFact::Recorded { row };
+    assert_eq!(
+        start_choice(&fact, &POLICY),
+        StartChoice::Resume {
+            position_ms: 7_150_000
+        }
+    );
+    assert_eq!(
+        progress_label(&fact, &POLICY).unwrap().en,
+        "Resume at 1:59:10 • 99.3% watched"
+    );
+    let linked = ProgressRow {
+        completed: true,
+        ..row
+    };
+    let linked_fact = ProgressFact::Recorded { row: linked };
+    assert!(counts_as_watched(&linked, &POLICY));
+    assert_eq!(
+        start_choice(&linked_fact, &POLICY),
+        start_choice(&fact, &POLICY)
+    );
+    assert_eq!(
+        episode_watch(&linked_fact, &POLICY),
+        EpisodeWatch::InProgress
+    );
+    for row in [
+        ProgressRow {
+            protected_ending: false,
+            position_ms: 900_000,
+            ..linked
+        },
+        ProgressRow {
+            pending_mutation: true,
+            ..linked
+        },
+        ProgressRow {
+            duration_ms: None,
+            ..linked
+        },
+        ProgressRow {
+            protected_ending: false,
+            ..row
+        },
+        ProgressRow {
+            pending_mutation: true,
+            ..row
+        },
+        ProgressRow {
+            position_ms: 140_000,
+            ..row
+        },
+        ProgressRow {
+            position_ms: 7_200_000,
+            ..row
+        },
+    ] {
+        assert_eq!(
+            start_choice(&ProgressFact::Recorded { row }, &POLICY),
+            StartChoice::Beginning
+        );
+    }
 }

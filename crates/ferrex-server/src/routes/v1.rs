@@ -36,8 +36,8 @@ use crate::{
             dev_handlers, health as admin_health, jobs as admin_jobs,
             libraries as admin_libraries, log as admin_log,
             machine as admin_machine, media_root, people as admin_people,
-            review as admin_review, settings as admin_settings,
-            viewing as admin_viewing,
+            playback_markers as admin_markers, review as admin_review,
+            settings as admin_settings, viewing as admin_viewing,
         },
         handle_websocket::websocket_handler,
         intelligence as intelligence_handlers,
@@ -398,6 +398,10 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             post(watch_status_handlers::ordinary_viewing_begin_handler),
         )
         .route(
+            v1::watch::VIEWING_RENEW,
+            post(watch_status_handlers::ordinary_viewing_renew_handler),
+        )
+        .route(
             v1::watch::VIEWING_OBSERVATIONS,
             post(watch_status_handlers::ordinary_viewing_observation_handler),
         )
@@ -589,6 +593,9 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::stream::PLAYBACK_TICKET,
             get(stream_handlers::playback_ticket_handler),
         )
+        .route(v1::stream::CUES, get(crate::handlers::stream::playback::cues)
+            .post(crate::handlers::stream::playback::report_cue)
+            .layer(axum::extract::DefaultBodyLimit::max(1024)))
         .route(v1::stream::PLAYBACK, post(crate::handlers::stream::playback::open).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)))
         .route(v1::stream::PLAYBACK_ITEM, axum::routing::delete(crate::handlers::stream::playback::close))
         // Sync session endpoints
@@ -894,6 +901,23 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(libraries::SCAN, post(admin_libraries::scan))
         .route(libraries::RESET, post(admin_libraries::reset))
         .route(libraries::FOLDERS, get(admin_libraries::folders))
+        .route(
+            v1::admin::playback_markers::LIBRARY,
+            get(admin_markers::library)
+                .post(admin_markers::maintain)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            v1::admin::playback_markers::FILE,
+            get(admin_markers::file)
+                .post(admin_markers::edit)
+                .layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            v1::admin::playback_markers::EDGE,
+            post(admin_markers::edge)
+                .layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
         .route(review::REVIEW, get(admin_review::read))
         .route(review::DECIDE, post(admin_review::decide))
         .route(review::local::PATH, post(admin_review::local))

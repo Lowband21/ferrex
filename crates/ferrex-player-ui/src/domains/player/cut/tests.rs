@@ -186,6 +186,53 @@ async fn film_leaves_black_and_no_picture_until_chosen_then_returns_to_the_shot(
 }
 
 #[tokio::test]
+async fn a_scene_preview_temporarily_owns_the_linked_episode_controls() {
+    use crate::common::focus::{SpatialAction, SpatialDirection};
+    let (mut state, mut end) = film().await;
+    episodes(&mut end);
+    let p = &mut state.domains.player.state;
+    p.current_media_id = Some(MediaID::Episode(end.next.as_ref().unwrap().id));
+    let s = p.test_snapshot.as_mut().unwrap();
+    s.position = Duration::from_secs(1);
+    s.state = PlaybackState::Paused;
+    end.phase = Phase::Opening;
+    let now = Instant::now();
+    drop(end.advance(&mut state, now));
+    assert_eq!(end.phase, Phase::Linked);
+    let scope = end.id;
+    state.cut.end = Some(Box::new(end));
+    assert!(can_cross(&state));
+    let left = SpatialAction::Move(SpatialDirection::Left);
+    let p = &mut state.domains.player.state;
+    p.controls = true;
+    p.cues.replaying = true;
+    state.cut.action_focus = Some(Action::Return);
+    drop(synchronize(&mut state));
+    assert!(!can_cross(&state));
+    assert!(!controls_focused(&state));
+    assert!(controls_row(&state, iced::Size::new(900., 500.)).is_none());
+    assert!(spatial(&state, left).is_none());
+    // A queued press from just before the scene opened is also fenced.
+    let press = || Message {
+        scope,
+        event: Event::Act(Action::Return),
+    };
+    drop(update(&mut state, press()));
+    assert!(!modal(&state));
+    let mut back = DomainMessage::Player(PlayerMessage::NavigateBack);
+    local_input(&state, &mut back);
+    assert!(matches!(
+        back,
+        DomainMessage::Player(PlayerMessage::NavigateBack)
+    ));
+    state.domains.player.state.cues.replaying = false;
+    assert!(can_cross(&state));
+    drop(update(&mut state, press()));
+    assert!(modal(&state));
+    assert_eq!(state.cut.end.as_ref().unwrap().phase, Phase::Freezing);
+}
+
+#[tokio::test]
 async fn the_successor_is_held_only_after_a_real_pause_and_does_not_move_when_browsing()
  {
     let (mut state, mut end) = film().await;
@@ -538,6 +585,7 @@ async fn pictures_captions_and_arrows_are_live_targets_at_player_sizes() {
     episodes(&mut end);
     let frame = Handle::from_rgba(64, 36, [30, 60, 90, 255].repeat(64 * 36));
     end.frozen = Some(Frozen {
+        file: None,
         at: Duration::from_secs(3),
         ticket: 0,
         image: Some(frame),
@@ -671,5 +719,136 @@ async fn pictures_captions_and_arrows_are_live_targets_at_player_sizes() {
             ),
             "play target at {size:?}"
         );
+    }
+
+    // A tall transport and the previous ending must share the same screen
+    // as the next episode's opening. Check the real widgets and their hits.
+    use ferrex_client_core::playback::cues::Prompt;
+    use ferrex_player_playback::cues::Action as Cue;
+    use iced::advanced::widget::Operation;
+    use iced_test::Selector;
+    let cues = &mut state.domains.player.state.cues;
+    let id = Uuid::new_v4();
+    cues.visit = Some(Uuid::new_v4());
+    cues.prompt = Some(Prompt {
+        id,
+        label: "Skip opening",
+        countdown: None,
+    });
+    for (width, height, scale) in [
+        (400., 360., 1.),
+        (640., 360., 1.25),
+        (620., 470., 1.55),
+        (900., 540., 1.),
+    ] {
+        let size = Size::new(width, height);
+        state.window_size = size;
+        state.domains.ui.state.size_provider.scale = scale;
+        let screen = || {
+            state.domains.player.state.controls_overlay(
+                size,
+                scale,
+                ferrex_player_playback::controls::Transport::Local,
+                DomainMessage::Player,
+                controls_row(&state, size),
+            )
+        };
+        let mut ui = UserInterface::build(
+            screen(),
+            size,
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut targets = Vec::new();
+        let (previous, stop) = if width < 752. * scale {
+            ("Previous ending", "Stop after this")
+        } else {
+            ("Back to episode 3’s ending", "Stop after this episode")
+        };
+        for label in ["Skip opening   J", "Dismiss", previous, stop] {
+            let mut find = Selector::find(label);
+            ui.operate(
+                &mut renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut find),
+            );
+            let iced::advanced::widget::operation::Outcome::Some(Some(item)) =
+                find.finish()
+            else {
+                panic!("missing {label} at {size:?}");
+            };
+            let rect = item
+                .visible_bounds()
+                .unwrap_or_else(|| panic!("hidden {label} at {size:?}"));
+            assert!(
+                (item.bounds().height - rect.height).abs() < 0.1
+                    && (item.bounds().width - rect.width).abs() < 0.1,
+                "clipped {label} at {size:?}"
+            );
+            targets.push(rect);
+        }
+        if let Some(dir) = std::env::var_os("FERREX_STORY_SHOTS") {
+            ui.draw(
+                &mut renderer,
+                &Theme::Dark,
+                &Style {
+                    text_color: Color::WHITE,
+                },
+                mouse::Cursor::Unavailable,
+            );
+            let pixels = <iced::Renderer as Headless>::screenshot(
+                &mut renderer,
+                Size::new(width as u32, height as u32),
+                1.,
+                Color::from_rgb8(10, 17, 23),
+            );
+            let file = format!("linked-opening-{width}.png");
+            ::image::save_buffer_with_format(
+                std::path::PathBuf::from(dir).join(file),
+                &pixels,
+                width as u32,
+                height as u32,
+                ::image::ColorType::Rgba8,
+                ::image::ImageFormat::Png,
+            )
+            .unwrap();
+        }
+        for upper in &targets[..2] {
+            for lower in &targets[2..] {
+                assert!(
+                    upper.y + upper.height + 10. * scale < lower.y,
+                    "opening and ending overlap at {size:?}: {upper:?} and {lower:?}"
+                );
+            }
+        }
+        for (i, bounds) in targets.iter().enumerate() {
+            let at = bounds.center();
+            let messages = click(&mut renderer, screen(), size, at.x, at.y);
+            let [message] = messages.as_slice() else {
+                panic!("ambiguous target {i} at {size:?}: {messages:?}");
+            };
+            match (i, message) {
+                (0, DomainMessage::Player(PlayerMessage::Cue(input))) => {
+                    assert_eq!(input.action, Cue::Activate(id))
+                }
+                (1, DomainMessage::Player(PlayerMessage::Cue(input))) => {
+                    assert_eq!(input.action, Cue::Dismiss(id))
+                }
+                (
+                    2,
+                    DomainMessage::Ui(UiMessage::Cut(Message {
+                        event: Event::Act(Action::Return),
+                        ..
+                    })),
+                ) => {}
+                (
+                    3,
+                    DomainMessage::Ui(UiMessage::Cut(Message {
+                        event: Event::ToggleStop(_),
+                        ..
+                    })),
+                ) => {}
+                _ => panic!("wrong target {i} at {size:?}: {message:?}"),
+            }
+        }
     }
 }

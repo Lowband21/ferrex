@@ -478,7 +478,7 @@ impl ImageFor {
         self
     }
 
-    /// Set the watch progress (0.0 = unwatched, 0.0-0.95 = in progress, 1.0 = watched)
+    /// Set the watch progress (0.0 = unwatched, below 1.0 = in progress, 1.0 = watched)
     pub fn progress(mut self, progress: f32) -> Self {
         self.progress = Some(progress.clamp(0.0, 1.0));
         self

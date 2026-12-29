@@ -3,14 +3,20 @@
 
 use chrono::{Duration as Interval, Utc};
 use ferrex_core::{
-    database::repositories::media_inspections::{
-        Facts, InspectionProgress, MediaInspections, Waiting,
+    database::repositories::{
+        media_inspections::{
+            Facts, InspectionProgress, MediaInspections, Waiting,
+        },
+        playback_markers::{PlaybackMarkers, source_stamp},
     },
     error::MediaError,
 };
 use ferrex_model::playback::facts::MediaFacts;
 use ferrex_transcode::{
-    inspect::{Effort, InspectError, Inspection, Stamp, inspect},
+    inspect::{
+        Effort, InspectError, Inspection, Stamp, chapter_duration_ms, inspect,
+        inspect_with_chapters,
+    },
     tools::{ToolError, Tools},
 };
 use sqlx::PgPool;
@@ -27,6 +33,7 @@ use uuid::Uuid;
 pub struct Inspector {
     tools: Tools,
     store: MediaInspections,
+    markers: PlaybackMarkers,
     /// A burst of requests must not start dozens of programs at once.
     slots: Semaphore,
 }
@@ -50,9 +57,14 @@ const BATCH: i64 = 32;
 const QUEUE_TIME: Duration = Duration::from_secs(10);
 
 impl Inspector {
+    pub(crate) fn marker_tools(&self) -> &Tools {
+        &self.tools
+    }
+
     pub fn new(tools: Tools, pool: PgPool) -> Self {
         Self {
             tools,
+            markers: PlaybackMarkers::new(pool.clone()),
             store: MediaInspections::new(pool),
             slots: Semaphore::new(4),
         }
@@ -126,15 +138,43 @@ impl Inspector {
     async fn refresh(&self, file: &Waiting) -> Result<bool, MediaError> {
         let id = file.media_file_id;
         // Taken first: a file still being written then counts as changed.
-        let stamp = Stamp::of(&file.path).await.unwrap_or_default();
-        let error =
-            match inspect(&self.tools, &file.path, Effort::Thorough).await {
-                Ok(inspection) => {
-                    self.store.store(id, &inspection, true).await?;
-                    return Ok(true);
+        let before = tokio::fs::metadata(&file.path).await.ok();
+        let stamp = before
+            .as_ref()
+            .and_then(|meta| Stamp::from_metadata(meta).ok())
+            .unwrap_or_default();
+        let error = match inspect_with_chapters(&self.tools, &file.path).await {
+            Ok((inspection, chapters)) => {
+                self.store.store(id, &inspection, true).await?;
+                // This was already a scheduled background inspection. An
+                // unknown chapter table is never grounds to run it again.
+                if let Some(rows) = chapters
+                    && let Some(duration) =
+                        chapter_duration_ms(inspection.facts.duration, &rows)
+                    && let Some(before) = before
+                    && let Ok(after) = tokio::fs::metadata(&file.path).await
+                {
+                    let observed = source_stamp(&file.path, &before);
+                    if observed == source_stamp(&file.path, &after)
+                        && self
+                            .markers
+                            .stage_for_file(
+                                file.library_id.0,
+                                id,
+                                &observed,
+                                duration,
+                                &rows,
+                            )
+                            .await
+                            .is_err()
+                    {
+                        tracing::warn!(%id, "Could not store the chapter table");
+                    }
                 }
-                Err(error) => error,
-            };
+                return Ok(true);
+            }
+            Err(error) => error,
+        };
         tracing::debug!(%id, %error, "video file could not be inspected");
         let retry = match &error {
             InspectError::NotVideo

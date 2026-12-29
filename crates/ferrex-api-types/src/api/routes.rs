@@ -334,6 +334,8 @@ pub mod v1 {
         pub const BULK: &str = v1_path!("/watch/bulk");
         pub const BULK_PREVIEW: &str = v1_path!("/watch/bulk/preview");
         pub const VIEWINGS: &str = v1_path!("/watch/viewings");
+        pub const VIEWING_RENEW: &str =
+            v1_path!("/watch/viewings/{viewing_id}/renew");
         pub const VIEWING_OBSERVATIONS: &str =
             v1_path!("/watch/viewings/{viewing_id}/observations");
         pub const UPDATE_PROGRESS: &str = v1_path!("/watch/progress");
@@ -464,6 +466,7 @@ pub mod v1 {
 
     pub mod stream {
         pub const PLAY: &str = v1_path!("/stream/{id}");
+        pub const CUES: &str = v1_path!("/stream/{id}/cues");
         /// Asks how to play a file on a device (POST).
         pub const PLAYBACK: &str = v1_path!("/stream/{id}/playback");
         pub const PLAYBACK_ITEM: &str =
@@ -478,6 +481,15 @@ pub mod v1 {
     }
 
     pub mod admin {
+        pub mod playback_markers {
+            pub const LIBRARY: &str =
+                v1_path!("/admin/playback-markers/libraries/{library_id}");
+            pub const FILE: &str =
+                v1_path!("/admin/playback-markers/files/{file_id}");
+            pub const EDGE: &str =
+                v1_path!("/admin/playback-markers/files/{file_id}/edge");
+        }
+
         pub const USERS: &str = v1_path!("/admin/users");
         pub const USER_ITEM: &str = v1_path!("/admin/users/{id}");
         pub const USER_ROLES: &str = v1_path!("/admin/users/{id}/roles");

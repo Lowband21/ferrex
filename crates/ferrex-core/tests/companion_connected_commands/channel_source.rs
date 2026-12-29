@@ -299,10 +299,13 @@ async fn connected_channel_source_normal_first_checkpoint_suspends_once_before_o
             .map(|a| a.len())
             .unwrap_or(0)
     );
+    // The original checkpoint committed, but ordinary playback now owns
+    // the screen. Retrying the same command must require reconciliation.
+    let replay = channels.command(f.owner, checkpoint.clone()).await;
     assert!(
-        matches!(channels.command(f.owner, checkpoint.clone()).await,
-        Err(ferrex_core::error::MediaError::Conflict(reason))
-            if reason == "command already committed but playback state has advanced; reload current mode")
+        matches!(&replay, Err(ferrex_core::error::MediaError::Conflict(code))
+            if code == "channel_receipt_reconcile_required"),
+        "{replay:?}"
     );
     let acknowledgement: serde_json::Value = sqlx::query_scalar("SELECT response FROM channel_receipts WHERE owner_id=$1 AND command_id=$2")
         .bind(f.owner).bind(checkpoint.command_id).fetch_one(&pool).await?;

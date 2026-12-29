@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Count an episode at most once. Do not let a different filename for\n-- the current source supply a witness. Each cut is verified independently.\nWITH target AS (\n    SELECT id, fingerprint_device_id AS device, fingerprint_inode AS inode\n    FROM media_files WHERE id=$1\n), physical AS (\n    SELECT f.file_id, f.episode,\n           row_number() OVER (PARTITION BY m.fingerprint_device_id,\n               coalesce(m.fingerprint_inode::text, f.file_id::text)\n               ORDER BY abs(f.episode::int-$5::smallint),f.episode,f.file_id) AS physical_rank\n    FROM playback_marker_features f\n    JOIN playback_marker_sources s USING (file_id, library_id, series_id, season, episode)\n    JOIN media_files m ON m.id=f.file_id\n    JOIN playback_markers p ON p.file_id=f.file_id AND NOT p.stale\n        AND p.source_stamp=f.source_stamp AND p.media_id=s.media_id\n    CROSS JOIN target t\n    WHERE f.library_id=$2 AND f.series_id=$3 AND f.season=$4\n      AND f.episode<>$5 AND f.episode>0 AND f.file_id<>t.id\n      AND NOT coalesce(m.fingerprint_inode=t.inode AND m.fingerprint_device_id=t.device,false)\n), candidates AS (\n    SELECT DISTINCT ON (episode) file_id, episode FROM physical\n    WHERE physical_rank=1 ORDER BY episode,file_id\n), nearest AS (\n    SELECT file_id FROM candidates\n    ORDER BY abs(episode::int-$5), episode, file_id LIMIT 7\n)\nSELECT f.opening AS \"opening?\", f.ending AS \"ending?\"\nFROM nearest n JOIN playback_marker_features f USING (file_id)\nORDER BY abs(f.episode::int-$5), f.episode, f.file_id\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "opening?",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 1,
+        "name": "ending?",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "1ff249a7fb63a44ecad7a223de04dc5c9419de156ed8218ff90ffb85bfea1599"
+}

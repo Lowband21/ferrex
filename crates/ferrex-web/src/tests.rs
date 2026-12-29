@@ -213,6 +213,88 @@ fn a_file_is_compared_with_the_titles_it_could_be() {
 }
 
 #[test]
+fn playback_markers_show_coverage_protected_scenes_and_confirmation() {
+    use ferrex_console::{
+        review::markers::{Action, Field, ScanMarkers},
+        sample::{marker_file, marker_library},
+    };
+    let edit = Message::MarkerReview;
+    let list = vec![
+        Message::Open(Page::Review),
+        edit(Action::Open(marker_library().library_id)),
+    ];
+    let library = draw(list.clone());
+    shows(
+        &library,
+        &[
+            "Library coverage",
+            "Files with reports",
+            "Estimated analysis reads",
+            "The Last Reel",
+            "Save library settings",
+            "Analyze library",
+            "Cache limit (MiB)",
+        ],
+    );
+    let mut confirm = list.clone();
+    confirm.push(edit(Action::Scan(ScanMarkers::Analyze)));
+    shows(&draw(confirm), &["318 files", "Go back", "Estimated reads"]);
+    let mut file = list.clone();
+    file.push(edit(Action::Select(marker_file().file_id)));
+    file.push(edit(Action::Suggestion(0)));
+    let editor = draw(file.clone());
+    shows(
+        &editor,
+        &[
+            "Possible extra scene",
+            "Segment 3",
+            "1:59:25",
+            "1:59:45",
+            "Unsaved changes",
+            "Preview",
+            "Analyze file",
+            "Check start",
+            "Check end",
+        ],
+    );
+    offers_none(&editor, &["Save for this file"]);
+    let restricted = Access::new(false, ["libraries:update"]);
+    offers_none(
+        &draw_for(restricted, file.clone()),
+        &["Check start", "Check end", "Check finish"],
+    );
+    file.push(edit(Action::Audition(Field::Start(0))));
+    let strip = draw(file.clone());
+    shows(
+        &strip,
+        &[
+            "Start of segment 1",
+            "1:49:59.96",
+            "1:50:00.04",
+            "data:image/jpeg;base64,",
+            "Back to editing",
+        ],
+    );
+    file.push(edit(Action::UseFrame(0)));
+    file.push(edit(Action::Preview));
+    let preview = draw(file);
+    shows(
+        &preview,
+        &["Markers to save", "Save for this file", "1:49:59.96"],
+    );
+    offers_none(&preview, &["data:image/jpeg;base64,"]);
+    let reader = Access::new(false, ["libraries:scan"]);
+    offers_none(
+        &draw_for(reader, list),
+        &[
+            "Playback markers",
+            "Analyze library",
+            "Save library settings",
+        ],
+    );
+}
+
+#[test]
 fn a_change_says_who_made_it_and_what_was_different() {
     let first = changes().changes.remove(0).id;
     let drawn = draw(vec![
@@ -629,4 +711,121 @@ fn the_trial_is_as_strict_as_the_server() {
     };
     let server = include_str!("../../ferrex-server/src/infra/web.rs");
     assert_eq!(policy(include_str!("../trial.py")), policy(server));
+}
+
+#[test]
+fn playback_markers_show_season_scope_for_a_selected_episode_only() {
+    use ferrex_console::{
+        review::markers::{Action, ScanMarkers},
+        sample::marker_series,
+    };
+    let series = marker_series();
+    let edit = Message::MarkerReview;
+    let mut steps = vec![
+        Message::Open(Page::Review),
+        edit(Action::Open(series.library_id)),
+    ];
+    let buttons = ["Analyze season", "Cancel season scans"];
+    offers_none(&draw(steps.clone()), &buttons);
+    steps.push(edit(Action::Select(series.files[0].file_id)));
+    let file = draw(steps.clone());
+    shows(&file, &buttons);
+    shows(
+        &file,
+        &[
+            "Analyze file",
+            "Cancel file scan",
+            "Season 2",
+            "12 files",
+            "4.0 GB",
+        ],
+    );
+    for (mode, title) in [
+        (ScanMarkers::Analyze, "Start season analysis"),
+        (ScanMarkers::Cancel, "Confirm cancellation"),
+    ] {
+        let mut confirm = steps.clone();
+        confirm.push(edit(Action::Season(mode)));
+        let prompt = draw(confirm);
+        shows(
+            &prompt,
+            &[
+                "North Station",
+                "season 2",
+                "12 files",
+                "outside your search",
+                "4.0 GB",
+                title,
+                "Go back",
+            ],
+        );
+        offers_none(&prompt, &["Analyze library", "Analyze file"]);
+    }
+}
+
+#[test]
+fn playback_markers_show_reported_skips_and_require_confirmation_to_release_them()
+ {
+    use ferrex_console::{
+        review::markers::{Action, Field},
+        sample::{marker_library, reported_marker_file},
+    };
+    let edit = Message::MarkerReview;
+    let file = vec![
+        Message::Open(Page::Review),
+        edit(Action::Open(marker_library().library_id)),
+        edit(Action::Select(reported_marker_file().file_id)),
+    ];
+    let editor = draw(file.clone());
+    shows(
+        &editor,
+        &[
+            "After the Rain",
+            "Timing reported",
+            "1 timing report",
+            "Credits · Missed scene",
+            "1:50:00.8",
+            "1:59:44.2",
+            "Generated skip on hold",
+            "Check skip start",
+            "Check landing",
+            "Dismiss reports",
+        ],
+    );
+    let mut sample = file.clone();
+    sample.push(edit(Action::Audition(Field::ReportTarget(0))));
+    let strip = draw(sample);
+    shows(
+        &strip,
+        &[
+            "Reported landing",
+            "This sample is read-only",
+            "Back to reports",
+            "Frame at 1:59:44.16",
+        ],
+    );
+    assert!(!strip.contains("Set time to"));
+
+    let mut confirm = file.clone();
+    confirm.push(edit(Action::DismissReports));
+    shows(
+        &draw(confirm.clone()),
+        &[
+            "dismiss 1 timing report",
+            "Keep timings and dismiss",
+            "A held skip may become available again",
+        ],
+    );
+    confirm.push(edit(Action::Confirm));
+    let done = draw(confirm);
+    shows(
+        &done,
+        &["Reports dismissed.", "The marker times are unchanged."],
+    );
+    offers_none(&done, &["Dismiss reports", "Check landing"]);
+
+    let restricted = Access::new(false, ["libraries:update"]);
+    let page = draw_for(restricted, news().into_iter().chain(file).collect());
+    shows(&page, &["Credits · Missed scene", "Dismiss reports"]);
+    offers_none(&page, &["Check skip start", "Check landing"]);
 }

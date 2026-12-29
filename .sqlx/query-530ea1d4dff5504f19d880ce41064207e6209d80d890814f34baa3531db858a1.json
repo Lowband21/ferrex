@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH movies AS (\n               DELETE FROM user_resume_movies\n               WHERE user_id=$1 AND $3::boolean AND media_uuid=ANY($4)\n                 AND current_setting('ferrex.channel_progress',true) IS DISTINCT FROM 'on'\n               RETURNING user_id\n           ), episodes AS (\n               DELETE FROM user_resume_local_episodes\n               WHERE user_id=$1 AND NOT $3 AND episode_id=$2\n                 AND current_setting('ferrex.channel_progress',true) IS DISTINCT FROM 'on'\n               RETURNING user_id\n           )\n           UPDATE catalog_index_watch_sequence SET sequence=sequence+1\n           WHERE account_id=$1 AND (EXISTS (SELECT FROM movies) OR EXISTS (SELECT FROM episodes))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "530ea1d4dff5504f19d880ce41064207e6209d80d890814f34baa3531db858a1"
+}

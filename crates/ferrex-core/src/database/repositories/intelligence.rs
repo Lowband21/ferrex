@@ -1308,6 +1308,7 @@ async fn upsert_season_read_model(
 /// User watch-progress row joined to its reference title.
 #[derive(Debug, Clone)]
 struct WatchProgressRow {
+    mapped: bool,
     media_uuid: Uuid,
     media_type: i16,
     position: f32,
@@ -1326,6 +1327,7 @@ async fn load_user_watch_progress(
         WatchProgressRow,
         r#"
         SELECT uwp.media_uuid AS "media_uuid!", uwp.media_type AS "media_type!",
+               uwp.ending_file_id IS NOT NULL AS "mapped!",
                uwp.position AS "position!", uwp.duration AS "duration!",
                uwp.last_watched AS "last_watched!", COALESCE(m.title, e.title, s.title, sm.name,
                                           uwp.media_uuid::text) AS "title!",
@@ -1346,6 +1348,7 @@ async fn load_user_watch_progress(
             LEFT JOIN episode_metadata em ON em.episode_id = er.id
         ) e ON uwp.media_uuid = e.id AND uwp.media_type = 3
         WHERE uwp.user_id = $1
+          AND ferrex.watch_source_current(uwp.ending_file_id,uwp.ending_source_revision)
           AND COALESCE(m.library_id, s.library_id, sr.library_id, e.library_id) = $2
           AND (
             (uwp.media_type = 0 AND EXISTS (
@@ -1400,12 +1403,19 @@ fn media_id_from_watch(uuid: Uuid, media_type: i16) -> Option<MediaID> {
     }
 }
 
-fn watch_state_label(position: f32, duration: f32) -> &'static str {
+fn watch_state_label(
+    position: f32,
+    duration: f32,
+    mapped: bool,
+) -> &'static str {
     if duration <= 0.0 {
         return "started";
     }
     let pct = position / duration;
-    if pct >= 0.95 {
+    if !mapped
+        && crate::domain::watch::WatchResumePolicy::from_env()
+            .is_completed_progress(position, duration)
+    {
         "completed"
     } else if pct > 0.0 {
         "in-progress"
@@ -1753,7 +1763,11 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
                 else {
                     continue;
                 };
-                let state = watch_state_label(entry.position, entry.duration);
+                let state = watch_state_label(
+                    entry.position,
+                    entry.duration,
+                    entry.mapped,
+                );
                 let summary = format!(
                     "{}: {} watch state at {:.0}% ({}s of {}s).",
                     entry.title,
@@ -4487,11 +4501,12 @@ async fn watch_state_facet(
     let rows = sqlx::query!(
         r#"
         SELECT
-          count(*) FILTER (WHERE uwp.position / NULLIF(uwp.duration, 0) >= 0.95)::bigint AS "completed!",
-          count(*) FILTER (WHERE uwp.position / NULLIF(uwp.duration, 0) > 0 AND uwp.position / NULLIF(uwp.duration, 0) < 0.95)::bigint AS "in_progress!",
+          count(*) FILTER (WHERE uwp.ending_file_id IS NULL AND uwp.position / NULLIF(uwp.duration, 0) >= $3)::bigint AS "completed!",
+          count(*) FILTER (WHERE uwp.position / NULLIF(uwp.duration, 0) > 0 AND (uwp.ending_file_id IS NOT NULL OR uwp.position / NULLIF(uwp.duration, 0) < $3))::bigint AS "in_progress!",
           count(*) FILTER (WHERE uwp.position = 0)::bigint AS "started!"
         FROM user_watch_progress uwp
         WHERE uwp.user_id = $1
+          AND ferrex.watch_source_current(uwp.ending_file_id,uwp.ending_source_revision)
           AND (
             (uwp.media_type = 0 AND EXISTS (
                 SELECT 1 FROM movie_references mr
@@ -4527,7 +4542,8 @@ async fn watch_state_facet(
           )
         "#,
         user_id,
-        library_id.0
+        library_id.0,
+        crate::domain::watch::WatchResumePolicy::from_env().completion_threshold
     )
     .fetch_optional(pool)
     .await

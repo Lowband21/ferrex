@@ -42,14 +42,16 @@ fn watch_status_from_progress(
     position: f32,
     duration: f32,
     last_watched: i64,
+    ending_file_id: Option<Uuid>,
 ) -> ItemWatchStatus {
-    if is_completed_progress(position, duration) {
+    if ending_file_id.is_none() && is_completed_progress(position, duration) {
         ItemWatchStatus::Completed(CompletedItem {
             media_id,
             last_watched,
         })
     } else {
         ItemWatchStatus::InProgress(InProgressItem {
+            ending_file_id,
             media_id: *media_id.as_uuid(),
             position,
             duration,
@@ -66,6 +68,7 @@ pub struct PostgresQueryRepository {
 #[derive(Debug, sqlx::FromRow)]
 struct InProgressRow {
     id: Uuid,
+    ending_file_id: Option<Uuid>,
     position: f32,
     duration: f32,
     last_watched: i64,
@@ -1147,14 +1150,16 @@ impl QueryRepository for PostgresQueryRepository {
             InProgressRow,
             r#"
             WITH inprog AS (
-                SELECT media_uuid, media_type, position, duration, last_watched
+                SELECT media_uuid, media_type, position, duration, last_watched, ending_file_id
                 FROM user_watch_progress
                 WHERE user_id = $1
+                  AND ferrex.watch_source_current(ending_file_id,ending_source_revision)
                   AND position > 0
-                  AND (duration > 0) AND (position / duration) < $4
+                  AND duration > 0 AND (ending_file_id IS NOT NULL OR (position / duration) < $4)
             )
             SELECT
                 inprog_rows.id AS "id!",
+                inprog_rows.ending_file_id AS "ending_file_id?",
                 inprog_rows.position AS "position!",
                 inprog_rows.duration AS "duration!",
                 inprog_rows.last_watched AS "last_watched!",
@@ -1162,24 +1167,28 @@ impl QueryRepository for PostgresQueryRepository {
             FROM (
                 SELECT
                     mr.id AS id,
+                    inprog.ending_file_id,
                     inprog.position::real AS position,
                     inprog.duration::real AS duration,
                     inprog.last_watched::bigint AS last_watched,
                     0::int4 AS media_kind
                 FROM inprog
                 JOIN movie_references mr ON inprog.media_uuid = mr.id AND inprog.media_type = 0
+                  AND (inprog.ending_file_id IS NULL OR inprog.ending_file_id=mr.file_id)
                 WHERE (cardinality($5::uuid[]) = 0 OR mr.library_id = ANY($5))
 
                 UNION ALL
 
                 SELECT
                     er.id AS id,
+                    inprog.ending_file_id,
                     inprog.position::real AS position,
                     inprog.duration::real AS duration,
                     inprog.last_watched::bigint AS last_watched,
                     3::int4 AS media_kind
                 FROM inprog
                 JOIN episode_references er ON inprog.media_uuid = er.id AND inprog.media_type = 3
+                  AND (inprog.ending_file_id IS NULL OR inprog.ending_file_id=er.file_id)
                 JOIN series s ON s.id = er.series_id
                 WHERE (cardinality($5::uuid[]) = 0 OR s.library_id = ANY($5))
             ) AS inprog_rows
@@ -1210,6 +1219,7 @@ impl QueryRepository for PostgresQueryRepository {
                     row.position,
                     row.duration,
                     row.last_watched,
+                    row.ending_file_id,
                 )),
             });
         }
@@ -1315,9 +1325,10 @@ impl QueryRepository for PostgresQueryRepository {
         // Check watch progress
         let progress = sqlx::query!(
             r#"
-            SELECT position, duration, last_watched
+            SELECT position, duration, last_watched, ending_file_id
             FROM user_watch_progress
             WHERE user_id = $1
+                AND ferrex.watch_source_current(ending_file_id,ending_source_revision)
                 AND media_uuid = $2
             "#,
             user_id,
@@ -1335,6 +1346,7 @@ impl QueryRepository for PostgresQueryRepository {
                 row.position,
                 row.duration,
                 row.last_watched,
+                row.ending_file_id,
             )));
         }
 
@@ -1373,9 +1385,10 @@ impl QueryRepository for PostgresQueryRepository {
         // Similar to get_movie_watch_status but for episodes
         let progress = sqlx::query!(
             r#"
-            SELECT position, duration, last_watched
+            SELECT position, duration, last_watched, ending_file_id
             FROM user_watch_progress
             WHERE user_id = $1
+                AND ferrex.watch_source_current(ending_file_id,ending_source_revision)
                 AND media_uuid = $2
             "#,
             user_id,
@@ -1393,6 +1406,7 @@ impl QueryRepository for PostgresQueryRepository {
                 row.position,
                 row.duration,
                 row.last_watched,
+                row.ending_file_id,
             )));
         }
 
@@ -1532,7 +1546,8 @@ mod tests {
         let media_uuid = Uuid::new_v4();
         let media_id = MediaID::Episode(EpisodeID(media_uuid));
 
-        let status = watch_status_from_progress(media_id, 94.0, 100.0, 123);
+        let status =
+            watch_status_from_progress(media_id, 94.0, 100.0, 123, None);
 
         match status {
             ItemWatchStatus::InProgress(item) => {
@@ -1550,7 +1565,8 @@ mod tests {
         let media_uuid = Uuid::new_v4();
         let media_id = MediaID::Movie(MovieID(media_uuid));
 
-        let status = watch_status_from_progress(media_id, 95.0, 100.0, 456);
+        let status =
+            watch_status_from_progress(media_id, 95.0, 100.0, 456, None);
 
         match status {
             ItemWatchStatus::Completed(item) => {
@@ -1559,6 +1575,19 @@ mod tests {
             }
             other => panic!("expected completed status, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_pending_scene_keeps_the_real_position_and_cut() {
+        let media = MediaID::Movie(MovieID(Uuid::new_v4()));
+        let file = Uuid::new_v4();
+        let status =
+            watch_status_from_progress(media, 7150., 7200., 123, Some(file));
+        let ItemWatchStatus::InProgress(item) = status else {
+            panic!("late scene completed at the percentage threshold");
+        };
+        assert_eq!(item.position, 7150.);
+        assert_eq!(item.ending_file_id, Some(file));
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub(super) fn actions(
         watch: Some(watch.facts),
         save: None,
         readiness,
-        policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+        policy: Default::default(),
         mpv: false,
         recovery: Vec::new(),
         sections: Vec::new(),

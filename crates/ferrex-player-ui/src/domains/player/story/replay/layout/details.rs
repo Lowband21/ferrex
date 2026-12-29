@@ -72,6 +72,7 @@ pub(super) async fn returning_series(renderer: &mut iced::Renderer) {
                 watch.in_progress.insert(
                     id,
                     InProgressItem {
+                        ending_file_id: None,
                         media_id: id,
                         position: at,
                         duration: 1200.0,

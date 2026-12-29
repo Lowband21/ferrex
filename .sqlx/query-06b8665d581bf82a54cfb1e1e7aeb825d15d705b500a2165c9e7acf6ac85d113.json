@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT media_id,source_stamp,duration_ms,edited,edit_stamp,suggestions,analyzed,\n                    sidecar,sidecar_pending\n             FROM playback_markers WHERE file_id=$1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_stamp",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "edited",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "edit_stamp",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "suggestions",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "analyzed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "sidecar",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 8,
+        "name": "sidecar_pending",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "06b8665d581bf82a54cfb1e1e7aeb825d15d705b500a2165c9e7acf6ac85d113"
+}

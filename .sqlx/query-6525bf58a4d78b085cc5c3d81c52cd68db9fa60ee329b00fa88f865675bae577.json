@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner_id,viewing_id,server_generation FROM watch_viewings\n               WHERE ending_file_id IS NOT NULL AND NOT playback_closed\n                 AND last_report_at < statement_timestamp()-interval '10 minutes'\n               ORDER BY last_report_at,owner_id,viewing_id LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "viewing_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "server_generation",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6525bf58a4d78b085cc5c3d81c52cd68db9fa60ee329b00fa88f865675bae577"
+}

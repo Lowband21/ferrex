@@ -2,6 +2,7 @@
 //! can do with it, and what the server does about the difference.
 
 pub mod conversion;
+pub mod cues;
 pub mod defaults;
 pub mod device;
 pub mod facts;

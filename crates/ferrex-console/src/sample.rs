@@ -1206,6 +1206,160 @@ pub fn coverage() -> PlaybackCoverage {
     }
 }
 
+/// An independently reviewed cut and one possible late scene.
+pub fn marker_file() -> review::markers::MarkerReview {
+    use ferrex_model::playback::cues::{CUES_VERSION, PlaybackCues};
+    use review::markers::{MarkerReview, Segment, SegmentKind, Suggestion};
+    let file_id = Uuid::from_u128(250);
+    let revision = Uuid::from_u128(251);
+    MarkerReview {
+        file_id,
+        revision,
+        reports: vec![],
+        duration_ms: 7_200_000,
+        chapters: vec![Segment {
+            kind: SegmentKind::Credits,
+            start_ms: 6_600_000,
+            end_ms: 7_200_000,
+        }],
+        suggestions: vec![Suggestion {
+            segment: Segment {
+                kind: SegmentKind::ExtraScene,
+                start_ms: 7_165_000,
+                end_ms: 7_185_000,
+            },
+            evidence: review::markers::Evidence::Interruption,
+            safe: None,
+            theme_id: None,
+            video: 0,
+            audio: Some(1),
+        }],
+        saved: None,
+        can_undo: false,
+        changed_cut: false,
+        playback: PlaybackCues {
+            version: CUES_VERSION,
+            file_id,
+            revision,
+            session: None,
+            duration_ms: 7_200_000,
+            first_credits_ms: Some(6_600_000),
+            finish_at_ms: None,
+            last_position_ms: None,
+            scene_hint: true,
+            offers: vec![],
+            scenes: vec![],
+        },
+    }
+}
+
+/// A generated jump is on hold while an operator checks a possible scene.
+pub fn reported_marker_file() -> review::markers::MarkerReview {
+    use review::markers::{CueKind, ReportedTiming, TimingIssue};
+    let mut file = marker_file();
+    file.file_id = Uuid::from_u128(252);
+    file.revision = Uuid::from_u128(253);
+    file.playback.file_id = file.file_id;
+    file.playback.revision = file.revision;
+    file.reports = vec![ReportedTiming {
+        kind: CueKind::Credits,
+        from_ms: 6_600_800,
+        to_ms: 7_184_200,
+        issue: TimingIssue::MissedScene,
+        generated: true,
+    }];
+    file
+}
+
+/// A small marker coverage report for the first library.
+pub fn marker_library() -> review::markers::MarkerLibrary {
+    use review::markers::{MarkerFile, MarkerLibrary};
+    let file = marker_file();
+    let reported = reported_marker_file();
+    MarkerLibrary {
+        library_id: libraries().all[0].id,
+        policy: Default::default(),
+        files: vec![
+            MarkerFile {
+                file_id: reported.file_id,
+                season: None,
+                revision: Some(reported.revision),
+                duration_ms: Some(reported.duration_ms),
+                name: "After the Rain".into(),
+                chapters: 1,
+                recognized: 1,
+                suggestions: 1,
+                edited: false,
+                queued: false,
+                failed: false,
+                reported: true,
+            },
+            MarkerFile {
+                file_id: file.file_id,
+                season: None,
+                reported: false,
+                revision: Some(file.revision),
+                duration_ms: Some(file.duration_ms),
+                name: "The Last Reel".into(),
+                chapters: 4,
+                recognized: 1,
+                suggestions: 1,
+                edited: false,
+                queued: false,
+                failed: false,
+            },
+        ],
+        next: None,
+        total: 318,
+        reported: 1,
+        with_chapters: 114,
+        recognized: 57,
+        with_suggestions: 18,
+        queued: 4,
+        failed: 1,
+        cache_bytes: 24 << 20,
+        estimated_read_bytes: 96 << 30,
+    }
+}
+
+/// One episode awaiting inspection, with the scope of its whole season.
+pub fn marker_series() -> review::markers::MarkerLibrary {
+    use review::markers::{MarkerFile, MarkerLibrary, MarkerSeason};
+    MarkerLibrary {
+        library_id: libraries().all[2].id,
+        policy: Default::default(),
+        files: vec![MarkerFile {
+            file_id: Uuid::from_u128(260),
+            name: "North Station · S02E03".into(),
+            season: Some(MarkerSeason {
+                series_id: Uuid::from_u128(261),
+                number: 2,
+                files: 12,
+                estimated_read_bytes: 4 << 30,
+            }),
+            revision: None,
+            duration_ms: None,
+            chapters: 0,
+            recognized: 0,
+            suggestions: 0,
+            edited: false,
+            queued: false,
+            failed: false,
+            reported: false,
+        }],
+        next: None,
+        total: 3_411,
+        reported: 0,
+        with_chapters: 680,
+        recognized: 217,
+        with_suggestions: 158,
+        queued: 0,
+        failed: 0,
+        cache_bytes: 85 << 20,
+        estimated_read_bytes: 984 << 30,
+    }
+}
+
 /// A server's answer with something in it.
 pub fn answer(data: &impl Serialize) -> String {
     let data = serde_json::to_value(data).unwrap_or_default();
@@ -1214,6 +1368,64 @@ pub fn answer(data: &impl Serialize) -> String {
 
 /// What a server with this household answers when it is asked something.
 pub fn reply(request: &Request) -> Option<Answer> {
+    if matches!(request.ask, Ask::Review(_, review::About::MarkerEdge)) {
+        use ferrex_api_types::api::types::playback::markers::{
+            EdgeRequest, MarkerEdge,
+        };
+        let query: EdgeRequest =
+            serde_json::from_str(request.body.as_deref()?).ok()?;
+        let current = if query.revision == reported_marker_file().revision {
+            reported_marker_file()
+        } else {
+            marker_file()
+        };
+        let at_ms = query.at_ms;
+        let from_ms = at_ms.saturating_sub(2_000);
+        let to_ms = current.duration_ms.min(at_ms.saturating_add(2_000));
+        let image = neutral_still();
+        let frames = [at_ms.saturating_sub(40), at_ms.saturating_add(40)]
+            .into_iter()
+            .filter(|at| (from_ms..to_ms).contains(at))
+            .map(|at| (at, image.clone()))
+            .collect();
+        return Some(Ok((
+            200,
+            answer(&MarkerEdge {
+                file_id: current.file_id,
+                revision: current.revision,
+                at_ms,
+                from_ms,
+                to_ms,
+                frames,
+                audio: None,
+            }),
+        )));
+    }
+    if request.method == Method::Post
+        && matches!(request.ask, Ask::Review(_, review::About::MarkerFile))
+    {
+        let edit: review::markers::EditMarkers =
+            serde_json::from_str(request.body.as_deref()?).ok()?;
+        let mut file = if edit.revision == reported_marker_file().revision {
+            reported_marker_file()
+        } else {
+            marker_file()
+        };
+        match edit.change {
+            review::markers::MarkerChange::Preview { .. } => {
+                return Some(Ok((200, answer(&file))));
+            }
+            review::markers::MarkerChange::DismissReports
+                if !file.reports.is_empty() =>
+            {
+                file.reports.clear();
+                file.revision = Uuid::from_u128(254);
+                file.playback.revision = file.revision;
+                return Some(Ok((200, answer(&file))));
+            }
+            _ => {}
+        }
+    }
     static ANSWERS: LazyLock<Vec<(String, String)>> = LazyLock::new(answers);
     let address = request.path.split('?').next()?;
     let mut all = ANSWERS.iter();
@@ -1224,6 +1436,34 @@ pub fn reply(request: &Request) -> Option<Answer> {
     };
     let answer = match (request.method, address) {
         (Method::Get, _) => known.clone(),
+        (Method::Post, _)
+            if matches!(
+                request.ask,
+                Ask::Review(_, review::About::MarkerLibrary)
+            ) =>
+        {
+            use review::markers::{MarkerMaintenance, ScanMarkers};
+            let MarkerMaintenance::Season {
+                file_id,
+                series_id,
+                number,
+                mode,
+            } = serde_json::from_str(request.body.as_deref()?).ok()?
+            else {
+                return None;
+            };
+            let mut page = marker_series();
+            let file = &mut page.files[0];
+            let scope = file.season?;
+            if (file_id, series_id, number)
+                != (file.file_id, scope.series_id, scope.number)
+            {
+                return None;
+            }
+            file.queued = mode == ScanMarkers::Analyze;
+            page.queued = if file.queued { scope.files } else { 0 };
+            answer(&page)
+        }
         // These have an answer that is worth seeing, although they are sent.
         (_, connections::VISIT | connections::KEYS) => known.clone(),
         (_, connections::PROGRAMS) if by_hand() => known.clone(),
@@ -1234,6 +1474,25 @@ pub fn reply(request: &Request) -> Option<Answer> {
         _ => return None,
     };
     Some(Ok((200, answer)))
+}
+
+// A uniform gray 192×108 JPEG for the sample server. The single-entry
+// Huffman tables encode just zero difference and end of block.
+fn neutral_still() -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut jpeg = vec![255, 216, 255, 219, 0, 67, 0];
+    jpeg.extend([1; 64]);
+    jpeg.extend([
+        255, 192, 0, 17, 8, 0, 108, 0, 192, 3, 1, 17, 0, 2, 17, 0, 3, 17, 0,
+    ]);
+    for kind in [0, 16] {
+        jpeg.extend([255, 196, 0, 20, kind, 1]);
+        jpeg.extend([0; 16]);
+    }
+    jpeg.extend([255, 218, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
+    jpeg.extend([0; 252]); // 24×14 blocks × three channels × two bits
+    jpeg.extend([255, 217]);
+    STANDARD.encode(jpeg)
 }
 
 /// Has that server answer what a desk asks, and what it asks because of that.
@@ -1315,5 +1574,33 @@ pub fn answers() -> Vec<(String, String)> {
             (at(review::EFFECT), answer(&effect())),
         ]
     });
-    pages.into_iter().chain(cases).collect()
+    let markers = [
+        (
+            admin::playback_markers::LIBRARY.replace(
+                "{library_id}",
+                &marker_library().library_id.to_string(),
+            ),
+            answer(&marker_library()),
+        ),
+        (
+            admin::playback_markers::LIBRARY.replace(
+                "{library_id}",
+                &marker_series().library_id.to_string(),
+            ),
+            answer(&marker_series()),
+        ),
+        (
+            admin::playback_markers::FILE
+                .replace("{file_id}", &marker_file().file_id.to_string()),
+            answer(&marker_file()),
+        ),
+        (
+            admin::playback_markers::FILE.replace(
+                "{file_id}",
+                &reported_marker_file().file_id.to_string(),
+            ),
+            answer(&reported_marker_file()),
+        ),
+    ];
+    pages.into_iter().chain(cases).chain(markers).collect()
 }

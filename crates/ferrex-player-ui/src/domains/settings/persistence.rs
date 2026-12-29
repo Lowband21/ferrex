@@ -342,6 +342,30 @@ mod tests {
         assert!(saved.display.reduce_poster_motion);
     }
     #[test]
+    fn skips_default_to_manual_without_spoilers_and_never_store_seen_themes() {
+        use ferrex_client_core::playback::cues::{Mode, Preferences};
+        let mut old =
+            decode(br#"{"playback":{"auto_play_next":false}}"#).unwrap();
+        assert_eq!(old.playback.cues, Preferences::default());
+        assert_eq!(old.playback.cues.opening, Mode::Ask);
+        assert!(!old.playback.cues.hints);
+        old.playback.cues.opening = Mode::AfterFirst;
+        old.playback.cues.recap = false;
+        old.playback.cues.hints = true;
+        let saved = serde_json::to_vec(&old).unwrap();
+        assert_eq!(decode(&saved).unwrap().playback.cues, old.playback.cues);
+        let encoded: serde_json::Value =
+            serde_json::from_slice(&saved).unwrap();
+        assert_eq!(
+            encoded["playback"]["cues"],
+            serde_json::json!({
+                "opening": "after_first", "recap": false, "ending": true,
+                "credits": true, "hints": true,
+            })
+        );
+    }
+
+    #[test]
     fn story_card_visibility_is_a_local_preference_with_no_dialogue_or_enrollment()
      {
         let mut settings =

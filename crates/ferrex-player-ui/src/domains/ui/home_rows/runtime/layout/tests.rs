@@ -550,6 +550,45 @@ async fn desktop_home_pair(
 }
 
 #[tokio::test]
+async fn desktop_finish_matches_the_disclosed_resume_occurrence_only() {
+    use crate::domains::ui::update::update_ui;
+    use ferrex_core::api::types::discovery::{
+        DiscoveryWatchState, DiscoveryWatchSummary,
+    };
+    let (mut state, server) = desktop_home_pair(vec![]).await;
+    server.join().unwrap();
+    let home = snapshot(&state).unwrap();
+    let wide = home.occurrences(&home.wire().rows[0]).next().unwrap().0;
+    assert!(actions::finish_action(&state, &wide).is_none());
+    mutate_projection(&mut state, |wire| {
+        let item = &mut wire.rows[0].items[0];
+        item.playback.as_mut().unwrap().hint = DiscoveryPlaybackHint::Resume;
+        item.watch = Some(DiscoveryWatchSummary {
+            state: DiscoveryWatchState::InProgress,
+            progress: Some(7150.0 / 7200.0),
+            position_seconds: Some(7150.0),
+            duration_seconds: Some(7200.0),
+            last_watched_epoch_seconds: Some(100),
+        });
+    });
+    let finish = actions::finish_action(&state, &wide).unwrap();
+    mutate_projection(&mut state, |wire| {
+        wire.rows[0].items[0]
+            .watch
+            .as_mut()
+            .unwrap()
+            .position_seconds = Some(7155.0);
+    });
+    drop(update_ui(&mut state, finish));
+    assert!(!state.domains.ui.state.home_rows.actions.has_pending_read());
+    mutate_projection(&mut state, |wire| {
+        wire.rows[0].items[0].playback.as_mut().unwrap().hint =
+            DiscoveryPlaybackHint::NextEpisode;
+    });
+    assert!(actions::finish_action(&state, &wide).is_none());
+}
+
+#[tokio::test]
 async fn desktop_wide_save_requires_the_same_layout_and_returns_to_home() {
     use crate::domains::ui::{
         collection_save::{self, CollectionSaveMessage},
@@ -1201,12 +1240,14 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
         // The same episode is partially watched through a channel. The
         // global cache is newer than the direct Resume or Next Up target.
         let mut watch = UserWatchState {
+            resume_policy: Default::default(),
             in_progress: Default::default(),
             completed: Default::default(),
         };
         watch.in_progress.insert(
             *episode.as_uuid(),
             InProgressItem {
+                ending_file_id: None,
                 media_id: *episode.as_uuid(),
                 position: 115.0,
                 duration: 180.0,

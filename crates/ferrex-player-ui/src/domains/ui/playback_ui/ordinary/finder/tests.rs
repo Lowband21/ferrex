@@ -321,6 +321,7 @@ async fn story_finder_excludes_future_episodes_and_stops_on_blur_or_login_change
     watch.in_progress.insert(
         episodes[1].0,
         InProgressItem {
+            ending_file_id: None,
             media_id: episodes[1].0,
             position: 715.125,
             duration: 1800.,
@@ -791,6 +792,7 @@ async fn story_finder_can_go_back_to_the_saved_episode_after_ordinary_admission(
     watch.in_progress.insert(
         episodes[1].0,
         InProgressItem {
+            ending_file_id: None,
             media_id: episodes[1].0,
             position: 715.125,
             duration: 1800.,

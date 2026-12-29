@@ -1,6 +1,7 @@
 //! Files whose match is missing or doubtful, and what to do about them.
 
 pub mod local;
+pub mod markers;
 /// Preview, confirm and undo shared watch status.
 pub mod progress;
 
@@ -703,6 +704,8 @@ pub struct ReviewDesk {
     pub local: local::Editor,
     /// A single progress preview for the current selection.
     pub progress: progress::Dialog,
+    /// Playback timing for a single regular film or series library.
+    pub markers: markers::Editor,
     group: Group,
     /// Whether somebody chose the group.
     is_chosen: bool,
@@ -741,6 +744,12 @@ pub enum About {
     Progress,
     /// An operator preview, commit or list of local metadata.
     Local,
+    /// Marker coverage, maintenance or a page of files.
+    MarkerLibrary,
+    /// One cut and its preview or saved revision.
+    MarkerFile,
+    /// One explicitly selected edge with streaming permission.
+    MarkerEdge,
     /// The list, or more of it.
     List {
         /// Whether it goes on where the known part ends.
@@ -999,6 +1008,7 @@ impl ReviewDesk {
     ) -> Vec<Request> {
         self.progress.close();
         self.local.close();
+        self.markers.close();
         let releases = library.and_then(|id| {
             self.known
                 .as_ref()?
@@ -1041,6 +1051,19 @@ impl ReviewDesk {
             return self.local.open(id, kind);
         }
         self.open_library(library)
+    }
+
+    pub(crate) fn open_markers(
+        &mut self,
+        id: Uuid,
+        series: bool,
+    ) -> Vec<Request> {
+        self.local.close();
+        self.library = Some(id);
+        self.pick_nothing();
+        self.lists += 1;
+        self.waits.list = false;
+        self.markers.open(id, series)
     }
 
     /// Opens a group.
@@ -1316,7 +1339,12 @@ impl ReviewDesk {
         match about {
             About::List { .. } => self.lists,
             About::Case | About::Search(_) | About::Effect(_) => self.cases,
-            About::Local | About::Progress | About::Decision => 0,
+            About::Local
+            | About::Progress
+            | About::Decision
+            | About::MarkerLibrary
+            | About::MarkerFile
+            | About::MarkerEdge => 0,
         }
     }
 
@@ -1457,9 +1485,12 @@ impl ReviewDesk {
             About::Search(_) => self.waits.search = None,
             About::Decision => self.waits.decision = None,
             // The choice can still be made.
-            About::Local | About::Progress | About::Effect(_) => {
-                return (Vec::new(), None);
-            }
+            About::Local
+            | About::Progress
+            | About::MarkerLibrary
+            | About::MarkerFile
+            | About::MarkerEdge
+            | About::Effect(_) => return (Vec::new(), None),
         }
         if matches!(about, About::Decision | About::Search(_)) {
             let text = format!("{}.", trouble.message);
@@ -1500,6 +1531,11 @@ impl ReviewDesk {
                 }
             }
         };
+        // A decision can finish after the operator has switched editors.
+        // Returning to titles will fetch the current list for that library.
+        if self.local.visible() || self.markers.library().is_some() {
+            return (Vec::new(), Some(told));
+        }
         let is_done = |id: &String| decided.done.contains(id);
         let at = items.clone().position(|item| is_done(&item.id));
         if let Some(known) = &mut self.known {
@@ -1930,6 +1966,39 @@ mod tests {
         assert!(desk.related_label().unwrap().contains("2 local titles"));
         assert!(desk.pick_related().is_empty());
         assert_eq!(desk.picked, ["d", "g"]);
+    }
+
+    #[test]
+    fn a_late_batch_approval_stays_out_of_the_marker_editor() {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        let rows = ["a", "b", "c"].map(|id| Item {
+            local_version: Some(4),
+            local_episode_of: Some(Uuid::from_u128(1)),
+            ..item(id, "Harbor")
+        });
+        answer(&mut desk, &list, Heard::List(review(rows.to_vec())));
+        desk.pick_related();
+        let (_, verdict) = desk.lead().unwrap();
+        let sent = desk.decide(verdict).remove(0);
+        let library = Uuid::from_u128(2);
+        desk.open_markers(library, true);
+        let result = Decided {
+            done: vec!["a".into(), "b".into(), "c".into()],
+            refused: vec![],
+        };
+        let (requests, told) = answer(&mut desk, &sent, Heard::Decided(result));
+        assert!(requests.is_empty());
+        assert!(!told.unwrap().wrong);
+        assert!(!desk.is_deciding());
+        assert!(desk.related_label().is_none());
+        assert_eq!(desk.markers.library(), Some(library));
+        assert!(desk.markers.busy());
+        let list = desk
+            .select_library(Some(library), Some(crate::libraries::Kind::Series))
+            .remove(0);
+        assert!(desk.markers.library().is_none());
+        assert!(matches!(list.ask, Ask::Review(_, About::List { .. })));
     }
 
     #[test]

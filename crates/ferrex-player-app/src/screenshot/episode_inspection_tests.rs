@@ -294,9 +294,11 @@ fn native_episode_inspection_and_bound_playback_intents() {
     let episode = &episodes[0];
     let id = episode.id;
     let saved = UserWatchState {
+        resume_policy: Default::default(),
         in_progress: [(
             id.to_uuid(),
             InProgressItem {
+                ending_file_id: None,
                 media_id: id.to_uuid(),
                 position: 522.0,
                 duration: 2820.0,

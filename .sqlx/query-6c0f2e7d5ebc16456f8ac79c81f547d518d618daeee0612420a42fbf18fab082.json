@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Set-based Continue identity/target eligibility. No summary or rich metadata.\n-- $1 account, $2 permitted libraries, $3 position, $4 ratio, $5 remaining,\n-- $6 completion: all thresholds are captured from WatchResumePolicy once.\nWITH permitted AS (\n    SELECT e.kind,e.media_id,e.library_id\n    FROM catalog_index_entries e\n    JOIN catalog_index_ready r\n      ON r.library_id=e.library_id AND r.storage_generation=e.generation\n    WHERE e.library_id=ANY($2::uuid[])\n), movie_aliases AS (\n    SELECT mr.id media_id,mr.library_id,w.position,w.duration,w.last_watched,\n           true logical,w.media_uuid alias_id,w.ending_file_id\n    FROM user_resume_movies w\n    JOIN movie_references mr ON mr.id=w.media_uuid\n    JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id\n      AND f.library_id=mr.library_id AND f.media_type='movie'\n      AND f.is_available AND f.tombstoned_at IS NULL\n    JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id\n      AND p.library_id=mr.library_id\n    WHERE w.user_id=$1 AND w.media_type=0\n      AND (w.ending_file_id IS NULL OR w.ending_file_id=f.id)\n      AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n    UNION ALL\n    SELECT mr.id,mr.library_id,w.position,w.duration,w.last_watched,\n           false,w.media_uuid,w.ending_file_id\n    FROM user_resume_movies w\n    JOIN media_files f ON f.id=w.media_uuid AND f.media_type='movie'\n      AND f.is_available AND f.tombstoned_at IS NULL\n    JOIN movie_references mr ON mr.file_id=f.id AND mr.id=f.media_id\n      AND mr.library_id=f.library_id\n    JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id\n      AND p.library_id=mr.library_id\n    WHERE w.user_id=$1 AND w.media_type=0\n      AND (w.ending_file_id IS NULL OR w.ending_file_id=f.id)\n      AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)\n), movie_latest AS (\n    SELECT DISTINCT ON (media_id,library_id) * FROM movie_aliases\n    ORDER BY media_id,library_id,last_watched DESC,logical DESC,alias_id\n), continue_items AS (\n    SELECT 'movie'::text kind,media_id,library_id,media_id target_id,\n      true resume,position,duration,last_watched\n    FROM movie_latest\n    WHERE ferrex.can_resume_watch(position,duration,ending_file_id IS NOT NULL,$3,$4,$5,$6)\n    UNION ALL\n    SELECT 'series',target.series_id,target.library_id,target.episode_id,\n           target.is_resume,target.elapsed,target.runtime,target.last_watched\n    FROM ferrex.continue_episodes($1,$2,$3,$4,$5,$6) target\n    JOIN permitted p ON p.kind='series' AND p.media_id=target.series_id\n      AND p.library_id=target.library_id\n)\n SELECT kind AS \"kind!\",media_id AS \"media_id!\",library_id AS \"library_id!\",target_id AS \"target_id?\",resume AS \"resume?\",position AS \"position?\",duration AS \"duration?\",last_watched AS \"last_watched?\",count(*) OVER () AS \"total!\" FROM continue_items ORDER BY last_watched DESC,CASE kind WHEN 'movie' THEN 0 ELSE 1 END,media_id,library_id LIMIT $7 OFFSET $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "media_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "library_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "target_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "resume?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "position?",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 6,
+        "name": "duration?",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 7,
+        "name": "last_watched?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "total!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "6c0f2e7d5ebc16456f8ac79c81f547d518d618daeee0612420a42fbf18fab082"
+}

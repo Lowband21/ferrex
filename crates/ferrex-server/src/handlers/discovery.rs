@@ -1669,6 +1669,7 @@ mod tests {
         });
         let in_progress = ItemWatchStatus::InProgress(InProgressItem {
             media_id: movie_id.to_uuid(),
+            ending_file_id: None,
             position: 12.0,
             duration: 120.0,
             last_watched: 1_700_000_600,

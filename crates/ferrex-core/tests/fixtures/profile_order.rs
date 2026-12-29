@@ -345,6 +345,64 @@ async fn catalog_profile_order_follows_viewer_without_moving_episode_history(
         .unwrap()
         .unwrap();
     assert_eq!(marked_ticket.markers, marked[0].1.candidate_markers);
+    // A reviewed suppression applies to the old regular-episode ticket
+    // too. No second prompt can jump through a newly protected scene.
+    let selected_file = episodes[1].1;
+    sqlx::query("INSERT INTO playback_markers(file_id,media_id,source_stamp,duration_ms,sidecar)
+            SELECT id,media_id,'profile-cut',1440000,$2 FROM media_files WHERE id=$1")
+        .bind(selected_file)
+        .bind(serde_json::json!({"segments":[
+            {"kind":"opening","start_ms":5000,"end_ms":85000},
+            {"kind":"extra_scene","start_ms":1400000,"end_ms":1405000}
+        ]}))
+        .execute(&pool).await.unwrap();
+    let fresh = repo
+        .playback_sequence(&first, selected_file)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.markers[0].kind, MarkerKind::Opening);
+    assert_eq!(fresh.markers[1].kind, MarkerKind::PostCredits);
+    // A replacement with the same duration keeps the old sidecar for
+    // review. Neither it nor the earlier membership can supply a jump.
+    sqlx::query(
+        "UPDATE playback_markers SET source_stamp='replacement',
+                sidecar_pending=true WHERE file_id=$1",
+    )
+    .bind(selected_file)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pending = repo
+        .playback_sequence(&first, selected_file)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pending.markers.is_empty());
+    assert_eq!(pending.episodes, fresh.episodes);
+    assert_eq!(pending.stop_after, fresh.stop_after);
+    assert_eq!(pending.dialogue, fresh.dialogue);
+    sqlx::query(
+        "UPDATE playback_markers SET sidecar_pending=false,
+                edited='{\"segments\":[]}',edit_stamp=source_stamp
+          WHERE file_id=$1",
+    )
+    .bind(selected_file)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let hidden = repo
+        .playback_sequence(&first, selected_file)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(hidden.markers.is_empty());
+    assert_eq!(hidden.episodes, marked_ticket.episodes);
+    sqlx::query("DELETE FROM playback_markers WHERE file_id=$1")
+        .bind(selected_file)
+        .execute(&pool)
+        .await
+        .unwrap();
     let head = repo.children(&first, &order).await.unwrap();
     library_repo
         .refresh_episode_orders(series, &evidence)

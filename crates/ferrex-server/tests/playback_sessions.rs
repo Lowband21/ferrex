@@ -26,6 +26,9 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "playback_sessions/markers.rs"]
+mod markers;
 
 struct Server {
     http: TestServer,

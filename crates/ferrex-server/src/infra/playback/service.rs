@@ -74,6 +74,7 @@ const STOPPED_FOR: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub struct Playbacks {
     pub(crate) stories: super::story::Reels,
+    cue_reports: Mutex<super::markers::ReportWindow>,
     inspector: Arc<Inspector>,
     store: Store,
     viewings: Viewings,
@@ -234,6 +235,7 @@ impl Playbacks {
     ) -> Self {
         Self {
             stories: Default::default(),
+            cue_reports: Mutex::default(),
             inspector,
             store: Store::new(pool.clone()),
             viewings: Viewings::new(pool),
@@ -853,6 +855,21 @@ impl Playbacks {
             self.viewings.record(&seen, elapsed).await?;
         }
         Ok(())
+    }
+
+    pub(crate) fn allow_cue_report(&self, account: Uuid) -> bool {
+        lock(&self.cue_reports).allow(account, Instant::now())
+    }
+
+    /// Discretionary file reads yield to a viewer or a converter. Avoid
+    /// allocating a viewer list or consulting the database on every poll.
+    pub(super) fn busy_for_markers(&self) -> bool {
+        self.routes.conversions() != 0
+            || self.routes.is_testing()
+            || lock(&self.originals).values().any(|load| load.goes_on())
+            || lock(&self.live)
+                .values()
+                .any(|live| live.idle() < AWAY_AFTER)
     }
 
     /// Who is watching, with the stream that plays unless it is the original.

@@ -19,6 +19,22 @@ pub(super) struct Picture {
 }
 
 impl Picture {
+    #[cfg(target_os = "linux")]
+    pub(super) fn pack(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.cells);
+        out.extend_from_slice(&[self.y, self.u, self.v]);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn unpack(bytes: &[u8]) -> Option<Self> {
+        Some(Self {
+            cells: bytes.get(..48)?.try_into().ok()?,
+            y: *bytes.get(48)?,
+            u: *bytes.get(49)?,
+            v: *bytes.get(50)?,
+        })
+    }
+
     pub(super) fn read(data: &[u8; PICTURE_BYTES]) -> Self {
         let (luma, chroma) = data.split_at(W * H);
         let (u, v) = chroma.split_at(W * H / 4);
@@ -98,6 +114,18 @@ impl Picture {
             .count()
             > 6
     }
+
+    /// A low whole-picture cost can hide a new inset in one corner. Reject
+    /// large local departures too when verifying an uninterrupted route.
+    #[cfg(target_os = "linux")]
+    pub(super) fn same_content(&self, other: &Self) -> bool {
+        self.distance(other) <= 16
+            && self
+                .cells
+                .iter()
+                .zip(&other.cells)
+                .all(|(&a, &b)| a.abs_diff(b) <= 64)
+    }
 }
 
 /// Short-time energy in successive octaves, sign changes and loudness.
@@ -110,6 +138,21 @@ pub(super) struct Sound {
 }
 
 impl Sound {
+    #[cfg(target_os = "linux")]
+    pub(super) fn pack(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.bands);
+        out.extend_from_slice(&[self.crossings, self.level]);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn unpack(bytes: &[u8]) -> Option<Self> {
+        Some(Self {
+            bands: bytes.get(..5)?.try_into().ok()?,
+            crossings: *bytes.get(5)?,
+            level: *bytes.get(6)?,
+        })
+    }
+
     pub(super) fn read(bytes: &[u8; SOUND_BYTES]) -> Self {
         let mut samples = [0i32; SAMPLES];
         for (s, b) in samples.iter_mut().zip(bytes.chunks_exact(2)) {

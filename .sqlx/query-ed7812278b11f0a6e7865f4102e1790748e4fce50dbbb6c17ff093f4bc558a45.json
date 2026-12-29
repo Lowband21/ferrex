@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.file_id AS \"file!\"\n                   FROM playback_markers m\n                   JOIN playback_marker_active a ON a.file_id=m.file_id AND a.revision=m.revision\n                   JOIN users u ON u.id=$1 AND u.is_active\n                   WHERE m.file_id=$2 AND m.revision=$3 AND NOT m.stale\n                     AND ferrex.content_account_can_read_library(u.id,a.library_id)\n                   FOR UPDATE OF m",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ed7812278b11f0a6e7865f4102e1790748e4fce50dbbb6c17ff093f4bc558a45"
+}

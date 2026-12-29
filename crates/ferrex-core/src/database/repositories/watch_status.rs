@@ -1,6 +1,7 @@
 mod bulk;
 pub(crate) mod carried;
 pub(crate) mod ledger;
+pub use ledger::{FileViewingStart, OrdinaryEnding};
 mod progress;
 pub(crate) use progress::programme_identities_on;
 
@@ -30,12 +31,16 @@ use uuid::Uuid;
 struct AuthorizedEpisodeStatusRow {
     tmdb_series_id: Option<i64>,
     included: bool,
+    mapped: bool,
+    displaced: bool,
+    last_watched: i64,
     id: Uuid,
     season_number: i16,
     episode_number: i16,
     position: f32,
     duration: f32,
     is_completed: bool,
+    finished_here: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -100,8 +105,22 @@ impl PostgresWatchStatusRepository {
         Self::watch_policy().is_completed_progress(position, duration)
     }
 
-    fn is_resume_eligible(position: f32, duration: f32) -> bool {
-        Self::watch_policy().is_resume_eligible(position, duration)
+    pub(crate) fn is_resume_eligible(
+        policy: &WatchResumePolicy,
+        position: f32,
+        duration: f32,
+        mapped: bool,
+    ) -> bool {
+        if !mapped {
+            return policy.is_resume_eligible(position, duration);
+        }
+        // A mapped row is still pending. Only the ending overrides the
+        // percentage and remaining-runtime checks, never the start gates.
+        position.is_finite()
+            && duration.is_finite()
+            && duration > 0.0
+            && position >= policy.resume_min_position_seconds
+            && position / duration >= policy.resume_min_progress_ratio
     }
 
     fn format_remaining_label(seconds: f32) -> Option<String> {
@@ -153,7 +172,7 @@ impl PostgresWatchStatusRepository {
             corpus.library_ids().iter().map(|id| id.0).collect();
         let rows = sqlx::query!(
             r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?",
-                      w.position, w.duration, w.last_watched
+                      w.position, w.duration, w.last_watched, w.ending_file_id
                FROM user_resume_movies w
                JOIN movie_references mr ON (mr.id=w.media_uuid OR mr.id=(
                    SELECT f.media_id FROM media_files f WHERE f.id=w.media_uuid))
@@ -162,13 +181,20 @@ impl PostgresWatchStatusRepository {
                LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
                    AND mm.batch_id=mr.batch_id
                WHERE w.user_id=$1 AND mr.library_id=ANY($2)
+                 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
+                 AND (w.ending_file_id IS NULL OR w.ending_file_id=cf.id)
                ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids
         ).fetch_all(self.pool()).await?;
         let mut items = Vec::new();
         for row in rows {
             let position = row.position;
             let duration = row.duration;
-            if !policy.is_resume_eligible(position, duration) {
+            if !Self::is_resume_eligible(
+                &policy,
+                position,
+                duration,
+                row.ending_file_id.is_some(),
+            ) {
                 continue;
             }
             let media_id = row.id;
@@ -322,13 +348,29 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         self.ensure_current_corpus(corpus).await?;
         let ids: Vec<Uuid> =
             corpus.library_ids().iter().map(|id| id.0).collect();
-        let rows = sqlx::query!(r#"SELECT w.media_uuid, w.position, w.duration, w.last_watched FROM user_watch_progress w WHERE w.user_id = $1 AND (EXISTS (SELECT 1 FROM media_files f WHERE (f.id = w.media_uuid OR f.media_id = w.media_uuid) AND f.library_id = ANY($2)) OR EXISTS (SELECT 1 FROM series s WHERE s.id = w.media_uuid AND s.library_id = ANY($2))) ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?;
+        let rows = sqlx::query!(
+            r#"SELECT w.media_uuid,w.position,w.duration,w.last_watched,w.ending_file_id
+               FROM user_watch_progress w WHERE w.user_id=$1
+                 AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
+                 AND (EXISTS (SELECT FROM media_files f
+                      WHERE (f.id=w.media_uuid OR f.media_id=w.media_uuid)
+                        AND f.library_id=ANY($2)
+                        AND (w.ending_file_id IS NULL OR
+                             (w.ending_file_id=f.id AND f.is_available AND f.tombstoned_at IS NULL)))
+                   OR EXISTS (SELECT FROM series s WHERE s.id=w.media_uuid AND s.library_id=ANY($2)))
+               ORDER BY w.last_watched DESC"#,
+            corpus.account_id(),
+            &ids
+        )
+        .fetch_all(self.pool())
+        .await?;
         let mut in_progress = HashMap::new();
         for row in rows {
             let media_id = row.media_uuid;
             in_progress.insert(
                 media_id,
                 InProgressItem {
+                    ending_file_id: row.ending_file_id,
                     media_id,
                     position: row.position,
                     duration: row.duration,
@@ -338,6 +380,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         }
         let completed = sqlx::query_scalar!(r#"SELECT w.media_uuid AS "media_uuid!" FROM ferrex.completed_watch_titles w WHERE w.user_id = $1 AND (EXISTS (SELECT 1 FROM media_files f WHERE (f.id = w.media_uuid OR f.media_id = w.media_uuid) AND f.library_id = ANY($2)) OR EXISTS (SELECT 1 FROM series s WHERE s.id = w.media_uuid AND s.library_id = ANY($2)))"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?.into_iter().collect();
         Ok(UserWatchState {
+            resume_policy: Self::watch_policy(),
             in_progress,
             completed,
         })
@@ -408,9 +451,10 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         // Get in-progress items
         let progress_rows = sqlx::query!(
             r#"
-            SELECT media_uuid, position, duration, last_watched
+            SELECT media_uuid, position, duration, last_watched, ending_file_id
             FROM user_watch_progress
             WHERE user_id = $1
+              AND ferrex.watch_source_current(ending_file_id,ending_source_revision)
             ORDER BY last_watched DESC
             "#,
             user_id
@@ -426,6 +470,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
             in_progress.insert(
                 row.media_uuid,
                 InProgressItem {
+                    ending_file_id: row.ending_file_id,
                     media_id: row.media_uuid,
                     position: row.position,
                     duration: row.duration,
@@ -465,6 +510,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         );
 
         Ok(UserWatchState {
+            resume_policy: Self::watch_policy(),
             in_progress,
             completed,
         })
@@ -522,16 +568,12 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                    AND ues.episode_number = er.episode_number
                 WHERE ues.user_id = $1
                   AND s.library_id = $2
+                  AND (ues.ending_file_id IS NULL OR ues.ending_file_id=er.file_id)
+                  AND ferrex.watch_source_current(ues.ending_file_id,ues.ending_source_revision)
                   AND (
-                        ues.is_completed = true
-                     OR (ues.duration > 0 AND (ues.position / ues.duration) >= $3)
-                     OR (
-                            ues.position >= $4
-                        AND ues.duration > 0
-                        AND (ues.position / ues.duration) >= $5
-                        AND (ues.duration - ues.position) >= $6
-                        AND (ues.position / ues.duration) < $3
-                     )
+                        ues.is_completed
+                     OR (ues.ending_file_id IS NULL AND ues.duration > 0 AND (ues.position / ues.duration) >= $3)
+                     OR ferrex.can_resume_watch(ues.position,ues.duration,ues.ending_file_id IS NOT NULL,$4,$5,$6,$3)
                   )
 
                 UNION
@@ -546,14 +588,11 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                   AND s.library_id = $2
                   AND uwp.media_type = $7
                   AND uwp.duration > 0
+                  AND (uwp.ending_file_id IS NULL OR uwp.ending_file_id=er.file_id)
+                  AND ferrex.watch_source_current(uwp.ending_file_id,uwp.ending_source_revision)
                   AND (
-                        (uwp.position / uwp.duration) >= $3
-                     OR (
-                            uwp.position >= $4
-                        AND (uwp.position / uwp.duration) >= $5
-                        AND (uwp.duration - uwp.position) >= $6
-                        AND (uwp.position / uwp.duration) < $3
-                     )
+                        (uwp.ending_file_id IS NULL AND (uwp.position / uwp.duration) >= $3)
+                     OR ferrex.can_resume_watch(uwp.position,uwp.duration,uwp.ending_file_id IS NOT NULL,$4,$5,$6,$3)
                   )
 
                 UNION
@@ -832,6 +871,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                     duration = EXCLUDED.duration,
                     last_watched = GREATEST(user_episode_state.last_watched, EXCLUDED.last_watched),
                     is_completed = true,
+                    ending_file_id = NULL, ending_source_revision = NULL, reached_credits = NULL,
                     last_media_uuid = COALESCE(EXCLUDED.last_media_uuid, user_episode_state.last_media_uuid)
                 "#,
                 user_id,
@@ -1071,6 +1111,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 duration = EXCLUDED.duration,
                 last_watched = GREATEST(user_episode_state.last_watched, EXCLUDED.last_watched),
                 is_completed = true,
+                ending_file_id = NULL, ending_source_revision = NULL, reached_credits = NULL,
                 last_media_uuid = COALESCE(EXCLUDED.last_media_uuid, user_episode_state.last_media_uuid)
             "#,
             user_id,
@@ -1200,6 +1241,23 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let is_completed = Self::is_completed_progress(position, duration);
         let mut tx = self.pool().begin().await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        if Self::protect_bound_progress_on(
+            &mut tx,
+            user_id,
+            ferrex_model::channels::CanonicalMediaKey::Episode {
+                provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+                series_id: key.tmdb_series_id,
+                season_number: key.season_number,
+                episode_number: key.episode_number,
+            },
+            position,
+            duration,
+        )
+        .await?
+        {
+            tx.commit().await?;
+            return Ok(());
+        }
         let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_episode_on(
             &mut tx,
@@ -1220,6 +1278,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 duration = EXCLUDED.duration,
                 last_watched = EXCLUDED.last_watched,
                 is_completed = EXCLUDED.is_completed,
+                ending_file_id = NULL, ending_source_revision = NULL, reached_credits = NULL,
                 last_media_uuid = COALESCE(EXCLUDED.last_media_uuid, user_episode_state.last_media_uuid)
             "#,
             user_id,
@@ -1267,10 +1326,17 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         // Fetch user state for this series
         let state = sqlx::query!(
             r#"
-            SELECT season_number AS "season_number!",episode_number AS "episode_number!",position AS "position!",
-                   duration AS "duration!",is_completed AS "is_completed!",last_watched AS "last_watched!",last_media_uuid
-            FROM ferrex.visible_episode_state
-            WHERE user_id = $1 AND tmdb_series_id = $2
+            SELECT v.season_number AS "season_number!",v.episode_number AS "episode_number!",
+                   v.position AS "position!",v.duration AS "duration!",v.is_completed AS "is_completed!",
+                   coalesce(w.last_watched,v.last_watched) AS "last_watched!",v.last_media_uuid,
+                   coalesce(w.is_completed,false) AS "finished_here!",w.ending_file_id IS NOT NULL AS "mapped!",
+                   EXISTS (SELECT FROM ferrex.displaced_episodes($1,ferrex.content_library_ids($1),$2) d
+                        WHERE d.season_number=w.season_number AND d.episode_number=w.episode_number
+                          AND d.stopped_at=w.last_watched) AS "displaced!"
+            FROM ferrex.visible_episode_state v
+            LEFT JOIN user_episode_state w USING(user_id,tmdb_series_id,season_number,episode_number)
+            WHERE v.user_id = $1 AND v.tmdb_series_id = $2
+              AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
             "#,
             user_id,
             tmdb_series_id as i64
@@ -1285,22 +1351,10 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let mut in_progress = 0u32;
 
         // Index user state
-        let mut state_map: HashMap<
-            (i16, i16),
-            (f32, f32, bool, i64, Option<Uuid>),
-        > = HashMap::new();
-        for r in state.into_iter() {
-            state_map.insert(
-                (r.season_number, r.episode_number),
-                (
-                    r.position,
-                    r.duration,
-                    r.is_completed,
-                    r.last_watched,
-                    r.last_media_uuid,
-                ),
-            );
-        }
+        let state_map: HashMap<_, _> = state
+            .into_iter()
+            .map(|row| ((row.season_number, row.episode_number), row))
+            .collect();
 
         // Determine next episode
         let mut best_in_progress: Option<(i64, EpisodeKey, Option<Uuid>)> =
@@ -1333,14 +1387,36 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                     });
                 entry.total += 1;
 
-                if let Some((pos, dur, done, last, last_media_uuid)) =
-                    state_map.get(&(s as i16, e as i16)).copied()
-                {
-                    if done || Self::is_completed_progress(pos, dur) {
+                if let Some(row) = state_map.get(&(s as i16, e as i16)) {
+                    let (pos, dur) = (row.position, row.duration);
+                    let (last, last_media_uuid) =
+                        (row.last_watched, row.last_media_uuid);
+                    // A reviewed link can share the watched badge while the
+                    // viewer still has a real stop on this particular file.
+                    if !row.finished_here
+                        && !row.displaced
+                        && Self::is_resume_eligible(
+                            &Self::watch_policy(),
+                            pos,
+                            dur,
+                            row.mapped,
+                        )
+                        && best_in_progress
+                            .map(|(best_last, _, _)| best_last)
+                            .unwrap_or(0)
+                            < last
+                    {
+                        best_in_progress = Some((last, key, last_media_uuid));
+                    }
+                    if row.is_completed
+                        || (!row.finished_here
+                            && !row.mapped
+                            && Self::is_completed_progress(pos, dur))
+                    {
                         entry.episodes.insert(e, EpisodeStatus::Completed);
                         watched += 1;
                         entry.watched += 1;
-                    } else if pos > 0.0 && dur > 0.0 {
+                    } else if !row.finished_here && pos > 0.0 && dur > 0.0 {
                         let prog = (pos / dur).clamp(0.0, 1.0);
                         entry.episodes.insert(
                             e,
@@ -1348,15 +1424,6 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                         );
                         in_progress += 1;
                         entry.in_progress += 1;
-                        if Self::is_resume_eligible(pos, dur)
-                            && best_in_progress
-                                .map(|(best_last, _, _)| best_last)
-                                .unwrap_or(0)
-                                < last
-                        {
-                            best_in_progress =
-                                Some((last, key, last_media_uuid));
-                        }
                     } else {
                         entry.episodes.insert(e, EpisodeStatus::Unwatched);
                         if first_unwatched.is_none() {
@@ -1445,9 +1512,13 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
 
         let state = sqlx::query!(
             r#"
-            SELECT episode_number AS "episode_number!", position AS "position!", duration AS "duration!", is_completed AS "is_completed!"
-            FROM ferrex.visible_episode_state
-            WHERE user_id = $1 AND tmdb_series_id = $2 AND season_number = $3
+            SELECT v.episode_number AS "episode_number!",v.position AS "position!",
+                   v.duration AS "duration!",v.is_completed AS "is_completed!",
+                   coalesce(w.is_completed,false) AS "finished_here!",w.ending_file_id
+            FROM ferrex.visible_episode_state v
+            LEFT JOIN user_episode_state w USING(user_id,tmdb_series_id,season_number,episode_number)
+            WHERE v.user_id = $1 AND v.tmdb_series_id = $2 AND v.season_number = $3
+              AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
             "#,
             user_id,
             tmdb_series_id as i64,
@@ -1466,22 +1537,23 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let mut total = 0u32;
         let mut watched = 0u32;
         let mut in_prog = 0u32;
-        let state_map: HashMap<i16, (f32, f32, bool)> = state
-            .into_iter()
-            .map(|r| {
-                (r.episode_number, (r.position, r.duration, r.is_completed))
-            })
-            .collect();
+        let state_map: HashMap<_, _> =
+            state.into_iter().map(|r| (r.episode_number, r)).collect();
 
         for r in rows.into_iter() {
             total += 1;
             if let Some(ep_no) = r.episode_number {
                 let ep_no = ep_no as i16;
-                if let Some((pos, dur, done)) = state_map.get(&ep_no).copied() {
-                    if done || Self::is_completed_progress(pos, dur) {
+                if let Some(row) = state_map.get(&ep_no) {
+                    let (pos, dur) = (row.position, row.duration);
+                    if row.is_completed
+                        || (!row.finished_here
+                            && row.ending_file_id.is_none()
+                            && Self::is_completed_progress(pos, dur))
+                    {
                         episodes.insert(ep_no as u16, EpisodeStatus::Completed);
                         watched += 1;
-                    } else if pos > 0.0 && dur > 0.0 {
+                    } else if !row.finished_here && pos > 0.0 && dur > 0.0 {
                         let prog = (pos / dur).clamp(0.0, 1.0);
                         episodes.insert(
                             ep_no as u16,
@@ -1519,22 +1591,24 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
     ) -> Result<Option<NextEpisode>> {
         let policy = Self::watch_policy();
 
-        // Prefer latest resume-eligible in-progress episode.
+        // Rank only the viewer's actual stops. A watched mark from
+        // another edition can skip an episode in Next Up but can neither
+        // supply a position nor suppress a stop on this one.
         if let Some(row) = sqlx::query!(
             r#"
             SELECT
                 season_number AS "season_number!",
                 episode_number AS "episode_number!",
                 last_media_uuid
-            FROM ferrex.visible_episode_state
+            FROM user_episode_state w
             WHERE user_id = $1
               AND tmdb_series_id = $2
-              AND position >= $3
-              AND duration > 0
-              AND (position / duration) >= $4
-              AND (duration - position) >= $5
-              AND is_completed = false
-              AND (position / duration) < $6
+              AND ferrex.watch_source_current(w.ending_file_id,w.ending_source_revision)
+              AND NOT is_completed
+              AND ferrex.can_resume_watch(position,duration,ending_file_id IS NOT NULL,$3,$4,$5,$6)
+              AND NOT EXISTS (SELECT FROM ferrex.displaced_episodes($1,ferrex.content_library_ids($1),$2) d
+                   WHERE d.season_number=w.season_number AND d.episode_number=w.episode_number
+                     AND d.stopped_at=w.last_watched)
             ORDER BY last_watched DESC
             LIMIT 1
             "#,
@@ -1584,8 +1658,11 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                AND ues.episode_number = er.episode_number
             LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id
             WHERE er.tmdb_series_id = $2
-              AND coalesce(ranked.included,true)
+              AND coalesce(ranked.included,er.season_number>0)
               AND (ues.is_completed IS NULL OR ues.is_completed = false)
+              AND NOT EXISTS (SELECT FROM ferrex.displaced_episodes($1,NULL,$2) d
+                  WHERE d.series_id=er.series_id AND d.season_number=er.season_number
+                    AND d.episode_number=er.episode_number)
             ORDER BY ranked.priority NULLS LAST, er.season_number ASC,
                      er.episode_number ASC,
                      er.discovered_at ASC,
@@ -1636,7 +1713,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 position, duration, last_watched, is_completed
             ) VALUES ($1,$2,$3,$4,1.0,1.0,$5,true)
             ON CONFLICT (user_id, tmdb_series_id, season_number, episode_number)
-            DO UPDATE SET is_completed = true, last_watched = GREATEST(user_episode_state.last_watched, EXCLUDED.last_watched)
+            DO UPDATE SET is_completed = true, ending_file_id=NULL, ending_source_revision=NULL, reached_credits=NULL, last_watched = GREATEST(user_episode_state.last_watched, EXCLUDED.last_watched)
             "#,
             user_id,
             key.tmdb_series_id as i64,
@@ -1718,6 +1795,8 @@ impl PostgresWatchStatusRepository {
             seasons: HashMap::new(),
             next_episode: None,
         };
+        let policy = Self::watch_policy();
+        let mut latest_resume = None;
         for row in rows {
             let season_number = row.season_number as u16;
             let episode_number = row.episode_number as u16;
@@ -1729,9 +1808,13 @@ impl PostgresWatchStatusRepository {
             } else {
                 0.0
             };
+            let resumable = !row.finished_here
+                && Self::is_resume_eligible(
+                    &policy, position, duration, row.mapped,
+                );
             let status = if completed {
                 EpisodeStatus::Completed
-            } else if Self::is_resume_eligible(position, duration) {
+            } else if resumable {
                 EpisodeStatus::InProgress { progress }
             } else {
                 EpisodeStatus::Unwatched
@@ -1767,19 +1850,20 @@ impl PostgresWatchStatusRepository {
             }
             season.episodes.insert(episode_number, status);
             season.is_completed = season.total == season.watched;
-            if !completed && row.included {
-                let reason =
-                    if matches!(status, EpisodeStatus::InProgress { .. }) {
-                        NextReason::ResumeInProgress
-                    } else {
-                        NextReason::FirstUnwatched
-                    };
-                let replace =
-                    result.next_episode.as_ref().is_none_or(|current| {
-                        current.reason == NextReason::FirstUnwatched
-                            && reason == NextReason::ResumeInProgress
-                    });
+            if (!completed || resumable) && row.included && !row.displaced {
+                let reason = if resumable {
+                    NextReason::ResumeInProgress
+                } else {
+                    NextReason::FirstUnwatched
+                };
+                let replace = result.next_episode.is_none()
+                    || (reason == NextReason::ResumeInProgress
+                        && latest_resume
+                            .is_none_or(|last| row.last_watched > last));
                 if replace {
+                    if reason == NextReason::ResumeInProgress {
+                        latest_resume = Some(row.last_watched);
+                    }
                     result.next_episode = Some(NextEpisode {
                         key: EpisodeKey {
                             tmdb_series_id,

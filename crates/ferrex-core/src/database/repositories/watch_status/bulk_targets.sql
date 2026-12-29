@@ -47,7 +47,19 @@ WITH selected_series AS (
            COALESCE((SELECT x.is_watched FROM ferrex.shared_ordinary_completions x WHERE x.owner_id=$1 AND x.canonical_media_key=t.canonical_key),
                      COALESCE(w.is_completed,false) OR EXISTS(SELECT 1 FROM user_completed_media c JOIN aliases a ON a.alias=c.media_uuid WHERE c.user_id=$1 AND a.canonical_key=t.canonical_key)) watched,
            EXISTS(SELECT 1 FROM user_watch_progress p JOIN aliases a ON a.alias=p.media_uuid WHERE p.user_id=$1 AND a.canonical_key=t.canonical_key)
-             OR w.user_id IS NOT NULL OR COALESCE(g.is_watched,false) has_state,
+             OR w.user_id IS NOT NULL OR COALESCE(g.is_watched,false)
+             -- A channel can leave only a direct bookmark. An explicit
+             -- reset still needs to count that title in the preview.
+             OR (t.kind='movie' AND EXISTS (
+                 SELECT FROM user_resume_movies r JOIN aliases a ON a.alias=r.media_uuid
+                 WHERE r.user_id=$1 AND a.canonical_key=t.canonical_key))
+             OR (t.kind='episode' AND t.provider_id IS NULL AND EXISTS (
+                 SELECT FROM user_resume_local_episodes r JOIN aliases a ON a.alias=r.episode_id
+                 WHERE r.user_id=$1 AND a.canonical_key=t.canonical_key))
+             OR (t.kind='episode' AND EXISTS (
+                 SELECT FROM user_resume_episodes r
+                 WHERE r.user_id=$1 AND r.tmdb_series_id=t.provider_id
+                   AND r.season_number=t.season AND r.episode_number=t.episode)) has_state,
            COALESCE(g.is_watched,false) global_watched
     FROM targets t
     LEFT JOIN user_episode_state w ON t.kind='episode' AND w.user_id=$1 AND w.tmdb_series_id=t.provider_id AND w.season_number=t.season AND w.episode_number=t.episode

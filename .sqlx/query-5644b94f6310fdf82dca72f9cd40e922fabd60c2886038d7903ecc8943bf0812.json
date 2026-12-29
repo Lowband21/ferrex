@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM playback_marker_imports WHERE library_id=$1 AND stamp=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5644b94f6310fdf82dca72f9cd40e922fabd60c2886038d7903ecc8943bf0812"
+}
