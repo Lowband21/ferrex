@@ -147,6 +147,7 @@ impl Explore<'_> {
     fn respond(&self) -> Result<Response> {
         let r = self.request;
         let mut response = Response {
+            related: vec![],
             profile: None,
             title: self.name(r.source).into(),
             detail: String::new(),

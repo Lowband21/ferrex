@@ -178,3 +178,81 @@ async fn followed_cast_and_episode_paths_use_current_scanned_credits(
     assert_eq!(again.groups, path.groups);
     Ok(())
 }
+
+/// Scan a movie before its provider suggestion is available locally.
+/// The second film has no shared credit to suggest it independently.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn provider_suggestion_waits_for_a_playable_scan(
+    pool: PgPool,
+) -> Result<()> {
+    let mut shelf = Scanned::open(&pool, &[]).await?;
+    let page = json!({
+        "page":1,"total_pages":1,"total_results":1,
+        "results":[{
+            "id":91962,"title":"Provider alias","original_title":"Alias",
+            "original_language":"en","overview":"","adult":false,
+            "video":false,"release_date":"","genre_ids":[],"popularity":1.0,
+            "vote_average":7.0,"vote_count":100,"poster_path":null,"backdrop_path":null
+        }]
+    });
+    for field in ["recommendations", "similar"] {
+        shelf
+            .tmdb
+            .extra
+            .lock()
+            .unwrap()
+            .insert(format!("/movie/91961/{field}"), page.clone());
+    }
+    shelf
+        .add(Kind::Films, &["Night Train Home (1961)/film.mkv"])
+        .await?;
+    shelf.rest().await?;
+    let (film, snapshot): (Uuid, Value) = sqlx::query_as(
+        "SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind='movie' AND tmdb_id=91961",
+    )
+    .fetch_one(&pool)
+    .await?;
+    for field in ["recommendations", "similar"] {
+        assert_eq!(snapshot[field][0]["tmdb_id"], 91962);
+    }
+    let path = format!("{CONNECTIONS}?related=true");
+    let source = json!({"source":{"work":{"Movie":film}}});
+    let calls = || shelf.tmdb.asked.lock().unwrap().len();
+    let before = calls();
+    let first: ConnectionResponse = shelf.post(&path, source.clone()).await?;
+    assert!(first.related.is_empty());
+    assert_eq!(before, calls());
+
+    let file = shelf.folder.join("Films/Quiet Water/Quiet Water.mkv");
+    fs::create_dir_all(file.parent().unwrap())?;
+    super::scanned::film(&file, 2)?;
+    shelf.scan().await?;
+    let after_scan = calls();
+    let next: ConnectionResponse = shelf.post(&path, source.clone()).await?;
+    assert_eq!(next.related.len(), 1);
+    let title = &next.related[0];
+    assert_eq!(title.title, "Quiet Water");
+    assert_eq!(title.open.library_id, shelf.libraries[0]);
+    assert!(title.reason.is_none());
+    let opened: ConnectionResponse = shelf
+        .post(CONNECTIONS, json!({"source":{"work":title.open.media_id}}))
+        .await?;
+    assert_eq!(opened.title, title.title);
+    assert_eq!(calls(), after_scan);
+
+    let media = Arc::new(PostgresMediaRepository::new(pool.clone()));
+    let settler = MissingMediaSettler::new(media, Duration::from_secs(900));
+    fs::rename(&file, shelf.folder.join("parked.mkv"))?;
+    let result = settler
+        .settle_deleted(
+            LibraryId(shelf.libraries[0]),
+            &[file],
+            chrono::Utc::now(),
+        )
+        .await?;
+    assert_eq!(result.tombstoned, 1);
+    let last: ConnectionResponse = shelf.post(&path, source).await?;
+    assert!(last.related.is_empty());
+    assert_eq!(calls(), after_scan);
+    Ok(())
+}

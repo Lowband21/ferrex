@@ -30,6 +30,7 @@ fn reply() -> ConnectionResponse {
         corpus_revision: 4,
     };
     ConnectionResponse {
+        related: vec![],
         profile: None,
         title: "Patterns on my shelf".into(),
         detail: "Recurring credits".into(),

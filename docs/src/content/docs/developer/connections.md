@@ -125,6 +125,30 @@ again before restoring focus. Discard late responses from earlier
 selections. A title with no matches can omit its automatic suggestion.
 Show an empty state if the viewer explicitly chose a person.
 
+### Offer local titles on phone Details
+
+Append `?related=true` to the initial movie or series Connections read.
+Keep the request body and current `expected` grant unchanged. The optional
+`related` array contains `title`, `subtitle`, a required `open` link and,
+when there is a specific shared fact, a `reason` action. Older servers
+can ignore the query parameter. Treat an absent or empty array as no row.
+Other views, filtered queries and subsequent pages do not add results.
+
+The server reads the selected edition’s stored recommendations and similar
+titles once. It resolves positive TMDB IDs within the same media type
+against the current playable catalog. A series needs an available episode.
+The catalog groups duplicate editions. Local names, dates, artwork and
+routes come from that catalog. Never match by name or render the raw
+provider lists as a fallback. This read makes no request to TMDB.
+
+Show **More like this** below Crew. Remove titles already featured near
+Play. A portrait selection can change the credits above this row without
+replacing its results or sending another title request. A poster opens
+its `open` destination. For a reason, show `reason.label` with an arrow
+and read `reason.request` from the original title when selected. Never
+infer the request from its label or send an interest update. With no
+reason, show **Suggested by TMDB** as plain text.
+
 ## Why titles appear together
 
 Ferrex indexes credits in both directions and keeps a list of matching

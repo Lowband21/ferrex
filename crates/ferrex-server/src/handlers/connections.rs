@@ -2,7 +2,10 @@
 //! request the public person's ID from the server's metadata provider.
 //! No title choices, accounts, library contents or history go with it.
 use crate::infra::{app_state::AppState, demo_mode, errors::AppResult};
-use axum::{Extension, Json, extract::State};
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+};
 use ferrex_core::{
     api::{
         ApiResponse,
@@ -58,10 +61,19 @@ pub(crate) fn prepare(state: &AppState, corpus: AuthorizedCorpus) {
     });
 }
 
+/// Opt in outside the request body so older servers can ignore the hint
+/// without rejecting a signed-in player's ordinary title request.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ConnectionOptions {
+    pub related: bool,
+}
+
 pub async fn explore(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(scope): Extension<SessionScope>,
+    Query(options): Query<ConnectionOptions>,
     Json(request): Json<ConnectionRequest>,
 ) -> AppResult<Json<ApiResponse<ConnectionResponse>>> {
     check_scope(&state, &corpus)?;
@@ -71,7 +83,12 @@ pub async fn explore(
         .flatten();
     let mut response = state
         .media_connections
-        .explore_with_metadata(&corpus, request, metadata.as_deref())
+        .explore_with_metadata(
+            &corpus,
+            request,
+            metadata.as_deref(),
+            options.related,
+        )
         .await?;
     if scope != SessionScope::Full {
         for group in &mut response.groups {

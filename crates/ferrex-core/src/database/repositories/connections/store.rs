@@ -109,6 +109,34 @@ async fn stamp(
     .await?)
 }
 
+/// Provider references have no library ID. Resolve only against the
+/// playable graph, in the seed's media namespace. No lookup per target.
+async fn provider_titles(
+    pool: &PgPool,
+    graph: &Catalog,
+    source: MediaID,
+) -> Result<Vec<usize>> {
+    let kind = match source {
+        MediaID::Movie(_) => "movie",
+        MediaID::Series(_) => "series",
+        _ => return Ok(vec![]),
+    };
+    if !graph.ids.contains_key(&source) {
+        return Err(unavailable());
+    }
+    let ids = sqlx::query_file_scalar!(
+        "src/database/repositories/connections/related.sql",
+        kind,
+        source.as_uuid()
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| graph.title_ids.get(&format!("{kind}:{id}")).copied())
+        .collect())
+}
+
 struct Row {
     kind: String,
     id: Uuid,
@@ -440,7 +468,8 @@ impl ConnectionRepository {
         corpus: &AuthorizedCorpus,
         request: Request,
     ) -> Result<Response> {
-        self.explore_with_metadata(corpus, request, None).await
+        self.explore_with_metadata(corpus, request, None, false)
+            .await
     }
 
     /// Only a deliberate About request may ask the configured metadata
@@ -450,6 +479,7 @@ impl ConnectionRepository {
         corpus: &AuthorizedCorpus,
         mut request: Request,
         metadata: Option<&crate::infra::media::providers::TmdbApiProvider>,
+        include_related: bool,
     ) -> Result<Response> {
         validate(&request)?;
         if request
@@ -504,6 +534,19 @@ impl ConnectionRepository {
             viewer.shelf = Some((summary.title, members));
         }
         let entry = self.catalog(corpus).await?;
+        // Only the initial title read can carry the optional carousel.
+        // Use the actual edition for metadata, even when a different copy
+        // represents this work in Connections.
+        if include_related
+            && let Node::Work(id @ (MediaID::Movie(_) | MediaID::Series(_))) =
+                request.source
+            && request == Request::new(request.source)
+        {
+            viewer.related = Some((
+                id,
+                provider_titles(&self.pool, &entry.graph, id).await?,
+            ));
+        }
         if request.filters.hide_watched && request.view == View::Explore {
             viewer.watched = self.watched(corpus, &entry).await?;
         }

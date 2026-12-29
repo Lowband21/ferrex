@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Only the requested edition, already present in the authorized catalog.\n-- Keep provider order from a snapshot. The legacy tables have no rank.\n-- A newer empty snapshot supersedes any remaining legacy recommendations.\nWITH snapshot AS MATERIALIZED (\n    SELECT payload FROM media_metadata_snapshots\n    WHERE media_kind = $1::text AND media_id = $2\n), lists AS (\n    SELECT n, refs\n    FROM snapshot CROSS JOIN LATERAL (VALUES\n        (1, payload->'recommendations'), (2, payload->'similar')\n    ) AS lists_in(n, refs)\n), refs AS (\n    SELECT n, provider_rank, ref->>'tmdb_id' AS provider\n    FROM lists CROSS JOIN LATERAL jsonb_array_elements(\n        CASE WHEN jsonb_typeof(refs) = 'array' THEN refs ELSE '[]' END\n    ) WITH ORDINALITY AS e(ref, provider_rank)\n    WHERE jsonb_typeof(ref->'tmdb_id') = 'number'\n    UNION ALL\n    SELECT n, id, id::text\n    FROM (\n        SELECT 1, recommended_tmdb_id FROM movie_recommendations WHERE $1 = 'movie' AND movie_id = $2\n        UNION ALL\n        SELECT 2, similar_tmdb_id FROM movie_similar WHERE $1 = 'movie' AND movie_id = $2\n        UNION ALL\n        SELECT 1, recommended_tmdb_id FROM series_recommendations WHERE $1 = 'series' AND series_id = $2\n        UNION ALL\n        SELECT 2, similar_tmdb_id FROM series_similar WHERE $1 = 'series' AND series_id = $2\n    ) AS legacy(n, id)\n    WHERE NOT EXISTS (SELECT 1 FROM snapshot)\n)\nSELECT provider AS \"provider!\" FROM refs\nWHERE provider ~ '^[1-9][0-9]{0,18}$'\nGROUP BY provider\nORDER BY min(n), min(provider_rank), provider COLLATE \"C\"\nLIMIT 256\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "provider!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a8f59ae95342653ebf7f6f118d62077ebd1ac0e47ac6917a29e792633003f07b"
+}

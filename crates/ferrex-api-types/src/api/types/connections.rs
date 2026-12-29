@@ -205,8 +205,22 @@ pub struct ConnectionProfile {
     pub about: Option<ConnectionRequest>,
 }
 
+/// A playable library title for the optional phone row. The reason is a
+/// read rooted at the original work. A provider-only match has no action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelatedTitle {
+    pub open: ConnectionLink,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ConnectionAction>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionResponse {
+    /// Only supplied for title Details when the caller requests the row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<RelatedTitle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ConnectionProfile>,
     pub title: String,

@@ -47,6 +47,14 @@ Choose **About** beside the selected person. You can also start from **Connectio
 
 If the server uses TMDB, opening **About** can ask TMDB for missing details. Selecting a portrait alone uses information already on the server. Library credits still work when TMDB is unavailable.
 
+## Browse more like this on your phone
+
+On iPhone and Android phones, open a movie or series and scroll past **Crew** to **More like this**. Every poster opens a title in a library you can watch. Tap the poster or title for **Details**, or hold the poster and slide to an action.
+
+A reason with an arrow takes you to other matches in **Connections**. For example, **Cast in both · Willem Dafoe** means he acts in both titles. **Suggested theme** comes from keywords or descriptions. Opening a reason leaves your followed topics unchanged. Choose **Back** to return to the row.
+
+**Suggested by TMDB** is a label without an arrow. Ferrex found the title in your library but has no specific connection to show. If the server has no more matches, the row stays out of the way. Choosing a portrait still shows that person's work right under the portrait.
+
 ## Choose what to watch next
 
 Look under **What to watch after**. On wide screens, choose a numbered connection to see its matches. On a phone, scroll down for more groups.

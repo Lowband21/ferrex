@@ -4,7 +4,7 @@
 use super::*;
 
 impl Catalog {
-    fn fact(&self, k: usize) -> Fact {
+    pub(super) fn fact(&self, k: usize) -> Fact {
         let f = &self.facets[k];
         let label = match f.kind {
             FacetKind::Credit(person) => {

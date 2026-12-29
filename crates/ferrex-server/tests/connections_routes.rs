@@ -44,6 +44,91 @@ async fn read(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn related_is_optional_follows_real_reasons_and_respects_media_kind(
+    pool: PgPool,
+) -> Result<()> {
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _dir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (viewer, token) =
+        common::create_test_account(&server, &state, "related").await?;
+    let auth = format!("Bearer {token}");
+    let libs = fixture::Libraries::new();
+    fixture::seed(&pool, libs, 5, 3, false).await?;
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(viewer).execute(&pool).await?;
+    for id in [libs.movies, libs.series] {
+        sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(viewer).bind(id).execute(&pool).await?;
+    }
+    // Movie 2 shares its provider number with series 2. No name matching.
+    sqlx::query("UPDATE movie_references SET tmdb_id=1000002 WHERE tmdb_id=2")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET tmdb_id=1000002 WHERE media_kind='movie' AND tmdb_id=2").execute(&pool).await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=jsonb_build_object('id',tmdb_id)").execute(&pool).await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||$1::jsonb WHERE media_kind='movie' AND tmdb_id=1")
+        .bind(json!({"recommendations":[{"tmdb_id":1000002,"title":"stale text"},{"tmdb_id":900000}]})).execute(&pool).await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||$1::jsonb WHERE media_kind='series' AND tmdb_id IN (1000001,1000002,1000003)")
+        .bind(json!({"keywords":[{"name":"astronomy"}]})).execute(&pool).await?;
+    let movie = json!({"source":{"work":{"Movie":fixture::id(1)}}});
+    let series = json!({"source":{"work":{"Series":fixture::id(1)}}});
+    let root = read(&server, &auth, movie.clone()).await?;
+    assert!(root.related.is_empty());
+    assert!(serde_json::to_value(&root)?.get("related").is_none());
+    let detail = async |request: Value| {
+        let reply = server
+            .post(CONNECTIONS)
+            .add_query_param("related", "true")
+            .add_header("authorization", auth.as_str())
+            .json(&request)
+            .await;
+        reply.assert_status_ok();
+        let value: Value = reply.json();
+        assert!(!value.to_string().contains("PRIVATE HOME TITLE"));
+        assert!(!value.to_string().contains("stale text"));
+        serde_json::from_value::<ConnectionResponse>(value["data"].clone())
+            .unwrap()
+    };
+    let mut movies = detail(movie.clone()).await;
+    let links = std::mem::take(&mut movies.related);
+    assert_eq!(movies, root);
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        serde_json::to_value(links[0].open.media_id)?,
+        json!({"Movie":fixture::id(2)})
+    );
+    let tv = detail(series.clone()).await;
+    assert_eq!(tv.related.len(), 2);
+    for link in &tv.related {
+        assert_eq!(link.open.library_id, libs.series);
+        let reason = link.reason.as_ref().unwrap();
+        assert_eq!(reason.label, "Astronomy");
+        let matches = detail(serde_json::to_value(&reason.request)?).await;
+        assert!(matches.related.is_empty());
+        assert!(
+            matches
+                .groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .any(|c| c.open.as_ref() == Some(&link.open))
+        );
+    }
+    sqlx::query("UPDATE media_files SET is_available=false WHERE media_id IN (SELECT id FROM episode_references WHERE series_id=$1) AND library_id=$2")
+        .bind(fixture::id(2)).bind(libs.series).execute(&pool).await?;
+    assert_eq!(detail(series).await.related.len(), 1);
+    assert_eq!(detail(movie).await.related, links);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn profiles_only_enrich_an_explicit_authorized_person_read(
     pool: PgPool,
 ) -> Result<()> {

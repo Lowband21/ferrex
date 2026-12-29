@@ -79,6 +79,149 @@ fn trace() -> ConnectionRequest {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn related_uses_the_selected_copy_and_changes_destination_when_an_edition_disappears(
+    pool: PgPool,
+) -> Result<()> {
+    let first = library(&pool, "movies").await?;
+    let second = library(&pool, "movies").await?;
+    let owner = account(&pool, first).await?;
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)")
+        .bind(owner).bind(second).execute(&pool).await?;
+    let seed = film(&pool, first, 949, &[]).await?;
+    let other_seed = film(&pool, second, 949, &[]).await?;
+    let original = film(&pool, first, 1100, &[]).await?;
+    let preferred = film(&pool, second, 1100, &[]).await?;
+    // These copies win the catalog's ordinary tie break by title.
+    sqlx::query("UPDATE movie_references SET title='Alternate '||tmdb_id WHERE library_id=$1")
+        .bind(second).execute(&pool).await?;
+    let refs = json!({"recommendations":[{"tmdb_id":949},{"tmdb_id":1100}]});
+    metadata(&pool, "movie", seed, 949, refs).await?;
+    metadata(&pool, "movie", other_seed, 949, json!({})).await?;
+    let repo = ConnectionRepository::new(pool.clone());
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let grant = access.resolve_corpus(owner).await?;
+    let read = |id| {
+        repo.explore_with_metadata(
+            &grant,
+            ConnectionRequest::new(work(id)),
+            None,
+            true,
+        )
+    };
+    assert!(read(other_seed).await?.related.is_empty());
+    let before = read(seed).await?.related;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].open.media_id, MediaID::Movie(MovieID(preferred)));
+    assert_eq!(before[0].open.library_id, second);
+    sqlx::query("UPDATE media_files SET is_available=false WHERE media_id=$1")
+        .bind(preferred)
+        .execute(&pool)
+        .await?;
+    let after = read(seed).await?.related;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].open.media_id, MediaID::Movie(MovieID(original)));
+    assert_eq!(after[0].open.library_id, first);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn related_resolves_a_snapshot_or_legacy_lists_only_within_playable_libraries(
+    pool: PgPool,
+) -> Result<()> {
+    let library_id = library(&pool, "movies").await?;
+    let private = library(&pool, "movies").await?;
+    let account_id = account(&pool, library_id).await?;
+    let heat = film(&pool, library_id, 949, &[]).await?;
+    let amelie = film(&pool, library_id, 194, &[]).await?;
+    let hidden = film(&pool, private, 1200, &[]).await?;
+    sqlx::query("UPDATE movie_references SET title = CASE WHEN id=$1 THEN 'Heat' ELSE 'Amélie' END WHERE library_id=$2")
+        .bind(heat).bind(library_id).execute(&pool).await?;
+    let refs = json!({
+        "id":949,
+        "recommendations":[{"tmdb_id":1100,"title":"Collateral"}, {"tmdb_id":0}, {"tmdb_id":-54}, {"title":"Amélie"}, {"tmdb_id":"194"}, {"tmdb_id":949}],
+        "similar":[{"tmdb_id":1200,"title":"Thief"},{"tmdb_id":1100,"title":"Repeat"}]
+    });
+    metadata(&pool, "movie", heat, 949, refs).await?;
+    let repo = ConnectionRepository::new(pool.clone());
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let corpus = access.resolve_corpus(account_id).await?;
+    let details = || {
+        repo.explore_with_metadata(
+            &corpus,
+            ConnectionRequest::new(work(heat)),
+            None,
+            true,
+        )
+    };
+    assert!(details().await?.related.is_empty());
+    assert!(
+        repo.explore_with_metadata(
+            &corpus,
+            ConnectionRequest::new(work(hidden)),
+            None,
+            true
+        )
+        .await
+        .is_err()
+    );
+    // A same-name remake cannot stand in for the missing work.
+    sqlx::query("UPDATE movie_references SET title='Collateral' WHERE id=$1")
+        .bind(amelie)
+        .execute(&pool)
+        .await?;
+    assert!(details().await?.related.is_empty());
+    let collateral = film(&pool, library_id, 1100, &[]).await?;
+    let art = Uuid::new_v4();
+    metadata(
+        &pool,
+        "movie",
+        collateral,
+        1100,
+        json!({"release_date":"2004-01-25", "primary_poster_iid":art}),
+    )
+    .await?;
+    let row = details().await?.related;
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0].title, "Film 1100");
+    assert!(row[0].subtitle.contains("2004"));
+    assert_eq!(row[0].open.poster_iid, Some(art));
+    assert_eq!(row[0].open.library_id, library_id);
+    assert_eq!(row[0].open.media_id, MediaID::Movie(MovieID(collateral)));
+    assert!(row[0].reason.is_none());
+
+    // The normalized tables are a fallback, never a way to resurrect a correction.
+    sqlx::query("INSERT INTO movie_recommendations(movie_id,library_id,batch_id,recommended_tmdb_id,title) VALUES($1,$2,1,1100,'Provider label')")
+        .bind(heat).bind(library_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_similar(movie_id,library_id,batch_id,similar_tmdb_id,title) VALUES($1,$2,1,1100,'Other label')")
+        .bind(heat).bind(library_id).execute(&pool).await?;
+    metadata(
+        &pool,
+        "movie",
+        heat,
+        949,
+        json!({"recommendations":[],"similar":null}),
+    )
+    .await?;
+    assert!(details().await?.related.is_empty());
+    sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_id=$1")
+        .bind(heat)
+        .execute(&pool)
+        .await?;
+    assert_eq!(details().await?.related, row);
+    sqlx::query("UPDATE media_files SET is_available=false WHERE media_id=$1")
+        .bind(collateral)
+        .execute(&pool)
+        .await?;
+    assert!(details().await?.related.is_empty());
+    sqlx::query("DELETE FROM account_library_grants WHERE account_id=$1")
+        .bind(account_id)
+        .execute(&pool)
+        .await?;
+    assert!(matches!(details().await, Err(MediaError::Conflict(_))));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn hidden_shortcuts_corrected_credits_and_revocations_do_not_leak(
     pool: PgPool,
 ) -> Result<()> {

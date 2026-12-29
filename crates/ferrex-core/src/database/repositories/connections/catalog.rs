@@ -207,6 +207,8 @@ impl Facet {
 pub(super) struct Catalog {
     pub works: Vec<Work>,
     pub ids: HashMap<MediaID, usize>,
+    /// Canonical playable movie and series by namespaced provider ID.
+    pub title_ids: HashMap<String, usize>,
     pub people: HashMap<i64, Person>,
     pub facets: Vec<Facet>,
     pub topics: HashMap<String, usize>,
@@ -251,12 +253,18 @@ impl Catalog {
                     a.link.media_id.as_uuid().cmp(b.link.media_id.as_uuid())
                 })
         });
-        let mut identities = HashMap::<String, usize>::new();
+        let mut episode_ids = HashMap::new();
         let mut catalog = Self::default();
-        for source in sources {
+        for mut source in sources {
             let i = catalog.works.len();
-            if let Some(identity) = &source.identity {
-                let at = *identities.entry(identity.clone()).or_insert(i);
+            if let Some(identity) = source.identity.take() {
+                let identities =
+                    if matches!(source.link.media_id, MediaID::Episode(_)) {
+                        &mut episode_ids
+                    } else {
+                        &mut catalog.title_ids
+                    };
+                let at = *identities.entry(identity).or_insert(i);
                 if at != i {
                     catalog.ids.insert(source.link.media_id, at);
                     catalog.works[at].editions.push(source.link.media_id);

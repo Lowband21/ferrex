@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 
 mod evidence;
 mod patterns;
+mod related;
 use patterns::Pattern;
 
 pub(super) struct Selection<'a> {
@@ -136,9 +137,14 @@ impl Selection<'_> {
     }
 
     fn score(&self, i: usize) -> u32 {
+        self.score_shared(i, &self.shared(i))
+    }
+
+    fn score_shared(&self, i: usize, shared: &[usize]) -> u32 {
         let mut people = HashSet::new();
-        self.shared(i)
-            .into_iter()
+        shared
+            .iter()
+            .copied()
             .filter(|&k| match self.graph.facets[k].kind {
                 FacetKind::Credit(p) => people.insert(p),
                 _ => true,
@@ -483,6 +489,7 @@ impl Explore<'_> {
         // one lead suggestion even when three of its members worked together.
         let mut used = HashSet::new();
         let mut franchises = HashSet::new();
+        let mut row = Vec::new();
         let mut count = [0usize; 3];
         if let Some(franchise) = &seed.franchise {
             franchises.insert(franchise);
@@ -513,6 +520,14 @@ impl Explore<'_> {
                 continue;
             }
             let candidates = s.sorted(Pattern::single(k));
+            if self.viewer.related.is_some()
+                && f.subject_or_credit()
+                && !f.broad
+            {
+                // Reuse the existing sorted postings. The preview shows at
+                // most two of these, even for a large body of work.
+                row.extend(candidates.iter().copied().take(related::PREVIEW));
+            }
             let mut g = self.suggestions(
                 Pattern::single(k),
                 match f.kind {
@@ -573,6 +588,9 @@ impl Explore<'_> {
                 count[category] += 1;
                 out.groups.push(g);
             }
+        }
+        if let Some((source, provider)) = &self.viewer.related {
+            out.related = s.related_titles(*source, provider, &row);
         }
     }
 

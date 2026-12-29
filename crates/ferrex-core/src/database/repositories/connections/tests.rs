@@ -104,6 +104,141 @@ fn suggestions(r: &Response, kind: Kind) -> Vec<String> {
 }
 
 #[test]
+fn related_titles_reuse_only_specific_evidence_and_keep_the_original_edition() {
+    let mut works = vec![
+        work(
+            1,
+            "Origin",
+            &[(21, "Cast"), (40, "Director")],
+            &["wiretap", "cold case", "fight"],
+            97,
+        ),
+        work(2, "Cast match", &[(21, "Cast")], &[], 89),
+        work(3, "Another cast match", &[(21, "Cast")], &[], 91),
+        work(4, "Different job", &[(21, "Director")], &[], 99),
+        work(5, "Genre only", &[], &[], 89),
+        work(6, "Broad", &[], &["fight"], 89),
+        work(7, "Tape", &[], &["audio recording"], 80),
+        work(8, "Cold", &[], &["cold case"], 81),
+    ];
+    let mut alternate = work(9, "Origin alternate", &[], &[], 92);
+    alternate.identity = Some("movie:1".into());
+    works.push(alternate);
+    let graph = Catalog::build(works);
+    let viewer = Viewer {
+        related: Some((
+            film(9),
+            [1, 2, 2, 3, 4].map(|n| graph.ids[&film(n)]).to_vec(),
+        )),
+        ..Default::default()
+    };
+    let read = |viewer| graph.explore(Request::new(item(9)), viewer).unwrap();
+    let mut page = read(&viewer);
+    let row = std::mem::take(&mut page.related);
+    assert_eq!(page, read(&Viewer::default()));
+    let id = |n| row.iter().find(|t| t.open.media_id == film(n)).unwrap();
+    assert_eq!(row.len(), 5);
+    assert_eq!(
+        id(2).reason.as_ref().unwrap().label,
+        "Cast in both · Person 21"
+    );
+    assert!(id(4).reason.is_none());
+    assert_eq!(
+        id(7).reason.as_ref().unwrap().label,
+        "Suggested theme · Listening for clues"
+    );
+    assert_eq!(id(8).reason.as_ref().unwrap().label, "Cold case");
+    let labels = row[..3]
+        .iter()
+        .map(|t| &t.reason.as_ref().unwrap().label)
+        .collect::<HashSet<_>>();
+    assert_eq!(labels.len(), 3);
+    for title in &row {
+        if let Some(reason) = &title.reason {
+            assert_eq!(reason.request.source, item(9));
+            let next = graph
+                .explore(reason.request.clone(), &Viewer::default())
+                .unwrap();
+            assert!(next.related.is_empty());
+            assert!(
+                next.groups
+                    .iter()
+                    .flat_map(|g| &g.items)
+                    .any(|item| item.open.as_ref() == Some(&title.open))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_repeated_director_can_give_way_to_another_shared_fact() {
+    let graph = Catalog::build(vec![
+        work(1, "Opening", &[(4, "Director"), (5, "Cast")], &[], 94),
+        work(2, "First", &[(4, "Director"), (5, "Cast")], &[], 94),
+        work(3, "Next", &[(4, "Director"), (5, "Cast")], &[], 94),
+    ]);
+    let page = graph
+        .explore(
+            Request::new(item(1)),
+            &Viewer {
+                related: Some((
+                    film(1),
+                    vec![graph.ids[&film(2)], graph.ids[&film(3)]],
+                )),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(page.related.len(), 2);
+    let first = page.related[0].reason.as_ref().unwrap();
+    let next = page.related[1].reason.as_ref().unwrap();
+    assert_eq!(first.label, "Director of both · Person 4");
+    assert_eq!(first.request.topic.as_deref(), Some("person:4:Director"));
+    assert_eq!(next.label, "Cast in both · Person 5");
+    assert_eq!(next.request.topic.as_deref(), Some("person:5:Cast"));
+}
+
+#[test]
+fn related_keeps_long_provider_lists_and_fills_short_ones_from_the_same_postings()
+ {
+    let mut works = (1..=19)
+        .map(|n| work(n, &format!("Movie {n}"), &[], &[], 92))
+        .collect::<Vec<_>>();
+    works.extend(
+        (20..=37).map(|n| {
+            work(n, &format!("Show {n}"), &[(70, "Creator")], &[], 99)
+        }),
+    );
+    let graph = Catalog::build(works);
+    let viewer = Viewer {
+        related: Some((
+            film(1),
+            (2..=19).map(|n| graph.ids[&film(n)]).collect(),
+        )),
+        ..Default::default()
+    };
+    let row = graph
+        .explore(Request::new(item(1)), &viewer)
+        .unwrap()
+        .related;
+    assert_eq!(
+        row.iter().map(|t| t.open.media_id).collect::<Vec<_>>(),
+        (2..=19).map(film).collect::<Vec<_>>()
+    );
+    assert!(row.iter().all(|t| t.reason.is_none()));
+    let viewer = Viewer {
+        related: Some((film(20), vec![])),
+        ..Default::default()
+    };
+    let page = graph.explore(Request::new(item(20)), &viewer).unwrap();
+    assert_eq!(page.related.len(), 10);
+    assert!(
+        page.related.iter().all(|t| t.reason.as_ref().unwrap().label
+            == "Creator of both · Person 70")
+    );
+}
+
+#[test]
 fn bridges_require_independent_evidence_and_respect_constraints_on_the_result()
 {
     let mut sources = corpus();

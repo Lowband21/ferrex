@@ -18,7 +18,7 @@ use crate::{
         ConnectionLink as Link, ConnectionNode as Node,
         ConnectionProfile as Profile, ConnectionRequest as Request,
         ConnectionResponse as Response, ConnectionView as View, CreditCoverage,
-        InterestUpdate,
+        InterestUpdate, RelatedTitle,
     },
     error::{MediaError, Result},
 };
@@ -81,6 +81,9 @@ fn validate(r: &Request) -> Result<()> {
 }
 
 struct Viewer {
+    /// The requested edition and its provider matches, already resolved to
+    /// indices in the same authorized catalog. None outside title Details.
+    related: Option<(MediaID, Vec<usize>)>,
     watched: HashSet<MediaID>,
     following: BTreeSet<String>,
     unavailable_interests: Vec<uuid::Uuid>,
@@ -91,6 +94,7 @@ struct Viewer {
 impl Viewer {
     fn new(authority: ConnectionAuthority) -> Self {
         Self {
+            related: None,
             watched: HashSet::new(),
             following: BTreeSet::new(),
             shelf: None,
