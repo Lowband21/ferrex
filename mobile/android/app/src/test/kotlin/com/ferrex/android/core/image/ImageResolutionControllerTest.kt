@@ -66,19 +66,51 @@ class ImageResolutionControllerTest {
     }
 
     @Test
-    fun networkFailureKeepsStaleReadyCacheVisibleWithoutSchedulingPendingRetry() = runTest {
+    fun staleReadyArtStaysVisibleUntilAFreshLookupReplacesOnlyItsToken() = runTest {
         val resolver = FakeImageResolver()
         val image = key(4, BrowseImageCategory.Episode)
-        resolver.resolveResults += mapOf(image to ready(image, "cached-token", stale = true, offlineMessage = "offline"))
+        val other = key(5, BrowseImageCategory.Poster)
+        val stale = ready(image, "cached-token", stale = true, offlineMessage = "offline")
+        val fresh = ready(image, "new-token")
+        resolver.resolveResults += mapOf(image to stale, other to ready(other, "healthy"))
+        resolver.resolveResults += mapOf(image to fresh)
         val controller = controller(resolver)
 
-        controller.setVisibleImages(scope, listOf(image))
-        runCurrent()
+        controller.setVisibleImages(scope, listOf(image, other))
+        advanceTimeBy(4_999)
+        assertEquals(stale, controller.state.value.resolutionFor(image))
+        assertEquals(5_000L, controller.state.value.scheduledRetryAtMillis)
+        assertEquals(1, resolver.resolveRequests.size)
 
-        val staleReady = controller.state.value.resolutions[image] as ImageResolution.Ready
-        assertTrue(staleReady.stale)
-        assertEquals("offline", staleReady.offlineMessage)
-        assertEquals("cached-token", staleReady.token)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(listOf(image, other), listOf(image)), resolver.resolveRequests)
+        assertTrue(resolver.retryRequests.isEmpty())
+        assertEquals(fresh, controller.state.value.resolutionFor(image))
+        assertEquals(ready(other, "healthy"), controller.state.value.resolutionFor(other))
+        assertNull(controller.state.value.scheduledRetryAtMillis)
+        controller.close()
+    }
+
+    @Test
+    fun prolongedOutageBoundsCachedPosterRetriesAndResumeCanRecover() = runTest {
+        val resolver = FakeImageResolver()
+        val poster = key(40, BrowseImageCategory.Poster)
+        val stale = ready(poster, "cached", stale = true, offlineMessage = "offline")
+        repeat(4) { resolver.resolveResults += mapOf(poster to stale) }
+        resolver.resolveResults += mapOf(poster to ready(poster, "cached"))
+        val controller = controller(resolver)
+
+        controller.setVisibleImages(scope, listOf(poster))
+        advanceTimeBy(60_000)
+        assertEquals(4, resolver.resolveRequests.size)
+        assertEquals(stale, controller.state.value.resolutionFor(poster))
+        assertNull(controller.state.value.scheduledRetryAtMillis)
+
+        controller.retryVisibleNow(restored = false)
+        runCurrent()
+        assertEquals(5, resolver.resolveRequests.size)
+        assertEquals(ready(poster, "cached"), controller.state.value.resolutionFor(poster))
         assertNull(controller.state.value.scheduledRetryAtMillis)
         assertTrue(resolver.retryRequests.isEmpty())
         controller.close()

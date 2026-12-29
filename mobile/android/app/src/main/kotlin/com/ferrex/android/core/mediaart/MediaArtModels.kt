@@ -223,10 +223,9 @@ sealed interface MediaArtVisualState {
                 url = resolution.url,
                 quality = MediaArtSourceQuality.ManifestReady,
                 stateLabel = resolution.label,
-                screenshotLabels = buildList {
-                    if (resolution.stale) add("Stale/offline")
-                    resolution.offlineMessage?.let { add("Offline: $it") }
-                },
+                // A failed manifest refresh can still yield a usable poster or wide card.
+                // Keep freshness in the resolution and cache diagnostics.
+                screenshotLabels = emptyList(),
             )
             is ImageResolution.Pending -> fallback?.toLoadedState(
                 stateLabel = resolution.label,

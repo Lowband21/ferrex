@@ -94,6 +94,23 @@ class MediaArtModelsTest {
     }
 
     @Test
+    fun cachedPostersAndWideCardsKeepTheirImagesWithoutNetworkBadgesOrAnnouncements() {
+        for (category in listOf(BrowseImageCategory.Poster, BrowseImageCategory.Backdrop)) {
+            val art = art(category)
+            val cached = ImageResolution.Ready(
+                art.requestKey!!, "http://blob", "token", stale = true, offlineMessage = "Bad Gateway",
+            )
+            val shown = MediaArtVisualState.from(art, cached) as MediaArtVisualState.Loaded
+            assertEquals(cached.url, shown.url)
+            assertEquals(cached.label, shown.stateLabel)
+            assertTrue(shown.screenshotLabels.isEmpty())
+            val card = MobileMediaCardPresenter.state(art, cached, fallback = null, progressLabel = "10 min left")
+            assertEquals(listOf("10 min left"), card.visibleBadges)
+            assertEquals("Signal. 10 min left", card.contentDescription("Signal", null, null))
+        }
+    }
+
+    @Test
     fun visualStatesExposeScreenshotableMissingPendingFailedStaleAndLowQualityLabels() {
         val poster = art(BrowseImageCategory.Poster)
         val fallback = MediaArtFallback("http://ferrex.local/api/v1/images/iid/${poster.requestKey!!.iid}", "Poster IID fallback")
@@ -111,8 +128,8 @@ class MediaArtModelsTest {
         ) as MediaArtVisualState.Loaded
         val stale = MediaArtVisualState.from(
             poster,
-            ImageResolution.Ready(poster.requestKey!!, url = "http://blob", token = "token", stale = true, offlineMessage = "offline"),
-        ) as MediaArtVisualState.Loaded
+            ImageResolution.Pending(poster.requestKey!!, retryAfterMillis = 2500, retryAtMillis = 3000, stale = true),
+        ) as MediaArtVisualState.Placeholder
         val denied = MediaArtVisualState.from(
             poster,
             ImageResolution.Failed(poster.requestKey!!, "Access refused", retryable = false),

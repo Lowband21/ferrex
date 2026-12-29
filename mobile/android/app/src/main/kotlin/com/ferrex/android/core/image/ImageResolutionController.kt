@@ -224,7 +224,12 @@ class ImageResolutionController(
                 window.revalidate.remove(key)
                 continue
             }
-            if (value is ImageResolution.Ready && !value.stale) window.revalidate.remove(key)
+            if (value is ImageResolution.Ready) {
+                // retryPendingOrFailed trusts Ready records on disk. Recheck a transient
+                // cache hit through the manifest without rejecting its usable blob.
+                if (value.stale && value.retryManifest) window.revalidate.add(key)
+                else window.revalidate.remove(key)
+            }
             if (value is ImageResolution.Ready && key !in window.revalidate) {
                 readyCache.remove(key.cacheKey)
                 readyCache[key.cacheKey] = value

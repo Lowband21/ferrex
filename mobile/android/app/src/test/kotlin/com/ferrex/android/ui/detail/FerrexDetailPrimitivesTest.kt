@@ -108,11 +108,26 @@ class FerrexDetailPrimitivesTest {
 
         assertEquals(MediaArtFitPolicy.ArtDirectedCrop, backdropPresentation.fitPolicy)
         assertEquals(MediaArtGrounding.Flat, backdropPresentation.grounding)
-        assertTrue(backdropPresentation.badges.contains("Stale/offline"))
-        assertTrue(backdropPresentation.contentDescription.contains("Offline: server unreachable"))
+        assertTrue(backdropPresentation.badges.isEmpty())
+        assertTrue(backdropPresentation.contentDescription.contains("ready but stale/offline"))
 
         assertEquals(MediaArtFitPolicy.Contain, profilePresentation.fitPolicy)
         assertEquals(MediaArtGrounding.TheaterPlateContactShadow, profilePresentation.grounding)
+    }
+
+    @Test
+    fun cachedPostersKeepDetailAndRailBadgesFreeOfTransportErrors() {
+        val cached = DetailImageState.Ready("stale-offline-ready", staleOffline = true, offlineMessage = "Bad Gateway")
+        val poster = page(heroForegroundState = cached).hero.foreground!!
+        val rail = playRail().copy(items = listOf(railItem("related", cached).copy(art = poster, badge = "Watched")))
+        val mode = DetailSurfaceInteractionMode.TvDpad
+
+        val hero = DetailPrimitivePresenter.media("movie:1", poster, mode, "poster")
+        assertTrue(hero.badges.isEmpty())
+        assertFalse(hero.contentDescription.contains("Bad Gateway"))
+        val item = DetailPrimitivePresenter.rail("movie:1", rail, mode).items.single()
+        assertEquals(listOf("Watched"), item.badges)
+        assertTrue(item.media.badges.isEmpty())
     }
 
     @Test

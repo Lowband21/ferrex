@@ -70,6 +70,8 @@ sealed interface ImageResolution {
         override val stale: Boolean = false,
         val offlineMessage: String? = null,
         override val retryNotBeforeMillis: Long? = null,
+        /** A cached blob can still render while a transient manifest lookup needs another attempt. */
+        val retryManifest: Boolean = stale,
     ) : ImageResolution {
         override val label: String = if (stale) "stale-offline-ready" else "ready"
     }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.verifiedTestScope
@@ -16,6 +17,7 @@ import com.ferrex.android.core.library.LibrarySyncResult
 import com.ferrex.android.core.watch.ContinueWatchingCard
 import com.ferrex.android.core.watch.ContinueWatchingProgressState
 import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.RenderedScreen.Companion.label
 import com.ferrex.android.ui.components.LocalImageDelivery
 import com.ferrex.android.ui.components.rememberVisibleImageResolutionState
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
@@ -70,7 +72,13 @@ class PhoneHomeArtworkRecoveryTest {
     @Test fun aSuccessfulStatusWithAnInterruptedBodyAlsoRecoversInPlace() =
         recoverShelf { it.setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY) }
 
-    private fun recoverShelf(interrupt: (MockResponse) -> MockResponse) {
+    @Test fun cachedShelfPaintsBothPostersWithoutNetworkBadgesDuringAManifestOutage() =
+        recoverShelf(manifestUnavailable = true)
+
+    private fun recoverShelf(
+        manifestUnavailable: Boolean = false,
+        interrupt: (MockResponse) -> MockResponse = { it },
+    ) {
         val first = AtomicInteger()
         val second = AtomicInteger()
         val manifests = AtomicInteger()
@@ -91,6 +99,10 @@ class PhoneHomeArtworkRecoveryTest {
                 fun response(bytes: ByteArray) = MockResponse()
                     .setHeader("Content-Type", "image/png").setBody(Buffer().write(bytes))
                 return when (request.path) {
+                    "/api/v1/images/manifest" -> {
+                        manifests.incrementAndGet()
+                        MockResponse().setStatus("HTTP/1.1 502 Bad Gateway").setHeader("Retry-After", "60")
+                    }
                     "/api/v1/images/blob/first" -> if (first.incrementAndGet() == 1) interrupt(response(blue)) else response(blue)
                     "/api/v1/images/blob/second" -> { second.incrementAndGet(); response(green) }
                     else -> MockResponse().setResponseCode(404)
@@ -100,15 +112,19 @@ class PhoneHomeArtworkRecoveryTest {
         server.start()
         val scope = verifiedTestScope(server.url("/").toString(), "viewer")
         val cache = ImageDiskCache(temp.newFolder())
-        val repo = ImageRepository(object : ImageManifestTransport {
+        fun record(key: ImageRequestKey): ImageManifestRecord {
+            val token = if (key.iid.endsWith("1")) "first" else "second"
+            return ImageManifestRecord(key, ManifestImageStatus.Ready(token))
+        }
+        val transport = if (manifestUnavailable) {
+            OkHttpImageManifestTransport(OkHttpClient(), ServerConfig().apply { setUrl(server.url("/").toString()) })
+        } else object : ImageManifestTransport {
             override suspend fun fetchManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>> {
                 manifests.incrementAndGet()
-                return LibrarySyncResult.Success(keys.map { key ->
-                    val token = if (key.iid.endsWith("1")) "first" else "second"
-                    ImageManifestRecord(key, ManifestImageStatus.Ready(token))
-                })
+                return LibrarySyncResult.Success(keys.map(::record))
             }
-        }, cache)
+        }
+        val repo = ImageRepository(transport, cache)
         val pipeline = FerrexImagePipeline(RuntimeEnvironment.getApplication(), OkHttpClient(), cache)
         val loader = pipeline.imageLoader(scope)
         val items = (1..2).map { id ->
@@ -122,6 +138,7 @@ class PhoneHomeArtworkRecoveryTest {
         val row = HomeFeatureRow("shelf", "Shelf", "", HomeRowKind.Collection, HomeRowState.Ready, items)
         val keys = HomeImageDemand.keys(HomeFeatureState(HomeStatus.Ready, "Home", "", listOf(row)), true)
         try {
+            if (manifestUnavailable) keys.forEach { cache.writeManifestEntry(scope, record(it)) }
             // Drive the frame clock explicitly. Robolectric resets its window
             // choreographer between cases, including after a successful decode.
             RenderedScreen(1080, 2400, television = false) {
@@ -144,7 +161,10 @@ class PhoneHomeArtworkRecoveryTest {
                 // Let the real Coil crossfade finish. Both cards must actually
                 // paint their own image, even when one responded much later.
                 screen.settle()
-                val posters = screen.nodes().filter {
+                val nodes = screen.nodes()
+                val labels = nodes.map { it.label() }
+                assertTrue(labels.none { "Stale/offline" in it || "Bad Gateway" in it })
+                val posters = nodes.filter {
                     it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("media-art.") == true
                 }.sortedBy { it.boundsInRoot.left }
                 assertEquals(2, posters.size)
@@ -156,8 +176,9 @@ class PhoneHomeArtworkRecoveryTest {
                 assertTrue("sibling poster ${colors[1].toUInt().toString(16)}", Color.green(colors[1]) > 200 && Color.blue(colors[1]) < 50)
             }
             assertEquals(1, manifests.get())
-            assertEquals(1L, loader.posterSeedDiagnostics()!!.loadErrors)
-            assertEquals(2, first.get())
+            assertEquals(manifestUnavailable, cache.diagnosticSnapshot(scope).staleOfflineMarkerPresent)
+            assertEquals(if (manifestUnavailable) 0L else 1L, loader.posterSeedDiagnostics()!!.loadErrors)
+            assertEquals(if (manifestUnavailable) 1 else 2, first.get())
             assertEquals(1, second.get())
         } finally {
             pipeline.clear(scope)

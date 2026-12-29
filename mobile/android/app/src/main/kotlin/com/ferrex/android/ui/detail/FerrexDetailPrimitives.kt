@@ -1655,10 +1655,7 @@ private fun DetailRailItem.progressLabel(kind: DetailRailKind): String? = progre
 }
 
 private fun DetailImageState.badges(): List<String> = when (this) {
-    is DetailImageState.Ready -> buildList {
-        if (staleOffline) add("Stale/offline")
-        offlineMessage?.let { add("Offline: $it") }
-    }
+    is DetailImageState.Ready -> emptyList()
     is DetailImageState.Pending -> buildList {
         add("Pending")
         if (staleOffline) add("Stale/offline")

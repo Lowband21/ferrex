@@ -14,6 +14,7 @@ import ferrex.image.ImageManifestResponse
 import ferrex.image.ImageStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
@@ -31,7 +32,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 
-@OptIn(ExperimentalUnsignedTypes::class)
+@OptIn(ExperimentalUnsignedTypes::class, ExperimentalCoroutinesApi::class)
 class ImageRepositoryTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
@@ -140,15 +141,67 @@ class ImageRepositoryTest {
         assertEquals("http://ferrex.local/api/v1/images/blob/cached-token", ready.url)
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cachedPostersRecoverFromAGatewayFailureInPlaceWithTheSameUrls() = runTest {
+        val fixture = Fixture()
+        val posters = listOf(key(42, BrowseImageCategory.Poster), key(43, BrowseImageCategory.Poster))
+        val records = posters.map { ImageManifestRecord(it, ManifestImageStatus.Ready("cached-${it.iid}")) }
+        records.forEach { fixture.cache.writeManifestEntry(fixture.scope, it) }
+        val controller = controller(fixture)
+        fixture.transport.result = LibrarySyncResult.Failure(LibrarySyncFailure.Http(502, "Bad Gateway", 8_000))
+        controller.setVisibleImages(fixture.scope, posters)
+        runCurrent()
+        val cached = posters.map { controller.state.value.resolutionFor(it) as ImageResolution.Ready }
+        assertTrue(cached.all { it.stale && it.offlineMessage == "Bad Gateway" })
+        assertTrue(fixture.cache.diagnosticSnapshot(fixture.scope).staleOfflineMarkerPresent)
+
+        fixture.transport.result = LibrarySyncResult.Success(records)
+        advanceTimeBy(7_999)
+        assertEquals(1, fixture.transport.requested.size)
+        advanceTimeBy(1)
+        runCurrent()
+        // A retry that just rereads Ready records from disk would falsely look like recovery.
+        assertEquals(listOf(posters, posters), fixture.transport.requested)
+        cached.forEach { old ->
+            val recovered = controller.state.value.resolutionFor(old.key) as ImageResolution.Ready
+            assertEquals(old.url, recovered.url)
+            assertFalse(recovered.stale)
+            assertNull(recovered.offlineMessage)
+        }
+        assertFalse(fixture.cache.diagnosticSnapshot(fixture.scope).staleOfflineMarkerPresent)
+        assertNull(controller.state.value.scheduledRetryAtMillis)
+        controller.close()
+    }
+
+    @Test
+    fun aNonRetryableManifestResponseDoesNotPollOrResurrectDeniedPosters() = runTest {
+        val fixture = Fixture()
+        val poster = key(44, BrowseImageCategory.Poster)
+        fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(poster, ManifestImageStatus.Ready("cached")))
+        val controller = controller(fixture)
+        fixture.transport.result = LibrarySyncResult.Failure(LibrarySyncFailure.Http(400, "Bad Request"))
+        controller.setVisibleImages(fixture.scope, listOf(poster))
+        runCurrent()
+        assertTrue((controller.state.value.resolutionFor(poster) as ImageResolution.Ready).stale)
+        assertNull(controller.state.value.scheduledRetryAtMillis)
+
+        controller.setVisibleImages(fixture.scope, emptyList())
+        fixture.transport.result = LibrarySyncResult.Failure(LibrarySyncFailure.Http(403, "Forbidden"))
+        controller.setVisibleImages(fixture.scope, listOf(poster))
+        runCurrent()
+        controller.retryVisibleNow()
+        advanceTimeBy(30_000)
+        assertEquals(2, fixture.transport.requested.size)
+        assertFalse((controller.state.value.resolutionFor(poster) as ImageResolution.Failed).retryable)
+        assertEquals(ManifestCacheRead.Missing, fixture.cache.readManifestEntry(fixture.scope, poster))
+        controller.close()
+    }
+
     @Test
     fun aBrokenCachedBlobCannotBypassManifestRetryAfterOnResumeOrRestoration() = runTest {
         val fixture = Fixture()
         val image = key(41, BrowseImageCategory.Poster)
-        val repository = ImageRepository(
-            fixture.transport, fixture.cache, StandardTestDispatcher(testScheduler), clockMillis = { currentTime },
-        )
-        val controller = ImageResolutionController(repository, backgroundScope, clockMillis = { currentTime })
+        val controller = controller(fixture)
         fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(image, ManifestImageStatus.Ready("old")))
         fixture.transport.result = LibrarySyncResult.Failure(LibrarySyncFailure.Http(429, "busy", 12_000))
         controller.setVisibleImages(fixture.scope, listOf(image))
@@ -547,6 +600,13 @@ class ImageRepositoryTest {
             "https://image.tmdb.org/t/p/w342/poster.jpg",
             TmdbImageFallbackPolicy.publicCdnUrl("/poster.jpg", BrowseImageCategory.Poster, productCopyAllowsPublicCdn = true),
         )
+    }
+
+    private fun TestScope.controller(fixture: Fixture): ImageResolutionController {
+        val repository = ImageRepository(
+            fixture.transport, fixture.cache, StandardTestDispatcher(testScheduler), clockMillis = { currentTime },
+        )
+        return ImageResolutionController(repository, backgroundScope, clockMillis = { currentTime })
     }
 
     private inner class Fixture(

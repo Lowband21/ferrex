@@ -186,7 +186,10 @@ class ImageRepository(
         return keys.associateWith { key ->
             when (val cached = cache.readManifestEntry(scope, key)) {
                 is ManifestCacheRead.Valid -> when (val old = cached.record.toResolution(scope, stale = true, offlineMessage = failure.message)) {
-                    is ImageResolution.Ready -> old.copy(retryNotBeforeMillis = notBefore)
+                    is ImageResolution.Ready -> old.copy(
+                        retryNotBeforeMillis = notBefore,
+                        retryManifest = failure.classification == RetryClassification.Retryable,
+                    )
                     is ImageResolution.Pending -> old.copy(retryAtMillis = maxOf(old.retryAtMillis, notBefore ?: old.retryAtMillis))
                     is ImageResolution.Failed -> old.copy(retryNotBeforeMillis = notBefore)
                     else -> old
