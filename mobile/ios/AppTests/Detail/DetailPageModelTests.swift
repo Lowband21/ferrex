@@ -115,7 +115,7 @@ final class DetailPageModelTests: XCTestCase {
         XCTAssertEqual(layout.overflow.map(\.label.en), ["Start over", "Clear progress"])
         XCTAssertEqual(model.watchSummary?.message, "Resume from 12:34 (20% watched) or start over.")
         XCTAssertEqual(model.watchSummary?.progress ?? 0, 754.0 / 3600.0, accuracy: 0.0001)
-        XCTAssertEqual(model.rails.map(\.kind), [.cast, .crew, .recommendations, .similar])
+        XCTAssertEqual(model.rails.map(\.kind), [.cast, .crew])
         XCTAssertEqual(harness.watch.reads, 1)
 
         let primary = try XCTUnwrap(layout.primary)
@@ -184,7 +184,7 @@ final class DetailPageModelTests: XCTestCase {
         XCTAssertEqual(model.watchSummary?.message, "2 of 5 watched · 1 in progress")
         XCTAssertEqual(model.rails.prefix(2).map(\.kind), [.seasons, .episodes])
         XCTAssertEqual(model.rails.prefix(2).map(\.activation), [.openDetail, .openDetail])
-        XCTAssertEqual(model.rails.dropFirst(2).map(\.activation), Array(repeating: .inert, count: 5))
+        XCTAssertEqual(model.rails.dropFirst(2).map(\.activation), Array(repeating: .inert, count: 3))
 
         let primary = try XCTUnwrap(model.actions.layout.primary)
         await model.activate(primary, shownAt: model.actions.revision)

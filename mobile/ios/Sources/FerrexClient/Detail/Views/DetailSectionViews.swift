@@ -334,24 +334,6 @@ struct DetailRailView: View {
             } else {
                 profile
             }
-        case .text:
-            HStack(alignment: .top, spacing: 8) {
-                Rectangle()
-                    .fill(DetailPalette.line)
-                    .frame(width: 2)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(3)
-                    if let subtitle = item.subtitle {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(DetailPalette.muted)
-                    }
-                }
-            }
-            .frame(width: cardWidth, alignment: .leading)
-            .accessibilityElement(children: .combine)
         case .poster, .still:
             VStack(alignment: .leading, spacing: 6) {
                 Button { open(item) } label: {

@@ -516,6 +516,168 @@ final class LiveConnectionsTests: XCTestCase {
         """.utf8))
     }
 
+    private func relatedAnswer(library: String = CorpusSession.movies) -> NativeResponse {
+        let original = LibraryFixtures.id(0x101)
+        func film(_ n: Int, _ label: String, _ reason: String = "") -> String {
+            """
+            {"title":"\(label)","subtitle":"Film · 1997 · 149 min",
+             "open":{"media_id":{"Movie":"\(LibraryFixtures.id(n))"},"library_id":"\(library)"}\(reason)}
+            """
+        }
+        let topic = """
+        ,"reason":{"label":"First contact","request":{"source":{"work":{"Movie":"\(original)"}},"topic":"keyword:first contact"}}
+        """
+        let misdirected = """
+        ,"reason":{"label":"Wrong title","request":{"source":{"person":77},"topic":"keyword:first contact"}}
+        """
+        let group = """
+        {"kind":"credits","title":"Ari Shore · Director","detail":"Shared credit",
+          "items":[{"title":"The Evening","subtitle":"Film · 2025","reasons":[],"actions":[],
+          "open":{"media_id":{"Movie":"\(LibraryFixtures.id(0x102))"},"library_id":"\(library)"}}],"actions":[]}
+        """
+        return NativeResponse(status: 200, body: Data("""
+        {"status":"success","data":{"title":"Arrival","detail":"","actions":[],"groups":[\(group)],
+          "related":[\(film(0x101, "Origin")),\(film(0x102, "Featured")),
+                     \(film(0x103,"Contact",topic)),\(film(0x103,"Repeated")),
+                     \(film(0x105,"Incorrect link",misdirected)),\(film(0x104,"A library title"))],
+          "coverage":{"movies":4,"movies_with_credits":2,"episodes":0,"episodes_with_credits":0,
+          "episodes_with_guests":0,"series":0,"series_with_credits":0},"authority":\(grantJSON)}}
+        """.utf8))
+    }
+
+    @MainActor
+    func testOneTitleReadAndIndependentPersonPreserveTheRelatedDestination() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        let features = fixture.data.features
+        store.features = features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        let cast = DetailRail(kind: .cast, title: "Cast", card: .profile, state: .available, items: [
+            DetailRailItem(id: "actor", title: "Ari Shore", personID: 21)])
+        func visit() throws -> DetailCreditSource {
+            try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: [cast]))
+        }
+        let source = try visit()
+        let state = DetailCredits()
+        fixture.json.answer(pagePath, relatedAnswer(), detailAnswer())
+        await state.readTitle(source)
+        let row = state.related(source)
+        XCTAssertEqual(fixture.json.count(pagePath), 1)
+        XCTAssertEqual(fixture.json.requests.last?.query, [NativeRequest.QueryItem("related", "true")])
+        XCTAssertEqual(row.map(\.film.title), ["Contact", "A library title"])
+        let card = try XCTUnwrap(row.first)
+        XCTAssertNil(row.last?.reason)
+        let reason = try XCTUnwrap(card.reason)
+        let target = try XCTUnwrap(state.relatedPoster(card, for: source))
+        source.follow(reason, for: card.film, using: target)
+        let path = try XCTUnwrap(features.connectionTrails[source.frame])
+        XCTAssertEqual(path.query, reason.request)
+        XCTAssertFalse(path.back())
+        XCTAssertEqual(fixture.json.count(followPath), 0)
+        features.connectionTrails.remove(source.frame)
+        source.choose(21, in: .cast, portrait: "actor")
+        let selected = try visit()
+        XCTAssertEqual(source.titleKey, selected.titleKey)
+        XCTAssertFalse(target.posterIsCurrent(card.id.item))
+        await state.read(selected)
+        XCTAssertEqual(fixture.json.requests.last?.query, [])
+        XCTAssertEqual(state.related(selected).map(\.id), row.map(\.id))
+        let current = try XCTUnwrap(state.relatedPoster(card, for: selected))
+        selected.open(card.film, using: current, related: .init(target: card.id, first: card.id))
+        XCTAssertEqual(ShellRoute(shell.view), .detail(card.id.item))
+        shell.back(.system)
+        let back = try visit()
+        XCTAssertNil(back.reveal)
+        XCTAssertEqual(back.relatedReturn?.target, card.id)
+        XCTAssertNotEqual(back.titleKey, selected.titleKey)
+        XCTAssertFalse(current.posterIsCurrent(card.id.item))
+        XCTAssertEqual(back.selectedItem, "actor")
+        XCTAssertTrue(state.related(back).isEmpty)
+        fixture.json.answer(pagePath, detailAnswer())
+        await state.readTitle(back)
+        XCTAssertTrue(state.related(back).isEmpty)
+        XCTAssertFalse(current.posterIsCurrent(card.id.item))
+        back.restored()
+        XCTAssertNil(try visit().relatedReturn)
+        XCTAssertEqual(try visit().selectedItem, "actor")
+    }
+
+    @MainActor
+    func testALateTitleMatchesTheVisitWithoutReplacingThePerson() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.features = fixture.data.features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        let cast = DetailRail(kind: .cast, title: "Cast", card: .profile, state: .available, items: [
+            DetailRailItem(id: "actor", title: "Ari Shore", personID: 21)])
+        func visit() throws -> DetailCreditSource {
+            try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: [cast]))
+        }
+        let state = DetailCredits()
+        let opening = try visit()
+        fixture.json.held = [pagePath]
+        fixture.json.answer(pagePath, detailAnswer(), relatedAnswer())
+        let loading = Task { await state.readTitle(opening) }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        opening.choose(21, in: .cast, portrait: "actor")
+        let actor = try visit()
+        await state.read(actor)
+        fixture.json.release()
+        await loading.value
+        guard case .matches(let matches) = state.visible(actor) else { return XCTFail("Person lost") }
+        XCTAssertEqual(matches.title, "Ari Shore")
+        XCTAssertEqual(state.related(actor).map(\.film.title), ["Contact", "A library title"])
+        actor.choose(nil)
+        let cleared = try visit()
+        XCTAssertEqual(state.related(cleared).count, 2)
+        XCTAssertEqual(fixture.json.count(pagePath), 2)
+        XCTAssertEqual(fixture.json.requests.filter { $0.query == [.init("related", "true")] }.count, 1)
+    }
+
+    @MainActor
+    func testRelatedCardsFitAndCannotSurviveAChangedGrant() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.features = fixture.data.features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        let source = try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: []))
+        let state = DetailCredits()
+        fixture.json.answer(pagePath, relatedAnswer(library: LibraryFixtures.id(0x998)), relatedAnswer())
+        await state.readTitle(source)
+        XCTAssertTrue(state.related(source).isEmpty)
+        await state.readTitle(source)
+        let row = state.related(source)
+        let film = try XCTUnwrap(row.first)
+        let target = try XCTUnwrap(state.relatedPoster(film, for: source))
+        for (type, size, cards) in [(DynamicTypeSize.large, CGSize(width: 320, height: 600), row),
+                                     (.accessibility2, CGSize(width: 320, height: 600), row),
+                                     (.large, CGSize(width: 720, height: 312), row),
+                                     (.large, CGSize(width: 720, height: 312), [film])] {
+            let view = ScrollViewReader { proxy in
+                DetailRelatedRow(source: source, credits: state, items: cards, images: store.images,
+                                 page: proxy, viewport: size)
+                    .environment(\.dynamicTypeSize, type)
+                    .padding(.horizontal, 16)
+            }
+            let rendered = await hostedImage(view, width: size.width)
+            XCTAssertLessThanOrEqual(rendered.size.width, size.width + 1)
+            XCTAssertGreaterThan(rendered.size.height, 100)
+        }
+        fixture.data.follow(.ready(CorpusSession.identity(policy: 9)))
+        XCTAssertTrue(state.related(source).isEmpty)
+        XCTAssertFalse(target.posterIsCurrent(film.id.item))
+    }
+
     @MainActor
     func testAboutIsExplicitEvenWhenThereAreNoOtherTitles() async throws {
         let fixture = CorpusDataFixture()

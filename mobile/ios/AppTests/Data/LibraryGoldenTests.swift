@@ -46,8 +46,17 @@ final class LibraryGoldenTests: XCTestCase {
         XCTAssertEqual(state.freshness, .fresh(itemCount: 2))
         XCTAssertEqual(try fixture.fetchedBatches(), [[1]])
         let accessor = try XCTUnwrap(state.movieAccessor)
-        XCTAssertEqual(accessor.movieById(heat).map(DetailMapping.movie), heatRecord)
+        let movie = try XCTUnwrap(accessor.movieById(heat).map(DetailMapping.movie))
+        XCTAssertEqual(movie, heatRecord)
         XCTAssertEqual(accessor.movieById(amelie).map(DetailMapping.movie), amelieRecord)
+
+        // The cache contains provider references to Collateral and Thief
+        // but neither has a local destination in this two-film library.
+        let harness = DetailHarness([.loaded(.movie(movie), freshness: .fresh)])
+        let model = harness.model(ItemKey(kind: .movie, media: heat, series: nil, library: movies))
+        await model.load()
+        XCTAssertEqual(model.rails.map(\.kind), [.cast, .crew])
+        XCTAssertTrue(model.rails.flatMap(\.items).allSatisfy { !["Collateral", "Thief"].contains($0.title) })
     }
 
     /// A series library syncs from the server's chunk; the series, its seasons

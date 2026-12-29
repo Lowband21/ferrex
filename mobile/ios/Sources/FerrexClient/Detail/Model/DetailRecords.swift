@@ -37,8 +37,8 @@ struct DetailCredit: Hashable, Sendable {
     var personID: Int64? = nil
 }
 
-/// A recommended or similar title. The server sends references without
-/// artwork, so they render as text cards (DET-05).
+/// Cached provider metadata only. A title can appear on Details once the
+/// signed-in Connections response resolves it to a playable library item.
 struct DetailRelatedTitle: Hashable, Sendable {
     var tmdbID: Int64? = nil
     var title: String? = nil

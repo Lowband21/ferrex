@@ -179,7 +179,10 @@ struct DetailScreen: View {
                     }
                 }
                 .scrollIndicators(.hidden)
-                .task(id: source?.key) { await credits.read(source) }
+                .task(id: source?.titleKey) { await credits.readTitle(source) }
+                .task(id: source?.key) {
+                    if source?.key.person != nil { await credits.read(source) }
+                }
             }
         }
     }
@@ -268,6 +271,13 @@ struct DetailScreen: View {
                                     images: store.images, page: page, viewport: viewport,
                                     detailImages: images, work: content.title)
                 }
+            }
+        }
+        if let source, let store {
+            let related = credits.related(source)
+            if !related.isEmpty {
+                DetailRelatedRow(source: source, credits: credits, items: related, images: store.images,
+                                 page: page, viewport: viewport)
             }
         }
         let shown = model.actions

@@ -31,7 +31,7 @@ struct DetailPlanInput: Hashable, Sendable {
 enum DetailPagePlanner {
     /// The server's resume thresholds (D9), until a response carries them.
     static let policy = serverResumePolicy()
-    /// The most cards one credit or related rail shows.
+    /// The most cards one credit rail shows.
     static let railLimit = 50
     /// Recovery in a stable order, so equal inputs give equal facts.
     private static let recoveryOrder: [RecoveryKind] = [
@@ -57,8 +57,6 @@ enum DetailPagePlanner {
         let rails = [
             creditRail(.cast, "Cast", movie.cast),
             creditRail(.crew, "Crew", movie.crew),
-            relatedRail(.recommendations, "Recommendations", movie.recommendations),
-            relatedRail(.similar, "Similar", movie.similar),
         ]
         let playable = movie.playable ? key : nil
         var targets = DetailPlayTargets()
@@ -178,8 +176,6 @@ enum DetailPagePlanner {
             creditRail(.cast, "Cast", series.cast),
             guestRail(episodes),
             creditRail(.crew, "Crew", series.crew),
-            relatedRail(.recommendations, "Recommendations", series.recommendations),
-            relatedRail(.similar, "Similar", series.similar),
         ]
 
         // D12 as on a season page: until the watch read answers, Play says it is
@@ -574,19 +570,6 @@ enum DetailPagePlanner {
                 id: "\(index):\(episode.id):\(credit.id)", title: credit.name,
                 subtitle: [credit.role, "S\(episode.seasonNumber) E\(episode.episodeNumber)"].compactMap { $0 }.joined(separator: " • "),
                 badge: credit.department, art: credit.profile, personID: credit.personID)
-        })
-    }
-
-    private static func relatedRail(_ kind: SectionKind, _ title: String, _ titles: [DetailRelatedTitle]) -> DetailRail {
-        guard !titles.isEmpty else {
-            return DetailRail(kind: kind, title: title, card: .text, state: .unavailable(message: "No \(title.lowercased()) listed."),
-                              items: [])
-        }
-        return DetailRail(kind: kind, title: title, card: .text, state: .available,
-                          items: titles.prefix(railLimit).enumerated().map { index, related in
-            let tmdb = related.tmdbID.map { "TMDB \($0)" }
-            return DetailRailItem(id: "\(index):\(related.tmdbID.map(String.init) ?? related.title ?? "")",
-                                  title: related.title ?? tmdb ?? "Untitled title", subtitle: related.title == nil ? nil : tmdb)
         })
     }
 

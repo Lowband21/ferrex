@@ -83,7 +83,7 @@ struct DetailCreditRow: View {
                 .padding(.horizontal, -16)
         }
         .onChange(of: selectedPage, initial: true) { _, selection in
-            guard selection != nil, source.reveal == nil else { return }
+            guard selection != nil, source.reveal == nil, source.relatedReturn == nil else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
                 page.scrollTo(Anchor.heading, anchor: anchor)
             }

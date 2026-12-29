@@ -26,7 +26,7 @@ final class DetailPagePlannerTests: XCTestCase {
         XCTAssertEqual(plan.watchTarget, .media(F.movieKey, kind: .movie))
         XCTAssertEqual(plan.content.hero, DetailHero(backdrop: F.movieBackdrop, poster: F.moviePoster, posterIsStill: false))
         XCTAssertEqual(plan.content.metadata.map(\.label), ["2024", "112 min", "PG-13", "★ 7.4"])
-        XCTAssertEqual(plan.content.rails.map(\.kind), [.cast, .crew, .recommendations, .similar])
+        XCTAssertEqual(plan.content.rails.map(\.kind), [.cast, .crew])
         XCTAssertEqual(plan.content.rails.first?.items.map(\.title), ["Ada Stone"])
     }
 
@@ -68,7 +68,7 @@ final class DetailPagePlannerTests: XCTestCase {
         XCTAssertEqual(episodes.items.map(\.badge), ["Watched", "Watched", "In progress"])
         XCTAssertEqual(episodes.items.map(\.playLabel), ["Play S1 E1", "Play S1 E2", "Resume S1 E3 · 10:00"])
         XCTAssertEqual(episodes.items.map(\.selected), [false, false, true])
-        XCTAssertEqual(plan.content.rails.map(\.kind), [.seasons, .episodes, .cast, .guestCast, .crew, .recommendations, .similar])
+        XCTAssertEqual(plan.content.rails.map(\.kind), [.seasons, .episodes, .cast, .guestCast, .crew])
         XCTAssertEqual(plan.content.aggregateWatch?.message, "2 of 5 watched · 1 in progress")
     }
 

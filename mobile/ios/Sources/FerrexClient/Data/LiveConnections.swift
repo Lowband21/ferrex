@@ -177,6 +177,15 @@ enum MediaConnections {
         }
     }
 
+    /// Always addressed by the signed-in library. Provider-only suggestions
+    /// carry no reason to follow.
+    struct Related: Decodable, Sendable {
+        let title: String
+        let subtitle: String
+        let open: Link
+        let reason: Action?
+    }
+
     struct Page: Decodable, Sendable {
         let title: String
         let detail: String
@@ -187,6 +196,7 @@ enum MediaConnections {
         let coverage: Coverage
         let authority: Grant
         var profile: Profile? = nil
+        var related: [Related]? = nil
     }
 
     struct Envelope<Value: Decodable & Sendable>: Decodable, Sendable {
@@ -216,11 +226,11 @@ enum MediaConnections {
         var place: Place?
         var selection: BrowseDetailRoute?
 
-        init(origin: Node, cover: BrowseImageKey? = nil, backdrop: BrowseImageKey? = nil) {
+        init(origin: Node, cover: BrowseImageKey? = nil, backdrop: BrowseImageKey? = nil, reason: Query? = nil) {
             self.origin = origin
             self.cover = origin.work == nil ? nil : cover
             self.backdrop = origin.work == nil ? nil : backdrop
-            query = Query(source: origin)
+            query = reason ?? Query(source: origin)
         }
 
         func read(_ next: Query, from source: Place? = nil, card: Link? = nil) {
@@ -260,14 +270,15 @@ enum MediaConnections {
 
 extension LiveFeatureData {
     private func connectionRequest<Input: Encodable, Output: Decodable & Sendable>(
-        _ input: Input, writing: Bool, session: FeatureSession
+        _ input: Input, writing: Bool, session: FeatureSession, related: Bool = false
     ) async throws -> Output {
         if writing && !session.fullAccess { throw FeatureRequestError.Unsupported }
         let data = try current(session)
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let path = writing ? "/api/v1/discovery/interests" : "/api/v1/discovery/connections"
-        let request = FeatureRequest(method: .post, readOnly: !writing, path: path, query: [],
+        let request = FeatureRequest(method: .post, readOnly: !writing, path: path,
+                                     query: related ? [FeatureParameter(name: "related", value: "true")] : [],
                                      body: try encoder.encode(input), maximumBytes: 1_048_576)
         return try await data.feature(request, in: session) { answer in
             guard answer.status == 200 else { throw NativeRequestError.notReady }
@@ -279,12 +290,23 @@ extension LiveFeatureData {
         }
     }
 
-    func connections(_ query: MediaConnections.Query, in session: FeatureSession) async throws -> MediaConnections.Page {
+    func connections(_ query: MediaConnections.Query, in session: FeatureSession,
+                     related: Bool = false) async throws -> MediaConnections.Page {
         let grant = MediaConnections.Grant(session.scope.grant)
         var input = query
         input.expected = grant
-        let page: MediaConnections.Page = try await connectionRequest(input, writing: false, session: session)
+        var page: MediaConnections.Page = try await connectionRequest(input, writing: false, session: session, related: related)
         guard page.authority == grant else { throw NativeRequestError.stale }
+        if related {
+            for card in page.related ?? [] {
+                guard let route = card.open.route, route.kind == .movie || route.kind == .series,
+                      route.item.shellKeysAreValid, session.scope.permits(route.library.value) else {
+                    throw ResponseError.Malformed
+                }
+            }
+        } else {
+            page.related = nil
+        }
         if let person = page.profile, !person.belongs(to: input) { throw ResponseError.Malformed }
         if input.view == "profile" && page.profile == nil { throw ResponseError.Malformed }
         for group in page.groups {

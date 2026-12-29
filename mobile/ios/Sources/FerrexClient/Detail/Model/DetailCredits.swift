@@ -6,6 +6,7 @@ import Observation
 struct DetailChoice {
     var person: Int64?
     var reveal: BrowseDetailRoute?
+    var related: DetailRelatedPosition?
     var revision: UUID?
     var section: SectionKind?
     var portrait: String?
@@ -16,6 +17,7 @@ struct DetailChoice {
 struct DetailCreditSource {
     struct Key: Equatable {
         let caller: CallerToken
+        let visit: Int
         let session: FeatureSession
         let origin: MediaConnections.Node
         let person: Int64?
@@ -33,6 +35,12 @@ struct DetailCreditSource {
     let section: SectionKind?
     let selectedItem: String?
     let reveal: BrowseDetailRoute?
+    let relatedReturn: DetailRelatedPosition?
+
+    var titleKey: Key {
+        Key(caller: key.caller, visit: key.visit, session: key.session, origin: key.origin,
+            person: nil, revision: nil)
+    }
 
     init?(_ shell: PhoneShellModel?, _ store: BrowseStore?, item: ItemKey, rails: [DetailRail]) {
         guard let entry = ConnectionEntry(shell, store, route: .detail(item)),
@@ -54,13 +62,20 @@ struct DetailCreditSource {
         section = chosen?.kind
         selectedItem = credit?.id
         selectedCredit = credit
-        key = Key(caller: entry.caller, session: entry.session, origin: origin, person: credit?.personID,
-                  revision: choice.revision)
+        key = Key(caller: entry.caller, visit: entry.shell.restores, session: entry.session,
+                  origin: origin, person: credit?.personID, revision: choice.revision)
         reveal = choice.person == key.person ? choice.reveal : nil
+        relatedReturn = choice.related
+    }
+
+    // The caller token becomes current again on Back. The restoration
+    // count distinguishes a fresh visit from a portrait change on this one.
+    var titleCurrent: Bool {
+        entry.current && key.visit == entry.shell.restores
     }
 
     var current: Bool {
-        entry.current && entry.features.detailChoices[frame]?.revision == key.revision
+        titleCurrent && entry.features.detailChoices[frame]?.revision == key.revision
     }
 
     func choose(_ person: Int64?, in rail: SectionKind? = nil, portrait: String? = nil) {
@@ -72,16 +87,31 @@ struct DetailCreditSource {
         entry.features.detailChoices.set(frame, choice)
     }
 
-    func open(_ film: DetailMatches.Film, using target: ConnectionEntry) {
+    func open(_ film: DetailMatches.Film, using target: ConnectionEntry, related: DetailRelatedPosition? = nil) {
         guard current, target.posterIsCurrent(film.route.item),
               target.shell.open(.detail(item: film.route.item), caller: key.caller, title: film.title) else { return }
-        let choice = DetailChoice(person: key.person, reveal: film.route, revision: key.revision,
+        let choice = DetailChoice(person: key.person, reveal: related == nil ? film.route : nil,
+                                  related: related, revision: key.revision,
                                   section: section, portrait: selectedItem)
         entry.features.detailChoices.set(frame, choice)
     }
 
+    func follow(_ reason: MediaConnections.Action, for film: DetailMatches.Film, using target: ConnectionEntry,
+                position: DetailRelatedPosition? = nil) {
+        guard current, target.posterIsCurrent(film.route.item), reason.isTopic(of: key.origin) else { return }
+        // The sheet can open a third title. Keep the original poster
+        // available when Back eventually returns to this frame.
+        if let position {
+            let choice = DetailChoice(person: key.person, related: position, revision: key.revision,
+                                      section: section, portrait: selectedItem)
+            entry.features.detailChoices.set(frame, choice)
+        }
+        let path = MediaConnections.Trail(origin: key.origin, reason: reason.request)
+        entry.features.connectionTrails.set(frame, path)
+    }
+
     func restored() {
-        guard current, reveal != nil else { return }
+        guard current, reveal != nil || relatedReturn != nil else { return }
         let choice = DetailChoice(person: key.person, revision: key.revision,
                                   section: section, portrait: selectedItem)
         entry.features.detailChoices.set(frame, choice)
@@ -170,6 +200,48 @@ struct DetailMatches {
     }
 }
 
+/// Store navigation anchors only. A fresh title read decides which posters
+/// are still available on return, independently of the selected portrait.
+struct DetailRelatedPosition {
+    let target: BrowseDetailRoute
+    let first: BrowseDetailRoute?
+    var distance: Int = 0
+    var viewport: CGSize = .zero
+    var anchor: CGFloat = 0.14
+}
+
+struct DetailRelatedItem: Identifiable {
+    let film: DetailMatches.Film
+    let reason: MediaConnections.Action?
+    var id: BrowseDetailRoute { film.route }
+
+    static func row(_ page: MediaConnections.Page, origin: MediaConnections.Node,
+                    excluding featured: DetailMatches?) -> [Self] {
+        var seen = Set(featured?.films.map(\.route) ?? [])
+        return (page.related ?? []).compactMap { item in
+            guard item.open.mediaId != origin.work,
+                  let route = item.open.route, route.kind == .movie || route.kind == .series,
+                  !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  seen.insert(route).inserted else { return nil }
+            let reason = item.reason
+            if let reason, !reason.isTopic(of: origin) { return nil }
+            let subtitle = item.subtitle.hasPrefix("Film · ") ? String(item.subtitle.dropFirst(7)) : item.subtitle
+            let film = DetailMatches.Film(route: route, poster: item.open.poster,
+                                          title: item.title, subtitle: subtitle)
+            return Self(film: film, reason: reason)
+        }
+    }
+}
+
+extension MediaConnections.Action {
+    func isTopic(of origin: MediaConnections.Node) -> Bool {
+        request.source == origin && request.other == nil &&
+            (request.view ?? "explore") == "explore" &&
+            request.topic?.isEmpty == false &&
+            !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
 @MainActor
 @Observable
 final class DetailCredits {
@@ -192,32 +264,77 @@ final class DetailCredits {
 
     func visible(_ source: DetailCreditSource) -> Result? {
         guard source.current else { return nil }
-        let value = key == source.key ? result : .loading
-        if case .matches = value { return value }
-        // Only a deliberate portrait selection gets progress, retry or empty
-        // copy. A server without discovery leaves ordinary Details intact.
-        return source.key.person != nil ? value : nil
+        if source.key.person == nil {
+            return titleKey == source.titleKey ? featured.map(Result.matches) : nil
+        }
+        return key == source.key ? result : .loading
+    }
+
+    // The title owns a single read across portrait changes. A later person
+    // response must never change the lower row or the original suggestion.
+    private var titleKey: DetailCreditSource.Key?
+    private var titleRequest = UUID()
+    private var featured: DetailMatches?
+    private var titles: [DetailRelatedItem] = []
+
+    func related(_ source: DetailCreditSource) -> [DetailRelatedItem] {
+        source.current && titleKey == source.titleKey ? titles : []
+    }
+
+    func relatedPoster(_ item: DetailRelatedItem, for source: DetailCreditSource) -> ConnectionEntry? {
+        let ticket = titleRequest
+        return source.entry.forSuggestion(item.id) { [weak self] in
+            guard let self, self.titleRequest == ticket else { return false }
+            return self.related(source).contains { $0.id == item.id }
+        }
+    }
+
+    func readTitle(_ source: DetailCreditSource?) async {
+        guard !Task.isCancelled else { return }
+        let ticket = UUID()
+        titleRequest = ticket
+        titleKey = source?.titleKey
+        featured = nil
+        titles = []
+        guard let source, source.titleCurrent else { return }
+        let origin = source.key.origin
+        let includeRow = source.item.kind == .movie || source.item.kind == .series
+        do {
+            if source.reveal == nil && source.relatedReturn == nil {
+                try await Task.sleep(for: .milliseconds(180))
+            }
+            guard !Task.isCancelled, titleRequest == ticket, source.titleCurrent else { return }
+            let page = try await source.entry.features.connections(.init(source: origin), in: source.entry.session,
+                                                                    related: includeRow)
+            guard !Task.isCancelled, titleRequest == ticket, source.titleCurrent else { return }
+            let automatic = DetailMatches(page, for: origin, person: nil)
+            featured = automatic
+            if includeRow {
+                titles = DetailRelatedItem.row(page, origin: origin, excluding: automatic)
+                if titles.isEmpty && source.relatedReturn != nil { source.restored() }
+            }
+        } catch {
+            // Optional discovery must never block playback or show stale labels.
+        }
     }
 
     func read(_ source: DetailCreditSource?) async {
-        guard !Task.isCancelled else { return }
+        guard let source, let id = source.key.person else {
+            await readTitle(source)
+            return
+        }
+        guard !Task.isCancelled, source.current else { return }
         let ticket = UUID()
         request = ticket
-        key = source?.key
+        key = source.key
         person = nil
         result = .loading
-        guard let source, source.current else { return }
-        let origin = source.key.origin
-        let node = source.key.person.map { MediaConnections.Node(person: $0) } ?? origin
         do {
-            if source.key.person == nil && source.reveal == nil {
-                try await Task.sleep(for: .milliseconds(180))
-            }
-            guard !Task.isCancelled, request == ticket, source.current else { return }
-            let page = try await source.entry.features.connections(.init(source: node), in: source.entry.session)
+            let page = try await source.entry.features.connections(.init(source: .init(person: id)),
+                                                                    in: source.entry.session)
             guard !Task.isCancelled, request == ticket, source.current else { return }
             person = page.profile
-            result = DetailMatches(page, for: origin, person: source.key.person).map(Result.matches) ?? .empty
+            result = DetailMatches(page, for: source.key.origin, person: id).map(Result.matches) ?? .empty
         } catch {
             guard !Task.isCancelled, request == ticket, source.current else { return }
             result = .failed
@@ -225,9 +342,9 @@ final class DetailCredits {
     }
 
     func poster(_ film: DetailMatches.Film, for source: DetailCreditSource) -> ConnectionEntry? {
-        let ticket = request
+        let ticket = source.key.person == nil ? titleRequest : request
         return source.entry.forSuggestion(film.route) { [weak self] in
-            guard let self, self.request == ticket,
+            guard let self, (source.key.person == nil ? self.titleRequest : self.request) == ticket,
                   case let .matches(row) = self.visible(source) else { return false }
             return row.films.contains { $0.route == film.route }
         }

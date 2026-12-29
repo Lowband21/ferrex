@@ -99,7 +99,6 @@ enum DetailRailCard: Hashable, Sendable {
     case poster
     case still
     case profile
-    case text
 }
 
 enum DetailRailState: Hashable, Sendable {
