@@ -41,9 +41,12 @@ import com.ferrex.android.ui.home.PhoneBrowseHeaderPresentation
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.library.PhoneBrowseQueryPresentation
 import com.ferrex.android.ui.theme.FerrexTheme
+import com.ferrex.android.ui.theme.Look
+import com.ferrex.android.ui.theme.SampleLook
 import com.ferrex.android.ui.watch.BulkWatchActions
 import com.ferrex.android.ui.watch.LocalBulkWatchActions
 import com.ferrex.android.ui.watch.PhoneWatchSelection
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -62,6 +65,11 @@ internal class PhonePosterConnectionsTest {
     private val library = "00000000-0000-4000-8000-000000000002"
     private val selection = PhoneWatchSelection().apply { context(library) }
 
+    @After
+    fun clearPicture() {
+        Look.picture = null
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     private fun grid(
         layout: PhoneLibraryViewMode,
@@ -74,10 +82,12 @@ internal class PhonePosterConnectionsTest {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val art = ConnectionPosters(library)
         val session = art.session(scope)
+        // Exercise both the shared page picture and the plain canvas.
+        Look.picture = if (headerName == "Films") SampleLook.Shipped.picture else null
         val cards = art.libraryCards.map { it.copy(route = it.route.copy(sourceSurface = BrowseSourceSurface.LibraryGrid)) }
             .let { rows ->
                 when (grouped) {
-                    BrowseSortField.Title -> rows.sortedBy { it.title }
+                    BrowseSortField.Title -> rows.sortedBy { it.title.removePrefix("The ") }
                     BrowseSortField.ReleaseDate -> rows.sortedByDescending { it.subtitle }
                     else -> rows
                 }
@@ -98,7 +108,7 @@ internal class PhonePosterConnectionsTest {
                 BrowseSortGroup(i, when (grouped) {
                     BrowseSortField.ReleaseDate -> card.subtitle
                     BrowseSortField.Runtime -> "$minutes–${minutes + 14} min"
-                    else -> card.title.take(1)
+                    else -> card.title.removePrefix("The ").take(1)
                 })
             }.distinctBy { it.label })
         val query = PhoneBrowseQueryPresentation(LibraryBrowseControlsState(library = movies,
@@ -123,7 +133,7 @@ internal class PhonePosterConnectionsTest {
                         val mode = remember { mutableStateOf(layout) }
                         val header = headerName?.let {
                             PhoneBrowseHeaderPresentation(it, mode.value, 0, {}, {}, { next -> mode.value = next },
-                                remember { PhoneBrowsePanels() }, countLabel = "10 movies")
+                                remember { PhoneBrowsePanels() }, countLabel = "${cards.size} movies")
                         }
                         AuthenticatedPhoneShell(PhoneShellDestination.Libraries, {}, connection = art.health, browseHeader = header) { padding ->
                             val gridState = key(mode.value) { rememberLazyGridState() }
@@ -179,14 +189,50 @@ internal class PhonePosterConnectionsTest {
                 assertEquals(tabs, tagged(FerrexQaTags.Phone.LibraryTabs)?.boundsInRoot)
                 screen.picture("rest-$mode")
                 // The same grip is still a deliberate jump affordance.
-                screen.touch(ACTION_DOWN, bounds.center.x, bounds.center.y)
+                val at = if (mode == PhoneLibraryViewMode.Posters) bounds.top + bounds.height * .4f else bounds.center.y
+                screen.touch(ACTION_DOWN, bounds.center.x, at)
                 screen.advanceFrames(15)
                 assertNull(tagged("library-scroll-group"))
                 assertNotNull(tagged("library-group-2"))
                 screen.picture("picker-$mode")
-                screen.touch(ACTION_UP, bounds.center.x, bounds.center.y)
+                screen.touch(ACTION_UP, bounds.center.x, at)
                 assertTrue(commands.isEmpty())
                 assertFalse(selection.active)
+            }
+        }
+    }
+
+    @Test
+    fun cursorReachesTheBottomBesideBackToTop() {
+        for (mode in PhoneLibraryViewMode.entries) {
+            val wide = mode == PhoneLibraryViewMode.Wide
+            val sort = if (wide) BrowseSortField.ReleaseDate else BrowseSortField.Title
+            grid(mode, grouped = sort, headerName = "Films").use { screen ->
+                fun node(tag: String) = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                fun track() = node("library-group-cursor")
+                val edge = track().boundsInRoot
+                val page = node(FerrexQaTags.Phone.LibraryGrid).boundsInRoot
+                assertEquals(page.bottom, edge.bottom, 1f)
+                val x = edge.center.x
+                val y = page.bottom - 15f
+                // A press in the final 5dp should still reach the last group.
+                screen.touch(ACTION_DOWN, x, y)
+                screen.advanceFrames(28)
+                assertEquals(if (wide) "1979, 1 title" else "S, 2 titles", track().config[SemanticsProperties.StateDescription])
+                val shortcut = node("phone-back-to-top").boundsInRoot
+                assertTrue(shortcut.right < edge.left)
+                val label = node(if (wide) "library-group-8" else "library-group-5").boundsInRoot
+                assertTrue("Label $label overlaps shortcut $shortcut", label.bottom < shortcut.top)
+                screen.picture("bottom-$mode")
+                screen.touch(ACTION_UP, x, y)
+                screen.advanceFrames(100)
+                screen.picture("bottom-rest-$mode")
+                screen.touch(ACTION_DOWN, shortcut.center.x, shortcut.center.y)
+                screen.advanceFrames(2)
+                screen.touch(ACTION_UP, shortcut.center.x, shortcut.center.y)
+                screen.advanceFrames(120)
+                assertEquals(if (wide) "2019, 1 title" else "A, 2 titles", track().config[SemanticsProperties.StateDescription])
+                assertTrue(commands.isEmpty())
             }
         }
     }
@@ -224,21 +270,22 @@ internal class PhonePosterConnectionsTest {
             val x = bounds.center.x
             screen.touch(ACTION_DOWN, x, bounds.top + 30f)
             screen.advanceFrames(2)
-            screen.touch(ACTION_MOVE, x, bounds.center.y)
+            val at = bounds.top + bounds.height * .4f
+            screen.touch(ACTION_MOVE, x, at)
             screen.advanceFrames(3)
-            screen.touch(ACTION_UP, x, bounds.center.y)
+            screen.touch(ACTION_UP, x, at)
             screen.advanceFrames(14)
-            assertEquals("F, 1 title", track().config[SemanticsProperties.StateDescription])
+            assertEquals("F, 2 titles", track().config[SemanticsProperties.StateDescription])
             screen.picture("cursor-phone-$layout")
             screen.tap("library-group-3")
-            assertEquals("S, 2 titles", track().config[SemanticsProperties.StateDescription])
-            assertTrue(track().config[SemanticsActions.SetProgress].action!!.invoke(4f))
+            assertEquals("G, 1 title", track().config[SemanticsProperties.StateDescription])
+            assertTrue(track().config[SemanticsActions.SetProgress].action!!.invoke(5f))
             screen.settle()
-            assertEquals("T, 3 titles", track().config[SemanticsProperties.StateDescription])
+            assertEquals("S, 2 titles", track().config[SemanticsProperties.StateDescription])
             assertTrue(commands.isEmpty())
             assertFalse(selection.active)
             screen.advanceFrames(100)
-            assertNull(screen.says("library-group-4"))
+            assertNull(screen.says("library-group-5"))
             val card = screen.card()
             val y = maxOf(0f, card.top) + 40f
             screen.touch(ACTION_DOWN, card.center.x, y)
@@ -255,11 +302,12 @@ internal class PhonePosterConnectionsTest {
         grid(PhoneLibraryViewMode.Posters, grouped = BrowseSortField.Title).use { screen ->
             fun track() = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-cursor" }
             val bounds = track().boundsInRoot
-            screen.touch(ACTION_DOWN, bounds.center.x, bounds.center.y)
-            screen.touch(ACTION_UP, bounds.center.x, bounds.center.y)
+            val at = bounds.top + bounds.height * .4f
+            screen.touch(ACTION_DOWN, bounds.center.x, at)
+            screen.touch(ACTION_UP, bounds.center.x, at)
             screen.advanceFrames(100)
             assertNull(screen.says("library-group-2"))
-            assertEquals("F, 1 title", track().config[SemanticsProperties.StateDescription])
+            assertEquals("F, 2 titles", track().config[SemanticsProperties.StateDescription])
             val wide = screen.nodes().first { node ->
                 node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Wide" }
             }.boundsInRoot.center
@@ -274,13 +322,13 @@ internal class PhonePosterConnectionsTest {
             // semantics of a precomposed card outside the visible window.
             val first = screen.card()
             assertTrue("Expected a full-width card, got $first", first.width > 800f)
-            assertEquals("F, 1 title", track().config[SemanticsProperties.StateDescription])
+            assertEquals("F, 2 titles", track().config[SemanticsProperties.StateDescription])
             assertTrue(commands.isEmpty())
             screen.touch(ACTION_DOWN, first.left + 100, first.top + 80)
             screen.advanceFrames(2)
             screen.touch(ACTION_UP, first.left + 100, first.top + 80)
             screen.settle()
-            assertEquals(listOf("Details Fantastic Mr. Fox"), commands)
+            assertEquals(listOf("Details The Fall"), commands)
         }
     }
 
@@ -291,7 +339,7 @@ internal class PhonePosterConnectionsTest {
                 it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-cursor"
             }
             val edge = track().boundsInRoot
-            val y = edge.top + edge.height * .75f
+            val y = edge.top + edge.height * .4f
             var neighbor = edge.center
             screen.picture("sweep-0")
             screen.touch(ACTION_DOWN, edge.center.x, y)
@@ -305,10 +353,10 @@ internal class PhonePosterConnectionsTest {
                 previous = frame
                 screen.picture("sweep-$frame")
                 if (frame == 48 || frame == 76) {
-                    assertEquals("S, 2 titles", track().config[SemanticsProperties.StateDescription])
-                    assertNotNull(screen.says("library-group-3"))
+                    assertEquals("F, 2 titles", track().config[SemanticsProperties.StateDescription])
+                    assertNotNull(screen.says("library-group-2"))
                     val label = screen.nodes().single {
-                        it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-2"
+                        it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-3"
                     }
                     assertNotNull(label.config.getOrNull(SemanticsActions.OnClick))
                     neighbor = label.boundsInRoot.center
@@ -316,13 +364,13 @@ internal class PhonePosterConnectionsTest {
             }
             assertNull(screen.says("library-group-3"))
             assertTrue(commands.isEmpty())
-            // The F button was over the second backdrop. The same physical
-            // point must now open that card, without jumping back to F.
+            // The G button was over the second backdrop. The same physical
+            // point must now open that card, without jumping to G.
             screen.touch(ACTION_DOWN, neighbor.x, neighbor.y)
             screen.advanceFrames(2)
             screen.touch(ACTION_UP, neighbor.x, neighbor.y)
             screen.settle()
-            assertEquals(listOf("Details Stalker"), commands)
+            assertEquals(listOf("Details Fantastic Mr. Fox"), commands)
         }
     }
 

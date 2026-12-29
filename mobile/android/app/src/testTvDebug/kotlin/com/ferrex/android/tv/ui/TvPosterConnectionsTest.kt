@@ -68,9 +68,11 @@ class TvPosterConnectionsTest {
         val library = "00000000-0000-4000-8000-000000000002"
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val posters = ConnectionPosters(library)
-        val cards = posters.libraryCards.sortedBy { it.title }
-        val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Title,
-            cards.mapIndexed { i, card -> BrowseSortGroup(i, card.title.take(1)) }.distinctBy { it.label }, cards.size))
+        val cards = posters.libraryCards.sortedBy { it.title.removePrefix("The ") }
+        val starts = cards.mapIndexed { i, card ->
+            BrowseSortGroup(i, card.title.removePrefix("The ").take(1))
+        }.distinctBy { it.label }
+        val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Title, starts, cards.size))
         val cursor = LibraryCursor(groups)
         val focus = TvFocusRestorer("browse")
         val grid = LazyGridState()
@@ -90,15 +92,18 @@ class TvPosterConnectionsTest {
             assertFalse(cursor.remote)
             repeat(10) { if (!cursor.remote) screen.press(KEYCODE_DPAD_RIGHT) }
             assertTrue(cursor.remote)
-            val target = (cursor.active + 1).coerceAtMost(groups.last)
+            // F spans two rows. Go past it and back so the remote must
+            // restore the first member, whose displayed title starts with The.
             screen.press(KEYCODE_DPAD_DOWN)
-            assertEquals(target, cursor.active)
+            assertEquals("G", groups.label(cursor.active))
+            screen.press(KEYCODE_DPAD_UP)
+            assertEquals("F", groups.label(cursor.active))
+            assertEquals(listOf("The Fall", "Fantastic Mr. Fox"), groups.members(cursor.active).map { cards[it].title })
             screen.picture("cursor-tv-wide")
             screen.press(KEYCODE_DPAD_LEFT)
             assertFalse(cursor.remote)
             val focused = screen.nodes().single { it.config.getOrNull(SemanticsProperties.Focused) == true }
-            val label = "Details for " + cards[groups.members(target).first].title
-            assertEquals(listOf(label), focused.config[SemanticsProperties.ContentDescription])
+            assertEquals(listOf("Details for The Fall"), focused.config[SemanticsProperties.ContentDescription])
         }
     }
 

@@ -1,7 +1,6 @@
 package com.ferrex.android.ui.library
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -181,8 +180,8 @@ internal fun PhoneLibraryCursor(cursor: LibraryCursor, grid: LazyGridState, head
     val scrollable by remember(grid) { derivedStateOf { grid.canScrollBackward || grid.canScrollForward } }
     if (!scrollable) return
     FollowLibraryScroll(cursor, grid, headerCount)
-    // The outer page already has 16dp of side padding. Keep its shortcut clear.
-    LibraryCursorRail(cursor, Modifier.fillMaxSize().offset(x = 14.dp).padding(bottom = 80.dp), jump = ::jump)
+    // The full gutter stays usable alongside the back-to-top shortcut.
+    LibraryCursorRail(cursor, Modifier.fillMaxSize().offset(x = 14.dp), jump = ::jump)
 }
 
 @Composable
@@ -239,73 +238,67 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
     }
     BoxWithConstraints(modifier, contentAlignment = Alignment.TopEnd) {
         val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.45f)
-        val selectedHeight = 70.dp * scale
-        val spacing = if (tv) 42.dp * scale else 48.dp * scale
-        val room = maxHeight - selectedHeight - 10.dp
-        val radius = when {
-            room >= spacing * 4 -> 2
-            room >= spacing * 2 -> 1
-            else -> 0
-        }
-        val shown = maxOf(0, active - radius)..minOf(groups.last, active + radius)
-        val h = selectedHeight + 10.dp + spacing * (shown.last - shown.first)
-        val fraction = cursor.stop.toFloat() / maxOf(groups.lastStop, 1)
-        val y = 14.dp + (maxHeight - 28.dp) * fraction
-        val anchor = 5.dp + selectedHeight / 2 + spacing * (active - shown.first)
-        val top = (y - anchor).coerceIn(0.dp, (maxHeight - h).coerceAtLeast(0.dp))
-        val shape = RoundedCornerShape(17.dp)
-        val tint = ModernBrowseTheme.Teal
-        val origin = TransformOrigin(1f, (anchor / h).coerceIn(0f, 1f))
-        AnimatedVisibility(
-            visible = cursor.expanded, modifier = Modifier.padding(end = if (tv) 19.dp else 27.dp).offset(y = top),
-            enter = fadeIn(tween(120)) + scaleIn(tween(160), initialScale = .82f, transformOrigin = origin),
-            exit = if (cursor.toolbarLabel != null) ExitTransition.None
-                else fadeOut(tween(135)) + scaleOut(tween(135), targetScale = .9f, transformOrigin = origin),
-        ) {
-            Column(
-                // AnimatedVisibility retains the children for its exit.
-                // Remove them from accessibility as soon as taps stop.
-                Modifier.then(if (cursor.expanded) Modifier else Modifier.clearAndSetSemantics { })
-                    .width(groups.field.panelWidth * scale).shadow(10.dp, shape)
-                    .background(Brush.verticalGradient(listOf(
-                        ModernBrowseTheme.Drawer.copy(alpha = .97f),
-                        ModernBrowseTheme.Canvas.copy(alpha = .94f),
-                    )), shape)
-                    .border(if (cursor.remote) 2.dp else 1.dp,
-                        if (cursor.remote) tint else ModernBrowseTheme.Muted.copy(alpha = .36f), shape)
-                    .padding(5.dp)
-            ) {
-                for (ordinal in shown) {
-                    key(ordinal) {
-                        CursorLabel(groups, ordinal, abs(ordinal - active),
-                            if (active == ordinal) selectedHeight else spacing,
-                            scale, cursor.expanded && !tv, jump)
-                    }
-                }
+        var dragFraction by remember(cursor) { mutableStateOf<Float?>(null) }
+        val fraction = dragFraction ?: (cursor.stop.toFloat() / maxOf(groups.lastStop, 1))
+        val y = 14.dp + (maxHeight - 28.dp).coerceAtLeast(1.dp) * fraction
+        val lane = Modifier.width(14.dp).fillMaxHeight()
+        // The open wings replace the dense ticks with one mark per label.
+        // Keep the ruler behind them and the draggable grip in front.
+        if (tv || cursor.expanded) Canvas(lane) {
+            val x = size.width - 7.dp.toPx()
+            val margin = 14.dp.toPx()
+            val track = (size.height - 2 * margin).coerceAtLeast(1f)
+            val ticks = minOf(groups.lastStop + 1, maxOf(2, (track / 7.dp.toPx()).toInt()))
+            val muted = ModernBrowseTheme.Muted
+            val tint = ModernBrowseTheme.Teal
+            val cy = y.toPx()
+            drawLine(muted.copy(alpha = .32f), Offset(x, margin), Offset(x, margin + track), 1.dp.toPx())
+            if (!tv && cy > margin) {
+                drawLine(tint.copy(alpha = .65f), Offset(x, margin), Offset(x, cy), 1.5.dp.toPx())
             }
+            repeat(ticks) {
+                val ty = margin + it * track / maxOf(ticks - 1, 1)
+                val major = it % 5 == 0 || it == ticks - 1
+                val length = if (major) 6.dp else 3.dp
+                drawLine(muted.copy(alpha = if (major) .84f else .56f),
+                    Offset(x - length.toPx(), ty), Offset(x, ty), 1.dp.toPx())
+            }
+        }
+        if (tv) {
+            TvCursorChoices(cursor, active, groups, y, scale, jump)
+        } else {
+            PhoneCursorThumb(cursor, y, scale, fraction, jump)
         }
         val pointer = if (tv) Modifier else Modifier.pointerInput(cursor) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 val margin = 14.dp.toPx()
                 val track = (size.height - 2 * margin).coerceAtLeast(1f)
+                fun seek(y: Float, begin: Boolean = false) {
+                    val at = ((y - margin) / track).coerceIn(0f, 1f)
+                    dragFraction = at
+                    val target = groups.destination(at)
+                    if (begin || cursor.stop != target) latestJump(target)
+                }
                 down.consume()
-                latestJump(groups.destination((down.position.y - margin) / track))
+                seek(down.position.y, begin = true)
                 cursor.dragging = true
                 try {
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                         change.consume()
                         if (!change.pressed) break
-                        val target = groups.destination((change.position.y - margin) / track)
-                        if (cursor.stop != target) latestJump(target)
+                        seek(change.position.y)
                     }
-                } finally { cursor.dragging = false }
+                } finally {
+                    dragFraction = null
+                    cursor.dragging = false
+                }
             }
         }
         // The 14dp rail and 2dp outer margin stay inside the page gutter.
         // A swipe starting on the rightmost card still belongs to the grid.
-        Canvas(trackModifier.width(14.dp).fillMaxHeight().then(pointer)
+        Canvas(trackModifier.then(lane).then(pointer)
             .testTag("library-group-cursor").semantics {
                 contentDescription = "Jump by " + groups.field.phoneLabel()
                 stateDescription = groups.label(active) + ", " + groups.countLabel(active) +
@@ -320,21 +313,8 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
                 }
             }) {
             val x = size.width - 7.dp.toPx()
-            val margin = 14.dp.toPx()
-            val track = (size.height - 2 * margin).coerceAtLeast(1f)
-            val ticks = minOf(groups.lastStop + 1, maxOf(2, (track / 7.dp.toPx()).toInt()))
-            val muted = ModernBrowseTheme.Muted
-            val cy = margin + fraction * track
-            if (tv || cursor.expanded) {
-                drawLine(muted.copy(alpha = .32f), Offset(x, margin), Offset(x, margin + track), 1.dp.toPx())
-                repeat(ticks) {
-                    val ty = margin + it * track / maxOf(ticks - 1, 1)
-                    val major = it % 5 == 0 || it == ticks - 1
-                    val length = if (major) 6.dp else 3.dp
-                    drawLine(muted.copy(alpha = if (major) .84f else .56f),
-                        Offset(x - length.toPx(), ty), Offset(x, ty), 1.dp.toPx())
-                }
-            }
+            val tint = ModernBrowseTheme.Teal
+            val cy = y.toPx()
             val half = if (cursor.expanded) 10.dp.toPx() else 8.dp.toPx()
             val a = Offset(x, cy - half)
             val b = Offset(x, cy + half)
@@ -345,9 +325,57 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
     }
 }
 
+@Composable
+private fun BoxWithConstraintsScope.TvCursorChoices(
+    cursor: LibraryCursor, active: Int, groups: LibraryGroups, y: Dp, scale: Float, jump: (Int) -> Unit,
+) {
+    val selectedHeight = 70.dp * scale
+    val spacing = 42.dp * scale
+    val room = maxHeight - selectedHeight - 10.dp
+    val radius = when {
+        room >= spacing * 4 -> 2
+        room >= spacing * 2 -> 1
+        else -> 0
+    }
+    val shown = maxOf(0, active - radius)..minOf(groups.last, active + radius)
+    val h = selectedHeight + 10.dp + spacing * (shown.last - shown.first)
+    val anchor = 5.dp + selectedHeight / 2 + spacing * (active - shown.first)
+    val top = (y - anchor).coerceIn(0.dp, (maxHeight - h).coerceAtLeast(0.dp))
+    val shape = RoundedCornerShape(17.dp)
+    val tint = ModernBrowseTheme.Teal
+    val origin = TransformOrigin(1f, (anchor / h).coerceIn(0f, 1f))
+    AnimatedVisibility(
+        visible = cursor.expanded, modifier = Modifier.padding(end = 19.dp).offset(y = top),
+        enter = fadeIn(tween(120)) + scaleIn(tween(160), initialScale = .82f, transformOrigin = origin),
+        exit = fadeOut(tween(135)) + scaleOut(tween(135), targetScale = .9f, transformOrigin = origin),
+    ) {
+        Column(
+            // AnimatedVisibility retains the children for its exit.
+            // Remove them from accessibility as soon as taps stop.
+            Modifier.then(if (cursor.expanded) Modifier else Modifier.clearAndSetSemantics { })
+                .width(groups.field.panelWidth * scale).shadow(10.dp, shape)
+                .background(Brush.verticalGradient(listOf(
+                    ModernBrowseTheme.Drawer.copy(alpha = .97f),
+                    ModernBrowseTheme.Canvas.copy(alpha = .94f),
+                )), shape)
+                .border(if (cursor.remote) 2.dp else 1.dp,
+                    if (cursor.remote) tint else ModernBrowseTheme.Muted.copy(alpha = .36f), shape)
+                .padding(5.dp)
+        ) {
+            for (ordinal in shown) {
+                key(ordinal) {
+                    CursorLabel(groups, ordinal, abs(ordinal - active),
+                        if (active == ordinal) selectedHeight else spacing,
+                        scale, false, jump, tile = true)
+                }
+            }
+        }
+    }
+}
+
 /** Keep a steady width as the selected unit changes. Portrait layouts only
  * pay for the icon and digits that the current sort can actually display. */
-private val BrowseSortField.panelWidth get() = when (this) {
+internal val BrowseSortField.panelWidth get() = when (this) {
     BrowseSortField.Title -> 96.dp
     BrowseSortField.ReleaseDate, BrowseSortField.Resolution, BrowseSortField.ContentRating -> 122.dp
     BrowseSortField.DateAdded, BrowseSortField.CreatedAt, BrowseSortField.LastWatched -> 138.dp
@@ -356,9 +384,9 @@ private val BrowseSortField.panelWidth get() = when (this) {
 }
 
 @Composable
-private fun CursorLabel(
+internal fun CursorLabel(
     groups: LibraryGroups, ordinal: Int, distance: Int, height: Dp, scale: Float,
-    interactive: Boolean, jump: (Int) -> Unit,
+    interactive: Boolean, jump: (Int) -> Unit, tile: Boolean = false,
 ) {
     val active = distance == 0
     val label = groups.label(ordinal)
@@ -375,7 +403,7 @@ private fun CursorLabel(
     val style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp)
     val shape = RoundedCornerShape(12.dp)
     val tint = ModernBrowseTheme.Teal
-    val selection = if (!active) Modifier else Modifier
+    val selection = if (!active || !tile) Modifier else Modifier
         .background(Brush.horizontalGradient(listOf(tint.copy(alpha = .11f), tint.copy(alpha = .24f))), shape)
         .border(1.dp, tint.copy(alpha = .42f), shape)
     val action = if (interactive) Modifier.clickable(role = Role.Button) { jump(ordinal) } else Modifier
