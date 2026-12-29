@@ -13,6 +13,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsOwner
@@ -35,11 +36,13 @@ import org.robolectric.shadows.ShadowDialog
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, television: Boolean = true,
-    content: @Composable () -> Unit) : OpenPage {
+    motionScale: Float = 1f, content: @Composable () -> Unit) : OpenPage {
     private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     private val clock = BroadcastFrameClock()
     private val dispatcher = StandardTestDispatcher()
-    private val recomposer = Recomposer(dispatcher + clock)
+    private val recomposer = Recomposer(dispatcher + clock + object : MotionDurationScale {
+        override val scaleFactor = motionScale
+    })
     private val runner = CoroutineScope(dispatcher + clock).launch { recomposer.runRecomposeAndApplyChanges() }
     private val root: View = activity.get().window.decorView
     private val dialogStack = mutableListOf<android.app.Dialog>()
@@ -111,10 +114,15 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
     }
 
     fun press(vararg codes: Int) = codes.forEach { code ->
+        pressOnce(code)
+        settle()
+    }
+
+    /** Send one key without advancing the clock past an in-flight transition. */
+    fun pressOnce(code: Int) {
         val target: android.view.Window.Callback = dialog() ?: activity.get()
         target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-        settle()
     }
 
     /** A remote holds its activation key, then releases over the same card. */

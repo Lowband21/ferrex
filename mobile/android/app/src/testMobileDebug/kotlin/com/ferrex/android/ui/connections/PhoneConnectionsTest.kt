@@ -44,6 +44,94 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
         node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(name) }
     }
 
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun aCreditDrawerTravelsInBothDirectionsAndReversesWithoutLosingItsPortrait() {
+        val library = CreditLibrary()
+        library.screen().use { screen ->
+            screen.moveBy("phone-compact-detail", y = 918f)
+            fun toggle() = requireNotNull(screen.credit("Willem Dafoe").config[SemanticsActions.OnClick].action).invoke()
+            fun height() = screen.taggedItem("credit-drawer").size.height
+            screen.picture("drawer-android-closed")
+            toggle()
+            screen.advanceFrames(4)
+            assertEquals(13L, library.active.detailChoice?.person)
+            // The read starts with the tap, before the title band has gone away.
+            assertEquals(JsonPrimitive(13), library.requests.last()["source"]!!.jsonObject["person"])
+            screen.picture("drawer-android-handoff")
+            screen.advanceFrames(9)
+            val part = height()
+            screen.picture("drawer-android-opening")
+            screen.settle()
+            val full = height()
+            screen.picture("drawer-android-open")
+            assertTrue("opened through $part of $full", part in 1 until full)
+            toggle()
+            screen.advanceFrames(6)
+            val closing = height()
+            screen.picture("drawer-android-closing")
+            assertTrue("closed through $closing of $full", closing in 1 until full)
+            assertNull(library.active.detailChoice?.person)
+            assertNull(screen.says("credit-film-0"))
+            val reads = library.requests.size
+            toggle()
+            screen.advanceFrames(4)
+            assertTrue("resume from the visible edge", height() >= closing)
+            screen.settle()
+            assertEquals(full, height())
+            assertEquals(reads, library.requests.size)
+            assertTrue(screen.visible("Also featuring"))
+            screen.tap("clear-credit")
+            assertTrue(screen.visible("Also directed by"))
+            assertEquals(1, library.titleReads)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun disabledAnimationsSwapInTheFirstLayoutWithoutAnIntermediateDrawer() {
+        val library = CreditLibrary()
+        library.screen(motionScale = 0f).use { screen ->
+            screen.moveBy("phone-compact-detail", y = 918f)
+            fun toggle() = requireNotNull(screen.credit("Willem Dafoe").config[SemanticsActions.OnClick].action).invoke()
+            fun height() = screen.taggedItem("credit-drawer").size.height
+            val title = height()
+            toggle()
+            screen.advanceFrames(3)
+            val person = height()
+            assertTrue(screen.visible("Also featuring"))
+            screen.settle()
+            assertEquals(height(), person)
+            toggle()
+            screen.advanceFrames(3)
+            assertEquals(title, height())
+            assertTrue(screen.visible("Also directed by"))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun changingCastDoesNotCloseTheRowOrReviveItsPreviousFilm() {
+        val library = CreditLibrary()
+        library.screen().use { screen ->
+            screen.moveBy("phone-compact-detail", y = 918f)
+            screen.chooseDafoe()
+            val full = screen.taggedItem("credit-drawer").size.height
+            val held = CompletableDeferred<Unit>()
+            library.pending = held
+            requireNotNull(screen.credit("Ralph Fiennes").config[SemanticsActions.OnClick].action).invoke()
+            screen.advanceFrames(4)
+            assertEquals(11L, library.active.detailChoice?.person)
+            assertTrue(screen.visible("Finding other titles"))
+            assertNull(screen.says("credit-film-0"))
+            assertTrue(screen.taggedItem("credit-drawer").size.height > 0)
+            held.complete(Unit)
+            screen.settle()
+            assertTrue(screen.visible("No other titles in your library."))
+            assertTrue(screen.taggedItem("credit-drawer").size.height in 1 until full)
+        }
+    }
+
     private fun RenderedScreen.chooseDafoe() {
         val portrait = credit("Willem Dafoe")
         requireNotNull(portrait.config[SemanticsActions.OnClick].action).invoke()

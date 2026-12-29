@@ -150,6 +150,71 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun pressingOkAgainBeforeTheFilmIsVisibleReversesTheDrawer() {
+        val library = CreditLibrary()
+        val start = library.at
+        library.detailOnTv().use { screen ->
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+            screen.pressOnce(KEYCODE_DPAD_CENTER)
+            screen.advanceFrames(13)
+            assertTrue(screen.focused().orEmpty().contains("Willem Dafoe"))
+            screen.pressOnce(KEYCODE_DPAD_CENTER)
+            screen.advanceFrames(4)
+            assertEquals(start, library.at)
+            assertNull(library.active.detailChoice?.person)
+            val reads = library.requests.size
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals(13L, library.active.detailChoice?.person)
+            assertEquals(reads, library.requests.size)
+            assertTrue(screen.focused().orEmpty().contains("Fantastic Mr. Fox"))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun aMoveDuringTheRevealOutranksAutomaticFilmFocus() {
+        CreditLibrary().detailOnTv().use { screen ->
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+            screen.pressOnce(KEYCODE_DPAD_CENTER)
+            screen.advanceFrames(13)
+            screen.press(KEYCODE_DPAD_LEFT)
+            assertTrue(screen.focused().orEmpty().contains("Tony Revolori"))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun theRemoteCanLeaveTheOpeningDrawerAndItsReceivingPortraitCanCloseIt() {
+        val library = CreditLibrary()
+        library.detailOnTv().use { screen ->
+            fun height() = screen.nodes().single {
+                it.config.getOrNull(SemanticsProperties.TestTag) == "credit-drawer"
+            }.size.height
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+            screen.picture("drawer-tv-closed")
+            screen.pressOnce(KEYCODE_DPAD_CENTER)
+            screen.advanceFrames(13)
+            val part = height()
+            screen.picture("drawer-tv-opening")
+            assertTrue(screen.focused().orEmpty().contains("Willem Dafoe"))
+            screen.settle()
+            val full = height()
+            assertTrue("opened through $part of $full", part in 1 until full)
+            assertTrue(screen.focused().orEmpty().contains("Fantastic Mr. Fox"))
+            screen.picture("drawer-tv-open")
+            screen.press(KEYCODE_DPAD_UP)
+            assertTrue(screen.focused().orEmpty().contains("Willem Dafoe"))
+            screen.pressOnce(KEYCODE_DPAD_CENTER)
+            screen.advanceFrames(6)
+            screen.picture("drawer-tv-closing")
+            assertTrue(height() in 1 until full)
+            screen.settle()
+            assertTrue(screen.visible("Also directed by"))
+        }
+    }
+
     private fun CreditLibrary.detailOnTv(watchReady: Boolean = true) = screen { art, details, movie, back ->
         TvCreditPage(art, details, movie, back, caller = caller, watchReady = watchReady)
     }

@@ -5,6 +5,8 @@ package com.ferrex.android.ui.detail
 import com.ferrex.android.ui.components.FerrexFeedback
 import com.ferrex.android.ui.components.FeedbackKind
 import com.ferrex.android.ui.components.FerrexStatusAction
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -55,6 +57,31 @@ import kotlinx.coroutines.flow.collect
 
 private val PageMaxWidth = 960.dp
 private val PageInset = 12.dp
+
+// The growing drawer changes the scroll limit under a standard spring.
+// Track its actual edge for the same short movement as the covers. Use
+// the portrait's foot until a drawer just below the fold is measured.
+private suspend fun LazyListState.revealCredit(index: Int, portrait: String?, inset: Int) {
+    withFrameNanos { }
+    val key = portrait?.let { "content-$it" }
+    fun edge(): Int? {
+        val layout = layoutInfo
+        val drawer = layout.visibleItemsInfo.firstOrNull { it.key == "detail-credits" && it.index == index }
+        if (drawer != null) return drawer.offset
+        val person = layout.visibleItemsInfo.firstOrNull { it.key == key } ?: return null
+        return person.offset + person.size + layout.mainAxisItemSpacing
+    }
+    val start = edge()
+    if (start == null) {
+        animateScrollToItem(index, -inset)
+        return
+    }
+    scroll {
+        animate(start.toFloat(), inset.toFloat(), animationSpec = tween(216)) { position, _ ->
+            edge()?.let { scrollBy(it - position) }
+        }
+    }
+}
 
 /** Explicit phone-only presentation. No membership/playback/watch authority is stored here. */
 class PhoneDetailComposition(
@@ -143,8 +170,8 @@ internal fun PhoneCompactDetail(
             if (drag is DragInteraction.Start) credits.moved()
         }
     }
-    LaunchedEffect(credits, credits?.request, credits?.read, creditIndex) {
-        if (credits == null || !credits.visible || !credits.reveal) return@LaunchedEffect
+    LaunchedEffect(credits, credits?.request, credits?.read, credits?.retiring, creditIndex) {
+        if (credits == null || !credits.visible || credits.retiring || !credits.reveal) return@LaunchedEffect
         if (credits.request == 0) {
             // A return reads the row again before restoring the original film.
             if (credits.matches == null) return@LaunchedEffect
@@ -158,7 +185,7 @@ internal fun PhoneCompactDetail(
             }
             val room = if (target == null || policy.shortHeight) offset
                 else (target.size + scroll.layoutInfo.mainAxisItemSpacing).coerceAtMost(scroll.layoutInfo.viewportSize.height / 3)
-            scroll.animateScrollToItem(creditIndex, -room)
+            scroll.revealCredit(creditIndex, credits.portrait?.rail, room)
         }
         credits.revealed()
     }
@@ -326,8 +353,10 @@ internal fun PhoneCompactDetail(
                 val selected = credits.portrait
                 val presentationItem = presentation.rails.firstOrNull { it.stableKey == selected?.rail }
                     ?.items?.getOrNull(selected?.index ?: -1)
-                PhoneCreditRow(credits, ConnectionArtwork(imageResolutions, imageLoader), policy.shortHeight,
-                    scroll, selected?.let { profiles(it.rail) }, presentationItem, serverUrl)
+                key(selected?.rail) {
+                    PhoneCreditRow(credits, ConnectionArtwork(imageResolutions, imageLoader), policy.shortHeight,
+                        scroll, selected?.let { profiles(it.rail) }, presentationItem, serverUrl)
+                }
             }
         }
         rails.drop(preceding).forEach { railItem(it) }

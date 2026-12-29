@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,6 +139,7 @@ import com.ferrex.presentation.core.DetailEffect
 import com.ferrex.presentation.core.SectionKind
 import com.ferrex.presentation.ffi.couchTimeLeft
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 /**
  * A movie's, series', season's or episode's page on the TV. It opens on its title with Play focused:
@@ -333,14 +335,17 @@ internal fun TvMediaDetailScreen(
             // Only focus an item from the rows we just composed. A cached reply
             // can finish before the loading row's effects even start. Its slot
             // zero then becomes About and the first film moves to slot one.
-            val target = credits?.takeIf { focusAllowed && it.reveal && it.read != DetailRead.Loading }
+            val target = credits?.takeIf { focusAllowed && !it.retiring && it.reveal && it.read != DetailRead.Loading }
                 ?.let { CouchFocus(suggestions, it.tvStart().toUInt()) }
             val ticket = credits?.request
             LaunchedEffect(credits, ticket, target) {
                 if (credits == null || target == null) return@LaunchedEffect
-                // Let the controller receive these rows and the lazy rail attach
-                // its focus requesters. A deliberate move cancels the transfer.
+                // OK can still reverse a moving drawer from the portrait.
+                // Allow the rail to attach. Once the cover is visible, use
+                // the last bit of travel under its caption to move focus.
+                // A deliberate move cancels this effect and keeps that focus.
                 withFrameNanos { }
+                snapshotFlow { credits.drawer.progress }.first { it >= .92f }
                 if (!credits.current() || !credits.reveal || credits.request != ticket) return@LaunchedEffect
                 if (couch.holdsRemote) couch.focused(target)
                 credits.revealed()
@@ -435,7 +440,9 @@ internal fun TvMediaDetailScreen(
                                 if (index == beforeCredits && credits != null) {
                                     val state = railStates.getOrPut("credit-films") { LazyListState() }
                                     val portraits = credits.portrait?.let { railStates.getOrPut(it.rail) { LazyListState() } }
-                                    TvCreditRow(credits, couch, state, artwork, portraits)
+                                    key(credits.portrait?.rail) {
+                                        TvCreditRow(credits, couch, state, artwork, portraits)
+                                    }
                                 }
                                 val rail = rails.getOrNull(index) ?: continue
                                 val row = section(rail.kind.section)

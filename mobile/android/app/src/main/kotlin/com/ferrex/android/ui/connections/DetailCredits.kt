@@ -17,7 +17,10 @@ import com.ferrex.android.core.search.ConnectionPage
 import com.ferrex.android.core.search.SearchMediaId
 import com.ferrex.android.core.search.connectionOrigin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -158,6 +161,12 @@ internal class DetailCredits(
 
     var portrait by mutableStateOf(restored?.person?.let { find(it, restored.portrait) })
         private set
+    // Choice drives the highlight and the request immediately. Only the
+    // panel stays attached to the old portrait until its last visible frame.
+    var choice by mutableStateOf(portrait)
+        private set
+    val retiring get() = choice != portrait
+    val drawer = CreditDrawer()
     val person get() = portrait?.person
     val selected get() = portrait?.let(::item)
     val name get() = selected?.title
@@ -217,16 +226,22 @@ internal class DetailCredits(
     fun current() = active && entry.current() && host().entry === entry &&
         (person == null || name != null)
 
-    fun select(id: Long?, at: DetailPortrait? = null) {
+    fun toggle(at: DetailPortrait) {
+        if (at.person > 0 && item(at) != null) choose(at.takeUnless { it == choice })
+    }
+
+    fun clear() {
+        if (!retiring) choose(null)
+    }
+
+    fun retry() {
+        if (!retiring && read == DetailRead.Failed) choose(portrait)
+    }
+
+    private fun choose(next: DetailPortrait?) {
         if (!current() || entry.visible) return
-        val next = if (id == null) null else find(id, at ?: portrait) ?: return
-        if (at != null && at != next) return
-        entry.rememberChoice(DetailChoice(origin, id, portrait = next))
-        portrait = next
-        profile = null
-        matches = null
-        read = DetailRead.Loading
-        refreshImages()
+        entry.rememberChoice(DetailChoice(origin, next?.person, portrait = next))
+        choice = next
         returnRelated = false
         reveal = true
         request++
@@ -241,7 +256,7 @@ internal class DetailCredits(
         if (!current()) return
         reveal = false
         returnRelated = false
-        entry.rememberChoice(DetailChoice(origin, person, portrait = portrait))
+        entry.rememberChoice(DetailChoice(origin, choice?.person, portrait = choice))
     }
 
     private suspend fun readPage(query: JsonObject, related: Boolean = false): ConnectionPage? = try {
@@ -268,7 +283,7 @@ internal class DetailCredits(
         featured = page?.forDetails(origin, null)
         titleRead = status(page, featured)
         related = page?.relatedFilms(origin, featured).orEmpty()
-        if (person == null) showFeatured()
+        if (person == null && !retiring) showFeatured()
     }
 
     private fun showFeatured() {
@@ -277,23 +292,46 @@ internal class DetailCredits(
         refreshImages()
     }
 
-    suspend fun load(useTitle: Boolean) {
+    suspend fun load(useTitle: Boolean) = coroutineScope {
         val ticket = request
-        val id = person
+        val next = choice
+        val id = next?.person
         if (ticket == 0 && restored != null && restored.person != id && current()) {
             entry.rememberChoice(DetailChoice(origin, id))
         }
-        if (id == null && useTitle) {
-            if (current()) showFeatured()
-            return
+        if (!current()) return@coroutineScope
+        // A second tap before the seam closes restores the very same
+        // admitted result, including its scroll position and cover images.
+        if (ticket != 0 && portrait == next && read == DetailRead.Ready) {
+            drawer.extend(id == null)
+            return@coroutineScope
         }
-        val query = if (id == null) origin else buildJsonObject {
-            put("source", buildJsonObject { put("person", id) })
+        val cached = id == null && useTitle
+        // Start the lookup with the tap, even while the previous band is
+        // retracting. This effect is cancelled on another tap or navigation.
+        val reading = if (cached) null else async {
+            if (id == null && !reveal) delay(180)
+            if (!current() || request != ticket) return@async null
+            readPage(if (id == null) origin else buildJsonObject {
+                put("source", buildJsonObject { put("person", id) })
+            })
         }
-        if (id == null && !reveal) delay(180)
-        if (!current() || request != ticket) return
-        val page = readPage(query)
-        if (!current() || request != ticket) return
+        if (ticket != 0) {
+            if (portrait?.rail != next?.rail) drawer.retract(visible, portrait == null)
+            if (!current() || request != ticket) return@coroutineScope
+            portrait = next
+            profile = null
+            matches = null
+            read = DetailRead.Loading
+            refreshImages()
+            launch { drawer.extend(id == null) }
+        }
+        if (cached) {
+            showFeatured()
+            return@coroutineScope
+        }
+        val page = reading?.await()
+        if (!current() || request != ticket) return@coroutineScope
         val result = page?.forDetails(origin, id)
         profile = page?.profile?.takeIf { it.id == id }
         matches = result
@@ -311,7 +349,7 @@ internal class DetailCredits(
         entry.detailImages = relatedImages + matches?.films.orEmpty().mapNotNull { it.art }
     }
 
-    fun permits(film: DetailFilm) = current() && !entry.visible &&
+    fun permits(film: DetailFilm) = current() && !retiring && !entry.visible &&
         (matches?.films?.contains(film) == true || film in related) &&
         film.route.libraryId?.let { ContentAccessAuthority.permits(entry.scope, it) } == true
 

@@ -45,6 +45,7 @@ internal fun PhoneCreditRow(
     portraits: LazyListState?, view: DetailRailItemPresentation?, server: String,
 ) {
     Column(Modifier.fillMaxWidth().creditBand(portraits, credits.portrait, inset = 12.dp, gap = 10.dp)
+        .creditDrawer(credits)
         .padding(vertical = if (short) 8.dp else 14.dp).testTag("phone-credit-row")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) {
@@ -59,7 +60,7 @@ internal fun PhoneCreditRow(
                     fontSize = 20.sp, lineHeight = 26.sp)
             }
             if (credits.person != null) {
-                IconButton({ credits.select(null) }, Modifier.size(48.dp).testTag("clear-credit")
+                IconButton(credits::clear, Modifier.size(48.dp).testTag("clear-credit")
                     .semantics { contentDescription = "Clear selected credit" }) {
                     BrowseIcon("close", size = 20.dp, tint = Colors.Text)
                 }
@@ -68,7 +69,7 @@ internal fun PhoneCreditRow(
         val person = credits.profile
         val item = credits.selected
         if (person != null && item != null && view != null) {
-            ConnectionAbout(credits.entry, false, item.title, person, credits::current, credit = credits.credit) {
+            ConnectionAbout(credits.entry, false, item.title, person, { credits.current() && !credits.retiring }, credit = credits.credit) {
                 PortraitImage(item, view, artwork.images, artwork.loader, server)
             }
         }
@@ -85,7 +86,7 @@ internal fun PhoneCreditRow(
             DetailRead.Empty -> Text("No other titles in your library.", color = Colors.Muted)
             DetailRead.Failed -> Column {
                 Text("Couldn’t load these credits.", color = Colors.Muted)
-                TextButton({ credits.select(credits.person) }, Modifier.heightIn(min = 48.dp).testTag("retry-credit")) {
+                TextButton(credits::retry, Modifier.heightIn(min = 48.dp).testTag("retry-credit")) {
                     Text("Try again", color = Colors.Teal)
                 }
             }
@@ -210,12 +211,11 @@ internal fun PhoneCreditPortrait(
     item: DetailRailItem, view: DetailRailItemPresentation, credits: DetailCredits?,
     at: DetailPortrait?, images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?, server: String,
 ) {
-    val person = item.personTmdbId
     val part = item.subtitle?.takeIf(String::isNotBlank) ?: item.badge
-    val active = at != null && credits?.portrait == at
-    val action = if (credits == null || person == null) Modifier else Modifier.clickable(role = Role.Button,
+    val active = at != null && credits?.choice == at
+    val action = if (credits == null || at == null) Modifier else Modifier.clickable(role = Role.Button,
         onClickLabel = if (active) "Clear selected credit" else "Show credits and details for this person") {
-        if (active) credits.select(null) else credits.select(person, at)
+        credits.toggle(at)
     }
     val large = LocalDensity.current.fontScale >= 1.4f
     Column(Modifier.width(if (large) 142.dp else 94.dp).testTag(view.testTag)

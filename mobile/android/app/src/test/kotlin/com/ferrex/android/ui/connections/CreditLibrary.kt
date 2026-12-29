@@ -158,11 +158,12 @@ internal class CreditLibrary : MediaSearchTransport {
             coverage = ConnectionCoverage(3, 3, 0, 0, 0, 0, 0), authority = grant, profile = profile))
     }
 
-    fun screen(narrow: Boolean = false, landscape: Boolean = false, television: (@Composable (ConnectionPosters, ConnectionEntry, DetailLoadResult.Movie, () -> Unit) -> Unit)? = null): RenderedScreen {
+    fun screen(narrow: Boolean = false, landscape: Boolean = false, motionScale: Float = 1f,
+        television: (@Composable (ConnectionPosters, ConnectionEntry, DetailLoadResult.Movie, () -> Unit) -> Unit)? = null): RenderedScreen {
         val tv = television != null
         val width = if (tv) 1920 else if (landscape) 2160 else if (narrow) 960 else 1080
         val height = if (tv || landscape) 1080 else if (narrow) 1920 else 2280
-        return RenderedScreen(width, height, television = tv) {
+        return RenderedScreen(width, height, television = tv, motionScale = motionScale) {
             FerrexTheme(tv = tv) {
                 val route = at
                 val entry = remember(route) {

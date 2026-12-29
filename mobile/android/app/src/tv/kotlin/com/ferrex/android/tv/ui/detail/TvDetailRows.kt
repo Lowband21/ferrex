@@ -16,6 +16,7 @@ import com.ferrex.android.ui.connections.ConnectionArtwork
 import com.ferrex.android.ui.connections.DetailPortrait
 import com.ferrex.android.ui.connections.Facts
 import com.ferrex.android.ui.connections.creditBand
+import com.ferrex.android.ui.connections.creditDrawer
 import com.ferrex.android.ui.connections.DetailCredits
 import com.ferrex.android.ui.connections.DetailFilmPoster
 import com.ferrex.android.ui.connections.DetailRead
@@ -202,12 +203,12 @@ internal fun TvPeopleRail(row: CouchRow, people: List<DetailRailItem>, couch: Tv
             val focus = CouchFocus(row, index.toUInt())
             val id = person.personTmdbId
             val at = id?.let { DetailPortrait(railKey, index, it) }
-            val selected = at != null && at == credits?.portrait
+            val selected = at != null && at == credits?.choice
             val action = if (id == null || credits == null) null else if (selected) "Clear selected credit" else "Show other titles"
             val role = person.subtitle?.takeIf(String::isNotBlank) ?: person.badge
             val label = listOfNotNull(person.title, role, action).joinToString(". ")
-            val choose: (() -> Unit)? = if (id == null || credits == null) null else {
-                { if (selected) credits.select(null) else credits.select(id, at) }
+            val choose: (() -> Unit)? = if (at == null || credits == null) null else {
+                { credits.toggle(at) }
             }
             TvCard(focus, couch, label, Modifier.width(92.dp).semantics { this.selected = selected },
                 "tv-person:$index", choose) { focused ->
@@ -250,6 +251,7 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
     val item = credits.selected
     val first = credits.tvOffset()
     TvDetailRow(row, couch, Modifier.creditBand(portraits, credits.portrait, 24.dp, 18.dp)
+        .creditDrawer(credits)
         .padding(vertical = 14.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val across = maxWidth >= 610.dp
@@ -268,7 +270,7 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
                     }
                     if (person != null && item != null) {
                         val focus = CouchFocus(row, 0u)
-                        ConnectionAbout(credits.entry, true, item.title, person, credits::current,
+                        ConnectionAbout(credits.entry, true, item.title, person, { credits.current() && !credits.retiring },
                             credit = credits.credit, stacked = true,
                             titleButton = { open ->
                                 TvCompactButton("About", open, enabled = LocalTvFocusAllowed.current,
@@ -332,11 +334,11 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
                             }
                         }
                         if (credits.read == DetailRead.Failed) item(key = "retry") {
-                            TvCreditAction(couch, first, "Try again", "tv-retry-credit") { credits.select(selected) }
+                            TvCreditAction(couch, first, "Try again", "tv-retry-credit") { credits.retry() }
                         }
                         if (selected != null) item(key = "clear") {
                             TvCreditAction(couch, credits.tvSlots() - 1, "Clear selection", "tv-clear-credit") {
-                                credits.select(null)
+                                credits.clear()
                             }
                         }
                     }
