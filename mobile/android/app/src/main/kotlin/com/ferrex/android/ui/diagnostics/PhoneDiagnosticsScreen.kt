@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.diagnostics
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -166,6 +168,8 @@ fun PhoneDiagnosticsScreen(
         )
     }
 
+    DiagnosticsFeedback(panelState.exportStatus)
+    DiagnosticsFeedback(panelState.clearStatus)
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -191,12 +195,6 @@ fun PhoneDiagnosticsScreen(
                         style = MaterialTheme.typography.bodyLarge,
                     )
                 }
-            }
-            item {
-                DiagnosticsStatusBand(status = panelState.exportStatus)
-            }
-            item {
-                DiagnosticsStatusBand(status = panelState.clearStatus)
             }
             if (diagnostics == null) {
                 item {
@@ -267,22 +265,11 @@ private fun DiagnosticsActions(
 }
 
 @Composable
-private fun DiagnosticsStatusBand(status: DiagnosticsActionStatus) {
+private fun DiagnosticsFeedback(status: DiagnosticsActionStatus) {
     when (status) {
-        DiagnosticsActionStatus.Idle -> Unit
-        DiagnosticsActionStatus.Running -> StateBand(
-            title = "Diagnostics action in progress",
-            body = "Please wait. Android back remains available if you need to leave this screen.",
-        )
-        is DiagnosticsActionStatus.Success -> StateBand(
-            title = "Diagnostics updated",
-            body = status.message,
-        )
-        is DiagnosticsActionStatus.Failure -> StateBand(
-            title = "Diagnostics action failed",
-            body = status.message,
-            error = true,
-        )
+        DiagnosticsActionStatus.Idle, DiagnosticsActionStatus.Running -> Unit
+        is DiagnosticsActionStatus.Success -> FerrexFeedback("Diagnostics updated", status.message, FeedbackKind.Toast)
+        is DiagnosticsActionStatus.Failure -> FerrexFeedback("Diagnostics action failed", status.message)
     }
 }
 

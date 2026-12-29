@@ -183,6 +183,6 @@ fun FerrexTheme(
             ),
         ),
         shapes = ferrexShapes(),
-        content = content,
+        content = { com.ferrex.android.ui.components.FerrexFeedbackHost(tv, content) },
     )
 }

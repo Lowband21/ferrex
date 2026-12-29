@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.companion
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -170,78 +173,80 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
         BackHandler(onBack = cancel)
         CompositionLocalProvider(LocalDensity provides density) {
             ModernBrowseTypography {
-                Surface(Modifier.padding(if (tv) 24.dp else 14.dp).imePadding()
-                    .widthIn(max = when {
-                        !tv -> 460.dp
-                        confirm != null || opening || state.joining && room == null -> 540.dp
-                        else -> 780.dp
-                    }).fillMaxWidth()
-                    .semantics { paneTitle = "Watch party" }.testTag("watch-party"),
-                    shape = RoundedCornerShape(18.dp), color = T.Drawer, contentColor = T.Text) {
-                    Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            BrowseIcon("party", size = 24.dp, tint = T.Teal)
-                            Text("Watch party", fontWeight = FontWeight.SemiBold, fontSize = 23.sp,
-                                modifier = Modifier.weight(1f).semantics { heading() })
-                            if (tv && confirm == null && room == null && state.available && !state.joining) {
-                                PartyAction("Refresh", icon = "refresh", onClick = party::discover)
+                FerrexFeedbackHost(tv) {
+                    if (confirm == null) (notice ?: state.problem?.label())?.let {
+                        FerrexFeedback("Watch party", it, if (playingHere || room == null) FeedbackKind.WarningToast else FeedbackKind.Alert)
+                    }
+                    Surface(Modifier.padding(if (tv) 24.dp else 14.dp).imePadding()
+                        .widthIn(max = when {
+                            !tv -> 460.dp
+                            confirm != null || opening || state.joining && room == null -> 540.dp
+                            else -> 780.dp
+                        }).fillMaxWidth()
+                        .semantics { paneTitle = "Watch party" }.testTag("watch-party"),
+                        shape = RoundedCornerShape(18.dp), color = T.Drawer, contentColor = T.Text) {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                BrowseIcon("party", size = 24.dp, tint = T.Teal)
+                                Text("Watch party", fontWeight = FontWeight.SemiBold, fontSize = 23.sp,
+                                    modifier = Modifier.weight(1f).semantics { heading() })
+                                if (tv && confirm == null && room == null && state.available && !state.joining) {
+                                    PartyAction("Refresh", icon = "refresh", onClick = party::discover)
+                                }
+                                PartyAction(when {
+                                    confirm != null || opening || state.joining && room == null -> "Cancel"
+                                    pages.page != PartyPanel.People -> "Back"
+                                    toDevices != null && offered == null -> "Devices"
+                                    else -> "Close"
+                                },
+                                    modifier = Modifier.focusRequester(first).testTag("party-close"),
+                                    icon = when {
+                                        !tv -> null
+                                        toDevices != null && offered == null && pages.page == PartyPanel.People && confirm == null && !opening && !state.joining -> "devices"
+                                        pages.page != PartyPanel.People -> "left"
+                                        else -> "close"
+                                    }, onClick = cancel)
                             }
-                            PartyAction(when {
-                                confirm != null || opening || state.joining && room == null -> "Cancel"
-                                pages.page != PartyPanel.People -> "Back"
-                                toDevices != null && offered == null -> "Devices"
-                                else -> "Close"
-                            },
-                                modifier = Modifier.focusRequester(first).testTag("party-close"),
-                                icon = when {
-                                    !tv -> null
-                                    toDevices != null && offered == null && pages.page == PartyPanel.People && confirm == null && !opening && !state.joining -> "devices"
-                                    pages.page != PartyPanel.People -> "left"
-                                    else -> "close"
-                                }, onClick = cancel)
-                        }
-                        if (room?.programme != null && room.programme?.live == null && !opening && confirm == null &&
-                            pages.page in listOf(PartyPanel.People, PartyPanel.Queue)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PartyAction("People · ${room.members.size}", Modifier.weight(1f).testTag("party-people"),
-                                    isSelected = pages.page == PartyPanel.People, icon = if (tv) "party" else null) { pages.people() }
-                                PartyAction("Queue · ${room.programme?.queue?.size ?: 0}", Modifier.weight(1f).testTag("party-queue"),
-                                    isSelected = pages.page == PartyPanel.Queue, icon = if (tv) "queue" else null) { pages.queue() }
-                            }
-                        }
-                        key(room?.room, confirm, pages.page, pages.restoredPage, state.page?.offset) {
-                            Column(Modifier.fillMaxWidth().weight(1f, fill = false).partyScroll(tv).padding(vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                val question = confirm
-                                if (question != null) {
-                                    Text(question.copy, color = T.Text, fontSize = 18.sp)
-                                    PartyAction(question.label, primary = true, modifier = Modifier.testTag("party-confirm")) {
-                                        confirm = null
-                                        question.accept()
-                                    }
-                                } else {
-                                    (notice ?: state.problem?.label())?.let {
-                                        Text(it, color = T.Text, fontSize = 16.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                                    }
-                                    if (opening) Text(if (state.reconnecting) "Reconnecting…" else "Opening this title on your screen…", color = T.Muted)
-                                    else if (room != null && pages.page != PartyPanel.People && room.programme != null && room.programme?.live == null) {
-                                        Programme(party, state, room, pages, tv, pageFocus)
-                                    }
-                                    else if (room != null) Room(party, room, state, tv, returnTo, restore) { confirm = it }
-                                    else if (state.joining) Text("Checking access to this title…", color = T.Muted)
-                                    else if (state.available) Lobby(party, state.rooms, state.continuous, playingHere, tv, lobby, code, { code = it }) { confirm = it }
-                                    else Text(if (unsupported) "This server doesn’t support watch parties yet." else "Connecting to your server…", color = T.Muted)
+                            if (room?.programme != null && room.programme?.live == null && !opening && confirm == null &&
+                                pages.page in listOf(PartyPanel.People, PartyPanel.Queue)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    PartyAction("People · ${room.members.size}", Modifier.weight(1f).testTag("party-people"),
+                                        isSelected = pages.page == PartyPanel.People, icon = if (tv) "party" else null) { pages.people() }
+                                    PartyAction("Queue · ${room.programme?.queue?.size ?: 0}", Modifier.weight(1f).testTag("party-queue"),
+                                        isSelected = pages.page == PartyPanel.Queue, icon = if (tv) "queue" else null) { pages.queue() }
                                 }
                             }
-                        }
-                        if (room != null && pages.page == PartyPanel.People && !opening && confirm == null) {
-                            HorizontalDivider(color = T.Muted.copy(alpha = .25f))
-                            PartyAction(if (room.programme?.live != null) "Leave channel playback" else "Leave party", modifier = Modifier.fillMaxWidth().testTag("party-leave"), icon = "exit") {
-                                if (room.code != null && room.members.size > 1 && !room.hasSuccessor() && !state.reconnecting) {
-                                    confirm = Confirmation("End this party and pause playback on every screen?", "End party") { party.end(room.room) }
-                                } else party.leave()
+                            key(room?.room, confirm, pages.page, pages.restoredPage, state.page?.offset) {
+                                Column(Modifier.fillMaxWidth().weight(1f, fill = false).partyScroll(tv).padding(vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    val question = confirm
+                                    if (question != null) {
+                                        Text(question.copy, color = T.Text, fontSize = 18.sp)
+                                        PartyAction(question.label, primary = true, modifier = Modifier.testTag("party-confirm")) {
+                                            confirm = null
+                                            question.accept()
+                                        }
+                                    } else {
+                                        if (opening) Text(if (state.reconnecting) "Reconnecting…" else "Opening this title on your screen…", color = T.Muted)
+                                        else if (room != null && pages.page != PartyPanel.People && room.programme != null && room.programme?.live == null) {
+                                            Programme(party, state, room, pages, tv, pageFocus)
+                                        }
+                                        else if (room != null) Room(party, room, state, tv, returnTo, restore) { confirm = it }
+                                        else if (state.joining) Text("Checking access to this title…", color = T.Muted)
+                                        else if (state.available) Lobby(party, state.rooms, state.continuous, playingHere, tv, lobby, code, { code = it }) { confirm = it }
+                                        else Text(if (unsupported) "This server doesn’t support watch parties yet." else "Connecting to your server…", color = T.Muted)
+                                    }
+                                }
+                            }
+                            if (room != null && pages.page == PartyPanel.People && !opening && confirm == null) {
+                                HorizontalDivider(color = T.Muted.copy(alpha = .25f))
+                                PartyAction(if (room.programme?.live != null) "Leave channel playback" else "Leave party", modifier = Modifier.fillMaxWidth().testTag("party-leave"), icon = "exit") {
+                                    if (room.code != null && room.members.size > 1 && !room.hasSuccessor() && !state.reconnecting) {
+                                        confirm = Confirmation("End this party and pause playback on every screen?", "End party") { party.end(room.room) }
+                                    } else party.leave()
+                                }
                             }
                         }
                     }

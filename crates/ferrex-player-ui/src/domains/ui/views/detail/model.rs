@@ -384,7 +384,7 @@ pub fn prioritize_metadata_items(items: &mut [DetailMetadataPill]) {
     items.sort_by_key(|item| (item.importance.rank(), item.kind.rank()));
 }
 
-/// Semantic tone shared by pills, facts, and notices.
+/// Semantic tone shared by pills, facts and technical details.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DetailTone {
     Neutral,
@@ -538,7 +538,6 @@ pub enum DetailSection {
     Technical(DetailTechnicalSection),
     RelationshipRail(DetailRelationshipRail),
     Empty(DetailEmptyState),
-    Notice(DetailNotice),
 }
 
 impl DetailSection {
@@ -550,7 +549,6 @@ impl DetailSection {
             Self::Technical(section) => &section.title,
             Self::RelationshipRail(section) => &section.title,
             Self::Empty(section) => &section.title,
-            Self::Notice(section) => &section.title,
         }
     }
 }
@@ -895,13 +893,6 @@ pub struct DetailEmptyState {
     pub title: String,
     pub message: String,
     pub icon: Option<Icon>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DetailNotice {
-    pub title: String,
-    pub message: String,
-    pub tone: DetailTone,
 }
 
 #[derive(Debug, Clone)]

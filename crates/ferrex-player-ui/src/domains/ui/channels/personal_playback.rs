@@ -232,7 +232,7 @@ impl Controller {
             || self.finite_exit_id.is_some()
             || self.failed_control.is_some()
     }
-    pub(super) fn recovery_message(&self) -> &'static str {
+    pub(crate) fn recovery_message(&self) -> &'static str {
         match self.error.as_ref().map(|err| &err.delivery) {
             Some(
                 PersonalDelivery::ReadOnly | PersonalDelivery::NotDispatched,

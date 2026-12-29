@@ -60,15 +60,6 @@ pub(in crate::domains::ui::channels) fn view<'a>(
         ));
     }
     body = body.push(top);
-    if let Some(error) = &s.error {
-        body = body.push(c.label(error.as_str(), 16.));
-    }
-    if let Some(notice) = &s.runtime_notice {
-        body = body.push(c.muted(notice.as_str(), 15.));
-    }
-    if s.busy {
-        body = body.push(c.muted("Checking your session…", 15.));
-    }
     let mut tools = row![].spacing(c.scale(8.)).align_y(Alignment::Center);
     let controls: Element<'a, UiMessage> = if recovering {
         if pending {

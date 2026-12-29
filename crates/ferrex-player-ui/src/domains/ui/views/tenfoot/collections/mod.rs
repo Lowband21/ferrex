@@ -22,7 +22,7 @@ use crate::{
         collections::{
             self, CollectionsMessage as M,
             commands::CollectionWorkspaceCommand as Command,
-            model::CollectionViewOrder, retry_items,
+            model::CollectionViewOrder,
         },
         library_ui::LibraryUiMessage,
         menu::{MenuButton, PosterMenuMessage},
@@ -174,15 +174,7 @@ pub fn directory_content_top(state: &State) -> f32 {
         return layout::directory_toolbar_height(state);
     }
     let scale = state.domains.ui.state.size_provider.scale;
-    directory_heading_height(state)
-        + 10.0 * scale
-        + if collections::collections_tab(state).is_some_and(|tab| {
-            matches!(tab.load_state, CollectionsLoadState::Error(_))
-        }) {
-            62.0 * scale
-        } else {
-            0.0
-        }
+    directory_heading_height(state) + 10.0 * scale
 }
 fn title_height(state: &State) -> f32 {
     let sizes = &state.domains.ui.state.size_provider;
@@ -199,11 +191,6 @@ pub fn content_top(state: &State, id: CollectionId) -> f32 {
         .and_then(|tab| tab.workspaces.get(&id));
     title_height(state)
         + 84.0 * scale
-        + if workspace.is_some_and(|w| w.error.is_some()) {
-            62.0 * scale
-        } else {
-            0.0
-        }
         + if workspace.and_then(|w| w.context_text()).is_some() {
             62.0 * scale
         } else {
@@ -228,8 +215,7 @@ pub fn viewport_height(state: &State, surface: SurfaceId) -> f32 {
                 }
                 if matches!(
                     items.load_state,
-                    CollectionItemsLoadState::Error(_)
-                        | CollectionItemsLoadState::LoadingMore
+                    CollectionItemsLoadState::LoadingMore
                 ) {
                     62.0 * scale
                 } else if has_more_action(items) {
@@ -392,7 +378,7 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
     }
     .spacing(12.0 * scale)
     .align_y(iced::Alignment::Center);
-    let mut content = column![
+    let content = column![
         container(heading)
             .padding([
                 if compact { 4.0 * scale } else { 16.0 * scale },
@@ -405,14 +391,6 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
             })
     ]
     .spacing(10.0 * scale);
-    if let Some(CollectionsLoadState::Error(error)) = tab.map(|t| &t.load_state)
-    {
-        content = content.push(
-            container(label(error.clone(), 24.0 * scale))
-                .height(52.0 * scale)
-                .clip(true),
-        );
-    }
     let body: Element<'_, UiMessage> = if summaries.is_empty() {
         let loading = tab.is_none_or(|t| {
             matches!(
@@ -1002,13 +980,6 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
             .height(64.0 * scale),
     );
     let workspace = tab.and_then(|t| t.workspaces.get(&id));
-    if let Some(error) = workspace.and_then(|w| w.error.as_ref()) {
-        heading = heading.push(
-            container(label(error.clone(), 22.0 * scale))
-                .height(52.0 * scale)
-                .clip(true),
-        );
-    }
     if let Some(context) = workspace.and_then(|w| w.context_text()) {
         heading = heading.push(
             container(label(context, 22.0 * scale).color(word::soft()))
@@ -1129,32 +1100,6 @@ fn page_controls<'a>(
     let scale = state.domains.ui.state.size_provider.scale;
     let mut body = column![].spacing(10.0 * scale);
     if let Some(items) = items {
-        if let CollectionItemsLoadState::Error(error) = &items.load_state {
-            let key = nav::key("collection-pages", id.to_string(), "retry");
-            let retry = action(
-                "Retry items",
-                nav::widget_id(&key),
-                retry_items(id, items),
-                false,
-                nav::focused(state, &key),
-                scale,
-            );
-            let error: Element<'_, UiMessage> = if layout::constrained(state) {
-                column![
-                    label(error.clone(), 22.0 * scale).width(Length::Fill),
-                    retry
-                ]
-                .spacing(8.0 * scale)
-                .width(Length::Fill)
-                .into()
-            } else {
-                row![label(error.clone(), 22.0 * scale), retry]
-                    .spacing(16.0 * scale)
-                    .height(52.0 * scale)
-                    .into()
-            };
-            body = body.push(error);
-        }
         if has_more_action(items) {
             let key = nav::key("collection-pages", id.to_string(), "more");
             body = body.push(
@@ -1352,37 +1297,6 @@ pub fn scene(state: &State) -> Scene {
                 ));
             }
         }
-        if tab
-            .and_then(|t| t.item_states.get(&id))
-            .is_some_and(|items| {
-                matches!(items.load_state, CollectionItemsLoadState::Error(_))
-            })
-        {
-            let count = tab
-                .and_then(|t| t.workspaces.get(&id))
-                .and_then(|w| w.library_input())
-                .map_or(0, |input| input.rows.len());
-            targets.push(Target::new(
-                nav::key("collection-pages", id.to_string(), "retry"),
-                FocusRect::new(
-                    0.0,
-                    if layout::constrained(state) {
-                        74.0 * scale
-                    } else {
-                        content_top(state, id)
-                    } + 8.0
-                        + count.div_ceil(geometry.columns) as f32
-                            * geometry.row_height,
-                    260.0 * scale,
-                    56.0 * scale,
-                ),
-                retry_items(
-                    id,
-                    tab.and_then(|tab| tab.item_states.get(&id))
-                        .expect("current item error"),
-                ),
-            ));
-        }
         return Scene {
             id: format!("collection:{id}"),
             targets,
@@ -1500,14 +1414,6 @@ fn scene_target_count(state: &State) -> usize {
             {
                 count += 1;
             }
-        }
-        if tab
-            .and_then(|t| t.item_states.get(&id))
-            .is_some_and(|items| {
-                matches!(items.load_state, CollectionItemsLoadState::Error(_))
-            })
-        {
-            count += 1;
         }
         return count;
     }
@@ -1681,7 +1587,7 @@ mod tests {
         // collection reducer, not a helper-only command-variant assertion.
         let retry = crate::domains::ui::update::update_ui(
             &mut state,
-            retry_items(id, &failed),
+            collections::retry_items(id, &failed),
         );
         let pending =
             &collections::collections_tab(&state).unwrap().item_states[&id];
@@ -1726,7 +1632,7 @@ mod tests {
         assert_eq!(failed.next_cursor(), None);
         let retry = crate::domains::ui::update::update_ui(
             &mut state,
-            retry_items(id, &failed),
+            collections::retry_items(id, &failed),
         );
         let message = page_output(retry.task).await;
         let (append, result) = page_result(&message);

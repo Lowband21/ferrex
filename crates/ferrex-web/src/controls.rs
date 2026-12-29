@@ -29,6 +29,17 @@ pub fn sign(name: &str) -> Element {
     }
 }
 
+/// The close control belongs to the caller, which also owns the lifetime.
+pub fn toast(words: String, attention: bool, close: Element) -> Element {
+    rsx! {
+        div { class: if attention { "toast attention" } else { "toast" },
+            {sign(if attention { "triangle-alert" } else { "check" })}
+            p { "{words}" }
+            {close}
+        }
+    }
+}
+
 /// A square button.
 #[derive(Debug, Clone)]
 pub struct Action {
@@ -170,21 +181,6 @@ impl Action {
                 if let Some(name) = sign { {self::sign(name)} }
                 if !only_sign { span { "{word}" } }
             }
-        }
-    }
-}
-
-/// Leads to a page outside the console, which opens beside it and does not
-/// learn where somebody came from.
-pub fn link(word: &str, address: &str) -> Element {
-    rsx! {
-        a {
-            class: "action",
-            href: "{address}",
-            target: "_blank",
-            rel: "noopener noreferrer",
-            {sign("external-link")}
-            span { "{word}" }
         }
     }
 }
@@ -530,6 +526,15 @@ pub fn switch(
     }
 }
 
+/// Feedback for a form occupies the same space while editing and on submit.
+pub fn guidance(words: Option<String>) -> Element {
+    rsx! {
+        p { class: "problem form-guidance", "aria-live": "polite", "aria-atomic": "true",
+            if let Some(words) = words { "{words}" }
+        }
+    }
+}
+
 /// A field that text is typed into.
 #[derive(Debug, Clone, Default)]
 pub struct Field {
@@ -540,6 +545,7 @@ pub struct Field {
     pub sign: Option<&'static str>,
     pub unit: String,
     pub wrong: Option<String>,
+    pub validates: bool,
     pub locked: bool,
     /// Shows dots, unless it is `shown`.
     pub secret: bool,
@@ -603,6 +609,7 @@ impl Field {
                         r#type: kind,
                         "aria-label": "{self.name}",
                         "aria-invalid": "{self.wrong.is_some()}",
+                        "aria-describedby": if self.validates { "{self.id}-guidance" },
                         value: "{self.text}",
                         placeholder: "{self.placeholder}",
                         readonly: self.locked,
@@ -635,8 +642,10 @@ impl Field {
                     {reveal}
                     if self.locked { {sign("lock")} }
                 }
-                if let Some(wrong) = &self.wrong {
-                    p { class: "problem", role: "alert", "{wrong}" }
+                if self.validates {
+                    p { id: "{self.id}-guidance", class: "problem", "aria-live": "polite",
+                        if let Some(wrong) = &self.wrong { "{wrong}" }
+                    }
                 }
             }
         }

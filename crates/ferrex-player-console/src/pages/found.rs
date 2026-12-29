@@ -19,6 +19,7 @@ pub(crate) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     let found = desk.console.settings.find(&desk.search);
     let count = found.len();
     let found = found.into_iter().take(MOST);
+    let footer = settings::bar_of(desk, kit, found.clone());
     let found: Vec<_> =
         found.map(|one| settings::row(desk, kit, one)).collect();
     let nothing = (others.is_empty() && found.is_empty()).then(|| {
@@ -54,7 +55,7 @@ pub(crate) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         .push(more.then(|| statement(kit, "Look for it elsewhere")))
         .extend(elsewhere.iter().map(leads));
     let list = column![bar(kit, "Found").note(note), scroll(kit, rows)];
-    let list = above(panel(list), settings::bar_of(desk, kit));
+    let list = above(panel(list), footer);
     let view = desk.console.settings.view();
     let all: Vec<_> = view.iter().flat_map(|view| &view.sections).collect();
     Parts::new(list)

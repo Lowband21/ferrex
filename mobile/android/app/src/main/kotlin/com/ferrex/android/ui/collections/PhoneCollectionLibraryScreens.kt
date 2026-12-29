@@ -49,27 +49,35 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
             }
         }
         when {
+            state.pending != null && state.busy -> FerrexFeedback("Checking save…", kind = FeedbackKind.Progress)
             state.pending != null -> {
-                Text(if (state.storageBlocked) state.message ?: "Recovery storage needs inspection"
-                    else when {
-                        state.pending.command.collection == feature.collectionId && feature.collectionId != null -> "Save result unknown"
-                        state.pending.command.collection != null -> "Another collection's Save result is unknown"
-                        else -> "A collection Save result is unknown"
-                    }, style = MaterialTheme.typography.bodyMedium)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(enabled = !state.busy && !state.storageBlocked, onClick = feature.onCheckSavedResult) { Text("Check saved result") }
-                    if (state.pendingProtocol == CollectionAuthoringProtocol.ProposalCreation)
-                        TextButton(enabled = state.canRetryPendingProposal, onClick = feature.onResolvePending) { Text("Retry original Save") }
-                    else if (state.capabilities?.terminal_operation_resolution_v1 == true)
-                        TextButton(enabled = !state.busy, onClick = feature.onResolvePending) { Text("Resolve saved result") }
+                val title = when {
+                    state.storageBlocked -> state.message ?: "Recovery storage needs inspection"
+                    state.pending.command.collection == feature.collectionId && feature.collectionId != null -> "Save result unknown"
+                    state.pending.command.collection != null -> "Another collection's save result is unknown"
+                    else -> "A collection save result is unknown"
                 }
+                // A journal restored at launch still needs its recovery controls.
+                val kind = if (state.message != null && !state.storageBlocked) FeedbackKind.Alert else FeedbackKind.WarningToast
+                FerrexFeedback(title, kind = kind, subject = state.pending, actions = buildList {
+                    add(FerrexStatusAction("Check saved result", enabled = !state.busy && !state.storageBlocked, onClick = feature.onCheckSavedResult))
+                    if (state.pendingProtocol == CollectionAuthoringProtocol.ProposalCreation)
+                        add(FerrexStatusAction("Retry original Save", enabled = state.canRetryPendingProposal, onClick = feature.onResolvePending))
+                    else if (state.capabilities?.terminal_operation_resolution_v1 == true)
+                        add(FerrexStatusAction("Resolve saved result", enabled = !state.busy, onClick = feature.onResolvePending))
+                })
             }
-            state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
-            state.draftNeedsReload -> {
-                Text("Collection changed; reload and review", style = MaterialTheme.typography.bodyMedium)
-                TextButton(enabled = !state.busy, onClick = feature.onReload) { Text("Reload") }
+            state.busy && state.definition == null -> FerrexFeedback("Loading collection…", kind = FeedbackKind.Progress)
+            state.storageBlocked -> FerrexFeedback(state.message ?: "Save unavailable. Recovery storage needs inspection.", kind = FeedbackKind.WarningToast)
+            state.draftNeedsReload -> FerrexFeedback("Collection changed", state.message ?: "Reload and review your edits.",
+                if (state.message != null) FeedbackKind.Alert else FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Reload", enabled = !state.busy, onClick = feature.onReload))
+            state.message != null -> {
+                val saved = state.lastReceipt != null || state.lastProposalResult != null
+                FerrexFeedback(state.message, kind = if (saved) FeedbackKind.Toast else FeedbackKind.Alert)
             }
-            state.storageBlocked -> Text(state.message ?: "Save unavailable; recovery storage needs inspection", color = MaterialTheme.colorScheme.error)
+        }
+        when {
             feature.membersEditing -> Unit // Approved actions live in the fixed bottom footer.
             feature.view != null -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (feature.queryChanged) "Unsaved changes" else "Saved view", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -82,10 +90,9 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
                 TextButton(onClick = feature.onEditMembers, modifier = Modifier.heightIn(min = 48.dp)) { Text("Edit members") }
             }
         }
-        state.readNotice?.let { Text(it.message, style = MaterialTheme.typography.bodySmall) }
-        feature.querySaveMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        feature.projectionMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        if (!state.storageBlocked) state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        state.readNotice?.let { FerrexFeedback(it.message, kind = FeedbackKind.WarningToast) }
+        feature.querySaveMessage?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
+        feature.projectionMessage?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
     }
 }
 

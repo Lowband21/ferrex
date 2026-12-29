@@ -245,6 +245,20 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
         image.recycle()
     }
 
+    /** A modal has a shorter viewport than the long account-page fixture. */
+    fun revealIssue(words: String) {
+        until("server.issues.list")
+        repeat(18) {
+            if (displays(words)) return
+            val list = nodes().first { it.says("server.issues.list") }
+            val range = list.config[SemanticsProperties.VerticalScrollAxisRange]
+            if (range.value() >= range.maxValue()) error("No issue offers $words")
+            list.config[SemanticsActions.ScrollBy].action!!.invoke(0f, list.size.height * .6f)
+            rest()
+        }
+        until(words)
+    }
+
     /** False at the end of the page. */
     private fun scrollOn(): Boolean {
         val page = nodes().filter { SemanticsProperties.VerticalScrollAxisRange in it.config }.maxByOrNull { it.size.width } ?: return false

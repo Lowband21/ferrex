@@ -71,6 +71,22 @@ internal fun PhoneCollectionBuilderPanel(
     LaunchedEffect(working, refining, saving) {
         if (working || refining || saving) presentation.listState.scrollToItem(0)
     }
+    if (!online) FerrexFeedback("Reconnect to build or save a draft.", kind = FeedbackKind.WarningToast)
+    if ((record?.excluded?.size ?: 0) >= 256) {
+        FerrexFeedback("Restore a title before removing another one.", kind = FeedbackKind.WarningToast)
+    }
+    val save = presentation.proposalSave
+    save.message?.let { FerrexFeedback(it, kind = if (save.completed) FeedbackKind.Toast else FeedbackKind.Alert) }
+    review?.message?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
+    if (!editing && !working && !saving && review?.stalled == false && !save.busy) {
+        val outcome = state.outcome as? MediaSearchOutcome.Results
+        if (outcome != null) {
+            val notes = outcome.discoveryNotices.filterNot { outcome.discoveryCoverage != null && it.isFoldableDiscoveryDiagnostic() } +
+                listOfNotNull(outcome.discoveryExplanationNotice)
+            if (notes.isNotEmpty()) FerrexFeedback("About these picks", notes.distinct().joinToString("\n\n"),
+                FeedbackKind.WarningToast)
+        }
+    }
     ModernBrowseTypography {
         Box(modifier.fillMaxSize().onSizeChanged { queryViewport = it }) {
             PhonePageColumn(
@@ -78,9 +94,6 @@ internal fun PhoneCollectionBuilderPanel(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (compact) 0.dp else 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (!online) item("search:builder-offline") {
-                    Text("Reconnect to build or save a draft.", color = MaterialTheme.colorScheme.error)
-                }
                 if (state.phase == PhoneSearchPhase.Unavailable || review == null) {
                     item("search:builder-unavailable") { Text("Waiting for library access…") }
                     return@PhonePageColumn
@@ -101,7 +114,7 @@ internal fun PhoneCollectionBuilderPanel(
                                 isError = tooLong, enabled = !review.busy && !presentation.proposalSave.busy,
                                 modifier = Modifier.fillMaxWidth().testTag("collection-idea"),
                             )
-                            if (tooLong) Text("Try a shorter description.", color = MaterialTheme.colorScheme.error)
+                            FerrexFieldGuidance(if (tooLong) "Try a shorter description." else null)
                             FerrexActionButton("Build draft", {
                                 focus.clearFocus()
                                 if (state.canRerunDiscovery) actions.onRerunDiscovery() else actions.onDiscover()
@@ -184,15 +197,6 @@ internal fun PhoneCollectionBuilderPanel(
                     }
                 }
                 outcome?.discoveryRequirements?.let { item(key = "search:notice:requirements", contentType = "notice") { SearchCopy(it, density, maxLines = Int.MAX_VALUE) } }
-                outcome?.discoveryNotices?.forEachIndexed { index, notice ->
-                    // Keep every existing semantic anchor, including folded diagnostic items.
-                    item(key = "search:notice:discovery:$index:$notice", contentType = "notice") {
-                        if (outcome.discoveryCoverage == null || !notice.isFoldableDiscoveryDiagnostic()) {
-                            SearchCopy(notice, density, maxLines = Int.MAX_VALUE)
-                        }
-                    }
-                }
-                outcome?.discoveryExplanationNotice?.let { item(key = "search:notice:explanation", contentType = "notice") { SearchCopy(it, density) } }
                 if (!refining && review.reviewedIds.isEmpty()) item("search:builder-no-picks") {
                     Text(if (record?.excluded.isNullOrEmpty()) "No matching titles. Broaden the idea or start a different draft."
                         else "No picks left. Restore a removed title or refine the draft.")

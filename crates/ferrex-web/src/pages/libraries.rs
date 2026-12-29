@@ -5,8 +5,8 @@ use crate::{
     bench::Bench,
     charts::{capacity, meter},
     controls::{
-        Field, action, attention, bar, entry, facts, footer, ink, nothing_yet,
-        progress, segments, sign, statement, switch,
+        Field, action, bar, entry, facts, footer, ink, nothing_yet, progress,
+        segments, sign, statement, switch,
     },
     seam::{Seam, details as details_seam},
 };
@@ -100,14 +100,11 @@ fn shelf(bench: Bench, one: &Library) -> Element {
                 }
                 span { class: "soft", "{one.holds()}" }
                 span { class: "status",
-                    span { class: ink(mood), "{status}" }
-                    span { class: "dim", "{place}" }
-                }
-                if let Some(problems) = problems {
-                    span { class: "status warn",
-                        {sign("triangle-alert")}
-                        "{problems}"
+                    if let Some(problems) = problems {
+                        span { class: "warn", title: "{problems}", {sign("triangle-alert")} "{one.problems}" }
                     }
+                    span { class: ink(mood), "{status}" }
+                    if !place.is_empty() { span { class: "dim", "{place}" } }
                 }
             }
             {orders(bench, one, true)}
@@ -199,13 +196,6 @@ fn explained(bench: Bench, all: &Libraries, one: &Library) -> Element {
                 if let Some(share) = share { {meter(share)} }
                 {orders(bench, one, false)}
             }
-            if let Some(words) = one.problems() {
-                {attention(
-                    &words,
-                    "They are missing until that is solved.",
-                    None,
-                )}
-            }
             {facts(one.facts())}
             section { class: "why devices",
                 h3 { "Folders" }
@@ -286,9 +276,12 @@ fn form(bench: Bench, draft: &Draft) -> Element {
         ..Field::default()
     };
     let every = every.view(move |text| edit(Edit::Every(text)), save(), None);
-    let wrong = draft.wrong.as_deref().map(|wrong| {
-        attention("It is not saved yet", &format!("{wrong}."), None)
-    });
+    let wrong = crate::controls::guidance(
+        draft
+            .wrong
+            .as_ref()
+            .map(|why| format!("Not saved yet. {why}.")),
+    );
     let actions = [
         action("Cancel").on_press(Message::Close),
         action("Save")

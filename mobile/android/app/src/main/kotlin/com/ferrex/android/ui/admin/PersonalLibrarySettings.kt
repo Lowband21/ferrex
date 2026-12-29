@@ -60,7 +60,6 @@ internal fun PersonalFolderFields(libraries: PersonalLibraries, draft: PersonalL
     val send: (CatalogCommand) -> Unit = { libraries.send(state.visit, it) }
     Text("Only you can see this library until you grant access. Ferrex reads the original files in place.")
     if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
-    state.notice?.let { Text(it) }
     folders.toList().forEach { path ->
         TextButton(onClick = { folders.remove(path) }) { Text("Remove $path") }
     }
@@ -95,8 +94,6 @@ internal fun LazyListScope.personalLibrarySettings(libraries: PersonalLibraries,
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(folder.name, style = MaterialTheme.typography.titleLarge)
             Text(LibraryTypeChoice.PersonalVideos.label)
-            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            state.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         }
     }
     if (state.visit.route !is CatalogRoute.Sharing) {

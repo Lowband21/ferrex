@@ -1,6 +1,6 @@
 //! Where the account is signed in.
 
-use super::{account, awaited, below_what_was_said};
+use super::{account, awaited};
 use crate::{
     domains::{
         settings::workspace::{
@@ -83,8 +83,7 @@ pub(in super::super) fn devices<'a>(
             super::super::scrolls(state, kit, Column::with_children(rows))
         }
     };
-    let page = Column::new().push(tabs).push(page);
-    below_what_was_said(kit, workspace, page)
+    Column::new().push(tabs).push(page).into()
 }
 
 fn id(one: &Value) -> Option<Uuid> {

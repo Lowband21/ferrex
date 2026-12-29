@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.auth.tv
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -47,8 +49,11 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
             Text(account, style = MaterialTheme.typography.titleLarge)
             Text(server, color = ModernBrowseTheme.Muted)
             state.code?.let { Text("TV code: $it", style = MaterialTheme.typography.titleMedium) }
-            state.message?.let { Text(it, color = ModernBrowseTheme.Muted) }
-            rememberError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.message?.let {
+                val entering = state.stage == EnrollmentStage.Ready || state.stage == EnrollmentStage.Password
+                FerrexFeedback("Phone enrollment", it, if (entering) FeedbackKind.WarningToast else FeedbackKind.Alert)
+            }
+            rememberError?.let { FerrexFeedback("Couldn’t remember this phone", it) }
             when (state.stage) {
                 EnrollmentStage.Password -> {
                     Text("Sign in again as the same user to register this phone. Next, use your account PIN to enroll it for TV approval.")

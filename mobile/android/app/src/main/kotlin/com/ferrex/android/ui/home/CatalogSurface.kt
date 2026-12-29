@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,7 +12,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -30,7 +31,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CoroutineScope
 import com.ferrex.presentation.core.CatalogAction
-import com.ferrex.presentation.core.CatalogRoute
 import com.ferrex.presentation.core.CatalogVisit
 import com.ferrex.presentation.ffi.catalogAction
 import kotlinx.coroutines.Dispatchers
@@ -181,6 +181,17 @@ internal fun LibraryPageButtons(libraries: PersonalLibraries) {
 }
 
 @Composable
+internal fun CatalogFeedback(screen: CatalogScreen?) {
+    val text = screen?.notice ?: return
+    val kind = when (screen.noticeKind) {
+        CatalogNoticeKind.Confirmation -> FeedbackKind.Toast
+        CatalogNoticeKind.Warning -> FeedbackKind.WarningToast
+        CatalogNoticeKind.FailedAction -> FeedbackKind.Alert
+    }
+    FerrexFeedback(text, kind = kind)
+}
+
+@Composable
 internal fun PersonalLibraryStatus(libraries: PersonalLibraries, close: () -> Unit) {
     val screen = libraries.screen
     val selected = screen.selected ?: return
@@ -192,7 +203,6 @@ internal fun PersonalLibraryStatus(libraries: PersonalLibraries, close: () -> Un
             Column {
                 Text(selected.name)
                 Text(LibraryTypeChoice.PersonalVideos.label)
-                screen.notice?.let { Text(it) }
             }
         },
         dismissButton = {
@@ -215,8 +225,6 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
     PhonePageColumn(modifier, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
         item {
             TextButton(onClick = { send(CatalogCommand.Back) }) { Text("Back") }
-            if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
-            screen.notice?.let { Text(it) }
         }
         screen.detail?.let { detail ->
             val title = detail.summary

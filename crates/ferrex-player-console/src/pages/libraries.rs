@@ -14,7 +14,7 @@ use ferrex_console::{
 use ferrex_player_kit::{
     Elide, Icon, Ink, Kit, Seam, Type,
     action::{Action, action},
-    actions, attention, bar, empty, entry, field, footer, icon,
+    actions, bar, empty, entry, field, footer, icon,
     instrument::{Part, capacity, legend, meter},
     label,
     paint::{Paint, Side},
@@ -103,22 +103,6 @@ fn shelf<'a>(
         .push(label(kit, status).size(Type::Small).ink(ink(mood)))
         .push(place)
         .spacing(kit.px(space::GAP));
-    let problems = one.problems().filter(|_| one.scan.is_none()).map(|words| {
-        Row::new()
-            .push(
-                icon(kit, Icon::TriangleAlert)
-                    .size(15.0)
-                    .ink(Ink::Attention),
-            )
-            .push(
-                label(kit, words)
-                    .size(Type::Small)
-                    .ink(Ink::Attention)
-                    .fill(),
-            )
-            .spacing(kit.px(space::SMALL))
-            .align_y(Alignment::Center)
-    });
     let words = Column::new()
         .push(
             label(kit, one.name.as_str())
@@ -133,7 +117,6 @@ fn shelf<'a>(
                 .fill(),
         )
         .push(status)
-        .push(problems)
         .width(Length::Fill);
     let content = Row::new()
         .push(icon(kit, sign(one.kind)).size(26.0).ink(Ink::Dim))
@@ -256,12 +239,6 @@ fn explained<'a>(
     let now = surface(Paint::none(), now)
         .padding(kit.px(space::EDGE))
         .width(Length::Fill);
-    let problems = one.problems().map(|words| {
-        let detail = "They are missing until that is solved.";
-        let look = Message::ReviewLibrary(Some(one.id));
-        attention(kit, words, detail)
-            .action(desk.offer(action(kit, "Look at them"), look))
-    });
     let facts = surface(Paint::none(), known(kit, one.facts()))
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
@@ -278,7 +255,6 @@ fn explained<'a>(
     });
     let content = Column::new()
         .push(now)
-        .push(problems)
         .push(facts)
         .push(title(kit, "Folders"))
         .extend(folders)
@@ -466,9 +442,13 @@ fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
         .push(chooser)
         .push(title(kit, "Scanning"))
         .push(rules);
-    let wrong = draft.wrong.as_deref().map(|wrong| {
-        attention(kit, "It is not saved yet", format!("{wrong}."))
-    });
+    let wrong = field::guidance(
+        kit,
+        draft
+            .wrong
+            .as_ref()
+            .map(|why| format!("Not saved yet. {why}.")),
+    );
     let actions = [
         action(kit, "Cancel").on_press(Message::Close),
         action(kit, "Save")

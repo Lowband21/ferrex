@@ -15,6 +15,8 @@ final class CatalogBrowser {
         case go(CatalogRoute), playTitle(CatalogTitle), play(replay: Bool)
     }
 
+    enum NoticeKind { case confirmation, warning, failedAction }
+
     struct Screen {
         var visit: CatalogVisit
         var controls: CatalogControls?
@@ -30,6 +32,7 @@ final class CatalogBrowser {
         var earlier = false
         var more = false
         var notice: String?
+        var noticeKind: NoticeKind = .failedAction
 
         func reread(_ visit: CatalogVisit) -> Self {
             var result = Self(visit: visit, controls: controls, libraries: libraries)
@@ -141,13 +144,13 @@ final class CatalogBrowser {
         current && navigation.visit() == visit && !Task.isCancelled
     }
 
-    private func clear(_ notice: String?) {
+    private func clear(_ notice: String?, kind: NoticeKind = .warning) {
         screen.playback?.stop()
         directory = nil
         pages.removeAll()
         managing = false
         next = nil
-        screen = Screen(visit: navigation.reset(), notice: notice)
+        screen = Screen(visit: navigation.reset(), notice: notice, noticeKind: kind)
     }
 
     func close() {
@@ -156,9 +159,9 @@ final class CatalogBrowser {
         clear(nil)
     }
 
-    func revoke() {
+    func revoke(_ kind: NoticeKind = .warning) {
         guard !closed else { return }
-        clear("The server could no longer confirm access. Refresh to check your libraries.")
+        clear("The server could no longer confirm access. Refresh to check your libraries.", kind: kind)
         connection.data.recheckCatalogAccess(connection.session)
     }
 
@@ -174,7 +177,7 @@ final class CatalogBrowser {
     }
 
     func watch() async {
-        if screen.visit.route == .libraries { await act(.refresh, shown: screen.visit) }
+        if screen.visit.route == .libraries { await act(.refresh, shown: screen.visit, background: true) }
         while current && screen.controls != nil && !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             guard current else { break }
@@ -221,10 +224,11 @@ final class CatalogBrowser {
         return read
     }
 
-    func act(_ command: Command, shown: CatalogVisit) async {
+    func act(_ command: Command, shown: CatalogVisit, background: Bool = false) async {
         guard valid(shown) else { return }
         let checking: Bool
         if case .check = command { checking = true } else { checking = false }
+        let failure: NoticeKind = checking || background ? .warning : .failedAction
         let visit: CatalogVisit
         if case .back = command {
             guard let parent = navigation.back(from: shown.serial) else {
@@ -254,6 +258,7 @@ final class CatalogBrowser {
         var model = screen.reread(visit)
         if checking {
             model.notice = screen.notice
+            model.noticeKind = screen.noticeKind
         } else {
             screen = model
             screen.busy = true
@@ -318,12 +323,14 @@ final class CatalogBrowser {
                 case .created:
                     // The native session verifies again on a creation, even
                     // if its acknowledgement never reaches this view.
-                    clear("Library created. Waiting for verified library access.")
+                    clear("Library created. Waiting for verified library access.", kind: .confirmation)
                     return
                 case .scanned(_, let counts):
+                    model.noticeKind = .confirmation
                     model.notice = "Scan finished. \(counts.published) changed · \(counts.unchanged) unchanged · \(counts.unavailable) unavailable · \(counts.quarantined) skipped · \(counts.warnings) warnings"
                     reload = true
                 case .shared(_, _, let shared):
+                    model.noticeKind = .confirmation
                     model.notice = shared ? "Access granted." : "Access revoked."
                     model.people = []
                     reload = true
@@ -388,15 +395,16 @@ final class CatalogBrowser {
                 // An absent or older service contributes no library choices.
                 clear(nil)
             case NativeRequestError.http(let status) where [401, 403, 404, 409, 410].contains(status):
-                revoke()
+                revoke(failure)
             case is FeatureRequestError, NativeRequestError.http(status: 422):
+                model.noticeKind = failure
                 model.notice = visit.route == .create ? "Check the name and choose separate folders." : "This action is unavailable for this title."
                 screen = model
             case is ResponseError:
-                clear("The server response could not be verified. Refresh your libraries.")
+                clear("The server response could not be verified. Refresh your libraries.", kind: failure)
                 connection.data.recheckCatalogAccess(connection.session)
             default:
-                clear("The server could not confirm the request. Refresh to check the result.")
+                clear("The server could not confirm the request. Refresh to check the result.", kind: failure)
             }
         }
     }
@@ -440,6 +448,7 @@ final class CatalogBrowser {
             dismiss()
         } else if valid(visit) {
             screen = model
+            screen.noticeKind = .failedAction
             screen.notice = "This title is no longer available. Refresh and try again."
         }
     }

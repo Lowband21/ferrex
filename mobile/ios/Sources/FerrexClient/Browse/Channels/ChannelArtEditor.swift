@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 
 struct ChannelArtEditor: View {
@@ -37,6 +38,7 @@ struct ChannelArtEditor: View {
             .background(ShellPalette.canvas)
         }
         .tint(GuideInk.accent)
+        .ferrexFeedback(problem.map { FerrexFeedback("Channel artwork", $0, onDismiss: { problem = nil }) })
         .task(id: readID) {
             guard editor == nil else { return }
             loading = true
@@ -52,7 +54,6 @@ struct ChannelArtEditor: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(card.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                if let problem { Text(problem).foregroundStyle(GuideInk.quiet) }
                 if loading {
                     ProgressView("Loading artwork…")
                 } else if let current {

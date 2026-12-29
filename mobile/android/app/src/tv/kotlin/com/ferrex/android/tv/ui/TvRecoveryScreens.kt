@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -67,7 +69,6 @@ import com.ferrex.android.tv.ui.foundation.TvFocusableButton
 import com.ferrex.android.tv.ui.foundation.TvFocusableStyle
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
 import com.ferrex.android.tv.ui.foundation.TvScaffold
-import com.ferrex.android.tv.ui.foundation.TvTitle
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
@@ -584,15 +585,7 @@ private fun TvPhoneSetupPanel(state: com.ferrex.android.core.connection.TvPhoneS
 
 @Composable
 private fun TvMessage(message: String?) {
-    message?.let {
-        Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
-        Text(
-            text = it,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-        )
-    }
+    message?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
 }
 
 private fun FocusRequester.safeRequestFocus() {

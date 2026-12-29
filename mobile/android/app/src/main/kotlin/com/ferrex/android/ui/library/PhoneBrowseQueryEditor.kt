@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.library
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFieldGuidance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,7 +81,6 @@ import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.theme.ModernBrowseTheme
-import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 private val EditorLine = Color(0xFF294049)
 private val EditorField = Color(0xC6102129)
@@ -138,6 +140,12 @@ internal fun PhoneBrowseQueryEditor(
         mutableStateMapOf<BrowseInputField, TextFieldValue>()
     }
     val listState = rememberLazyListState()
+    state.error?.let {
+        FerrexFeedback("Sort & filter", it, if (activeInput == null) FeedbackKind.Alert else FeedbackKind.WarningToast)
+    }
+    state.draftError?.takeUnless { it in state.inputErrors.values || it == state.error }?.let {
+        FerrexFeedback("Check your filters", it, FeedbackKind.WarningToast)
+    }
     val inputFocus = EditorInputFocus(restoreInput, inputValues, { field ->
         activeInput = field
         restoreInput = null
@@ -165,8 +173,6 @@ internal fun PhoneBrowseQueryEditor(
                 if (shortWindow) EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
                     Modifier.padding(end = 12.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
             }
-            if (shortWindow) EditorErrors(state, Modifier.fillMaxWidth()
-                .background(ModernBrowseTheme.Canvas.copy(alpha = .93f)).padding(horizontal = 16.dp))
             PhonePageColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
                 item("library") {
@@ -218,7 +224,6 @@ internal fun PhoneBrowseQueryEditor(
             if (!shortWindow) {
                 HorizontalDivider(color = EditorLine)
                 Column(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(horizontal = 16.dp)) {
-                    EditorErrors(state)
                     Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         EditorButton("Cancel", callbacks.onCancel, Modifier.widthIn(min = 105.dp).testTag("phone-browse-query-cancel"))
@@ -229,14 +234,6 @@ internal fun PhoneBrowseQueryEditor(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun EditorErrors(state: LibraryBrowseControlsState, modifier: Modifier = Modifier) {
-    val errors = listOfNotNull(state.error, state.draftError?.takeIf { it !in state.inputErrors.values }).distinct()
-    if (errors.isNotEmpty()) Column(modifier) {
-        errors.forEach { Text(it, Modifier.padding(vertical = 8.dp), color = FerrexDesignTokens.Palette.Error, fontSize = 12.sp, lineHeight = 18.sp) }
     }
 }
 
@@ -390,9 +387,8 @@ private fun InputField(state: LibraryBrowseControlsState, callbacks: LibraryBrow
 
 @Composable
 private fun InputErrors(state: LibraryBrowseControlsState, fields: List<BrowseInputField>) {
-    fields.mapNotNull(state.inputErrors::get).distinct().forEach {
-        Text(it, Modifier.padding(top = 8.dp), color = FerrexDesignTokens.Palette.Error, fontSize = 12.sp, lineHeight = 18.sp)
-    }
+    val errors = fields.mapNotNull(state.inputErrors::get).distinct()
+    FerrexFieldGuidance(errors.takeIf { it.isNotEmpty() }?.joinToString("\n"))
 }
 
 @Composable

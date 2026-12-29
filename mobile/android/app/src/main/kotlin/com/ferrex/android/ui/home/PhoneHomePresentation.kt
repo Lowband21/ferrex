@@ -1,16 +1,17 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.connections.PhonePoster
 import com.ferrex.android.ui.connections.PosterShape
 import com.ferrex.android.core.collections.CollectionMediaId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -108,6 +109,23 @@ internal fun HomeDestinationContent(
     channelRows: Map<String, PhoneHomeChannelsRowBinding> = emptyMap(),
 ) {
     val onDetails = actions?.onDetails ?: onSelectHome
+    playbackNotice?.let { FerrexFeedback("Playback", it, testTag = FerrexQaTags.Phone.HomeHeader) }
+    if (phoneHomeShouldShowStatusNotices(connectionStatus.visible, freshness)) {
+        ConnectionFeedback(connectionStatus, onRetryConnection, onOpenAccountServer)
+        if (homeStageHasCacheRecoveryState(freshness)) {
+            val copy = LibraryBrowseModels.libraryStatusCopy(freshness)
+            FerrexFeedback(copy.title, copy.detail, FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Open recovery", onClick = onOpenAccountServer))
+        }
+    }
+    if (homeFeature.rows.isNotEmpty() && homeFeature.status != HomeStatus.Ready) {
+        if (homeFeature.status in listOf(HomeStatus.Idle, HomeStatus.Loading, HomeStatus.Unbound)) {
+            FerrexFeedback(homeFeature.title, kind = FeedbackKind.Progress)
+        } else {
+            FerrexFeedback(homeFeature.title, homeFeature.message, FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Retry Home", onClick = onRetryContinue))
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
         val availableHeight = maxHeight
         val viewport = remember(maxWidth, maxHeight) { TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value) }
@@ -131,14 +149,8 @@ internal fun HomeDestinationContent(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (playbackNotice != null) item("home-status") {
-                    HomeHeader(playbackNotice, density)
-                }
-                if (phoneHomeShouldShowStatusNotices(connectionStatus.visible, freshness)) item("home-connection-recovery") {
-                    HomeStatusBands(connectionStatus, freshness, density, onRetryConnection, onOpenAccountServer)
-                }
-                if (homeFeature.status != HomeStatus.Ready || homeFeature.rows.isEmpty()) item("home-service-status") {
-                    HomeStageStatusBand(homeFeature.title, homeFeature.message, density,
+                if (homeFeature.rows.isEmpty()) item("home-service-status") {
+                    HomeEmptyState(homeFeature.title, homeFeature.message, density,
                         loading = homeFeature.status in listOf(HomeStatus.Idle, HomeStatus.Loading, HomeStatus.Unbound),
                         action = HomeStageAction("Retry Home", FerrexActionRole.Retry, onRetryContinue))
                 }
@@ -155,7 +167,7 @@ internal fun HomeDestinationContent(
                             } },
                             onConnections = actions?.onConnections?.let { links -> { item -> item.openRoute?.let { links(row.key, item.card.stableKey, it) } } }, channels = channelRows[row.key],
                             onPlay = actions?.onPlay?.let { play -> { item: HomeFeatureCard -> play(row.key, item.card.stableKey) } })
-                        row.items.isEmpty() -> HomeStageStatusBand(row.title, row.subtitle, density,
+                        row.items.isEmpty() -> HomeEmptyState(row.title, row.subtitle, density,
                             variant = FerrexStageSurfaceVariant.EmptyState,
                             action = actions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }?.let { open ->
                                 HomeStageAction("See all", FerrexActionRole.Secondary) { open(row.key) }
@@ -175,48 +187,15 @@ internal fun HomeDestinationContent(
 }
 
 @Composable
-internal fun HomeStatusBands(
-    connectionStatus: AuthenticatedConnectionUi,
-    freshness: LibraryFreshness,
-    density: FerrexStageDensityFamily,
-    onRetryConnection: () -> Unit,
-    onOpenAccountServer: () -> Unit,
+internal fun ConnectionFeedback(
+    status: AuthenticatedConnectionUi,
+    retry: () -> Unit,
+    account: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
-        if (connectionStatus.visible) {
-            HomeStageStatusBand(
-                title = connectionStatus.title,
-                body = connectionStatus.message,
-                density = density,
-                tone = if (connectionStatus.retryEnabled) FerrexStatusTone.Retry else FerrexStatusTone.StaleOffline,
-                action = if (connectionStatus.retryEnabled) {
-                    HomeStageAction(
-                        label = connectionStatus.retryLabel,
-                        role = FerrexActionRole.Retry,
-                        onClick = onRetryConnection,
-                    )
-                } else {
-                    null
-                },
-            )
-        }
-
-        if (homeStageHasCacheRecoveryState(freshness)) {
-            val cacheStatus = LibraryBrowseModels.libraryStatusCopy(freshness)
-            HomeStageStatusBand(
-                title = "Library cache • ${cacheStatus.title}",
-                body = cacheStatus.detail,
-                density = density,
-                variant = FerrexStageSurfaceVariant.StatusSlab,
-                tone = freshness.statusTone(),
-                action = HomeStageAction(
-                    label = "Open recovery",
-                    role = freshness.statusTone().toActionRole(),
-                    onClick = onOpenAccountServer,
-                ),
-            )
-        }
-    }
+    if (status.visible) FerrexFeedback(status.title, status.message, FeedbackKind.WarningToast, actions = buildList {
+        if (status.retryEnabled) add(FerrexStatusAction(status.retryLabel, onClick = retry))
+        add(FerrexStatusAction("Open Account", onClick = account))
+    })
 }
 
 internal data class HomeStageAction(
@@ -226,7 +205,7 @@ internal data class HomeStageAction(
 )
 
 @Composable
-internal fun HomeStageStatusBand(
+internal fun HomeEmptyState(
     title: String,
     body: String,
     density: FerrexStageDensityFamily,
@@ -237,27 +216,15 @@ internal fun HomeStageStatusBand(
     action: HomeStageAction? = null,
     contentDescription: String = title,
 ) {
-    Column(modifier.fillMaxWidth().semantics { this.contentDescription = contentDescription }) {
-        androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
-        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = PhoneMediaColors.Primary)
-                if (body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp), color = PhoneMediaColors.Secondary)
-            }
-            action?.let { TextButton(onClick = it.onClick, modifier = Modifier.heightIn(min = 48.dp)) { Text(it.label, fontSize = 12.sp, color = PhoneMediaColors.Accent) } }
-        }
-        androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
-    }
-}
-
-@Composable
-internal fun HomeHeader(
-    playbackNotice: String,
-    density: FerrexStageDensityFamily,
-) {
-    Column(Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.HomeHeader), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HomeStageStatusBand("Playback notice", playbackNotice, density)
+    Column(
+        modifier.fillMaxWidth().padding(16.dp).semantics { this.contentDescription = contentDescription },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (loading) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = PhoneMediaColors.Primary)
+        if (body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodyMedium, color = PhoneMediaColors.Secondary)
+        action?.let { TextButton(onClick = it.onClick) { Text(it.label, color = PhoneMediaColors.Accent) } }
     }
 }
 
@@ -277,7 +244,7 @@ internal fun HomeContinueSection(
     Column(Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.ContinueWatching)) {
         PhoneSectionHeading(row.title)
         if (row.items.isEmpty() && channels?.channelIds.isNullOrEmpty()) {
-            HomeStageStatusBand(if (row.state == HomeRowState.Unavailable) "Continue watching unavailable" else "Nothing in progress",
+            HomeEmptyState(if (row.state == HomeRowState.Unavailable) "Continue watching unavailable" else "Nothing in progress",
                 row.subtitle, FerrexStageDensityFamily.Compact,
                 action = if (row.state == HomeRowState.Unavailable) HomeStageAction("Retry", FerrexActionRole.Retry, onRetry) else null)
         } else {

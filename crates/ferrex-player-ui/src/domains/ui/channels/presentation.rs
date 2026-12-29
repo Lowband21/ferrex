@@ -706,14 +706,6 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     )
 }
 
-fn save_notice(s: &super::ChannelsState) -> Option<&String> {
-    s.error.as_ref().filter(|_| {
-        s.save_attempt
-            .as_ref()
-            .is_none_or(|a| a.phase == authoring::Phase::ReadbackRequired)
-    })
-}
-
 fn surface<'a>(
     state: &'a State,
     preview: Option<&'a ChannelPreview>,
@@ -735,9 +727,6 @@ fn surface<'a>(
         ]
         .spacing(c.scale(12.))
         .width(Length::Fill);
-        for warning in &d.preview.warnings {
-            content = content.push(c.muted(warning, 14.));
-        }
         for (index, entry) in d.preview.entries.iter().enumerate() {
             content = content.push(entry_row(
                 state,
@@ -1086,25 +1075,6 @@ fn surface<'a>(
             .spacing(8),
         );
     }
-    // Verification can fail for different reasons, including changes made
-    // since the preview. Keep the cause beside the read-only recovery controls.
-    let unhandled_error = save_notice(s);
-    for notice in [
-        s.preview_notice.as_ref(),
-        s.runtime_notice.as_ref(),
-        unhandled_error,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        content = content.push(label(state, notice, 13.0).color(p.muted));
-    }
-    if s.upcoming_applied {
-        content = content.push(
-            label(state, "Upcoming changes applied to this session.", 13.0)
-                .color(p.muted),
-        );
-    }
     if s.commands.pending.is_some() && !s.busy {
         content = content.push(
             row![
@@ -1131,10 +1101,6 @@ fn surface<'a>(
     if reviewing {
         let preview = preview.unwrap();
         if !state.interface_mode.is_tenfoot() {
-            for warning in &preview.warnings {
-                content =
-                    content.push(label(state, warning, 13.0).color(p.muted));
-            }
             for (index, entry) in preview.entries.iter().enumerate() {
                 content = content
                     .push(entry_row(state, p, entry, index, false, None));
@@ -1505,17 +1471,6 @@ fn tv_review<'a>(
     .width(Length::Fill);
     if s.reviewing_update() {
         rows=rows.push(c.muted("Resume keeps your current order. Exit playback to start the updated lineup.",17.));
-    }
-    for message in [
-        s.preview_notice.as_ref(),
-        s.runtime_notice.as_ref(),
-        save_notice(s),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(preview.warnings.iter())
-    {
-        rows = rows.push(c.muted(message, 17.));
     }
     for (index, item) in preview.entries.iter().enumerate() {
         let id = if index == 0 {

@@ -392,13 +392,6 @@ pub fn inset(state: &State, width: f32) -> f32 {
     )
 }
 pub fn content_top(state: &State) -> f32 {
-    let scale = state.domains.ui.state.size_provider.scale;
-    controls_height(state)
-        + current_library(state)
-            .map_or(0.0, |id| statuses(state, id).len() as f32 * 64.0 * scale)
-}
-
-fn controls_height(state: &State) -> f32 {
     if inline_toolbar_width(state).is_some() {
         0.0
     } else {
@@ -419,10 +412,7 @@ pub fn summary_retry(state: &State) -> Option<UiMessage> {
     })
 }
 
-/// The room beside a line about a failed read, clear of the rail.
-const STATUS_SIDE: f32 = 24.0;
-
-fn statuses(
+pub(crate) fn statuses(
     state: &State,
     id: LibraryId,
 ) -> Vec<(&'static str, String, Option<UiMessage>)> {
@@ -1193,66 +1183,6 @@ fn content(state: &State) -> Element<'_, UiMessage> {
     if inline_toolbar_width(state).is_none() {
         body = body.push(strip(state, toolbar_controls(state)));
     }
-    for (kind, message, retry) in statuses(state, id) {
-        if constrained(state) {
-            let mut status =
-                column![label(message, 22.0 * scale).width(Length::Fill)]
-                    .padding([0.0, STATUS_SIDE * scale])
-                    .spacing(8.0 * scale);
-            if let Some(retry) = retry {
-                let key = nav::key("browse-status", kind, "retry");
-                status = status.push(
-                    container(action(
-                        if kind == "query" {
-                            "Retry"
-                        } else {
-                            "Retry title info"
-                        },
-                        nav::widget_id(&key),
-                        retry,
-                        false,
-                        nav::focused(state, &key),
-                        scale,
-                    ))
-                    .padding([4.0 * scale, 0.0])
-                    .id(input_focus::reveal_id(&key)),
-                );
-            }
-            body = body.push(status);
-            continue;
-        }
-        let mut status = row![
-            container(label(message, 22.0 * scale))
-                .width(Length::Fill)
-                .clip(true)
-        ]
-        .align_y(iced::Alignment::Center);
-        if let Some(retry) = retry {
-            let key = nav::key("browse-status", kind, "retry");
-            status = status.push(
-                container(action(
-                    if kind == "query" {
-                        "Retry"
-                    } else {
-                        "Retry title info"
-                    },
-                    nav::widget_id(&key),
-                    retry,
-                    false,
-                    nav::focused(state, &key),
-                    scale,
-                ))
-                .padding([4.0 * scale, 0.0])
-                .align_right(240.0 * scale)
-                .id(input_focus::reveal_id(&key)),
-            );
-        }
-        body = body.push(
-            container(status)
-                .padding([0.0, STATUS_SIDE * scale])
-                .height(56.0 * scale),
-        );
-    }
     let content: Element<'_, UiMessage> = match count(state, id) {
         None => container(label(
             if statuses(state, id).is_empty() {
@@ -1626,22 +1556,6 @@ pub fn scene(state: &State) -> Scene {
         };
     }
     let mut targets = toolbar_targets(state);
-    for (index, (kind, _, retry)) in statuses(state, id).into_iter().enumerate()
-    {
-        if let Some(retry) = retry {
-            targets.push(Target::new(
-                nav::key("browse-status", kind, "retry"),
-                FocusRect::new(
-                    (content_width(state) - (240.0 + STATUS_SIDE) * scale)
-                        .max(0.0),
-                    controls_height(state) + index as f32 * 64.0 * scale,
-                    240.0 * scale,
-                    56.0 * scale,
-                ),
-                retry,
-            ));
-        }
-    }
     let mode = library_surface::retained(state)
         .preferences
         .mode(SurfaceId::Library(id));

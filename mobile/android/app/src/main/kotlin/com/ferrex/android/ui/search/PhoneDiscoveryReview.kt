@@ -43,7 +43,6 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
     Column(Modifier.fillMaxWidth().testTag("phone-discovery-review"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // A pending collection write is independent of draft editing. Its
         // receipt actions must remain reachable even if this draft is stale.
-        save.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (save.canReviewCompleted) FerrexActionButton("Review saved result", actions.onReviewCompletedSave, enabled = presentation.online, role = FerrexActionRole.Secondary,
             testTag = "phone-discovery-review-saved-result")
         if (save.canCheckPending || save.canRetryPending) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -54,7 +53,6 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
         }
         if (save.canViewCollection) FerrexActionButton("View collection", actions.onViewSavedCollection, enabled = presentation.online, role = FerrexActionRole.Secondary,
             testTag = "phone-discovery-view-collection")
-        review.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         var confirm by rememberSaveable(review.visitId) { mutableStateOf(false) }
         if (review.stalled || review.canReopen || review.canSetAside) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -167,7 +165,6 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
             if (record.saveTitle == null && record.draft == null) {
                 Text("${review.reviewedIds.size} in draft · ${record.excluded.size} removed",
                     style = MaterialTheme.typography.titleSmall)
-                if (record.excluded.size >= 256) Text("Restore a title before removing another one.", color = MaterialTheme.colorScheme.error)
                 Text("Lock favorites to keep them through changes. Select titles to refine together.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -312,7 +309,7 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
                         title.trim().toByteArray().size > 512 -> "Choose a shorter name."; else -> null }
                     OutlinedTextField(input, { value -> if (value.text.toByteArray().size <= 8192) { input = value; actions.onSaveTitle(value.text) } },
                         Modifier.fillMaxWidth().testTag("phone-discovery-save-title"), label = { Text("Collection name") },
-                        enabled = canEdit && !save.completed, isError = nameError != null, supportingText = { nameError?.let { Text(it) } }, singleLine = true)
+                        enabled = canEdit && !save.completed, isError = nameError != null, supportingText = { Text(nameError.orEmpty()) }, singleLine = true)
                     Text("${review.reviewedIds.size} titles · Private · Automatic updates off", style = MaterialTheme.typography.bodySmall)
                     Text("Pin a title to keep it in the collection when suggestions refresh.", style = MaterialTheme.typography.bodySmall)
                 }

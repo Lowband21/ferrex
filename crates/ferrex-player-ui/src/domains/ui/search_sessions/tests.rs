@@ -1088,6 +1088,16 @@ async fn delayed_builder_work_cannot_displace_a_newer_unsent_idea() {
     assert_eq!(s.domains.search.state.query, "Second idea");
 }
 
+fn window(
+    s: &State,
+) -> iced::Element<'_, crate::common::messages::DomainMessage> {
+    crate::domains::ui::feedback_ui::alerts::compose(
+        s,
+        crate::domains::ui::windows::WindowKind::Main,
+        view::view(s),
+    )
+}
+
 #[tokio::test]
 async fn a_cold_draft_that_fails_to_open_leaves_retry_and_an_editable_idea() {
     use crate::domains::search::{SearchMessage, update::update as reduce};
@@ -1125,7 +1135,7 @@ async fn a_cold_draft_that_fails_to_open_leaves_retry_and_an_editable_idea() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         iced::Size::new(900., 650.),
-        view::view(&s),
+        window(&s),
     );
     ui.click(iced_test::selector::id(Focus::Retry.id()))
         .unwrap();
@@ -1411,6 +1421,74 @@ async fn the_arrows_stop_at_both_ends_of_a_question() {
     }
 }
 
+#[tokio::test]
+async fn a_background_history_problem_keeps_the_page_in_place_and_focus_free() {
+    use crate::{domains::ui::feedback_ui::alerts, testing::stage::Stage};
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    drop(update(&mut s, Message::History));
+    let mut stage = Stage::new(900.0, 700.0);
+    let before = stage.find(window(&s), Focus::New.id()).unwrap();
+    let why = "Could not save history.";
+    drop(update(&mut s, Message::Saved(Err(why.into()))));
+    alerts::reconcile(&mut s);
+    assert!(!alerts::covers_input(&s));
+    assert_eq!(alerts::count(&s), 1);
+    assert_eq!(stage.find(window(&s), Focus::New.id()), Some(before));
+
+    alerts::review(&mut s);
+    alerts::reconcile(&mut s);
+    assert!(alerts::covers_input(&s));
+    assert!(stage.find(window(&s), "Open the history again").is_some());
+    drop(update(&mut s, Message::Removed(Err(why.into()))));
+    alerts::reconcile(&mut s);
+    assert!(
+        stage
+            .find(window(&s), "The history change wasn’t saved")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn closing_review_with_the_remote_leaves_the_issue_button_selected() {
+    use crate::domains::ui::{
+        feedback_ui::{FeedbackMessage, alerts, update::update_feedback_ui},
+        shell_ui::tenfoot::{self, HeaderTarget},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut s = remembered(root.path()).await;
+    s.interface_mode = crate::state::InterfaceMode::TenFoot;
+    drop(update(&mut s, Message::History));
+    drop(update(
+        &mut s,
+        Message::Saved(Err("Could not save history.".into())),
+    ));
+    alerts::reconcile(&mut s);
+    let target = HeaderTarget::Notifications;
+    assert!(tenfoot::header_targets(&s).contains(&target));
+    s.domains.ui.state.tenfoot_shell.header_focus = Some(target);
+    drop(tenfoot::update(
+        &mut s,
+        tenfoot::Message::ActivateHeader(target),
+    ));
+    alerts::reconcile(&mut s);
+    let key = alerts::scene(&s).expect("review dialog");
+    drop(update_feedback_ui(
+        &mut s,
+        FeedbackMessage::DismissAlert(key),
+    ));
+    alerts::reconcile(&mut s);
+    assert!(!alerts::covers_input(&s));
+    assert_eq!(s.domains.ui.state.tenfoot_shell.header_focus, Some(target));
+    drop(update(&mut s, Message::Retry));
+    alerts::reconcile(&mut s);
+    assert_eq!(
+        s.domains.ui.state.tenfoot_shell.header_focus,
+        Some(HeaderTarget::Account)
+    );
+    assert!(!tenfoot::header_targets(&s).contains(&target));
+}
+
 /// A deletion that failed is not repeated, so nothing may promise it.
 #[tokio::test]
 async fn the_way_on_from_a_problem_says_what_it_does() {
@@ -1420,11 +1498,14 @@ async fn the_way_on_from_a_problem_says_what_it_does() {
     let why = "Could not save history.";
     drop(update(&mut s, Message::Removed(Err(why.into()))));
     let mut stage = Stage::new(900.0, 700.0);
+    s.is_authenticated = true;
+    s.domains.ui.state.view =
+        crate::domains::ui::types::ViewState::Search(Route::History);
     let opens = "Open the history again";
-    assert!(stage.find(view::view(&s), opens).is_some());
+    assert!(stage.find(window(&s), opens).is_some());
     let one = Uuid::from_u128(1);
     s.domains.ui.state.search_sessions.restore_failure =
         Some((one, why.into()));
-    assert!(stage.find(view::view(&s), opens).is_none());
-    assert!(stage.find(view::view(&s), "Try again").is_some());
+    assert!(stage.find(window(&s), opens).is_none());
+    assert!(stage.find(window(&s), "Try again").is_some());
 }

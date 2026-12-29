@@ -212,6 +212,7 @@ pub struct Sessions {
     pub generation: u64,
     pending_restore: Option<Uuid>,
     restore_failure: Option<(Uuid, String)>,
+    removal_failure: Option<String>,
     cursor: Option<SearchCheckpoint>,
     history_return: Option<HistoryReturn>,
     /// The routes a search page went through inside its navigation frame
@@ -249,6 +250,7 @@ impl Sessions {
         self.restore_failure
             .as_ref()
             .map(|(_, reason)| reason.as_str())
+            .or(self.removal_failure.as_deref())
             .or(self.error.as_deref())
     }
 
@@ -421,6 +423,7 @@ impl Default for Sessions {
             generation: 0,
             pending_restore: None,
             restore_failure: None,
+            removal_failure: None,
             cursor: None,
             history_return: None,
             routes: None,
@@ -1019,6 +1022,7 @@ fn resume(state: &mut State, id: Uuid) -> DomainUpdateResult {
     s.loading = true;
     s.pending_restore = Some(id);
     s.error = None;
+    s.removal_failure = None;
     DomainUpdateResult::task(Task::batch([
         saved,
         Task::perform(async move { store.load(id).await }, move |result| {
@@ -1300,6 +1304,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                 store.invalidate();
             }
             s.error = None;
+            s.removal_failure = None;
             DomainUpdateResult::task(initialize_local(state))
         }
         Message::AskClear => {
@@ -1426,7 +1431,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             let s = &mut state.domains.ui.state.search_sessions;
             s.confirm_clear = false;
             match result {
-                Err(e) => s.error = Some(e),
+                Err(e) => s.removal_failure = Some(e),
                 Ok(ids) => {
                     for id in ids {
                         if s.active == id || s.retained.contains_key(&id) {
@@ -1524,6 +1529,7 @@ fn remove(
     let Some(store) = s.store.clone() else {
         return DomainUpdateResult::task(Task::none());
     };
+    s.removal_failure = None;
     if s.pending_restore
         .is_some_and(|id| clear || ids.contains(&id))
     {

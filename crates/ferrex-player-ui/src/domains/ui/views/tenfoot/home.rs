@@ -309,21 +309,14 @@ fn layout_notice(state: &State) -> Option<(&'static str, bool)> {
     }) {
         return Some(("Home access is unavailable.", false));
     }
+    if home_layout::snapshot(state).is_some() {
+        // A refresh never adds a shelf above the titles.
+        return None;
+    }
     if runtime::controller(state).layout.error.is_some() {
         Some(("Home could not be loaded.", true))
-    } else if home_layout::loading(state) {
-        Some((
-            if home_layout::snapshot(state).is_some() {
-                "Refreshing Home rows…"
-            } else {
-                "Loading Home rows…"
-            },
-            false,
-        ))
-    } else if home_layout::snapshot(state).is_none() {
-        Some(("Loading Home rows…", false))
     } else {
-        None
+        Some(("Loading Home rows…", false))
     }
 }
 
@@ -1076,9 +1069,7 @@ pub(crate) fn layout_demands(state: &State) -> Vec<LayoutDemand> {
     };
     let layout = Layout::new(state, super::content_width(state));
     let vertical = vertical(state);
-    let mut top = layout.section_gap
-        + layout_notice(state)
-            .map_or(0.0, |_| 64.0 * layout.scale + layout.section_gap);
+    let mut top = layout.section_gap;
     let mut demands = Vec::new();
     for row in &data.rows {
         let height = layout_row_height(state, row, layout);
@@ -1127,10 +1118,6 @@ fn shelf_edges(
 ) -> Vec<f32> {
     let mut edges = vec![0.0];
     let mut top = layout.section_gap;
-    if layout_notice(state).is_some() {
-        top += 64.0 * layout.scale + layout.section_gap;
-        edges.push(top);
-    }
     for row in &data.rows {
         top += layout_row_height(state, row, layout) + layout.section_gap;
         edges.push(top);
@@ -1162,8 +1149,7 @@ fn shelf_offset(
         Layout::new(state, super::content_width(state)),
         &data,
     );
-    let shelf = index + usize::from(layout_notice(state).is_some());
-    let (top, bottom) = (edges[shelf], edges[shelf + 1]);
+    let (top, bottom) = (edges[index], edges[index + 1]);
     if bottom - top > viewport {
         return None;
     }
@@ -1263,8 +1249,6 @@ fn set_layout_focus(
                 .iter()
                 .position(|candidate| candidate.row_key == row.row_key)?;
             let top = layout.section_gap
-                + layout_notice(state)
-                    .map_or(0.0, |_| 64.0 * layout.scale + layout.section_gap)
                 + data
                     .rows
                     .iter()
@@ -2993,8 +2977,7 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
                     .id(reveal_id(&focus)),
                 );
             }
-            rows = rows.push(container(notice).height(64.0 * layout.scale));
-            top += 64.0 * layout.scale + layout.section_gap;
+            return container(notice).center(Length::Fill).into();
         }
         if let Some(personalized) = LayoutHome::from_state(state) {
             for row in &personalized.rows {

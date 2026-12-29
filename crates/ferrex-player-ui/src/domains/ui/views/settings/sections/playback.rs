@@ -1,6 +1,6 @@
 //! What happens while something plays.
 
-use super::{below, changed, tuner, untuned};
+use super::{changed, tuner, untuned};
 use crate::{
     domains::{
         settings::{
@@ -16,8 +16,8 @@ use crate::{
 };
 use ferrex_core::api::types::playback_defaults::SubtitleMode;
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, attention, dialog, dialog::Dialog, icon,
-    label, segments, setting, space, statement, switch,
+    Icon, Ink, Kit, Type, action, dialog, dialog::Dialog, icon, label,
+    segments, setting, space, statement, switch,
 };
 use iced::{
     Alignment, Element, Length,
@@ -84,14 +84,6 @@ pub(in super::super) fn playback<'a>(
     .help("It starts by itself when an episode is over.");
     let next_one = changed(next_one, (!next).then(|| turn(true)));
 
-    let failed = preference.error.as_deref().map(|error| {
-        let again =
-            SettingsUiMessage::SubtitlePreference(subtitles::Message::Refresh);
-        let again = action(kit, "Ask again").bare().on_press(again.into());
-        attention(kit, "The server did not keep your subtitles", error)
-            .action(again)
-            .into()
-    });
     let rows = Column::new()
         .push(
             statement(kit, "Playback").note("Changes count at once", Ink::Dim),
@@ -114,8 +106,7 @@ pub(in super::super) fn playback<'a>(
         ))
         // Not every server has it, so nothing may come after it.
         .push(story::row(state).map(|panel| story_row(kit, panel)));
-    let page = super::super::scrolls(state, kit, rows);
-    below(failed, page)
+    super::super::scrolls(state, kit, rows)
 }
 
 /// Whether the server remembers which scenes this account has seen.

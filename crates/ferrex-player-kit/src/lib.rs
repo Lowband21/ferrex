@@ -95,7 +95,7 @@ pub use dialog::{alone, dialog, over};
 pub use label::{Elide, icon, label, prose};
 pub use lucide_icons::Icon;
 pub use menu::{item, menu, popup};
-pub use notice::{attention, done, empty, failed, loading, toast};
+pub use notice::{attention, done, empty, failed, loading, toast, with_toasts};
 pub use picture::{artwork, backdrop, framed, on_picture};
 pub use pin::pin;
 pub use press::press;

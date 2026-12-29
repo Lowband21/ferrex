@@ -74,9 +74,7 @@ pub fn ProviderLogin() -> Element {
                 a { class: "action", href: "{provider.origin}", "Open {provider.name} sign-in" }
             }
             a { class: "action quiet", href: "{provider.player_url}", "Get a player sign-in code" }
-            if !wrong().is_empty() {
-                p { role: "alert", class: "problem", "{wrong}." }
-            }
+            {crate::controls::guidance((!wrong().is_empty()).then(|| format!("{wrong}.")))}
         }
     }
 }
@@ -149,6 +147,32 @@ fn signed_out(bench: Bench) {
     bench.welcome(State::Out);
 }
 
+/// This page has no administration clock. Its toast lives only as long
+/// as the account or recovery screen that raised it.
+#[component]
+fn TimedToast(
+    words: String,
+    attention: bool,
+    dismiss: EventHandler<()>,
+) -> Element {
+    use_future(move || async move {
+        web::sleep(if attention { 8_000 } else { 5_000 }).await;
+        dismiss.call(());
+    });
+    let close = rsx! {
+        button {
+            class: "action quiet square", r#type: "button", "aria-label": "Dismiss", title: "Dismiss",
+            onclick: move |_| dismiss.call(()),
+            {sign("x")}
+        }
+    };
+    rsx! {
+        div { class: "toast-region", role: "status", "aria-live": "polite",
+            {crate::controls::toast(words, attention, close)}
+        }
+    }
+}
+
 /// A one-time display, never saved to browser storage. Use a component so
 /// that its copy confirmation is gone as soon as the codes are dismissed.
 #[component]
@@ -176,9 +200,15 @@ fn Recovery(
             {sign("copy")} "Copy all codes"
         }
         if let Some(ok) = copied() {
-            p { role: "status",
-                if ok { "Copied. Clear the clipboard once you’ve saved the codes." }
-                else { "Select and copy the codes above." }
+            TimedToast {
+                key: "copy-{ok}",
+                words: if ok {
+                    "Copied. Clear the clipboard once you’ve saved the codes.".to_owned()
+                } else {
+                    "Select and copy the codes above.".to_owned()
+                },
+                attention: !ok,
+                dismiss: move |_| copied.set(None),
             }
         }
         if signed_out {
@@ -351,7 +381,9 @@ pub fn Account(name: String, console: bool) -> Element {
                             }
                         } else {
                             h1 { "Account security" }
-                            if !notice().is_empty() { p { role: "status", "{notice}" } }
+                            if !notice().is_empty() {
+                                TimedToast { words: notice(), attention: false, dismiss: move |_| notice.set(String::new()) }
+                            }
                             if info.account.has_password {
                                 div { class: "methods",
                                     h2 { "Two-factor authentication" }
@@ -415,11 +447,9 @@ pub fn Account(name: String, console: bool) -> Element {
                     } else if wrong().is_empty() {
                         p { role: "status", "Loading sign-in methods…" }
                     }
-                    if !wrong().is_empty() {
-                        p { role: "alert", class: "problem", "{wrong}." }
-                        if status().is_none() {
-                            button { class: "action", onclick: move |_| { wrong.set(String::new()); load.restart(); }, "Try again" }
-                        }
+                    {crate::controls::guidance((!wrong().is_empty()).then(|| format!("{wrong}.")))}
+                    if status().is_none() && !wrong().is_empty() {
+                        button { class: "action", onclick: move |_| { wrong.set(String::new()); load.restart(); }, "Try again" }
                     }
                     if action().is_none() {
                         div { class: "security-actions",

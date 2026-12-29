@@ -9,8 +9,8 @@ use ferrex_core::api::types::semantic_discovery::{
     DiscoveryComparisonProfile, DiscoveryPipelineProfile,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, attention, ends, field, label, paint::Paint, prose,
-    row::Ruled, ruled, space, surface, switch,
+    Icon, Ink, Kit, Type, ends, field, label, paint::Paint, prose, row::Ruled,
+    ruled, space, surface, switch,
 };
 use iced::{
     Element, Length, Padding,
@@ -36,18 +36,6 @@ pub fn controls(
     let open = e.build_options_open;
     let below: Option<Element<'_, DomainMessage>> = if open {
         Some(options(state, journal, kit))
-    } else if e.unavailable() {
-        let notice = if e.capabilities_loading {
-            "Checking builder availability…"
-        } else if e.capabilities_error.is_some() {
-            "Couldn’t check builder availability"
-        } else {
-            "This server has no collection builder available"
-        };
-        let again = step(kit, "Check again", Message::RefreshModels, true)
-            .bare()
-            .busy(e.capabilities_loading);
-        Some(attention(kit, notice, "").action(again).into())
     } else {
         None
     };
@@ -67,6 +55,23 @@ pub fn controls(
         Icon::ChevronDown
     };
     let toggle = step(kit, word, Message::BuildOptions, true).icon(sign);
+    let toggle = if !open && e.unavailable() {
+        let again = step(kit, "Check again", Message::RefreshModels, true)
+            .bare()
+            .busy(e.capabilities_loading);
+        let controls =
+            iced::widget::row![toggle, again].spacing(kit.px(space::SMALL));
+        let words = "Builder unavailable";
+        Element::from(
+            ends(
+                controls,
+                ferrex_player_kit::label(kit, words).ink(Ink::Attention),
+            )
+            .wraps(),
+        )
+    } else {
+        toggle.into()
+    };
     let options = column![toggle].push(below).spacing(kit.px(space::SMALL));
     Some(container(options).id("discovery-pipeline-controls").into())
 }
@@ -103,9 +108,7 @@ fn options<'a>(
             .padding(kit.pad(space::SMALL, space::EDGE))
             .into()
     };
-    if let Some(error) = &e.capabilities_error {
-        lines.push(more(error, Ink::Attention));
-    } else if e.primary_profile().is_none() {
+    if e.primary_profile().is_none() {
         let words = "The builder is unavailable on this server. Refresh \
                      models to check again.";
         lines.push(more(words, Ink::Attention));

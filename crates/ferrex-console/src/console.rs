@@ -630,6 +630,16 @@ impl Console {
         &self.notices
     }
 
+    /// One failed action at a time, in order of arrival.
+    pub fn alert(&self) -> Option<&Notice> {
+        self.notices.iter().find(|one| one.wrong)
+    }
+
+    /// Confirmations float over the work and expire on the console clock.
+    pub fn toasts(&self) -> impl Iterator<Item = &Notice> {
+        self.notices.iter().filter(|one| !one.wrong).rev().take(3)
+    }
+
     /// Takes a line away.
     pub fn dismiss(&mut self, id: u32) {
         self.notices.retain(|notice| notice.id != id);
@@ -637,7 +647,8 @@ impl Console {
 
     fn say(&mut self, text: String, wrong: bool) {
         // Saying the same thing twice does not make it clearer.
-        self.notices.retain(|notice| notice.text != text);
+        self.notices
+            .retain(|notice| notice.wrong != wrong || notice.text != text);
         self.next_deed += 1;
         let until = (!wrong).then(|| self.clock.now_ms() + GOOD_NEWS);
         let id = self.next_deed;
@@ -1007,6 +1018,30 @@ mod tests {
         console.answer(Ask::Health, Ok((403, String::new())));
         assert!(console.is_denied(Page::Overview));
         assert!(!asks(&console.tick(at(60))).contains(&Ask::Health));
+    }
+
+    #[test]
+    fn failures_wait_in_order_while_confirmations_expire() {
+        let mut console = Console::new(Access::all());
+        console.tick(at(0));
+        console.tell("One".into(), true);
+        console.tell("Two".into(), true);
+        for n in 0..6 {
+            console.tell(format!("Saved {n}"), false);
+        }
+        console.tell("Saved 5".into(), false);
+        assert_eq!(console.toasts().count(), 3);
+        assert_eq!(console.toasts().next().unwrap().text, "Saved 5");
+        let first = console.alert().unwrap();
+        assert_eq!(first.text, "One");
+        let id = first.id;
+        console.tick(at(3_600));
+        assert_eq!(console.toasts().count(), 0);
+        assert_eq!(console.alert().unwrap().id, id);
+        console.dismiss(id);
+        assert_eq!(console.alert().unwrap().text, "Two");
+        console.dismiss(id);
+        assert_eq!(console.alert().unwrap().text, "Two");
     }
 
     #[test]

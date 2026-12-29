@@ -36,7 +36,7 @@ public struct FerrexClientRoot: View {
         .environment(app.account)
         .environment(app.browse)
         .environment(\.ferrexDetail, app.detail)
-        .safeAreaInset(edge: .top, spacing: 0) { IncomingLinkBanner(links: app.links) }
+        .modifier(IncomingLinkFeedback(links: app.links))
         .background { LinkPresentationAnchor(links: app.links) }
         .onOpenURL { url in app.links.receive(url.absoluteString) }
         .onChange(of: app.shell.view.restore) { _, _ in app.links.resume() }

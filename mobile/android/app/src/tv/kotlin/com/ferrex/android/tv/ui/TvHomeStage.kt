@@ -1,5 +1,8 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.focusGroup
@@ -10,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,13 +48,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.connection.SignedInSession
-import com.ferrex.android.core.browse.HomeBackdropModels
 import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.home.*
 import com.ferrex.android.core.browse.LibraryBrowseModels
@@ -65,26 +64,19 @@ import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.core.library.ServerCacheScope
-import com.ferrex.android.core.theaterplate.TheaterPlateSourceContext
 import com.ferrex.android.core.theaterplate.TheaterPlateViewport
 import com.ferrex.android.core.tvfocus.TvHomeFocusPolicy
 import com.ferrex.android.core.watch.ContinueWatchingState
 import com.ferrex.android.core.watch.ContinueWatchingStatus
-import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
-import com.ferrex.android.ui.components.TheaterPlateDensityRole
-import com.ferrex.android.ui.components.TheaterPlateText
-import com.ferrex.android.ui.components.TheaterPlateTypographyRole
 import com.ferrex.android.ui.components.pageDepth
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurface
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
-import com.ferrex.android.ui.theaterplate.TheaterPlateResolvedBackdrop
-import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theaterplate.rememberTheaterPlateResolvedBackdropState
 import com.ferrex.android.ui.theaterplate.toTheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theme.FerrexDesignTokens
@@ -150,10 +142,31 @@ internal fun TvHomeContent(
     val last = remember(focusRestorer) {
         androidx.compose.runtime.derivedStateOf { focusRestorer.restorationState.lastTarget(focusRestorer.screen)?.surface }
     }.value
-    val statusVisible = renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()
+    val statusVisible = renderedHome.rows.isEmpty()
+    if (connectionStatus.visible) {
+        FerrexFeedback(connectionStatus.title, connectionStatus.message, FeedbackKind.WarningToast,
+            action = if (connectionStatus.retryEnabled) FerrexStatusAction(connectionStatus.retryLabel, onClick = onRetryConnection) else null)
+    }
+    playbackNotice?.let { FerrexFeedback("Playback", it) }
+    if (!statusVisible && renderedHome.status != HomeStatus.Ready) {
+        if (renderedHome.status in listOf(HomeStatus.Idle, HomeStatus.Loading, HomeStatus.Unbound)) {
+            FerrexFeedback(renderedHome.title, kind = FeedbackKind.Progress)
+        } else FerrexFeedback(renderedHome.title, renderedHome.message, FeedbackKind.WarningToast,
+            action = FerrexStatusAction("Retry", onClick = onRetryContinueWatching))
+    }
+    val resume = renderedHome.rows.firstOrNull { it.kind == HomeRowKind.ContinueWatching }
+    if (resume != null && resume.items.isNotEmpty()) {
+        val issue = when (val status = resume.continueState.status) {
+            is ContinueWatchingStatus.StaleOffline -> "Showing cached items. " + status.message
+            is ContinueWatchingStatus.ErrorRetryable -> status.message
+            else -> null
+        }
+        if (issue != null) FerrexFeedback("Continue Watching", issue, FeedbackKind.WarningToast,
+            action = FerrexStatusAction("Refresh", onClick = onRetryContinueWatching))
+    }
     val channelSurfaces = renderedHome.rows.filter { row -> channelRows[row.key]?.let {
         com.ferrex.android.tv.ui.channels.tvHomeChannelFocusKeys(it).isNotEmpty() } == true }.map { it.surfaceKey }.toSet()
-    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible,
+    val preferred = tvHomePreferredSurface(renderedHome, last,
         channelSurfaces, headerAvailable = homeHeaderKeys.isNotEmpty())
     val focusAllowed = com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed.current
     androidx.compose.runtime.LaunchedEffect(preferred, focusAllowed) {
@@ -164,13 +177,10 @@ internal fun TvHomeContent(
     TvFullScreenSurface(paintBackground = !sharedBackground, contentPadding = contentPadding,
         allowCompactFocusOverflow = sharedBackground) {
         val sections = buildList {
-            if (connectionStatus.visible) add("home-connection")
-            if (playbackNotice != null) add("home-playback-notice")
             if (statusVisible) add("home-service-status")
             addAll(renderedHome.rows.map { it.surfaceKey })
         }
         val admittedShelves = buildSet {
-            if (connectionStatus.visible && connectionStatus.retryEnabled) add("home-connection")
             if (statusVisible) add("home-service-status")
             renderedHome.rows.forEach { row ->
                 // Only rows with a focus target: a row's header takes no focus, so a row with no cards is passive.
@@ -184,18 +194,6 @@ internal fun TvHomeContent(
         val focusedSection = last?.takeIf { it in sections }
         TvHomeViewport(sections, focusedSection, sections.firstOrNull { it in admittedShelves },
             scrollState, focusAllowed, onFocusHeader, rows) { shelfLayout ->
-            if (connectionStatus.visible) TvHomeViewportSection("home-connection", shelfLayout, pitchAligned = false) {
-                TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
-                    modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
-                    actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
-                        enabled = connectionStatus.retryEnabled, onSelect = onRetryConnection)), focusRestorer = focusRestorer,
-                    surfaceKey = "home-connection", autoFocus = preferred == "home-connection")
-            }
-            playbackNotice?.let { notice ->
-                TvHomeViewportSection("home-playback-notice", shelfLayout, pitchAligned = false) {
-                    TvCompactText(notice, modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding))
-                }
-            }
             if (statusVisible) TvHomeViewportSection("home-service-status", shelfLayout, pitchAligned = false) {
                 TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
                     modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
@@ -562,7 +560,7 @@ internal fun ContinueWatchingSection(
     }
     Column(verticalArrangement = Arrangement.spacedBy(LocalTvRowMetrics.current?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap)) {
         TvHomeRowHeader(rowTitle, focusedLine)
-        if (continueState.status !is ContinueWatchingStatus.Fresh) {
+        if (entries.isEmpty() && continueState.status !is ContinueWatchingStatus.Fresh) {
             Column(Modifier.padding(TvCompactGeometry.homeLabelPadding)) {
                 when (val status = continueState.status) {
                     ContinueWatchingStatus.Idle,

@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 
 struct ChannelEditor: View {
@@ -32,7 +33,10 @@ struct ChannelEditor: View {
     }
 
     private var editor: some View {
-        let action = footer(model.issue ?? message, label: "Review lineup", enabled: model.issue == nil) { prepare() }
+        let action = VStack(spacing: 0) {
+            FerrexFieldGuidance(model.issue).padding(.horizontal)
+            footer(label: "Review lineup", enabled: model.issue == nil) { prepare() }
+        }
         return ChannelActionLayout(actions: action) { inline in
             Form {
                 Section {
@@ -115,6 +119,7 @@ struct ChannelEditor: View {
             .navigationDestination(isPresented: $review) {
                 if let preview { reviewPage(preview) }
             }
+            .ferrexFeedback(!review ? message.map { FerrexFeedback("Review lineup", $0) } : nil)
             .task(id: refresh) { await model.load(features, in: directory.session) }
         }
     }
@@ -329,12 +334,13 @@ struct ChannelEditor: View {
         ChannelCollectionPicker(model: model) { refresh &+= 1 }
     }
 
-    private func footer(_ hint: String?, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func footer(label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let hint { Text(hint).font(.footnote).foregroundStyle(GuideInk.quiet) }
-            if busy { ProgressView(saving ? "Saving channel…" : "Checking lineup…") }
             Button(action: action) {
-                Text(label).bold().frame(maxWidth: .infinity, minHeight: 32)
+                HStack {
+                    if busy { ProgressView() }
+                    Text(busy ? (saving ? "Saving channel…" : "Checking lineup…") : label).bold()
+                }.frame(maxWidth: .infinity, minHeight: 32)
             }
             .buttonStyle(BrowsePrimaryAction())
             .disabled(busy || !enabled)
@@ -366,21 +372,22 @@ struct ChannelEditor: View {
         }
     }
 
-    @ViewBuilder private func notices(_ view: ChannelPreviewView) -> some View {
-        if let first = view.notices.first {
-            Label(reviewMessage(first), systemImage: "exclamationmark.triangle")
-                .foregroundStyle(GuideInk.accent)
-            if view.notices.count > 1 {
-                DisclosureGroup("More to check · \(view.notices.count - 1)") {
-                    ForEach(Array(view.notices.dropFirst().enumerated()), id: \.offset) { _, notice in
-                        Text(reviewMessage(notice))
-                    }
-                }
-            }
+    private func reviewFeedback(_ view: ChannelPreviewView) -> [FerrexFeedback] {
+        var reports: [FerrexFeedback] = []
+        if let message {
+            reports.append(FerrexFeedback("Channel preview", message))
+        } else if expired || previewChanged {
+            reports.append(FerrexFeedback(previewChanged ? "Check the new episode choices." : "This preview expired.",
+                                          kind: .warningToast))
         }
+        var notes = view.notices.map(reviewMessage)
         if view.needsChoice, !view.notices.contains(where: { if case .startingPoint = $0 { true } else { false } }) {
-            Text("Choose a starting point for each new source with independent watch history.")
+            notes.append("Choose a starting point for each new source with independent watch history.")
         }
+        if !notes.isEmpty {
+            reports.append(FerrexFeedback("Check the lineup", notes.joined(separator: "\n\n"), kind: .warningToast))
+        }
+        return reports
     }
 
     private func reviewPage(_ confirmation: ChannelConfirmation) -> some View {
@@ -403,7 +410,6 @@ struct ChannelEditor: View {
                     Label("Saving replaces the original source with this selection.", systemImage: "arrow.triangle.2.circlepath")
                         .foregroundStyle(GuideInk.accent)
                 }
-                notices(view)
                 if confirmation.rows.contains(where: { $0.locked }) {
                     Label("Required titles can move within the lineup and must stay included.", systemImage: "lock.fill")
                         .foregroundStyle(GuideInk.quiet)
@@ -455,6 +461,7 @@ struct ChannelEditor: View {
         .listBackToTop()
         .scrollContentBackground(.hidden).background(ShellPalette.canvas)
         .navigationTitle("Review lineup").navigationBarTitleDisplayMode(.inline)
+        .ferrexFeedback(reviewFeedback(view))
         .navigationBarBackButtonHidden(busy || model.uncertain)
         .sheet(item: $episodes) { target in
             ChannelEpisodeEditor(choice: target.choice, wasEdited: model.episodeEdits[target.id] != nil) { edit in
@@ -473,19 +480,18 @@ struct ChannelEditor: View {
 
     @ViewBuilder private func reviewActions(_ confirmation: ChannelConfirmation) -> some View {
         if model.uncertain {
-            footer(message, label: "Return to guide", enabled: true) { dismiss() }
+            footer(label: "Return to guide", enabled: true) { dismiss() }
         } else if expired || previewChanged {
-            footer(message ?? (previewChanged ? "Check the new episode choices." : "This preview expired."),
-                   label: "Refresh preview", enabled: true) {
+            footer(label: "Refresh preview", enabled: true) {
                 guard review, preview?.definition === confirmation.definition, expired || previewChanged else { return }
                 prepare()
             }
         } else if confirmation.view.needsChoice {
-            footer("Choose a starting point for each new source.", label: "Edit sources", enabled: true) {
+            footer(label: "Edit sources", enabled: true) {
                 review = false
             }
         } else {
-            footer(message, label: model.replacing == nil ? "Create channel" : "Save changes",
+            footer(label: model.replacing == nil ? "Create channel" : "Save changes",
                    enabled: true) { submit(confirmation) }
                 .id(ObjectIdentifier(confirmation.definition))
         }

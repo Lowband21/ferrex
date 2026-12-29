@@ -1,30 +1,27 @@
 import SwiftUI
+import FerrexDesign
 
-struct IncomingLinkBanner: View {
+struct IncomingLinkFeedback: ViewModifier {
     let links: IncomingLinks
 
-    @ViewBuilder var body: some View {
-        if let notice = links.notice {
-            HStack(alignment: .top, spacing: 12) {
-                if notice == .opening { ProgressView() }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(notice.message).font(.callout)
-                    if notice == .connection {
-                        Button("Review connection") { links.reviewConnection() }
-                            .buttonStyle(.bordered)
-                    }
-                }
-                Spacer(minLength: 4)
-                Button { links.cancel() } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Dismiss link")
-            }
-            .padding()
-            .background(.regularMaterial)
-            .accessibilityElement(children: .contain)
+    func body(content: Content) -> some View {
+        content.ferrexFeedback(links.notice.map(feedback))
+    }
+
+    private func feedback(_ notice: IncomingLinks.Notice) -> FerrexFeedback {
+        switch notice {
+        case .connection:
+            FerrexFeedback("Server connection", notice.message, kind: .warningToast,
+                           action: FerrexStatusAction("Review connection") { links.reviewConnection() },
+                           onDismiss: { links.cancel() })
+        case .needsLogin, .waiting, .opening:
+            FerrexFeedback(notice.message, kind: .toast,
+                           action: FerrexStatusAction("Cancel link") { links.cancel() })
+        case .busy:
+            FerrexFeedback(notice.message, kind: .warningToast)
+        default:
+            FerrexFeedback("Can’t open link", notice.message, kind: links.playing() ? .warningToast : .alert,
+                           onDismiss: { links.cancel() })
         }
     }
 }

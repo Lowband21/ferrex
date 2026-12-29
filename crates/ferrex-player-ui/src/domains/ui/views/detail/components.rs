@@ -23,7 +23,7 @@ use super::{
     DetailArtwork, DetailBackdropControl, DetailCastSection, DetailColorIntent,
     DetailComposition, DetailEmptyState, DetailFact, DetailFactLayoutMode,
     DetailFactPanel, DetailLayoutPlan, DetailMediaRail, DetailMediaRailItem,
-    DetailMetadataPill, DetailNotice, DetailOverviewSection, DetailPageModel,
+    DetailMetadataPill, DetailOverviewSection, DetailPageModel,
     DetailRailCardVariant, DetailRailKind, DetailRailMetrics,
     DetailRailScrollbarPolicy, DetailRelationshipRail, DetailSection,
     DetailSurfaceIntensityTokens, DetailTechnicalItem, DetailTechnicalSection,
@@ -56,7 +56,6 @@ pub enum DetailForegroundSurface {
     FactRibbon,
     MetadataRibbon,
     TechnicalRibbon,
-    NoticeSlab,
     EmptyState,
 }
 
@@ -165,7 +164,6 @@ pub fn detail_stage_section_render_state(
         DetailSection::Technical(section) => section.items.is_empty(),
         DetailSection::RelationshipRail(section) => section.items.is_empty(),
         DetailSection::Empty(_) => true,
-        DetailSection::Notice(_) => false,
     };
     let surface = if empty {
         DetailForegroundSurface::EmptyState
@@ -183,7 +181,6 @@ pub fn detail_stage_section_render_state(
                 DetailForegroundSurface::RailBand
             }
             DetailSection::Empty(_) => DetailForegroundSurface::EmptyState,
-            DetailSection::Notice(_) => DetailForegroundSurface::NoticeSlab,
         }
     };
     let full_width = matches!(
@@ -191,7 +188,6 @@ pub fn detail_stage_section_render_state(
         DetailSection::Cast(_)
             | DetailSection::RelationshipRail(_)
             | DetailSection::Empty(_)
-            | DetailSection::Notice(_)
     );
 
     DetailStageSectionRenderState {
@@ -288,14 +284,6 @@ pub fn detail_foreground_surface_tokens(
             7.0 + intensity * 9.0,
             0.74,
         ),
-        DetailForegroundSurface::NoticeSlab => (
-            notice_background_color(tone, intensity),
-            accent.scale_alpha(0.34),
-            1.0,
-            1.0,
-            10.0 + intensity * 12.0,
-            0.90,
-        ),
         DetailForegroundSurface::EmptyState => (
             shade(0.28 + intensity * 0.18),
             Color::from_rgba(1.0, 1.0, 1.0, 0.06),
@@ -320,10 +308,6 @@ pub fn detail_foreground_surface_tokens(
             DetailForegroundSurface::MetadataRibbon => {
                 tone::selected().scale_alpha(0.65)
             }
-            DetailForegroundSurface::NoticeSlab => Color {
-                a: 0.96,
-                ..background
-            },
             _ => tone::raised().scale_alpha(0.96),
         };
     }
@@ -466,7 +450,6 @@ pub fn view_detail_stage_with_registered_rails(
                 if matches!(
                     section,
                     DetailSection::RelationshipRail(_)
-                        | DetailSection::Notice(_)
                         | DetailSection::Empty(_)
                 ) {
                     body = body.push(view_stage_section(
@@ -1000,9 +983,6 @@ fn view_stage_section_with_height(
             view_relationship_rail_deck(section, plan, sizes)
         }
         DetailSection::Empty(section) => view_empty_stage(section, plan, sizes),
-        DetailSection::Notice(section) => {
-            view_notice_slab(section, plan, sizes)
-        }
     }
 }
 
@@ -1290,36 +1270,6 @@ fn media_rail_default_empty_message(kind: DetailRailKind) -> &'static str {
         }
         DetailRailKind::Related => "No related titles are available.",
     }
-}
-
-pub fn view_notice_slab(
-    notice: &DetailNotice,
-    plan: &DetailLayoutPlan,
-    sizes: &SizeProvider,
-) -> Element<'static, UiMessage> {
-    let content = Column::new()
-        .spacing(sizes.spacing.xs)
-        .push(
-            text(notice.title.clone())
-                .size(sizes.font.subtitle)
-                .color(tone_text_color(notice.tone)),
-        )
-        .push(
-            text(notice.message.clone())
-                .size(sizes.font.caption)
-                .color(word::soft()),
-        );
-
-    let tokens = detail_foreground_surface_tokens(
-        plan,
-        DetailForegroundSurface::NoticeSlab,
-        notice.tone,
-    );
-    container(content)
-        .width(Length::Fill)
-        .padding(stage_surface_padding(sizes.spacing.md, tokens))
-        .style(foreground_surface_style(tokens))
-        .into()
 }
 
 pub fn view_empty_stage(
@@ -1759,7 +1709,6 @@ fn surface_intensity(
         | DetailForegroundSurface::CastBand => tokens.rail_deck,
         DetailForegroundSurface::FactRibbon
         | DetailForegroundSurface::TechnicalRibbon
-        | DetailForegroundSurface::NoticeSlab
         | DetailForegroundSurface::EmptyState => tokens.section_band,
         DetailForegroundSurface::MetadataRibbon => tokens.readable_copy_lobe,
     }
@@ -1773,17 +1722,6 @@ fn tone_accent_color(tone: DetailTone) -> Color {
         DetailTone::Warning => word::attention(),
         DetailTone::Danger => word::danger(),
     }
-}
-
-fn notice_background_color(tone: DetailTone, intensity: f32) -> Color {
-    let accent = tone_accent_color(tone);
-    let lift = 0.030 + intensity * 0.050;
-    Color::from_rgba(
-        (accent.r * 0.18 + lift).min(1.0),
-        (accent.g * 0.18 + lift).min(1.0),
-        (accent.b * 0.18 + lift).min(1.0),
-        0.50 + intensity * 0.24,
-    )
 }
 
 fn foreground_surface_style(
@@ -2244,7 +2182,6 @@ fn view_section_with_panel_height(
             view_relationship_rail(section, plan, sizes)
         }
         DetailSection::Empty(section) => view_empty_state(section, sizes),
-        DetailSection::Notice(section) => view_notice(section, plan, sizes),
     }
 }
 
@@ -3482,37 +3419,6 @@ fn view_media_rail_item(
     card
 }
 
-fn view_notice(
-    notice: &DetailNotice,
-    plan: &DetailLayoutPlan,
-    sizes: &SizeProvider,
-) -> Element<'static, UiMessage> {
-    let title_style = plan.typography.notice_title;
-    let body_style = plan.typography.notice_body;
-    let content = Column::new()
-        .spacing(sizes.spacing.xs)
-        .push(styled_text(
-            notice.title.clone(),
-            title_style,
-            tone_text_color(notice.tone),
-            Length::Fill,
-            true,
-        ))
-        .push(styled_text(
-            notice.message.clone(),
-            body_style,
-            detail_text_color(body_style.color_intent),
-            Length::Fill,
-            true,
-        ));
-
-    container(content)
-        .width(Length::Fill)
-        .padding(sizes.spacing.md)
-        .style(detail_panel_style(notice.tone))
-        .into()
-}
-
 /// Compatibility glue for legacy detail callers that have not migrated to the
 /// Theater Plate foreground stage. New detail stage renderers should use the
 /// semantic shelf/band/ribbon functions above instead of this generic panel.
@@ -4444,10 +4350,10 @@ mod tests {
             DetailForegroundSurface::MetadataRibbon,
             DetailTone::Neutral,
         );
-        let notice = detail_foreground_surface_tokens(
+        let empty = detail_foreground_surface_tokens(
             &plan,
-            DetailForegroundSurface::NoticeSlab,
-            DetailTone::Warning,
+            DetailForegroundSurface::EmptyState,
+            DetailTone::Muted,
         );
 
         assert_eq!(projection.border_width, 0.0);
@@ -4456,8 +4362,8 @@ mod tests {
         assert!(projection.background.a > metadata.background.a);
         assert_ne!(projection.background, rail.background);
         assert_ne!(fact.background, rail.background);
-        assert!(notice.border_width > projection.border_width);
-        assert!(notice.background.a > 0.0);
+        assert_eq!(empty.border_width, 0.0);
+        assert!(empty.background.a > 0.0);
     }
 
     #[test]
@@ -4495,11 +4401,6 @@ mod tests {
             }],
             empty_message: None,
         });
-        let notice = DetailSection::Notice(DetailNotice {
-            title: "Playback unavailable".to_string(),
-            message: "Try again after refresh.".to_string(),
-            tone: DetailTone::Warning,
-        });
         let explicit_empty = DetailSection::Empty(DetailEmptyState {
             title: "No rows".to_string(),
             message: "Refresh the library.".to_string(),
@@ -4530,10 +4431,7 @@ mod tests {
             detail_stage_section_render_state(&rail_section(0)).surface,
             DetailForegroundSurface::EmptyState
         );
-        assert_eq!(
-            detail_stage_section_render_state(&notice).surface,
-            DetailForegroundSurface::NoticeSlab
-        );
+        assert!(detail_stage_section_render_state(&explicit_empty).full_width);
         assert_eq!(
             detail_stage_section_render_state(&explicit_empty).surface,
             DetailForegroundSurface::EmptyState

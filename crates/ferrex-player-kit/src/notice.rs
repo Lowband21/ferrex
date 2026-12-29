@@ -16,7 +16,7 @@ use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, renderer,
 };
-use iced::widget::{Column, Row};
+use iced::widget::{Column, Id, Row};
 use iced::{
     Alignment, Element, Event, Length, Padding, Rectangle, Renderer, Size,
     Theme,
@@ -251,6 +251,27 @@ pub enum News {
     Failure,
 }
 
+/// Float messages inside one window without changing the size or position
+/// of the page. Keep this layer mounted, including when it is empty.
+pub fn with_toasts<'a, Message: 'a>(
+    kit: &Kit,
+    page: impl Into<Element<'a, Message>>,
+    items: Column<'a, Message>,
+) -> Element<'a, Message> {
+    use iced::widget::{Stack, container};
+    let above = kit.px(height::HEADER + space::WIDE);
+    let items = items.align_x(Alignment::End).spacing(kit.px(space::SMALL));
+    let corner = container(items)
+        .align_right(Length::Fill)
+        .padding(Padding::new(kit.px(space::WIDE)).top(above));
+    Stack::new()
+        .push(page)
+        .push(corner)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 /// Something that happened elsewhere, shown for a moment above the page.
 pub fn toast<'a, Message: 'a>(
     kit: &Kit,
@@ -261,6 +282,8 @@ pub fn toast<'a, Message: 'a>(
         kit: *kit,
         news,
         words: words.into_fragment(),
+        id: None,
+        close_id: None,
         on_press: None,
         on_close: None,
     }
@@ -271,6 +294,8 @@ pub struct Toast<'a, Message> {
     kit: Kit,
     news: News,
     words: Cow<'a, str>,
+    id: Option<Id>,
+    close_id: Option<Id>,
     on_press: Option<Message>,
     on_close: Option<Message>,
 }
@@ -278,11 +303,29 @@ pub struct Toast<'a, Message> {
 crate::opaque_debug!(Toast);
 
 impl<Message> Toast<'_, Message> {
+    /// A stable keyboard and controller target for an actionable toast.
+    #[must_use]
+    pub fn id(self, id: impl Into<Id>) -> Self {
+        Self {
+            id: Some(id.into()),
+            ..self
+        }
+    }
+
     /// Leads to what it is about when it is pressed.
     #[must_use]
     pub fn on_press_maybe(self, message: Option<Message>) -> Self {
         Self {
             on_press: message,
+            ..self
+        }
+    }
+
+    /// Identify the close button separately from the toast's action.
+    #[must_use]
+    pub fn close_id(self, id: impl Into<Id>) -> Self {
+        Self {
+            close_id: Some(id.into()),
             ..self
         }
     }
@@ -322,15 +365,20 @@ impl<'a, Message: Clone + 'static> From<Toast<'a, Message>>
             .spacing(kit.px(space::GAP));
         let around = kit.pad(10.0, 14.0);
         let words: Element<'a, Message> = match toast.on_press {
-            Some(message) => press(&kit, words, |status| Paint {
-                fill: status.hovered.then_some(tone::hover()),
-                ..Paint::default()
-            })
-            .named(name)
-            .padding(around)
-            .width(Length::Fill)
-            .on_press(message)
-            .into(),
+            Some(message) => {
+                let link = press(&kit, words, |status| Paint {
+                    fill: status.hovered.then_some(tone::hover()),
+                    ..Paint::default()
+                })
+                .named(name)
+                .padding(around)
+                .width(Length::Fill)
+                .on_press(message);
+                match toast.id {
+                    Some(id) => link.id(id).into(),
+                    None => link.into(),
+                }
+            }
             None => surface(Paint::none(), words)
                 .padding(around)
                 .width(Length::Fill)
@@ -338,13 +386,17 @@ impl<'a, Message: Clone + 'static> From<Toast<'a, Message>>
         };
         let close = toast.on_close.map(|message| {
             let sign = icon(&kit, Icon::X).size(14.0);
-            press(&kit, sign, move |status| {
+            let close = press(&kit, sign, move |status| {
                 let ink = if status.hovered { Ink::Text } else { Ink::Dim };
                 Paint::none().text(kit.ink(ink))
             })
             .named("Close")
             .padding(kit.pad(12.0, 12.0))
-            .on_press(message)
+            .on_press(message);
+            match toast.close_id {
+                Some(id) => close.id(id),
+                None => close,
+            }
         });
         let line = Row::new().push(words).push(close);
         let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(ink));

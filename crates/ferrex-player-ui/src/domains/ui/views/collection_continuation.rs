@@ -394,8 +394,10 @@ fn stage<'a>(state: &State, s: &Session) -> Column<'a, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let mut result = Column::new().spacing(sizes.spacing.xs);
     if s.pending.is_some() {
-        result = result.push(label(state, "Finding suggestions…"));
-    } else if let Some(media) = s.pending_reference {
+        // Cancel stays reachable above the candidates, even when scrolled.
+        return result;
+    }
+    if let Some(media) = s.pending_reference {
         let title = s.work(media).map(|w| w.title.as_str()).unwrap_or("Title");
         result = result.push(
             text(format!("Use from {title}"))
@@ -471,11 +473,7 @@ fn stage<'a>(state: &State, s: &Session) -> Column<'a, DomainMessage> {
                 .size(sizes.font.body),
         );
     }
-    if s.pending.is_some()
-        || s.pending_reference.is_some()
-        || s.scope_open
-        || s.comparison.is_some()
-    {
+    if s.pending_reference.is_some() || s.scope_open || s.comparison.is_some() {
         let mut actions = Row::new().spacing(sizes.spacing.sm);
         for (title, action) in s.controls() {
             actions = actions.push(control(state, s, title, action));
@@ -522,38 +520,6 @@ fn exploration<'a>(
     }
     let mut body = column![top.wrap(), guidance(state, s), stage(state, s)]
         .spacing(sizes.spacing.sm);
-    if let Some(notice) = &s.notice {
-        body = body.push(label(state, notice.clone()));
-    }
-    let status = match s.status {
-        Status::Failed => "Request failed. Suggestions are unchanged.",
-        Status::NoAlternative => "No more suggestions for this direction.",
-        _ => "",
-    };
-    if !status.is_empty() {
-        body = body.push(label(state, status));
-    }
-    for (media, destination) in &s.unresolved {
-        let title = s.work(*media).map(|w| w.title.as_str()).unwrap_or("Title");
-        let destination_label = destination_title(state, s, *destination);
-        let mut receipt = row![label(
-            state,
-            format!("Save unconfirmed · {title} · {destination_label}")
-        )]
-        .spacing(sizes.spacing.sm);
-        if !locked {
-            receipt = receipt.push(control(
-                state,
-                s,
-                "Review save",
-                Action::ReviewSave {
-                    media: *media,
-                    destination: *destination,
-                },
-            ));
-        }
-        body = body.push(receipt);
-    }
     // Rows have equal fractional widths; poster size follows user scale and the
     // published geometry. Narrow windows reduce columns rather than crushing copy.
     let columns = if state.window_size.width >= 1360.0 * sizes.scale {
@@ -644,13 +610,43 @@ fn exploration<'a>(
         Action::ViewCollection
     };
     let controls = s.controls();
-    let target = if controls.is_empty() {
-        None
-    } else {
-        controls
-            .get(s.focus % controls.len())
-            .map(|(_, action)| control_id(s, action))
-    };
+    let focused = controls.get(s.focus % controls.len().max(1));
+    // This preview handles Tab itself. Show the focused recovery control
+    // even after its toast expires, without moving the candidate it concerns.
+    let floating = focused.and_then(|(_, action)| {
+        let words = match action {
+            Action::Cancel => "Finding suggestions…".to_owned(),
+            Action::ReviewSave { media, destination } => {
+                receipt(state, s, *media, *destination)
+            }
+            _ => return None,
+        };
+        let button = if matches!(action, Action::Cancel) {
+            "Cancel"
+        } else {
+            "Review save"
+        };
+        Some(
+            container(
+                column![
+                    label(state, words),
+                    control(state, s, button, action.clone())
+                ]
+                .spacing(sizes.spacing.xs),
+            )
+            .max_width(400.0 * sizes.scale)
+            .padding(sizes.spacing.sm)
+            .style(container::dark),
+        )
+    });
+    let target = focused
+        .filter(|_| floating.is_none())
+        .map(|(_, action)| control_id(s, action));
+    let corner = container(Column::new().push(floating))
+        .padding(sizes.spacing.md)
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill);
+    let surface = iced::widget::stack![surface, corner].into();
     preview_input_scope::scope_with_reveal(
         surface,
         state.design_preview.as_ref().unwrap().generation,
@@ -672,6 +668,79 @@ fn exploration<'a>(
         },
     )
 }
+
+fn receipt(
+    state: &State,
+    s: &Session,
+    media: MediaID,
+    destination: ferrex_core::api::types::collections::CollectionId,
+) -> String {
+    let title = s.work(media).map(|w| w.title.as_str()).unwrap_or("Title");
+    format!(
+        "Save unconfirmed · {} · {}",
+        title,
+        destination_title(state, s, destination)
+    )
+}
+
+pub(crate) fn alerts(
+    state: &State,
+    all: &mut Vec<crate::domains::ui::feedback_ui::alerts::Alert>,
+) -> bool {
+    use crate::domains::ui::feedback_ui::alerts::Alert;
+    let Some(s) = state
+        .design_preview
+        .as_ref()
+        .and_then(|p| p.continuation.as_ref())
+        .filter(|s| s.route == Route::Exploration)
+    else {
+        return false;
+    };
+    if let Some(notice) = &s.notice {
+        all.push(Alert::new("Suggestions", notice).quietly());
+    }
+    for &(media, destination) in &s.unresolved {
+        let review = Action::ReviewSave { media, destination };
+        let alert =
+            Alert::new("Collection", receipt(state, s, media, destination))
+                .about((s.id, media, destination))
+                .quietly();
+        all.push(if allowed(s, &review) {
+            alert.action(
+                "Review save",
+                format!("review-save:{media:?}:{}", destination.0),
+                message(s, review),
+            )
+        } else {
+            alert
+        });
+    }
+    match s.status {
+        Status::Failed => {
+            let alert =
+                Alert::new("Request failed", "Your suggestions are unchanged.");
+            all.push(if allowed(s, &Action::Retry) {
+                alert.action(
+                    "Retry",
+                    "suggestions-retry",
+                    message(s, Action::Retry),
+                )
+            } else {
+                alert
+            });
+        }
+        Status::NoAlternative => all.push(
+            Alert::new(
+                "Suggestions",
+                "No more suggestions for this direction.",
+            )
+            .quietly(),
+        ),
+        _ => {}
+    }
+    true
+}
+
 pub fn compose<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,

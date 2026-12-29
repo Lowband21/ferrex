@@ -537,24 +537,12 @@ fn workspace<'a>(
             .spacing(10)
             .wrap(),
         );
-        if session.pending.is_some() {
-            content = content.push(text("Finding suggestions… You can save, skip or change your references while waiting.").size(sizes.font.body));
-        }
-        if let Some(error) = &session.failure {
-            content = content.push(
-                row![
-                    text(error).size(sizes.font.body),
-                    focus_button(
-                        session,
-                        FocusTarget::Retry,
-                        "Retry suggestions"
-                    )
-                ]
-                .spacing(10)
-                .wrap(),
-            );
-        }
-        content = content.push(text(&session.notice).size(sizes.font.small));
+        // The fixture always reports what changed. Keep that place the
+        // same size while a batch is pending or when it fails.
+        content = content.push(
+            scrollable(text(&session.notice).size(sizes.font.small))
+                .height(sizes.font.small * 2.8),
+        );
         if candidates.is_empty() && session.pending.is_none() {
             content = content.push(text("No undecided candidates here. Find more, revisit skipped titles, or add from the library.").size(sizes.font.body));
         }
@@ -661,17 +649,36 @@ fn workspace<'a>(
     content = content.push(text("Leaving retains this session while the preview stays open. Reset clears it. Publishing a collection and restart persistence are not implemented in this experiment.").size(sizes.font.small))
         .push(Space::new().height(110));
     let surface = session.surface();
-    container(scrollable(content).id(surface_id(surface)).on_scroll(
-        move |viewport| {
-            message(Action::Scrolled {
-                surface,
-                y: viewport.absolute_offset().y,
-            })
-        },
-    ))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    let page =
+        container(scrollable(content).id(surface_id(surface)).on_scroll(
+            move |viewport| {
+                message(Action::Scrolled {
+                    surface,
+                    y: viewport.absolute_offset().y,
+                })
+            },
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill);
+    let retry = session
+        .failure
+        .as_ref()
+        .filter(|_| !session.library_open)
+        .map(|why| {
+            let button =
+                focus_button(session, FocusTarget::Retry, "Retry suggestions");
+            container(
+                column![text(why).size(sizes.font.body), button].spacing(8),
+            )
+            .padding(14)
+            .max_width(360)
+            .style(container::dark)
+        });
+    let corner = container(Column::new().push(retry))
+        .padding(16)
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill);
+    iced::widget::stack![page, corner].into()
 }
 
 fn cards<'a>(

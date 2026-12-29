@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -174,7 +177,13 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         },
         volume={level -> leader?.let { runtime?.volume(it.key,(level*1_000_000).toUInt()) }},
         cancel=::cancelPending)
-    val strip: (@Composable ()->Unit)? = if(playingUi!=null || pending!=null) { { PhoneRemoteBar(ui,{nowPlaying=true},actions) } } else null
+    if (playingUi == null && pending != null && notice != null && pending.status !is Status.Confirm && !nowPlaying) {
+        FerrexFeedback(notice, kind = FeedbackKind.Toast, subject = pending.id, actions = listOf(
+            FerrexStatusAction("Open Now Playing") { nowPlaying = true },
+            FerrexStatusAction("Cancel", onClick = ::cancelPending),
+        ))
+    }
+    val strip: (@Composable ()->Unit)? = if(playingUi!=null) { { PhoneRemoteBar(ui,{nowPlaying=true},actions) } } else null
     return PhoneCompanionRootBinding(nowPlaying, partyOpen || request != null || intent?.status is Status.Confirm, {
         request = null
         nowPlaying = true

@@ -67,9 +67,6 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     if builder && let Some(guidance) = discovery::guidance(state, scale) {
         body = body.push(guidance);
     }
-    if let Some(error) = &search.error {
-        body = body.push(controls::label(state, error, 24.0, true));
-    }
     if search.is_searching {
         body = body.push(controls::label(state, "Searching…", 24.0, true));
     }
@@ -94,22 +91,6 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 .id("search-effective-requirements"),
             );
         }
-    }
-    if builder && let Some(notice) = search.discovery_explanation_notice() {
-        body = body.push(
-            row![
-                controls::label(state, notice, 22.0, true),
-                controls::helper(
-                    state,
-                    "search-rerun-discovery",
-                    Icon::RefreshCw,
-                    "Rebuild draft",
-                    discovery::start_action(state)
-                ),
-            ]
-            .spacing(spacing)
-            .wrap(),
-        );
     }
     let mut groups = Vec::new();
     let mut index = 0;
@@ -249,11 +230,6 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             (!search.is_searching)
                 .then_some(DomainMessage::Search(SearchMessage::LoadMore)),
         ));
-    }
-    if builder && let Some(proposal) = &search.discovery {
-        for notice in &proposal.notices {
-            body = body.push(controls::label(state, notice, 22.0, true));
-        }
     }
     let results = scrollable(
         container(body).padding(iced::Padding::ZERO.right(sizes.scale(12.0))),

@@ -96,14 +96,13 @@ pub fn guidance(
         content = content.push(interpretation);
         showing = true;
     }
-    if let Some(error) = e.capabilities_error.as_deref().or_else(|| {
-        e.unavailable()
-            .then_some("This server has no collection builder available.")
-    }) {
-        content = content.push(controls::label(state, error, 22.0, true));
-        showing = true;
-    }
-    if e.unavailable() || e.capabilities_error.is_some() || e.error.is_some() {
+    if e.unavailable() && e.capabilities_error.is_none() {
+        content = content.push(controls::label(
+            state,
+            "This server has no collection builder available.",
+            22.0,
+            true,
+        ));
         content = content.push(controls::helper(
             state,
             "tenfoot-discovery-refresh-models",

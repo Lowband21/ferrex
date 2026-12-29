@@ -39,7 +39,11 @@ const RELEVANCE: DiscoveryConsideredSort = DiscoveryConsideredSort::Relevance;
 
 /// The page as the main window shows it, with the keys that it keeps.
 fn page(state: &State) -> Element<'_, DomainMessage> {
-    desktop_scope(state, search_workspace::view(state, false))
+    crate::domains::ui::feedback_ui::alerts::compose(
+        state,
+        crate::domains::ui::windows::WindowKind::Main,
+        desktop_scope(state, search_workspace::view(state, false)),
+    )
 }
 
 /// The app on the page of a builder, with the server behind it.
@@ -258,6 +262,9 @@ async fn a_page_that_does_not_come_leaves_everything_in_its_place() {
         let place = desk.find(next).unwrap();
         desk.enter().await;
         assert!(desk.says(lost));
+        assert!(desk.find("alert-dismiss").is_some());
+        desk.key(Named::Escape, Modifiers::empty()).await;
+        assert!(!desk.says(lost));
         assert_eq!(desk.draft().displayed_considered_place(), origin);
         assert!(desk.holds(next));
         let still = desk.find(next).unwrap();
@@ -287,6 +294,9 @@ async fn a_page_that_does_not_come_leaves_everything_in_its_place() {
         desk.reach(before);
         desk.enter().await;
         assert!(desk.says(lost));
+        assert!(desk.find("alert-dismiss").is_some());
+        desk.key(Named::Escape, Modifiers::empty()).await;
+        assert!(!desk.says(lost));
         assert_eq!(desk.draft().displayed_considered_place(), second);
         desk.serve(None, first);
         desk.enter().await;
@@ -345,10 +355,11 @@ async fn the_ways_on_stay_while_the_status_is_read() {
     assert!(!desk.draft().loading);
     assert_eq!(ways.map(|way| desk.find(way)), places);
     assert!(desk.holds(check));
-    // A message above them does not take the keyboard away either.
+    // A failed status check stays in the open recovery dialog.
     let error = "The server did not answer. Try it again later.";
     desk.state.domains.ui.state.exploration.error = Some(error.into());
-    assert!(desk.says("The server did not answer"));
+    assert!(desk.says(error));
+    assert_eq!(ways.map(|way| desk.find(way)), places);
     assert!(desk.holds(check));
 }
 
@@ -560,6 +571,10 @@ async fn a_change_of_the_picks_is_taken_at_the_bottom_of_the_page() {
     let (mut desk, draft) = Desk::with_picks(900.0, 700.0).await;
     desk.state.domains.ui.state.exploration.preview = Some(refined(&draft));
     act(&mut desk.state, Message::Resume).await;
+    // The automatic read of alternatives failed. The choices for the
+    // actual preview must still be available without dismissing anything.
+    assert!(desk.draft().considered_error.is_some());
+    assert!(desk.find("alert-dismiss").is_none());
     for way in ["exploration:cancel", "exploration:apply"] {
         let place = desk.in_sight(way);
         assert!(place.y > 600.0, "{way} is at {place:?}");

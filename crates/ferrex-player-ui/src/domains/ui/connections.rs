@@ -127,6 +127,26 @@ impl std::fmt::Debug for Connections {
     }
 }
 impl Connections {
+    pub(crate) fn alert(
+        &self,
+        state: &State,
+    ) -> Option<super::feedback_ui::alerts::Alert> {
+        let p = self
+            .panel
+            .as_ref()
+            .filter(|p| p.on_current_screen(state) && !p.loading)?;
+        let alert = super::feedback_ui::alerts::Alert::new(
+            "Connections",
+            p.page.notice.as_deref()?,
+        )
+        .about(p.nonce);
+        Some(if p.page.hint.is_some() {
+            alert.quietly()
+        } else {
+            alert
+        })
+    }
+
     pub fn active(&self) -> bool {
         self.panel.is_some()
     }

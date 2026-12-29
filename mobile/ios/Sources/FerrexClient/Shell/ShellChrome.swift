@@ -166,33 +166,6 @@ struct ShellConnectionButton: View {
     }
 }
 
-/// Shown while a stored stack's reads have failed: Home stays usable, and Retry
-/// reads again (`PhoneShellModel.retryRestore()`).
-struct ShellRestoreNotice: View {
-    let model: PhoneShellModel
-
-    var body: some View {
-        if model.view.restore == .failed {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-                    .foregroundStyle(ShellPalette.muted)
-                    .accessibilityHidden(true)
-                Text("Could not return to where you were")
-                    .font(.subheadline)
-                    .foregroundStyle(ShellPalette.muted)
-                Spacer(minLength: 8)
-                ShellIconButton(symbol: "arrow.clockwise", label: "Retry returning to where you were") {
-                    model.retryRestore()
-                }
-            }
-            .padding(.leading, 16)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(ShellPalette.line).frame(height: 1)
-            }
-        }
-    }
-}
-
 /// The player slot's compact Now Playing bar above the destinations (PLAY-24);
 /// absent while the slot is unset or nothing plays.
 struct ShellNowPlayingBar: View {

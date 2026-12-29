@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.collections
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -86,7 +89,7 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
                     item("name") {
                         OutlinedTextField(value = name.value, onValueChange = { controller.nameChanged(layer.id, it) },
                             label = { Text("Name") }, singleLine = true, isError = name.error != null,
-                            supportingText = name.error?.let { error -> { Text(error.en) } },
+                            supportingText = { Text(name.error?.en.orEmpty(), minLines = 2, maxLines = 2) },
                             modifier = Modifier.fillMaxWidth().testTag("collection-new-name"))
                     }
                 }
@@ -113,23 +116,19 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
 private fun phaseColor(phase: SavePhase?) =
     if (phase == SavePhase.FAILED) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified
 
-/**
- * The shared controller's notice (D24) as a snackbar over every phone surface, so an outcome reached
- * out of sight shows without the Save dialog. Tapping it reopens that operation.
- */
+/** Keep completed operations in order, including while another window owns input. */
 @Composable
-fun CollectionSaveNoticeHost(controller: CollectionSaveController, enabled: Boolean) {
-    val host = remember { SnackbarHostState() }
+fun CollectionSaveNoticeHost(controller: CollectionSaveController, enabled: Boolean, tv: Boolean = false) {
+    val pending = remember(controller) { androidx.compose.runtime.mutableStateListOf<com.ferrex.presentation.core.SaveNotice>() }
     LaunchedEffect(controller, enabled) {
-        if (enabled) controller.notices().collect { notice ->
-            launch { if (host.showSnackbar(notice.text.en) == SnackbarResult.ActionPerformed) controller.reopen(notice.op) }
-        }
+        if (enabled) controller.notices().collect { pending.add(it) }
     }
-    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.BottomCenter) {
-        SnackbarHost(host) { data ->
-            Snackbar(Modifier.padding(12.dp).clickable(role = Role.Button) { data.performAction() }.testTag("collection-save-notice")) {
-                Text(data.visuals.message)
-            }
+    if (enabled) pending.firstOrNull()?.let { notice ->
+        androidx.compose.runtime.key(notice) {
+            FerrexFeedback(notice.text.en, kind = if (notice.failed) FeedbackKind.Alert else FeedbackKind.Toast,
+                subject = notice.op, testTag = if (tv) "tv-collection-notice" else "collection-save-notice",
+                action = FerrexStatusAction("Open save") { pending.remove(notice); controller.reopen(notice.op) },
+                onDismiss = { pending.remove(notice) })
         }
     }
 }
@@ -165,6 +164,16 @@ fun PhoneCollectionsScreen(
         controller.state.value.authority == state.authority &&
             (inspection == null || controller.state.value.inspection?.id == inspection.id)
     }
+    if (inspection == null) {
+        if (state.directoryLoading) FerrexFeedback("Loading collections…", kind = FeedbackKind.Progress)
+        state.directoryError?.let {
+            FerrexFeedback("Collections unavailable", it, FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Retry") { if (guard()) controller.loadDirectory() })
+        }
+    } else {
+        if (inspection.loading || metadataLoading) FerrexFeedback("Loading collection…", kind = FeedbackKind.Progress)
+        (inspection.error ?: metadataError)?.let { FerrexFeedback(inspection.title, it, if (inspection.error != null) FeedbackKind.Alert else FeedbackKind.WarningToast, subject = inspection.id) }
+    }
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val columns = if (inspection == null) policy.columns(wide = true) else policy.columns(wide = layout == CollectionViewMode.Wide)
@@ -199,13 +208,6 @@ fun PhoneCollectionsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    if (state.directoryLoading) item("collections-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
-                    state.directoryError?.let { error -> item("collections-error", span = { GridItemSpan(maxLineSpan) }) {
-                        Column {
-                            Text(error, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { controller.loadDirectory() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
-                        }
-                    } }
                     items(state.destinations, key = { "directory:${it.identity.id}" }) { collection ->
                         Column(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(role = Role.Button) {
                             if (guard()) onInspect(collection.identity.id, collection.title)
@@ -246,8 +248,6 @@ fun PhoneCollectionsScreen(
                     item("collection-title", span = { GridItemSpan(maxLineSpan) }) {
                         Text(inspection.title, style = MaterialTheme.typography.titleMedium, color = PhoneMediaColors.Primary)
                     }
-                    if (inspection.loading || metadataLoading) item("collection-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
-                    (inspection.error ?: metadataError)?.let { error -> item("collection-error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) } }
                     if (!inspection.loading && members.isEmpty() && inspection.error == null) item("collection-empty", span = { GridItemSpan(maxLineSpan) }) { Text("No members", modifier = Modifier.padding(vertical = 16.dp)) }
                     // Section order follows043; member order within each section remains server-owned.
                     listOf("movie" to "Movies", "series" to "Series", "season" to "Seasons", "episode" to "Episodes").forEach { (kind, title) ->

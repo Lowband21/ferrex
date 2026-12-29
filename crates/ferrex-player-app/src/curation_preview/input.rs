@@ -376,7 +376,9 @@ pub(super) fn synchronize(
             focused: target == FocusTarget::Search,
         },
     ));
+    // Retry floats above the list. It never needs a scroll adjustment.
     let measure = surface
+        .filter(|_| target != FocusTarget::Retry)
         .map(|surface| {
             iced::advanced::widget::operate(operation::scope(
                 root_id(generation, epoch),

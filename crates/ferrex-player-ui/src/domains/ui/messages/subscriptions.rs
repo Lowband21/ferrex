@@ -59,7 +59,8 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
 pub(crate) fn covered(state: &State) -> bool {
     use crate::domains::ui::collections::authoring::browse_save_visible;
     let ui = &state.domains.ui.state;
-    ui.connections.active()
+    super::super::feedback_ui::alerts::covers_input(state)
+        || ui.connections.active()
         || ui.collection_save.visible
         || browse_save_visible(state)
 }
@@ -313,7 +314,7 @@ pub fn subscription_with_keyboard(
     }
 
     // Toast expiry subscription - tick every 100ms when toasts are active
-    if state.domains.ui.state.toast_manager.has_toasts() {
+    if state.domains.ui.state.toast_manager.needs_timer() {
         subscriptions.push(
             iced::time::every(Duration::from_millis(100))
                 .map(|_| DomainMessage::Ui(FeedbackMessage::ToastTick.into())),

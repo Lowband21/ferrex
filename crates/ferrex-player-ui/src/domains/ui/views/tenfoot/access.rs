@@ -1544,12 +1544,10 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             _ => None,
         }
     };
-    if let Some(error) = error.filter(|error| !error.trim().is_empty()) {
-        form = form.push(
-            container(text(error).size(sizes.scale_font(22.0)))
-                .width(Length::Fill),
-        );
-    }
+    form = form.push(ferrex_player_kit::field::guidance(
+        &sizes.kit(),
+        error.filter(|error| !error.trim().is_empty()),
+    ));
     for field in fields.iter().copied() {
         let value = field_value(state, field).unwrap_or("");
         let input = editable_input::editable(

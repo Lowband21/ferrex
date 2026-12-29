@@ -177,6 +177,12 @@ impl Backups {
         if let Some(why) = &self.closed {
             return format!("{} {why}", self.folder);
         }
+        if let Some(busy) = &self.busy {
+            return format!(
+                "Making a backup · {:.0}%",
+                busy.done.clamp(0.0, 1.0) * 100.0
+            );
+        }
         match self.list.first() {
             Some(last) => {
                 format!("The last backup is from {}", clock.say(&last.made_at))
@@ -244,6 +250,12 @@ impl Backup {
             ("Watched", many(holds.watched, "title", "titles")),
             ("Made here", made_here),
             ("File", self.name.clone()),
+            (
+                "File check",
+                self.problem
+                    .clone()
+                    .unwrap_or_else(|| "No problem reported".into()),
+            ),
         ]
     }
 }
@@ -278,6 +290,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(all.summary(&clock), "The last backup is from 04:00");
+        all.busy = Some(Busy {
+            since: clock.written(),
+            done: 0.42,
+        });
+        assert_eq!(all.summary(&clock), "Making a backup · 42%");
+        all.busy = None;
         let away = Backups {
             folder: "/disk".into(),
             closed: Some("does not answer".into()),

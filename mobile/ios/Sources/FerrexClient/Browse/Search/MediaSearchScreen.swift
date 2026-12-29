@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 /// Only the query and active media type drive library lookup.
 struct MediaSearchScreen: View {
@@ -7,6 +8,7 @@ struct MediaSearchScreen: View {
     let navigator: any BrowseNavigator
     @Environment(\.dynamicTypeSize) private var textSize
     @FocusState private var queryFocused: Bool
+    @State private var recoveryOpen = false
 
     var body: some View {
         let state = model.state
@@ -19,7 +21,35 @@ struct MediaSearchScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(BrowsePalette.canvas)
+        .ferrexFeedback(feedback)
+        .sheet(isPresented: $recoveryOpen) {
+            NavigationStack {
+                MediaSearchRecoveryRow(store: store, model: model, attempted: [])
+                    .padding()
+                    .navigationTitle("Search recovery")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { recoveryOpen = false }
+                        }
+                    }
+            }
+            .presentationDetents([.height(180), .medium])
+        }
         .task(id: model.pendingRevision) { await model.runPendingSearch() }
+    }
+
+    private var feedback: [FerrexFeedback] {
+        let state = model.state
+        var reports: [FerrexFeedback] = []
+        if state.outcome?.page?.staleCache == true {
+            reports.append(FerrexFeedback("Cache needs retry", "Repair missing results with Retry sync.",
+                                          kind: .warningToast, action: FerrexStatusAction("Options") { recoveryOpen = true }))
+        }
+        if let failure = state.appendError {
+            reports.append(FerrexFeedback("More results unavailable", failure.message, kind: .warningToast))
+        }
+        return reports
     }
 
     private func queryField(_ state: MediaSearchState) -> some View {
@@ -109,7 +139,7 @@ struct MediaSearchResults: View {
             PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     status(state)
-                    notices(state)
+                    resultCount(state)
                     ForEach(Array(state.entries.enumerated()), id: \.element.key) { index, entry in
                         VStack(alignment: .leading, spacing: 8) {
                             if let heading = sectionHeading(state, index) {
@@ -164,26 +194,26 @@ struct MediaSearchResults: View {
             }
             .padding(.top, 22)
         case .keepTyping:
-            BrowseStatusBand(title: "Enter one more character to search.")
+            BrowseEmptyState(title: "Enter one more character to search.")
         case .unavailable:
-            BrowseStatusBand(title: "Search is unavailable until the protected connection is ready.", tone: .error)
+            BrowseEmptyState(title: "Search is unavailable until the protected connection is ready.", tone: .error)
         case .loadingFirst:
-            BrowseStatusBand(title: "Searching \(state.tab.label.lowercased())…", loading: true)
+            BrowseEmptyState(title: "Searching \(state.tab.label.lowercased())…", loading: true)
         case .ready:
             switch state.outcome {
             case .noResults(let query):
                 let other: MediaSearchTab = state.tab == .movies ? .series : .movies
-                BrowseStatusBand(title: "No matching \(state.tab.label.lowercased())",
+                BrowseEmptyState(title: "No matching \(state.tab.label.lowercased())",
                                  message: "Check the spelling of “\(query)” or try another name.")
                 Button("Search \(other.label.lowercased()) instead") { model.selectTab(other) }
                     .foregroundStyle(BrowsePalette.accent).frame(minHeight: 44)
             case .failure(let failure):
-                BrowseStatusBand(title: failure.kind.title, message: failure.message, tone: .error,
+                BrowseEmptyState(title: failure.kind.title, message: failure.message, tone: .error,
                                  action: retryAction(state, label: "Retry search"))
                 MediaSearchRecoveryRow(store: store, model: model, attempted: [])
             case .results:
                 if state.entries.isEmpty {
-                    BrowseStatusBand(title: "No \(state.tab.label.lowercased()) in these results.")
+                    BrowseEmptyState(title: "No \(state.tab.label.lowercased()) in these results.")
                 }
             case nil:
                 EmptyView()
@@ -192,17 +222,12 @@ struct MediaSearchResults: View {
     }
 
     @ViewBuilder
-    private func notices(_ state: MediaSearchState) -> some View {
+    private func resultCount(_ state: MediaSearchState) -> some View {
         if let page = state.outcome?.page {
             if !state.entries.isEmpty {
                 let noun = state.tab == .series ? "series" : page.totalGroups == 1 ? "movie" : "movies"
                 Text("\(page.totalGroups) matching \(noun)")
                     .font(.subheadline.weight(.medium)).foregroundStyle(BrowsePalette.muted)
-            }
-            if page.staleCache {
-                BrowseStatusBand(title: "Cache needs retry",
-                                 message: "Cache misses stay visible and can be repaired with Retry sync.", tone: .stale)
-                MediaSearchRecoveryRow(store: store, model: model, attempted: [])
             }
         }
     }
@@ -256,7 +281,7 @@ struct MediaSearchResults: View {
             .accessibilityHint("Opens details")
             .accessibilityAddTraits(.isButton)
         case .cacheMiss(let miss):
-            BrowseStatusBand(title: miss.title, message: miss.message, tone: .stale)
+            BrowseEmptyState(title: miss.title, message: miss.message, tone: .stale)
             MediaSearchRecoveryRow(store: store, model: model, attempted: miss.attemptedLibraries,
                                    retriesSync: miss.retryable)
         }
@@ -264,11 +289,8 @@ struct MediaSearchResults: View {
 
     @ViewBuilder
     private func more(_ state: MediaSearchState) -> some View {
-        if let failure = state.appendError {
-            BrowseStatusBand(title: "More results unavailable", message: failure.message, tone: .error)
-        }
         if state.appending {
-            BrowseStatusBand(title: "Loading more results", loading: true)
+            ProgressView("Loading more results").frame(maxWidth: .infinity, minHeight: 44)
         } else if state.canLoadMore || state.appendError != nil {
             let retrying = state.appendError != nil
             Button {
@@ -287,10 +309,10 @@ struct MediaSearchResults: View {
     }
 
     /// Retry while the state offers it; nil otherwise.
-    private func retryAction(_ state: MediaSearchState, label: String) -> BrowseBandAction? {
+    private func retryAction(_ state: MediaSearchState, label: String) -> BrowseRecoveryAction? {
         guard state.canRetry else { return nil }
         let model = self.model
-        return BrowseBandAction(label: label, symbol: "arrow.clockwise") { Task { await model.retry() } }
+        return BrowseRecoveryAction(label: label, symbol: "arrow.clockwise") { Task { await model.retry() } }
     }
 
     private func record(_ key: String?) {

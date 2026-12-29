@@ -355,31 +355,31 @@ fn couch<'a>(
                 )
                 .id(focus_id(&CollectionSaveFocus::NameField)),
             );
-        if let Some(error) = &name.error {
-            body = body.push(
-                text(error.en.as_str())
-                    .size(fonts.caption)
-                    .color(word::danger()),
-            );
-        }
-    }
-    // At most one line: a failure's reason, or a chooser's hint.
-    if let Some(note) = layer.notes.first() {
-        body = body.push(text(note.en.as_str()).size(fonts.caption).color(
-            if layer.phase == Some(SavePhase::Failed) {
-                word::danger()
-            } else {
-                secondary
-            },
+        body = body.push(field::guidance(
+            &sizes.kit(),
+            name.error.as_ref().map(|e| e.en.as_str()),
         ));
     }
-    if save.stale_origin {
-        body = body.push(
-            text(stale_origin_copy())
-                .size(fonts.caption)
-                .color(word::danger()),
-        );
-    }
+    let message = layer
+        .notes
+        .first()
+        .map(|note| note.en.as_str())
+        .into_iter()
+        .chain(save.stale_origin.then(stale_origin_copy))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let kit = sizes.kit();
+    let lines = 2.0 * kit.type_size(Type::Small).1;
+    let ink = if save.stale_origin || layer.phase == Some(SavePhase::Failed) {
+        word::danger()
+    } else {
+        secondary
+    };
+    body = body.push(
+        scrollable(text(message).size(fonts.caption).color(ink))
+            .height(lines)
+            .width(Length::Fill),
+    );
 
     // Each action occupies its own compact row: long media/collection titles
     // can wrap at user-selected font scale without crushing neighboring actions.

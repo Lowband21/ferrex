@@ -63,6 +63,7 @@ final class ManagementForm: Identifiable {
     private(set) var ready = false
     private(set) var finished = false
     private(set) var message: String?
+    private(set) var confirmed = false
     private(set) var rights: AccountRights?
     private(set) var user: ManagedUser?
     private(set) var access: UserAccess?
@@ -256,6 +257,7 @@ final class ManagementForm: Identifiable {
                 try await context.saveSecurity(originalRules, desired: rules.rules)
             default: throw FeatureRequestError.Invalid
             }
+            confirmed = true
             if message == nil { message = "Change confirmed." }
             finished = true
         } catch FeatureRequestError.Invalid {

@@ -272,6 +272,8 @@ pub struct SearchState {
     pub error: Option<String>,
     /// What the error is about; see [`SearchState::fail`].
     pub failed: Attempt,
+    /// An automatic search must never take the keyboard from the query.
+    pub background_request: bool,
     /// Selected library for search scope
     pub library_id: Option<LibraryId>,
     /// Exact filters shared by deterministic Search and explicit Discover.
@@ -326,6 +328,7 @@ impl Default for SearchState {
             current_strategy: None,
             error: None,
             failed: Attempt::default(),
+            background_request: false,
             library_id: None,
             filters: Default::default(),
             search_fields: vec![SearchField::All],

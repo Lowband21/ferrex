@@ -3,7 +3,7 @@ use super::controls;
 use crate::{
     common::messages::DomainMessage,
     domains::ui::channels::authoring::personal::{
-        Message, PersonalState, PresentationContext, model::WritePhase,
+        Message, PersonalState, PresentationContext,
     },
 };
 use ferrex_player_kit::Icon;
@@ -130,40 +130,7 @@ pub(super) fn picker<'a>(
         },
         32.,
     ));
-    if let Some((_, command, _)) = state.preset_follow
-        && let Some(attempt) = state.writes.get(&command)
-    {
-        if attempt.unresolved() {
-            if attempt.phase == WritePhase::Pending {
-                content = content.push(c.muted("Following series…", 23.));
-            } else {
-                content = content
-                    .push(c.muted("We couldn’t confirm this follow.", 23.))
-                    .push(controls::action(
-                        c,
-                        "Retry original Follow",
-                        Message::RetryWrite(command),
-                        true,
-                        true,
-                    ));
-            }
-        } else if let Some(error) = &attempt.failure {
-            content = content.push(c.muted(error.to_string(), 22.));
-        }
-    }
-    if let Some(error) = &state.error {
-        content = content.push(c.muted(error, 22.));
-    }
-    if let Some(error) = &state.following.error {
-        content = content.push(c.muted(error, 22.)).push(controls::helper(
-            c,
-            Icon::RefreshCw,
-            "Check Following",
-            Message::RefreshFollowing,
-            !state.reads.in_flight(&ReadTarget::Following),
-        ));
-    } else if !state.following.loaded
-        || state.reads.in_flight(&ReadTarget::Following)
+    if !state.following.loaded || state.reads.in_flight(&ReadTarget::Following)
     {
         if !busy {
             content =
@@ -175,15 +142,7 @@ pub(super) fn picker<'a>(
             22.,
         ));
     }
-    if let Some(error) = &page.error {
-        content = content.push(c.muted(error, 22.)).push(controls::helper(
-            c,
-            Icon::RefreshCw,
-            "Retry search",
-            Message::PickerSearch,
-            !busy,
-        ));
-    } else if busy {
+    if busy {
         content = content.push(c.muted("Loading series…", 22.));
     } else if page.loaded && page.items.is_empty() {
         content =

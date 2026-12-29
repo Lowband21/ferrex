@@ -1,66 +1,22 @@
 import SwiftUI
+import FerrexDesign
 import FerrexFoundation
 
-/// A page's feedback line, and the way back to sign-in once the session
-/// has to sign in again.
-struct AccountPageNoticeRows: View {
-    let notice: AccountPageNotice?
-    var mustSignIn = false
-    let signInAgain: @MainActor () -> Void
-
-    var body: some View {
-        Group {
-            if let notice {
-                SettingsNote(notice.message, color: notice.isError ? SettingsPalette.error : SettingsPalette.success)
-                    .settingsRow()
-                    .id(AccountPageNoticeAnchor.id)
+private extension View {
+    func accountFeedback(_ notice: AccountPageNotice?, mustSignIn: Bool = false,
+                         signIn: (@MainActor () -> Void)? = nil) -> some View {
+        let action = mustSignIn ? signIn.map { FerrexStatusAction("Sign in again", perform: $0) } : nil
+        return ferrexFeedback(notice.map { report in
+            let kind: FerrexFeedback.Kind = switch report.kind {
+            case .confirmation: .toast
+            case .unavailable: .warningToast
+            case .failedAction: .alert
             }
-            if mustSignIn {
-                Button { signInAgain() } label: {
-                    SettingsRowLabel(title: "Sign in again", detail: "Sign in with your password to continue",
-                                     symbol: "person.badge.key")
-                }
-                .settingsRow()
-            }
-        }
-        // The result of an action taken near the bottom of the page is
-        // announced (and the page scrolls to it, `accountPageFollowsNotice`).
-        .onChange(of: notice) { _, notice in
-            if let notice { AccessibilityNotification.Announcement(notice.message).post() }
-        }
+            return FerrexFeedback(report.message, kind: kind, action: action)
+        } ?? action.map { FerrexFeedback("Sign in again", kind: .warningToast, action: $0) })
     }
 }
 
-/// The notice row's scroll identity.
-enum AccountPageNoticeAnchor {
-    static let id = "account-page-notice"
-}
-
-extension View {
-    /// Scrolls a page's list to its notice whenever a new one appears, as
-    /// Android scrolls its account workspace to the notice band.
-    func accountPageFollowsNotice(_ notice: AccountPageNotice?) -> some View {
-        modifier(AccountPageNoticeFollower(notice: notice))
-    }
-}
-
-private struct AccountPageNoticeFollower: ViewModifier {
-    let notice: AccountPageNotice?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        ScrollViewReader { proxy in
-            content.onChange(of: notice) { _, notice in
-                guard notice != nil else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                    proxy.scrollTo(AccountPageNoticeAnchor.id, anchor: .top)
-                }
-            }
-        }
-    }
-}
-
-/// Android's "profile" route.
 struct AccountProfileView: View {
     let model: AccountSettingsModel
     @State private var page: AccountProfilePage
@@ -73,7 +29,6 @@ struct AccountProfileView: View {
     var body: some View {
         @Bindable var binding = page
         List {
-            AccountPageNoticeRows(notice: page.notice, mustSignIn: page.mustSignIn) { model.signInAgain() }
             if let profile = page.profile {
                 Section {
                     Text("@\(profile.username)")
@@ -100,12 +55,12 @@ struct AccountProfileView: View {
                     SecureField("New password", text: $binding.newPassword)
                         .textContentType(.newPassword)
                         .settingsRow()
-                    SecureField("Confirm new password", text: $binding.confirmPassword)
-                        .textContentType(.newPassword)
-                        .settingsRow()
-                    if page.passwordsDiffer {
-                        SettingsNote("The new passwords do not match.", color: SettingsPalette.error).settingsRow()
+                    VStack(alignment: .leading, spacing: 0) {
+                        SecureField("Confirm new password", text: $binding.confirmPassword)
+                            .textContentType(.newPassword)
+                        FerrexFieldGuidance(page.passwordsDiffer ? "The new passwords do not match." : nil)
                     }
+                    .settingsRow()
                 } header: {
                     SettingsSectionHeader("Change password")
                 }
@@ -123,7 +78,7 @@ struct AccountProfileView: View {
             }
         }
         .settingsList()
-        .accountPageFollowsNotice(page.notice)
+        .accountFeedback(page.notice, mustSignIn: page.mustSignIn) { model.signInAgain() }
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .settingsPage(SettingsRoute.profile.settingsTitle)
@@ -144,7 +99,6 @@ struct AccountDevicesView: View {
     var body: some View {
         @Bindable var binding = page
         List {
-            AccountPageNoticeRows(notice: page.notice, mustSignIn: page.mustSignIn) { model.signInAgain() }
             if !page.mustSignIn && page.state == .loaded && page.rows.isEmpty {
                 SettingsNote("No registered devices.").settingsRow()
             } else if page.rows.isEmpty {
@@ -182,7 +136,7 @@ struct AccountDevicesView: View {
             }
         }
         .settingsList()
-        .accountPageFollowsNotice(page.notice)
+        .accountFeedback(page.notice, mustSignIn: page.mustSignIn) { model.signInAgain() }
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .settingsPage(SettingsRoute.devices.settingsTitle)
@@ -248,11 +202,8 @@ struct AccountDeviceRename: View {
                     .foregroundStyle(SettingsPalette.text)
                     .submitLabel(.done)
                     .onSubmit { if enabled && changed { save(name) } }
-                if name != (row.displayName ?? ""), NativeClientIdentity.displayName(name) == nil {
-                    Text(SessionSignInProblem.invalidDeviceName.message)
-                        .font(.footnote)
-                        .foregroundStyle(SettingsPalette.error)
-                }
+                FerrexFieldGuidance(name != (row.displayName ?? "") && NativeClientIdentity.displayName(name) == nil
+                                    ? SessionSignInProblem.invalidDeviceName.message : nil)
             }
             Button { save(name) } label: {
                 Image(systemName: "checkmark.circle")
@@ -284,7 +235,6 @@ struct AccountSignInsView: View {
         List {
             SettingsNote("Active sign-ins for this account. Signing out the current session returns it to sign-in.")
                 .settingsRow()
-            AccountPageNoticeRows(notice: page.notice) {}
             if page.state == .loaded && page.signIns.isEmpty {
                 SettingsNote("No active sessions.").settingsRow()
             } else if page.signIns.isEmpty {
@@ -318,7 +268,7 @@ struct AccountSignInsView: View {
             }
         }
         .settingsList()
-        .accountPageFollowsNotice(page.notice)
+        .accountFeedback(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .settingsPage(SettingsRoute.sessions.settingsTitle)
@@ -350,7 +300,6 @@ struct AdministrationListView: View {
         @Bindable var binding = page
         List {
             if source == nil { SettingsNote("Read-only in this build.").settingsRow() }
-            AccountPageNoticeRows(notice: page.notice) {}
             switch page.page {
             case .users:
                 if source != nil, page.state == .loaded, allows("users:create") {
@@ -424,7 +373,7 @@ struct AdministrationListView: View {
             }
         }
         .settingsList()
-        .accountPageFollowsNotice(page.notice)
+        .accountFeedback(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .task(id: source?.session?.generation) {

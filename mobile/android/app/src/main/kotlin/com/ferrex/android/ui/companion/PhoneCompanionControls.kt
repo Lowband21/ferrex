@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.companion
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -13,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
@@ -52,18 +54,10 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                                 .distinct().joinToString(". ")
                         }
                         .padding(vertical = if (shortWindow) 4.dp else 10.dp)) {
-                        if (shortWindow) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(presentation.destination, modifier = Modifier.weight(1f), color = T.Teal,
-                                    fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                notice?.let { Text(it, modifier = Modifier.padding(start = 8.dp), color = T.Muted, fontSize = 11.sp, lineHeight = 16.sp) }
-                            }
-                        } else {
-                            Text(presentation.destination, color = T.Teal, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        Text(listOfNotNull(presentation.destination, notice).joinToString(" · "), color = T.Teal,
+                            fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(presentation.identity(), fontSize = 14.sp, lineHeight = 20.sp,
                             maxLines = if (shortWindow) 1 else 2, overflow = TextOverflow.Ellipsis)
-                        if (!shortWindow && notice != null) Text(notice, color = T.Muted, fontSize = 11.sp, lineHeight = 16.sp)
                     }
                     PlaybackButton(presentation, onCommand)
                 }
@@ -103,10 +97,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(presentation.identity(), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                    Text(presentation.status, color = T.Muted, fontSize = 13.sp)
-                    if (presentation.status == "Last observed") presentation.observationAgeMillis?.let {
-                        Text("${(it / 1000).coerceAtLeast(0)}s ago", color = T.Muted, fontSize = 12.sp)
-                    }
+                    val age = presentation.observationAgeMillis?.takeIf { presentation.status == "Last observed" }
+                    Text(listOfNotNull(presentation.status, age?.let { (it / 1000).coerceAtLeast(0).toString() + "s ago" }).joinToString(" · "),
+                        color = T.Muted, fontSize = 13.sp)
                 }
                 if (presentation.sessionId != null) ObservedSeek(presentation, onCommand)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -139,7 +132,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                     CompanionCapability.PlayNext in presentation.supportedControls)
                     CompanionLeafRow("Up next", presentation.continuation?.phoneLabel() ?: "${presentation.oneOffs.size} queued", onOpenQueue)
                 CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus, presentation.failure, onChooseDestination, onStartSeparately)
-                presentation.problem?.takeIf { it != presentation.failure?.phoneMessage() }?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
+                presentation.problem?.takeIf { it != presentation.failure?.phoneMessage() }?.let {
+                    FerrexFeedback("Playback", it, FeedbackKind.WarningToast)
+                }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -237,25 +232,22 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
     failure: CompanionProblem? = null, onChooseDevice: () -> Unit = { onCheck(null) },
     onStartSeparately: () -> Unit = onChooseDevice, statusText: String? = null, explanation: String? = null) {
     if (status == null && failure == null) return
-    Column(Modifier.fillMaxWidth().background(T.Drawer, RoundedCornerShape(5.dp)).padding(12.dp)) {
-        (statusText ?: status?.phoneStatus())?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
-        explanation?.let { Text(it, color = T.Text, fontSize = 14.sp) }
-        if (failure != null) {
-            if (explanation == null || failure.kind != CompanionProblemKind.Unconfirmed) Text(failure.phoneMessage(), color = T.Text, fontSize = 14.sp)
-            TextButton(onClick = { when (failure.recovery) {
-                CompanionRecoveryAction.CheckOriginal -> onCheck(operationId)
-                CompanionRecoveryAction.ChooseDevice -> onChooseDevice()
-                CompanionRecoveryAction.StartSeparately -> onStartSeparately()
-                else -> onCheck(null)
-            } }) { Text(when (failure.recovery) {
-                CompanionRecoveryAction.CheckOriginal -> "Check status"
-                CompanionRecoveryAction.ChooseDevice -> "Choose device"
-                CompanionRecoveryAction.StartSeparately -> "Start separately…"
-                CompanionRecoveryAction.Reconnect, CompanionRecoveryAction.SignIn -> "Reconnect"
-                CompanionRecoveryAction.Refresh -> "Refresh playback"
-            }) }
-        } else if (status != null && status in pendingStatuses) TextButton(onClick = { onCheck(operationId) }) { Text("Check status") }
+    val label = statusText ?: status?.phoneStatus() ?: "Playback"
+    val message = listOfNotNull(explanation, failure?.takeUnless {
+        explanation != null && it.kind == CompanionProblemKind.Unconfirmed
+    }?.phoneMessage()).distinct().joinToString("\n")
+    val recovery = failure?.recovery
+    val action = when (recovery) {
+        CompanionRecoveryAction.CheckOriginal -> FerrexStatusAction("Check status") { onCheck(operationId) }
+        CompanionRecoveryAction.ChooseDevice -> FerrexStatusAction("Choose device", onClick = onChooseDevice)
+        CompanionRecoveryAction.StartSeparately -> FerrexStatusAction("Start separately…", onClick = onStartSeparately)
+        CompanionRecoveryAction.Reconnect, CompanionRecoveryAction.SignIn -> FerrexStatusAction("Reconnect") { onCheck(null) }
+        CompanionRecoveryAction.Refresh -> FerrexStatusAction("Refresh playback") { onCheck(null) }
+        null -> if (status in pendingStatuses) FerrexStatusAction("Check status") { onCheck(operationId) } else null
     }
+    FerrexFeedback(label, message,
+        if (failure != null || status == CompanionOperationStatus.Unknown) FeedbackKind.WarningToast else FeedbackKind.Toast,
+        subject = operationId, action = action)
 }
 
 internal val pendingStatuses = setOf(CompanionOperationStatus.Sending, CompanionOperationStatus.Accepted, CompanionOperationStatus.Unknown)

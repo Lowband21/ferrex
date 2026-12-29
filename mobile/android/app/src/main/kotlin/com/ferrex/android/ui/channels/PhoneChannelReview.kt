@@ -1,5 +1,9 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedbackHost
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FerrexFieldGuidance
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -33,6 +37,8 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
     }
     val forecast = personal?.preview?.forecast
     val finite = (model as? ChannelAuthoringReadModel.Finite)?.preview
+    val warnings = finite?.warnings ?: (forecast?.notices.orEmpty() + personal?.preview?.warnings.orEmpty()).map { it.message }
+    if (warnings.isNotEmpty()) FerrexFeedback("Check the lineup", warnings.distinct().joinToString("\n\n"), FeedbackKind.WarningToast)
     val rows = forecast?.turns?.sumOf { it.items.size } ?: finite?.entries?.size ?: 0
     val updating = model.form.editingChannelId != null
     val sending = model.form.saveOperationId != null
@@ -41,13 +47,14 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
     ChannelActionList(list, actions = {
         HorizontalDivider(color = ChannelPhoneColors.Raised)
         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!model.canSave && !sending) Text(when {
+            FerrexFieldGuidance(when {
+                model.canSave || sending -> null
                 previewing -> "Checking the play order…"
-            personal?.sources?.any { it.startingPointState == ChannelStartingPointState.RequiresChoice } == true ->
+                personal?.sources?.any { it.startingPointState == ChannelStartingPointState.RequiresChoice } == true ->
                     "Choose a starting point for each source before saving."
                 model.issues.isNotEmpty() -> "Check the settings before saving."
                 else -> "Refresh the preview before saving."
-            }, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+            })
             ChannelAuthoringActions(if (updating) "Save changes" else "Create channel",
                 model.canSave, onReturn, save, cancelLabel = "Back to edit", cancelEnabled = !sending)
         }
@@ -103,19 +110,12 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                     if (finite.authoring_provenance != null || finite.request.source is FiniteSource.Proposal)
                         Text("This lineup comes from saved programming. Required titles stay in the lineup.", color = ChannelPhoneColors.Muted)
                 }
-                finite.warnings.distinct().forEach { Text(it, Modifier.channelReadingStop(), color = ChannelPhoneColors.Accent) }
             }
             itemsIndexed(finite.entries) { index, item ->
                 PreviewTitle(index + 1, labels(item.media_id) ?: item.title, item.duration_ms, item.resume_position_ms, item.locked)
             }
         }
         if (personal != null && forecast != null) {
-            val warnings = (forecast.notices + personal.preview?.warnings.orEmpty()).distinctBy { it.message }
-            if (warnings.isNotEmpty()) item("warnings") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    warnings.forEach { Text(it.message, Modifier.channelReadingStop(), color = ChannelPhoneColors.Accent) }
-                }
-            }
             itemsIndexed(forecast.turns) { index, turn ->
                 val source = personal.sources.find { it.source.source_id == turn.source_id }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -158,21 +158,23 @@ internal fun UpdatedLineupSheet(choice: UpdatedChannelLineup, dismiss: () -> Uni
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = ChannelPhoneColors.Canvas,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         FerrexDialogSystemBars()
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Updated lineup", style = MaterialTheme.typography.titleLarge)
-            PhonePageColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item {
-                    Text(choice.explanation, style = MaterialTheme.typography.bodyMedium)
-                    preview.warnings.distinct().forEach { Text(it, color = ChannelPhoneColors.Accent) }
+        FerrexFeedbackHost {
+            if (preview.warnings.isNotEmpty()) FerrexFeedback("Check the lineup", preview.warnings.distinct().joinToString("\n\n"), FeedbackKind.WarningToast)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Updated lineup", style = MaterialTheme.typography.titleLarge)
+                PhonePageColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item {
+                        Text(choice.explanation, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    itemsIndexed(preview.entries) { index, item ->
+                        PreviewTitle(index + 1, item.title, item.duration_ms, item.resume_position_ms, item.locked)
+                    }
                 }
-                itemsIndexed(preview.entries) { index, item ->
-                    PreviewTitle(index + 1, item.title, item.duration_ms, item.resume_position_ms, item.locked)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ChannelTextButton(dismiss) { Text("Cancel") }
+                    ChannelButton("Start updated lineup", primary = true, onClick = start)
                 }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ChannelTextButton(dismiss) { Text("Cancel") }
-                ChannelButton("Start updated lineup", primary = true, onClick = start)
             }
         }
     }

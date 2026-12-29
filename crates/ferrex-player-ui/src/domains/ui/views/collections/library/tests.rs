@@ -201,16 +201,33 @@ async fn a_cover_without_a_picture_leads_to_its_title_while_editing() {
 
 #[tokio::test]
 async fn trying_again_does_what_did_not_work() {
+    use crate::{
+        common::messages::DomainMessage,
+        domains::ui::{
+            collections::state::EDIT_SOURCE_CHANGED, feedback_ui::alerts,
+            types::ViewState, windows::WindowKind,
+        },
+    };
     let (mut state, id, _) = hydration::tests::fixture(2).await;
+    state.is_authenticated = true;
+    state.domains.ui.state.view =
+        ViewState::CollectionDetail { collection_id: id };
     let size = state.window_size;
     let mut stage = Stage::new(size.width, size.height);
     let mut asked = |state: &State, shown: [&str; 2], control: &'static str| {
+        let window = || {
+            alerts::compose(
+                state,
+                WindowKind::Main,
+                page(state, id).map(DomainMessage::Ui),
+            )
+        };
         for words in shown {
-            assert!(stage.find(page(state, id), words).is_some(), "{words}");
+            assert!(stage.find(window(), words).is_some(), "{words}");
         }
-        stage.operate(page(state, id), focus::on::<()>(control));
-        let said = press(&mut stage, state, id, Named::Enter);
-        let [UiMessage::Collections(one)] = &said[..] else {
+        stage.operate(window(), focus::on::<()>(control));
+        let said = stage.key(window(), Named::Enter, Modifiers::empty());
+        let [DomainMessage::Ui(UiMessage::Collections(one))] = &said[..] else {
             panic!("{shown:?}: {said:?}");
         };
         one.name()

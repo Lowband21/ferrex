@@ -12,7 +12,7 @@ use ferrex_console::{
     desk::{Message, Subject},
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Type, above, action, attention, bar, entry,
+    Icon, Ink, Kit, Seam, Type, above, action, bar, entry,
     instrument::{Part, capacity, legend},
     label, loading,
     paint::{Paint, Side},
@@ -28,7 +28,7 @@ const DEVICE: Seam = inspector_seam("playback.device");
 
 pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     let console = &desk.console;
-    let mut all = Column::with_children(settings::needed(desk, kit));
+    let mut all = Column::new();
     if let Some(now) = &console.activity {
         // Both would be slower than they are.
         let free = now.conversions == 0 && !now.testing;
@@ -65,7 +65,14 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         }
         all = all.extend(devices.iter().map(|one| known(desk, kit, one)));
     }
-    let list = above(panel(scroll(kit, all)), settings::bar_of(desk, kit));
+    let list = above(
+        panel(scroll(kit, all)),
+        settings::bar_of(
+            desk,
+            kit,
+            limits.into_iter().flat_map(|section| &section.settings),
+        ),
+    );
 
     let sections: Vec<_> = limits.into_iter().collect();
     if let Some(details) = settings::details(desk, kit, &sections) {
@@ -81,10 +88,12 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
 fn converter<'a>(kit: &Kit, one: &'a ConverterStatus) -> Element<'a, Message> {
     if !one.works {
         let title = format!("{} cannot be used", one.name);
-        let how = action(kit, "How to set it up")
-            .icon(Icon::ExternalLink)
-            .on_press(Message::Read(activity::HELP));
-        return attention(kit, title, one.about.as_str()).action(how).into();
+        return entry(kit, title)
+            .icon(Icon::TriangleAlert)
+            .detail(one.about.as_str(), Ink::Attention)
+            .aside("How to set it up", "")
+            .on_press(Message::Read(activity::HELP))
+            .into();
     }
     let films = match one.films {
         0 => String::new(),

@@ -1,6 +1,5 @@
 //! The server that the app talks to, and the way to another one.
 
-use super::below_what_was_said;
 use crate::{
     common::focus::ids,
     domains::{
@@ -11,9 +10,9 @@ use crate::{
 };
 use ferrex_player_auth::messages::ServerRecoveryMessage as Message;
 use ferrex_player_kit::{
-    Elide, Ink, Kit, Type, action, attention, field, label,
+    Elide, Ink, Kit, Type, action, field, label,
     paint::{Paint, Side},
-    prose, setting, space, statement, surface, tone,
+    setting, space, statement, surface, tone,
 };
 use iced::{
     Element, Length,
@@ -27,9 +26,6 @@ pub(in super::super) fn connection<'a>(
     let view = state.connection.view();
     let status =
         view.map_or("Not connected", |view| view.status.short.as_str());
-    let trouble = state
-        .connection_problem()
-        .map(|problem| attention(kit, "The server is hard to reach", problem));
     let address = label(kit, state.connection_label())
         .strong()
         .elide(Elide::Middle)
@@ -47,13 +43,10 @@ pub(in super::super) fn connection<'a>(
         .plain();
     let rows = Column::new()
         .push(statement(kit, "Connection").note(status, Ink::Dim))
-        // It comes and goes while somebody types an address below.
-        .push(Column::new().push(trouble))
         .push(address)
         .push(change)
         .push(editor.map(|editor| form(state, kit, editor)));
-    let page = super::super::scrolls(state, kit, rows);
-    below_what_was_said(kit, &state.domains.settings.workspace, page)
+    super::super::scrolls(state, kit, rows)
 }
 
 fn ask(message: Message) -> UiMessage {
@@ -84,8 +77,7 @@ fn form<'a>(
     let error = editor
         .submitted
         .then_some(state.endpoint.error.as_deref())
-        .flatten()
-        .map(|error| prose(kit, error, Type::Small, Ink::Danger));
+        .flatten();
     let line = Row::new()
         .push(address)
         .push(connect)
@@ -94,7 +86,7 @@ fn form<'a>(
     let content = Column::new()
         .push(label(kit, "Connect to").size(Type::Small).ink(Ink::Soft))
         .push(line)
-        .push(error)
+        .push(field::guidance(kit, error))
         .spacing(kit.px(space::SMALL))
         // An address needs no field across the whole page.
         .max_width(kit.px(640.0));

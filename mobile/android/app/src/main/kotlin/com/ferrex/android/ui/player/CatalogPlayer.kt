@@ -2,10 +2,13 @@
 
 package com.ferrex.android.ui.player
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -234,7 +237,8 @@ internal fun CatalogPlayer(stream: CatalogStream, title: String, remote: RemoteR
                 update = { it.useController = foreground && !leaving && !uncertain && !expired },
                 onRelease = { it.player = null }) }
         }
-        if (uncertain) Text("Save not confirmed. Retry sends the same position before saving newer progress.")
+        if (uncertain) FerrexFeedback("Save not confirmed", "Retry sends the same position before saving newer progress.",
+            FeedbackKind.WarningToast, toastAlignment = Alignment.TopCenter)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !leaving, onClick = ::saveAndBack) {
                 Text(if (leaving) "Saving…" else if (uncertain) "Retry save" else "Save and back")

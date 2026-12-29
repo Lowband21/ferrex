@@ -31,7 +31,6 @@ use crate::{
 };
 use ferrex_core::api::types::playback_defaults::SubtitleMode;
 use ferrex_core::player_prelude::UserScale;
-use ferrex_player_kit::word;
 use iced::{
     Element, Length, Task,
     widget::{Id, button, column, container, scrollable, text},
@@ -120,7 +119,12 @@ fn actions(state: &State) -> Vec<Action> {
     }
     push(
         "subtitles-refresh",
-        "Refresh account subtitle preference".into(),
+        state
+            .domains
+            .settings
+            .subtitles
+            .status()
+            .unwrap_or_else(|| "Refresh account subtitle preference".into()),
         if state.domains.settings.subtitles.busy() {
             DomainMessage::NoOp
         } else {
@@ -440,16 +444,6 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         content = content.push(text(panel.text).size(sizes.scale_font(22.0)));
     }
     content = content.push(text("Subtitles are saved for this account. Auto enables matching subtitles only when audio in the library language is unavailable.").size(sizes.scale_font(22.0)));
-    if let Some(status) = state.domains.settings.subtitles.status() {
-        content = content.push(text(status).size(sizes.scale_font(22.0)));
-    }
-    if let Some(error) = &state.domains.settings.subtitles.error {
-        content = content.push(
-            text(error)
-                .size(sizes.scale_font(22.0))
-                .color(word::danger()),
-        );
-    }
     for action in actions {
         let action_key = key(&action);
         let has_focus = focused == Some(action_key.clone());

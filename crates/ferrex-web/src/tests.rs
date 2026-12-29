@@ -76,7 +76,10 @@ fn stage() -> Element {
 
 fn shows(page: &str, words: &[&str]) {
     for one in words {
-        assert!(page.contains(one), "there is no {one:?} in {page}");
+        assert!(
+            page.contains(one),
+            "missing {one:?} in the rendered console"
+        );
     }
 }
 
@@ -109,7 +112,17 @@ fn every_page_is_drawn_and_none_says_less_than_its_name() {
         &overview,
         &["Spirited Away", "Two things need you", "Account security"],
     );
-    shows(&overview, &["Storage", "/mnt/archive", "Last 24 hours"]);
+    shows(&overview, &["Storage", "Last 24 hours"]);
+    assert!(!overview.contains("/mnt/archive is almost full"));
+    let issues = draw(vec![Message::Issues(true)]);
+    shows(
+        &issues,
+        &[
+            "role=\"dialog\"",
+            "Server issues",
+            "/mnt/archive is almost full",
+        ],
+    );
     shows(&overview, &["Scanning, 25%"]);
 }
 
@@ -295,7 +308,10 @@ fn an_administrator_can_go_on_without_backups_that_are_missing() {
         ..now.needs[1].clone()
     });
     let hears = Message::Answered(Ask::Health, Ok((200, answer(&now))));
-    let happens = vec![Message::Open(Page::Backups), hears];
+    let mut happens = vec![Message::Open(Page::Backups), hears];
+    let closed = draw_for(Access::all(), happens.clone());
+    assert!(!closed.contains("The backups are gone"));
+    happens.push(Message::Issues(true));
     let keep = "Keep what is there now";
     let drawn = draw_for(Access::all(), happens.clone());
     shows(&drawn, &["The backups are gone", keep]);
@@ -351,12 +367,25 @@ fn a_connection_says_what_is_wrong_and_what_helps() {
     // Nobody can ask one that somebody set up by hand whether it works.
     let drawn = look(Part::Program, "tv-recorder-k2fe");
     shows(&drawn, &["By hand", "Stalker (1979)", "New address"]);
-    let drawn = look(Part::Target, "family-q2mn");
+    let issues = |part, id: &str| {
+        draw(vec![
+            Message::Look(Subject::Connection(part, id.into())),
+            Message::Issues(true),
+        ])
+    };
+    let target = "family-q2mn";
+    let closed = look(Part::Target, target);
+    assert!(!closed.contains("Messages do not arrive"));
+    let drawn = issues(Part::Target, target);
     shows(
         &drawn,
-        &["Messages do not arrive", "Ferrex keeps 3 messages"],
+        &[
+            "role=\"dialog\"",
+            "Messages do not arrive",
+            "Ferrex keeps 3 messages",
+        ],
     );
-    let drawn = look(Part::Key, "nightly-script-t4ze");
+    let drawn = issues(Part::Key, "nightly-script-t4ze");
     shows(&drawn, &["is no administrator now", "Revoke"]);
     // With nothing connected, a tab says what it is good for.
     for part in Part::ALL {
@@ -428,6 +457,50 @@ fn a_form_asks_for_what_it_needs_and_says_what_was_found() {
 }
 
 #[test]
+fn a_confirmation_floats_and_a_failure_waits_for_a_safe_dismissal() {
+    let done = draw(vec![Message::Saved(Ok(true))]);
+    shows(
+        &done,
+        &[
+            "toast-region",
+            "class=\"toast\"",
+            "Saved",
+            "Dismiss",
+            "aria-live=\"polite\"",
+        ],
+    );
+    assert!(!done.contains("role=\"alertdialog\""));
+    let failure = Message::Saved(Err("There is no space".into()));
+    let failed = draw(vec![failure.clone()]);
+    shows(
+        &failed,
+        &[
+            "inert",
+            "role=\"alertdialog\"",
+            "aria-modal=\"true\"",
+            "There is no space",
+            "Dismiss",
+        ],
+    );
+    assert!(!failed.contains("class=\"notice"));
+    assert!(
+        failed.find("class=\"over\"").unwrap()
+            > failed.find("class=\"bench\"").unwrap()
+    );
+
+    let remove = Message::Ask(Question::RemoveBackup {
+        name: "a.tar".into(),
+        made: "today".into(),
+    });
+    let pending = draw(vec![remove.clone(), failure.clone()]);
+    shows(&pending, &["Delete the backup from today?"]);
+    assert!(!pending.contains("There is no space"));
+    let next = draw(vec![remove, failure, Message::No]);
+    shows(&next, &["There is no space", "Dismiss"]);
+    assert!(!next.contains("Delete the backup from today?"));
+}
+
+#[test]
 fn a_question_and_a_change_wait_for_an_answer() {
     let question = Question::RemoveBackup {
         name: "a.tar".into(),
@@ -485,20 +558,33 @@ fn all_rows_of_a_table_are_one_stop_for_tab() {
 fn the_browser_has_the_colours_of_the_desktop() {
     let sheet = include_str!("../assets/console.css");
     let kit = include_str!("../../ferrex-player-kit/src/tokens.rs");
-    let colours = kit.lines().filter_map(|line| {
-        let line = line.trim().trim_start_matches("pub ");
-        let (name, value) = line
-            .strip_prefix("const ")?
-            .split_once(": Color = color!(0x")?;
-        Some((
-            name.to_lowercase().replace('_', "-"),
-            value.strip_suffix(");")?,
-        ))
-    });
-    let colours: Vec<_> = colours.collect();
-    assert!(colours.len() > 20, "the kit writes them in another way now");
-    for (name, value) in colours {
-        let line = format!("--{name}: #{value};");
+    let palette = ferrex_design::palette::Palette::DRAWN;
+    for (name, value) in [
+        ("well", palette.well),
+        ("canvas", palette.canvas),
+        ("track", palette.track),
+        ("panel", palette.panel),
+        ("raised", palette.raised),
+        ("hover", palette.hover),
+        ("selected", palette.selected),
+        ("pressed", palette.pressed),
+        ("seam", palette.seam),
+        ("seam-strong", palette.seam_strong),
+        ("warm", palette.warm),
+        ("warm-raised", palette.warm_raised),
+        ("warm-seam", palette.warm_seam),
+        ("danger-seam", palette.danger_seam),
+        ("text", palette.text),
+        ("soft", palette.soft),
+        ("dim", palette.dim),
+        ("dim-lit", palette.dim_lit),
+        ("attention", palette.attention),
+        ("danger", palette.danger),
+        ("good", palette.good),
+        ("live", palette.first),
+        ("lead", palette.second),
+    ] {
+        let line = format!("--{name}: {value};");
         assert!(sheet.contains(&line), "the style sheet lacks {line}");
     }
     let measure = kit.split_once("MEASURE: f32 = ").unwrap().1;

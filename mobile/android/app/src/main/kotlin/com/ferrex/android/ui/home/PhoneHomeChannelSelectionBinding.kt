@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.FeedbackKind
+
 /** Scoped intents supplied by the existing Home owner; no new selection or persistence owner. */
 internal data class PhoneHomeChannelManagementActions(
     val rowKey: String?,
@@ -31,6 +33,7 @@ internal data class PhoneHomeChannelSelectionBinding(
     val canEdit: Boolean,
     val canUseSelection: Boolean,
     val message: String?,
+    val messageKind: FeedbackKind,
     val onSelected: (String, Boolean) -> Unit,
     val onMove: (String, Int) -> Unit,
     val onUseSelection: () -> Unit,

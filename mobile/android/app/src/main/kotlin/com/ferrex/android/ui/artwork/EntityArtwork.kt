@@ -122,6 +122,5 @@ internal class ArtworkCropAlignment(private val crop: ArtworkCrop) : Alignment {
             val open = { owner.open(entity, title) }
             if (openIfCurrent == null) open() else openIfCurrent(open)
         }, enabled = enabled && !state.busy) { Text(if(state.busy && state.draft == null) "Opening artwork…" else "Artwork") }
-        if(state.draft == null) state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
 }

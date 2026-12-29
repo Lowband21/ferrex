@@ -630,6 +630,27 @@ pub(crate) fn plays(state: &State) -> bool {
     state.domains.player.state.untitled == Some(Untitled::Personal)
 }
 
+pub(crate) fn alerts(
+    state: &State,
+    all: &mut Vec<super::feedback_ui::alerts::Alert>,
+) {
+    let Some(s) = active(state) else { return };
+    if !s.creating()
+        && let Some(words) = &s.notice
+    {
+        let mut alert =
+            super::feedback_ui::alerts::Alert::new("Personal videos", words);
+        if !s.occupied() {
+            alert = alert.ui(
+                "Refresh",
+                "personal-refresh",
+                s.click(Action::Refresh),
+            );
+        }
+        all.push(alert);
+    }
+}
+
 fn active(state: &State) -> Option<&Surface> {
     state
         .catalog
@@ -741,6 +762,10 @@ pub(crate) fn layout(state: &State, choice: ViewMode) -> Option<UiMessage> {
         active(state)?.token(),
         Action::Layout(choice),
     )))
+}
+
+pub(crate) fn loading(state: &State) -> bool {
+    state.catalog.surface.as_ref().is_some_and(|s| s.busy) && visible(state)
 }
 
 pub(crate) fn visible(state: &State) -> bool {
@@ -931,11 +956,13 @@ fn failure(state: &mut State, error: HistoryError) -> DomainUpdateResult {
         let epoch = s.authority.authority.epoch;
         if state.catalog.pending.is_none() {
             state.domains.ui.state.toast_manager.push(
-                super::feedback_ui::ToastNotification::warning(if unconfirmed {
-                    "Creation was not confirmed. Check your libraries before trying again."
+                if unconfirmed {
+                    super::feedback_ui::ToastNotification::error(
+                        "Creation was not confirmed. Check your libraries before trying again.")
                 } else {
-                    "Library access changed. Checking your libraries."
-                }),
+                    super::feedback_ui::ToastNotification::warning(
+                        "Library access changed. Checking your libraries.")
+                },
                 Duration::from_secs(5));
         }
         return done(Task::batch([playback::revoke(state), stale(epoch)]));
@@ -1210,13 +1237,12 @@ pub(crate) fn update(
                                     person.shared = shared;
                                 }
                             }
-                            s.notice = Some(
+                            state.domains.ui.state.toast_manager.success(
                                 if shared {
                                     "They may watch now."
                                 } else {
                                     "They may no longer watch."
-                                }
-                                .into(),
+                                },
                             );
                             return done(s.on_route().unwrap_or_default());
                         }
@@ -1225,7 +1251,12 @@ pub(crate) fn update(
                             let people = library.and_then(|library| {
                                 s.visit(CatalogRoute::Sharing { library })
                             });
-                            s.notice = Some(page::said(&report));
+                            state
+                                .domains
+                                .ui
+                                .state
+                                .toast_manager
+                                .success(page::said(&report));
                             return done(people.unwrap_or_default());
                         }
                     }

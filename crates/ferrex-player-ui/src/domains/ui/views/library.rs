@@ -3,7 +3,6 @@ use super::library_surface::cursor::{Sweep, View as Cursor};
 use crate::{
     domains::ui::{
         bulk_watch::is_selected,
-        feedback_ui::FeedbackMessage,
         interaction_ui::InteractionMessage,
         messages::UiMessage,
         shell_ui::Scope,
@@ -17,10 +16,10 @@ use crate::{
     },
     state::State,
 };
-use ferrex_player_kit::{Icon, action, attention, empty, failed, framed};
+use ferrex_player_kit::{Icon, action, empty, failed, framed};
 use iced::{
     Element, Length,
-    widget::{Space, column, container, row},
+    widget::{column, container, row},
 };
 
 /// A verified empty response differs from a missing index or an account
@@ -123,23 +122,6 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
     if !empty && waiting_for_library(state) {
         library_surface::catalogue_bootstrap::loading(state)
     } else {
-        // Keep the error dismissible by keyboard while browsing.
-        let error_section: Element<UiMessage> =
-            if let Some(error) = &state.domains.ui.state.error_message {
-                // Not all of these are failures: "Signed in, but …".
-                let kit = &state.domains.ui.state.size_provider.kit();
-                attention(kit, error.as_str(), "")
-                    .action(
-                        action(kit, "Dismiss")
-                            .bare()
-                            .id("library-dismiss-error")
-                            .on_press(FeedbackMessage::ClearError.into()),
-                    )
-                    .into()
-            } else {
-                container(Space::new().height(0)).into()
-            };
-
         let library_content = match state.domains.ui.state.scope {
             Scope::BrowseAll if empty => empty_catalogue(state),
             Scope::BrowseAll => browse_all(state),
@@ -155,7 +137,7 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
                 None
             };
 
-        let mut main_col = column![error_section];
+        let mut main_col = column![];
         if let Some(panel) = filter_panel {
             // Results own a full-width viewport so its vertical scrollbar
             // remains at the window edge.
@@ -708,27 +690,7 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             },
             Cursor::listener(cursor, id),
         );
-        let grid = Cursor::overlay(cursor, grid);
-        // The grid keeps its place, and with it how far it is scrolled.
-        let mut notice = column![];
-        if all_libraries::retained(state).error.is_some() {
-            let kit = &state.domains.ui.state.size_provider.kit();
-            let again = LibraryUiMessage::RetryAllLibraries.into();
-            notice = notice.push(
-                attention(
-                    kit,
-                    "Your libraries were not refreshed",
-                    "What you see may be out of date.",
-                )
-                .action(
-                    action(kit, "Try again")
-                        .bare()
-                        .id("browse-retry-refresh")
-                        .on_press(again),
-                ),
-            );
-        }
-        column![notice, grid].height(Length::Fill).into()
+        Cursor::overlay(cursor, grid)
     })
     .into()
 }

@@ -110,40 +110,6 @@ struct SessionField<Field: View>: View {
     }
 }
 
-/// A refusal under an input, announced to VoiceOver when it appears.
-struct SessionProblemLine: View {
-    let message: String
-
-    var body: some View {
-        Label {
-            Text(message).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: "exclamationmark.circle")
-        }
-        .font(.footnote)
-        .foregroundStyle(SessionPalette.error)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Error: \(message)")
-    }
-}
-
-/// Why a screen shows again (sign-out, expiry, another server), in quiet text.
-struct SessionNoticeLine: View {
-    let message: String
-
-    var body: some View {
-        Label {
-            Text(message).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: "info.circle")
-        }
-        .font(.subheadline)
-        .foregroundStyle(SessionPalette.text)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// The screen's one forward action: accent text and an icon, never a box.
 struct SessionPrimaryAction: View {
     let title: String
     let symbol: String

@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -215,11 +217,6 @@ private fun TvBrowseQueryDialogContent(
             }
         }
         page.filter?.let { state.unsupportedFilterReasons[it] }?.let { add(QueryRow("unsupported", copy = it)) }
-        state.draftError?.takeUnless { message ->
-            page.inputFields().any { state.inputErrors[it] == message }
-        }?.let { add(QueryRow("draft-error", copy = it)) }
-        state.error?.let { add(QueryRow("read-error", copy = it)) }
-        if (state.loading) add(QueryRow("loading", copy = "Updating Browse…"))
     }
     val footer = if (page == TvBrowseQueryPage.Overview) listOf(
         QueryAction("clear-filters", "Clear filters", onSelect = callbacks.onClearFilters),
@@ -252,6 +249,10 @@ private fun TvBrowseQueryDialogContent(
         if (focus.actual == target) focusRestorer.record(surfaceKey, target)
     }
     TvScaledDialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        if (state.loading) FerrexFeedback("Updating Browse…", kind = FeedbackKind.Progress)
+        state.error?.let { FerrexFeedback("Browse", it, FeedbackKind.WarningToast) }
+        state.draftError?.takeUnless { message -> page.inputFields().any { state.inputErrors[it] == message } }
+            ?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
         val keyboard = LocalSoftwareKeyboardController.current
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { dialogWindow?.setDimAmount(.5f) }

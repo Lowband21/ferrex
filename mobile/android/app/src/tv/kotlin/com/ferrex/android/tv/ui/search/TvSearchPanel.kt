@@ -148,12 +148,10 @@ internal fun TvSearchPanel(
                 is TvSearchUiState.Loading -> TvCompactText("Searching…")
                 is TvSearchUiState.Loaded -> if (state.outcome is MediaSearchOutcome.Results) {
                     p.appendError?.let {
-                        TvCompactText(it, maxLines = 2)
-                        TvButtonRow(listOf(TvButtonAction("retry-page", "Retry page", TvActionRole.Retry,
-                            enabled = p.canSubmit, onSelect = p.actions.submit)), focusRestorer = focus,
-                            surfaceKey = "search-page-recovery", autoFocus = preferred == "search-page-recovery", compact = true)
+                        FerrexFeedback("More results unavailable", it, FeedbackKind.WarningToast,
+                            subject = p.query, action = FerrexStatusAction("Retry page", enabled = p.canSubmit, onClick = p.actions.submit))
                     }
-                    if (p.appending) TvCompactText("Loading more…")
+                    if (p.appending) FerrexFeedback("Loading more…", kind = FeedbackKind.Progress)
                     ResultRows(p, focus, preferred, onDiagnostics, Modifier.weight(1f))
                 } else {
                     val failure = state.outcome as? MediaSearchOutcome.Failure

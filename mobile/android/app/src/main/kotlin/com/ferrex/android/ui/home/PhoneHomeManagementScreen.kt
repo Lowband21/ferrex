@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -41,6 +43,8 @@ internal fun PhoneHomeManagementScreen(
     val suggested = feature.rows.filter { it.preference.row_key in curatedKeys && it.source.source !is HomeSource.Collection }
     val basic = feature.rows.filter { it !in suggested && it.source.source !is HomeSource.Collection }
     val collections = feature.rows.filter { it.source.source is HomeSource.Collection }
+    PhoneHomeRecoveryContext(recovery)
+    if (recovery == null) feature.message?.let { FerrexFeedback("Manage Home", it, kind = FeedbackKind.WarningToast) }
     // Match the bounded phone/tablet workspace policy used by Account.
     Column(Modifier.fillMaxSize().padding(contentPadding).background(ModernBrowseTheme.Canvas)
         .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 800.dp).fillMaxWidth().testTag("phone-home-management")) {
@@ -102,9 +106,7 @@ internal fun PhoneHomeManagementScreen(
                 }
                 if (!canChangeCollectionRows && feature.canEdit) Text("Save choices to add or remove collection rows", fontSize = 12.sp, color = ModernBrowseTheme.Muted)
                 TextButton(onClick = onOpenCollections) { Text("Browse collections") }
-                PhoneHomeRecoveryContext(recovery)
                 if (needsReload) TextButton(onClick = onReload) { Text("Reload choices") }
-                feature.message?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
             }
         }
         if (choosing) FlowRow(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(horizontal = 16.dp, vertical = 8.dp),

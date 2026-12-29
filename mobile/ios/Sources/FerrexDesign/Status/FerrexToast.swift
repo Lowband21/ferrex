@@ -45,9 +45,17 @@ public final class FerrexToastCenter {
         }) {
             return existing.id
         }
-        let toast = FerrexToast(id: nextID, message: message, tone: tone, actionLabel: action?.label, duration: duration)
+        let id = enqueue(message, tone: tone, actionLabel: action?.label, duration: duration)
+        if let action { actions[id] = action.perform }
+        return id
+    }
+
+    /// Screen-owned reports provide the current action when tapped. Queue
+    /// just their label, so the toast can't replay an old request.
+    func enqueue(_ message: String, tone: FerrexStatusTone, actionLabel: String?,
+                 duration: Duration) -> FerrexToast.ID {
+        let toast = FerrexToast(id: nextID, message: message, tone: tone, actionLabel: actionLabel, duration: duration)
         nextID += 1
-        if let action { actions[toast.id] = action.perform }
         if current == nil {
             current = toast
         } else {
@@ -73,6 +81,18 @@ public final class FerrexToastCenter {
         action?()
     }
 
+    func respond(to id: FerrexToast.ID, report: FerrexFeedback?, perform: Bool) {
+        guard current?.id == id else { return }
+        if let report {
+            dismiss(id)
+            if perform { report.action?.perform() } else { report.onDismiss?() }
+        } else if perform {
+            performAction(id)
+        } else {
+            dismiss(id)
+        }
+    }
+
     /// Waits out a showing toast's duration, then dismisses it unless it has
     /// already gone or the wait was cancelled. The host calls this per toast.
     public func expire(_ id: FerrexToast.ID) async {
@@ -92,26 +112,28 @@ extension View {
     /// themselves to VoiceOver; while VoiceOver runs, a toast with an action
     /// stays until it is acted on or closed.
     /// A nil centre shows nothing and keeps the view's identity.
-    public func ferrexToastHost(_ center: FerrexToastCenter?) -> some View {
-        modifier(FerrexToastHost(center: center))
+    public func ferrexToastHost(_ center: FerrexToastCenter?, at edge: VerticalEdge = .bottom) -> some View {
+        modifier(FerrexToastHost(center: center, edge: edge))
     }
 }
 
 struct FerrexToastHost: ViewModifier {
     let center: FerrexToastCenter?
+    var report: FerrexFeedback? = nil
+    var edge: VerticalEdge = .bottom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: edge == .top ? .top : .bottom) {
                 if let center, let toast = center.current {
                     FerrexToastView(toast: toast,
-                                    onAction: { center.performAction(toast.id) },
-                                    onClose: { center.dismiss(toast.id) })
+                                    onAction: { center.respond(to: toast.id, report: report, perform: true) },
+                                    onClose: { center.respond(to: toast.id, report: report, perform: false) })
                         .padding(.horizontal, FerrexSpace.md)
-                        .padding(.bottom, FerrexSpace.md)
-                        .transition(FerrexMotion.transition(from: .bottom, reduceMotion: reduceMotion))
+                        .padding(edge == .top ? Edge.Set.top : Edge.Set.bottom, FerrexSpace.md)
+                        .transition(FerrexMotion.transition(from: edge == .top ? .top : .bottom, reduceMotion: reduceMotion))
                         .id(toast.id)
                         .task(id: toast.id) {
                             if voiceOverEnabled && toast.actionLabel != nil { return }
@@ -128,30 +150,43 @@ struct FerrexToastHost: ViewModifier {
     }
 }
 
-/// One toast: a flat band on the drawer color with a tone rule, the copy, the
-/// action and a close button.
+/// A transient overlay. Keep actions reachable even with large text.
 struct FerrexToastView: View {
     let toast: FerrexToast
     let onAction: @MainActor () -> Void
     let onClose: @MainActor () -> Void
 
+    private var copy: some View {
+        Text(verbatim: toast.message)
+            .ferrexFont(.bodyMedium)
+            .foregroundStyle(.ferrex(.text))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, FerrexSpace.sm)
+    }
+
     var body: some View {
         let colors = toast.tone.colors
-        HStack(spacing: FerrexSpace.sm) {
-            Image(ferrexIcon: toast.tone.icon)
-                .foregroundStyle(colors.accent.color)
-                .accessibilityHidden(true)
-            Text(toast.message)
-                .ferrexFont(.bodyMedium)
-                .foregroundStyle(.ferrex(.text))
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: FerrexSpace.sm) {
+                Image(ferrexIcon: toast.tone.icon)
+                    .foregroundStyle(colors.accent.color)
+                    .frame(minHeight: 44)
+                    .accessibilityHidden(true)
+                ViewThatFits(in: .vertical) {
+                    copy.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { copy }.scrollBounceBehavior(.basedOnSize)
+                }
+                .frame(minHeight: 44, maxHeight: 156, alignment: .center)
                 .fixedSize(horizontal: false, vertical: true)
+                FerrexIconButton(.close, label: "Dismiss", action: onClose)
+            }
             if let actionLabel = toast.actionLabel {
                 FerrexActionButton(actionLabel, role: .primary, action: onAction)
+                    .padding(.bottom, FerrexSpace.sm)
             }
-            FerrexIconButton(.close, label: "Dismiss", action: onClose)
         }
         .padding(.leading, FerrexSpace.lg)
+        .frame(maxWidth: 520)
         .background(.ferrex(.drawer))
         .overlay(alignment: .leading) {
             Rectangle().fill(colors.accent.color).frame(width: FerrexMetrics.selectionRule)

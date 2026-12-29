@@ -25,6 +25,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
     var busy by mutableStateOf(false); private set
     var notice by mutableStateOf<String?>(null); private set
     var error by mutableStateOf(false); private set
+    var refreshFailed by mutableStateOf(false); private set
     var permissions by mutableStateOf<AdminPermissions?>(null); private set
     var users by mutableStateOf<List<AdminUser>>(emptyList()); private set
     var roles by mutableStateOf<List<AdminRole>>(emptyList()); private set
@@ -134,9 +135,9 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
     }
     /** An administrator has to lose that role first, whoever wants to delete the account. */
     val mayDelete get() = allowed("users:delete") && targetId != identity.userId && target?.admin == false
-    private fun execute(write: Boolean = true, block: suspend () -> Unit) {
+    private fun execute(write: Boolean = true, refreshing: Boolean = false, block: suspend () -> Unit) {
         if (busy || !transport.isCurrent(identity)) return
-        busy = true; mutating = write; notice = null; error = false
+        busy = true; mutating = write; notice = null; error = false; refreshFailed = false
         viewModelScope.launch {
             try { block() } catch (_: SupersededRoute) { /* The return route requests its own fresh load. */ } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 if (transport.isCurrent(identity)) {
@@ -150,12 +151,13 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
                     notice = if (mustSignIn) "This session has ended. Sign in with your password to continue."
                         else (e as? AdminFailure)?.message ?: "Couldn't read the server response. Refresh and try again."
                     error = true
+                    refreshFailed = refreshing
                 }
             } finally { busy = false; mutating = false; if (refreshPending) { refreshPending = false; refresh() } }
         }
     }
     private suspend fun readPermissions() { permissions = transport.read(identity, "/users/${identity.userId}/permissions") }
-    fun refresh() = execute(write = false) {
+    fun refresh() = execute(write = false, refreshing = true) {
         val page = route; val generation = routeGeneration
         try { readPermissions(); checkRoute(page, generation); load(page, generation) } catch (e: AdminFailure) {
             checkRoute(page, generation)
@@ -252,7 +254,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         val d = drafts["profile"] ?: throw AdminFailure(null, "Reload your profile before saving.")
         val write = runCatching { transport.request(identity, "/users/me", "PUT", payload("display_name" to d.text("display_name"), "current_password" to currentPassword.takeIf { password.isNotEmpty() }, "new_password" to password.takeIf { it.isNotEmpty() })) }
         if (password.isNotEmpty() && (write.isSuccess || (write.exceptionOrNull() as? AdminFailure)?.uncertain == true)) {
-            mustSignIn = true; notice = if (write.isSuccess) "Password changed. Sign in again." else "The password result is uncertain. Sign in to check it."; return@execute
+            mustSignIn = true; error = write.isFailure; notice = if (write.isSuccess) "Password changed. Sign in again." else "The password result is uncertain. Sign in to check it."; return@execute
         }
         val me = transport.request(identity, "/users/me").objectValue()
         if (write.isSuccess && me.text("display_name") == d.text("display_name")) { profileDisplayName = me.text("display_name"); notice = "Profile saved."; forget("profile"); seed("profile", d) }

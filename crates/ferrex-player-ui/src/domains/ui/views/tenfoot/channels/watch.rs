@@ -3,7 +3,7 @@ use crate::{
     common::messages::DomainMessage,
     domains::ui::channels::authoring::personal::{
         Message, PersonalState, PresentationContext,
-        model::{GlobalItem, ReadTarget, WritePhase},
+        model::{GlobalItem, ReadTarget},
     },
     domains::ui::views::detail::page,
     state::State,
@@ -115,11 +115,7 @@ fn content<'a>(
     c: PresentationContext<'a>,
     id: MediaID,
 ) -> Element<'a, DomainMessage> {
-    let pending = state.pending_manual(id);
     let mut content = column![].spacing(c.scale(24.0));
-    if let Some(error) = &state.watch_error {
-        content = content.push(c.muted(error, 24.0));
-    }
     // D11: the shared action set, with Updating… while a write is pending and
     // the Rust reason under any disabled action.
     let server_progress = root
@@ -202,18 +198,6 @@ fn content<'a>(
             c.muted("Manual watch actions unavailable on this server", 24.0),
         );
     }
-    if pending.is_some_and(|attempt| attempt.phase != WritePhase::Pending) {
-        content = content.push(c.muted("Watch update unconfirmed", 24.0));
-    } else if pending.is_none() {
-        for attempt in state.writes.values().filter(|attempt| {
-            attempt.phase == WritePhase::Rejected
-                && state.manual_attempt_matches(attempt, id)
-        }) {
-            if let Some(error) = &attempt.failure {
-                content = content.push(c.muted(error.to_string(), 24.0));
-            }
-        }
-    }
     content.into()
 }
 
@@ -238,16 +222,16 @@ pub(super) fn view<'a>(
             content = content.push(c.muted(subtitle, 26.0));
         }
     }
-    content = content
-        .push(self::content(root, state, c, id))
-        .push(controls::errors(state, c))
-        .push(controls::helper(
-            c,
-            Icon::ArrowLeft,
-            "Back",
-            Message::Back,
-            true,
-        ));
+    content =
+        content
+            .push(self::content(root, state, c, id))
+            .push(controls::helper(
+                c,
+                Icon::ArrowLeft,
+                "Back",
+                Message::Back,
+                true,
+            ));
     controls::scrolled("tenfoot-watch-record", c.scale(32.0), content)
         .style(move |_| c.palette.panel(c.palette.background))
         .into()

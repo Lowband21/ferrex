@@ -93,6 +93,11 @@ internal fun PhoneSearchPanel(
         presentation.actions.onOpenRow(key)
     })
     val rendered = presentation.copy(actions = actions)
+    if ((state.outcome as? MediaSearchOutcome.Results)?.staleCache == true) {
+        FerrexFeedback("Cache needs retry", "Repair missing results with Retry sync.", FeedbackKind.WarningToast,
+            action = FerrexStatusAction("Retry sync", enabled = state.canRetry, onClick = actions.onRetry))
+    }
+    state.appendError?.let { FerrexFeedback("More results unavailable", it.message, FeedbackKind.WarningToast) }
     ModernBrowseTypography {
         MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(secondary = MaterialTheme.colorScheme.primary)) {
             PhonePageColumn(
@@ -167,10 +172,6 @@ internal fun PhoneSearchPanel(
                         }
                     }
                 }
-                val outcome = state.outcome as? MediaSearchOutcome.Results
-                if (outcome?.staleCache == true) item(key = "search:notice:stale", contentType = "notice") {
-                    SearchStatusCard("Cache needs retry", "Cache misses stay visible and can be repaired with Retry sync.", density, FerrexStatusTone.StaleOffline)
-                }
                 itemsIndexed(state.rows, key = { _, entry -> entry.key }, contentType = { _, entry -> if (entry.row is SearchResultRow.Resolved) "result" else "cache-miss" }) { index, entry ->
                     Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
                     val section = (entry.row as? SearchResultRow.Resolved)?.searchSection
@@ -188,9 +189,6 @@ internal fun PhoneSearchPanel(
                     }
                     }
                 }
-                state.appendError?.let { failure -> item(key = "search:append-error", contentType = "status") {
-                    SearchStatusCard("More results unavailable", failure.message, density, FerrexStatusTone.Error)
-                } }
                 if (state.canLoadMore || state.appending || state.appendError != null) item(key = "search:more", contentType = "actions") {
                     if (state.appending) SearchLoading(state.query, density) else FerrexActionButton(
                         label = if (state.appendError != null) "Retry more results" else "Load more results",

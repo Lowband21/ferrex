@@ -35,12 +35,10 @@ use ferrex_core::{
     },
     player_prelude::{ImageSize, MediaID, Priority},
 };
-use ferrex_player_kit::{Icon, action, attention, failed, word};
+use ferrex_player_kit::{Icon, action, failed, word};
 use iced::{
     Element, Length,
-    widget::{
-        Column, Id, Space, button, column, container, mouse_area, row, text,
-    },
+    widget::{Id, Space, button, column, container, mouse_area, row, text},
 };
 
 pub fn content(state: &State) -> Element<'_, UiMessage> {
@@ -288,26 +286,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
     .width(Length::Fill)
     .height(Length::Fill)
     .into();
-    let rows = geometry::observe_desktop(state, channels, media, scroll);
-    let stale = state.domains.ui.state.home_rows.layout.error.is_some();
-    let notice = stale.then(|| {
-        attention(
-            kit,
-            "Home was not refreshed",
-            "What you see may be out of date.",
-        )
-        .action(
-            action(kit, "Try again")
-                .bare()
-                .id("home-refresh")
-                .on_press(retry),
-        )
-    });
-    // The notice has its place without an error too, so that the rows keep how
-    // far they were scrolled.
-    column![Column::new().push(notice), rows]
-        .height(Length::Fill)
-        .into()
+    geometry::observe_desktop(state, channels, media, scroll)
 }
 pub(super) fn row_geometry(
     state: &State,

@@ -332,6 +332,10 @@ pub(super) fn update_local(
         &mut state.domains.ui.state.channels.personal,
         message,
     );
+    let ui = &mut state.domains.ui.state;
+    if let Some(words) = ui.channels.personal.guide.feedback.take() {
+        ui.toast_manager.success(words);
+    }
     Task::batch([bound, apply(state, effects)])
 }
 

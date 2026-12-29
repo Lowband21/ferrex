@@ -195,7 +195,7 @@ fn handle_button_click(
     let message = media
         .and_then(|media| poster_action_message(media, instance_key, button))
         .unwrap_or_else(|| {
-            FeedbackMessage::ShowToast(ToastNotification::warning(
+            FeedbackMessage::ShowToast(ToastNotification::error(
                 "This poster no longer identifies an available movie or series. Refresh the library and try again.",
             ))
             .into()

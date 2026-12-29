@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use ferrex_player_kit::{
-    Ink, Kit, attention, field, height, loading,
+    Ink, Kit, field, height, loading,
     paint::{Mark, Paint, Side},
     space, surface, tone, word,
 };
@@ -199,9 +199,6 @@ fn origin<'a>(
     let mut body = column![header.push(title)]
         .width(Length::Fill)
         .spacing(9. * s);
-    if let Some(notice) = &page.notice {
-        body = body.push(attention(&kit, notice, ""));
-    }
     if let Some(hint) = &page.hint {
         let nonce = p.nonce;
         body = body.push(

@@ -2,7 +2,7 @@ use crate::{
     common::ui_utils::icon_text,
     domains::ui::{messages::UiMessage, shell_ui::UiShellMessage, theme},
 };
-use ferrex_player_kit::{Kit, action, attention, failed, word};
+use ferrex_player_kit::{action, failed, word};
 use iced::{
     Element, Length,
     widget::{Space, button, column, container, row, text},
@@ -53,21 +53,6 @@ pub fn view_video_error(error_message: &str) -> Element<'_, UiMessage> {
         .align_y(iced::alignment::Vertical::Center)
         .style(theme::Container::Default.style())
         .into()
-}
-
-/// The server did not answer a player that began, went on or stopped.
-pub(crate) fn unconfirmed_playback<'a, Message: Clone + 'static>(
-    kit: &Kit,
-    id: &'static str,
-    again: Message,
-) -> Element<'a, Message> {
-    attention(
-        kit,
-        "The server has not confirmed playback",
-        "It may not have started, or your place in it may not be saved.",
-    )
-    .action(action(kit, "Try again").bare().id(id).on_press(again))
-    .into()
 }
 
 pub(crate) fn desktop_video_error(

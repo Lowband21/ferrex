@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 
 /// The same normal-mode read backs the Collections tab and a member frame
@@ -54,6 +55,18 @@ private struct CollectionList: View {
 
     @State private var page = Page.loading
     @State private var revision = 0
+    @State private var saves: [CollectionSubmission] = []
+    @State private var savesFailed = false
+    @State private var refreshSaves = 0
+
+    private var saveReports: [FerrexFeedback] {
+        guard features.session == session, collection == nil, features.canSaveCollections else { return [] }
+        if savesFailed {
+            return [FerrexFeedback("Couldn’t load pending saves", kind: .warningToast, subject: String(refreshSaves),
+                                   action: FerrexStatusAction("Retry") { refreshSaves &+= 1 })]
+        }
+        return saves.compactMap { $0.saveProblem }
+    }
 
     var body: some View {
         Group {
@@ -62,7 +75,7 @@ private struct CollectionList: View {
                 if collection == nil, features.canSaveCollections {
                     List {
                         builderEntry
-                        OutstandingSaves(features: features, session: session)
+                        OutstandingSaves(features: features, saves: saves)
                         ProgressView("Loading collections…").listRowBackground(ShellPalette.bar)
                     }
                 } else {
@@ -71,7 +84,7 @@ private struct CollectionList: View {
             case .directory(let rows):
                 List {
                     if features.canSaveCollections { builderEntry }
-                    OutstandingSaves(features: features, session: session)
+                    OutstandingSaves(features: features, saves: saves)
                     if rows.isEmpty {
                         ContentUnavailableView("No saved collections", systemImage: "square.stack",
                                                description: Text("Saved lists will appear here."))
@@ -151,7 +164,7 @@ private struct CollectionList: View {
                 List {
                     if collection == nil, features.canSaveCollections {
                         builderEntry
-                        OutstandingSaves(features: features, session: session)
+                        OutstandingSaves(features: features, saves: saves)
                     }
                     ContentUnavailableView {
                         Label("Collections could not be loaded", systemImage: "square.stack")
@@ -164,6 +177,17 @@ private struct CollectionList: View {
         .scrollContentBackground(.hidden)
         .background(ShellPalette.canvas)
         .tint(ShellPalette.accent)
+        .ferrexFeedback(saveReports)
+        .task(id: [revision, refreshSaves]) {
+            guard collection == nil, features.canSaveCollections else { return }
+            savesFailed = false
+            do {
+                let pending = try await features.outstanding(in: session)
+                if !Task.isCancelled, features.session == session { saves = pending }
+            } catch {
+                if !Task.isCancelled, features.session == session { savesFailed = true }
+            }
+        }
         .task(id: revision) { await load() }
         .onChange(of: features.collectionRevision) { revision &+= 1 }
     }

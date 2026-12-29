@@ -1,5 +1,9 @@
 package com.ferrex.android.ui.companion
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedbackHost
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -335,13 +339,13 @@ internal fun PlaybackDevices(
             else -> null
         }
         if (message != null) {
-            val reveal = !tv && (busy || problem != null || notice != null || party.problem != null)
-            Row(if (reveal) Modifier.fillMaxWidth().revealWhenPlaced() else Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(message, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                    fontSize = if (tv) 16.sp else 14.sp, lineHeight = 21.sp, color = if (busy) T.Teal else T.Muted)
-                if (pending != null) DeviceButton("Cancel", "close", tv = tv, onClick = ::cancel)
+            val kind = when {
+                busy && pending == null -> FeedbackKind.Progress
+                problem != null || notice != null || party.problem != null || intent?.status is Status.Failed -> FeedbackKind.WarningToast
+                else -> FeedbackKind.Toast
             }
+            FerrexFeedback(message, kind = kind, subject = pending?.id,
+                action = pending?.let { FerrexStatusAction("Cancel", onClick = ::cancel) })
         }
         if (you != null) {
             val visible = rows.filterNot {
@@ -618,48 +622,50 @@ internal fun PlaybackDevicesDialog(runtime: DeviceConnection, local: Boolean, on
         onClose()
     }
     Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        BackHandler(onBack = ::close)
-        CompositionLocalProvider(LocalDensity provides density) {
-            ModernBrowseTypography {
-                Surface(Modifier.padding(24.dp).widthIn(max = 780.dp).fillMaxWidth()
-                    .semantics { paneTitle = "Devices" }.testTag("playback-devices"),
-                    shape = RoundedCornerShape(22.dp), color = T.Drawer, contentColor = T.Text) {
-                    Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CompanionIcon("devices", Modifier.size(28.dp), T.Teal)
-                            Text("Devices", Modifier.weight(1f).semantics { heading() },
-                                fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
-                            DeviceButton("Close", "close", Modifier.focusRequester(first).testTag("devices-close"),
-                                tv = true, onClick = ::close)
-                        }
-                        Column(Modifier.weight(1f, fill = false).partyScroll(tv = true)) {
-                            PlaybackDevices(runtime, local = local, tv = true)
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            DeviceButton("Watch party", "party", Modifier.testTag("watch-party-open"),
-                                tv = true, onClick = runtime.party::open)
-                            val detail = when {
-                                party.current?.programme?.live != null -> "People watching this channel"
-                                party.current != null -> "People, queue and host controls"
-                                else -> "Invite people or join with a code"
+        FerrexFeedbackHost(tv = true) {
+            BackHandler(onBack = ::close)
+            CompositionLocalProvider(LocalDensity provides density) {
+                ModernBrowseTypography {
+                    Surface(Modifier.padding(24.dp).widthIn(max = 780.dp).fillMaxWidth()
+                        .semantics { paneTitle = "Devices" }.testTag("playback-devices"),
+                        shape = RoundedCornerShape(22.dp), color = T.Drawer, contentColor = T.Text) {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CompanionIcon("devices", Modifier.size(28.dp), T.Teal)
+                                Text("Devices", Modifier.weight(1f).semantics { heading() },
+                                    fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+                                DeviceButton("Close", "close", Modifier.focusRequester(first).testTag("devices-close"),
+                                    tv = true, onClick = ::close)
                             }
-                            Text(detail,
-                                color = T.Muted, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Column(Modifier.weight(1f, fill = false).partyScroll(tv = true)) {
+                                PlaybackDevices(runtime, local = local, tv = true)
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                DeviceButton("Watch party", "party", Modifier.testTag("watch-party-open"),
+                                    tv = true, onClick = runtime.party::open)
+                                val detail = when {
+                                    party.current?.programme?.live != null -> "People watching this channel"
+                                    party.current != null -> "People, queue and host controls"
+                                    else -> "Invite people or join with a code"
+                                }
+                                Text(detail,
+                                    color = T.Muted, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
             }
-        }
-        val windowFocused = LocalWindowInfo.current.isWindowFocused
-        val input = LocalInputModeManager.current
-        LaunchedEffect(windowFocused, loading) {
-            if (windowFocused) {
-                input.requestInputMode(InputMode.Keyboard)
-                withFrameNanos { }
-                first.requestFocus()
+            val windowFocused = LocalWindowInfo.current.isWindowFocused
+            val input = LocalInputModeManager.current
+            LaunchedEffect(windowFocused, loading) {
+                if (windowFocused) {
+                    input.requestInputMode(InputMode.Keyboard)
+                    withFrameNanos { }
+                    first.requestFocus()
+                }
             }
         }
     }

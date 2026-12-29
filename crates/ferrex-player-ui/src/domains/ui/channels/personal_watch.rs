@@ -15,14 +15,6 @@ pub(super) fn controls(
     media: MediaID,
 ) -> Element<'static, Message> {
     let mut content = column![].spacing(c.scale(10.0));
-    if let Some(error) = &state.watch_error {
-        content = content.push(c.muted(error.clone(), 15.0)).push(c.helper(
-            Icon::RefreshCw,
-            "Reload watch record",
-            Message::RefreshWatch(media),
-            true,
-        ));
-    }
     let Some(item) = state.global.get(&media) else {
         return content
             .push(c.muted(
@@ -83,37 +75,8 @@ pub(super) fn controls(
             can_start,
         ));
     }
-    if let Some(attempt) = pending {
-        let status: Element<'static, Message> = if attempt.phase
-            == WritePhase::Pending
-        {
-            c.muted("Saving watch action…", 15.0).into()
-        } else {
-            row![
-                c.muted("This watch action isn’t confirmed. Retry uses the same request.", 15.0),
-                c.action("Retry watch action", Message::RetryWrite(attempt.command_id), true, true),
-            ].spacing(c.scale(12.0)).into()
-        };
-        content = content.push(status);
-    } else {
-        let mut rejected = false;
-        for attempt in state.writes.values().filter(|attempt| {
-            attempt.phase == WritePhase::Rejected
-                && state.manual_attempt_matches(attempt, media)
-        }) {
-            rejected = true;
-            if let Some(error) = &attempt.failure {
-                content = content.push(c.muted(error.to_string(), 15.0));
-            }
-        }
-        if rejected {
-            content = content.push(c.helper(
-                Icon::RefreshCw,
-                "Reload watch record",
-                Message::RefreshWatch(media),
-                true,
-            ));
-        }
+    if pending.is_some_and(|attempt| attempt.phase == WritePhase::Pending) {
+        content = content.push(c.muted("Saving watch action…", 15.0));
     }
     content.into()
 }

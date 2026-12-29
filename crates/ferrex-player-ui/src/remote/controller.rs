@@ -798,7 +798,12 @@ pub(super) fn update(
             let page = &mut state.domains.settings.workspace;
             match result {
                 Ok(name) => {
-                    page.notice = Some(format!("It is called {name} now."));
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .toast_manager
+                        .success(format!("It is called {name} now."));
                 }
                 Err(error) => page.error = Some(error),
             }

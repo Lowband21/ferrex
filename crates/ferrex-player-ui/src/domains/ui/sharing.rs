@@ -693,8 +693,8 @@ fn desktop<'a>(state: &'a State, editor: &'a Editor) -> Dialog<'a, UiMessage> {
             panel = panel.push(choices.id("sharing-progress").disabled(!idle));
         }
         panel = panel.say(super::channels::tuning::description(progress));
-        if let Some(warning) = draft.progress_warning() {
-            panel = panel.say(warning);
+        if owner {
+            panel = panel.push(field::guidance(kit, draft.progress_warning()));
         }
     }
     if owner && !with_people {
@@ -843,8 +843,10 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
             }
             let explanation = super::channels::tuning::description(progress);
             content = content.push(text(explanation).size(notes).color(muted));
-            if let Some(warning) = draft.progress_warning() {
-                content = content.push(text(warning).size(notes));
+            if draft.settings.is_owner {
+                let note = text(draft.progress_warning().unwrap_or_default())
+                    .size(notes);
+                content = content.push(scrollable(note).height(notes * 2.8));
             }
         }
         if draft.settings.is_owner && !draft.settings.can_share_with_users {

@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.recovery
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -46,8 +48,6 @@ import com.ferrex.presentation.core.ConnectionView
 import com.ferrex.presentation.core.SignedOutReason
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
-import com.ferrex.android.ui.components.FerrexStatusCard
-import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.components.role
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theme.FerrexDesignTokens
@@ -150,14 +150,8 @@ fun PhoneServerConnectScreen(
             TextButton(onClick = cancel, enabled = !busy || lookingUp) { Text("Cancel") }
         }
         message?.let {
-            FerrexStatusCard(
-                modifier = Modifier.padding(top = FerrexDesignTokens.Space.Xl),
-                title = "Connection status",
-                body = it,
-                tone = FerrexStatusTone.Primary,
-                testTag = PhoneRecoveryPresentation.statusTag("connection"),
-                contentDescription = PhoneRecoveryPresentation.statusDescription("Connection status", it),
-            )
+            FerrexFeedback("Connection status", it, FeedbackKind.Toast,
+                testTag = PhoneRecoveryPresentation.statusTag("connection"), onDismiss = { message = null })
         }
     }
 }
@@ -268,14 +262,8 @@ fun PhoneLoginScreen(
             }
         }
         message?.let {
-            FerrexStatusCard(
-                modifier = Modifier.padding(top = FerrexDesignTokens.Space.Xl),
-                title = "Sign-in status",
-                body = it,
-                tone = if (isFatal) FerrexStatusTone.Error else FerrexStatusTone.Secondary,
-                testTag = PhoneRecoveryPresentation.statusTag("sign-in"),
-                contentDescription = PhoneRecoveryPresentation.statusDescription("Sign-in status", it),
-            )
+            FerrexFeedback("Sign-in status", it, if (isFatal) FeedbackKind.Alert else FeedbackKind.WarningToast,
+                testTag = PhoneRecoveryPresentation.statusTag("sign-in"), onDismiss = { message = null })
         }
         // The login flow's own check of the server's setup; not a connection recovery action.
         if (isFatal) FerrexActionButton(label = "Check again", role = FerrexActionRole.Retry, enabled = !busy,

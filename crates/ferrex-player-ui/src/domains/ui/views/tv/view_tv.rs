@@ -13,10 +13,10 @@ use crate::{
                     DetailAction, DetailActionRole, DetailArtAspect,
                     DetailArtwork, DetailBackdropControl, DetailContentKind,
                     DetailEmptyState, DetailMetadataImportance,
-                    DetailMetadataPill, DetailNotice, DetailOverviewSection,
-                    DetailPageModel, DetailRailCardVariant, DetailRailItem,
-                    DetailRailKind, DetailRelationshipRail, DetailSection,
-                    DetailTone, layout_for_state, model::DetailActionContext,
+                    DetailMetadataPill, DetailOverviewSection, DetailPageModel,
+                    DetailRailCardVariant, DetailRailItem, DetailRailKind,
+                    DetailRelationshipRail, DetailSection, DetailTone,
+                    layout_for_state, model::DetailActionContext,
                     prioritize_metadata_items, registered_detail_rail_adapters,
                     view_detail_stage_with_registered_rails,
                 },
@@ -230,9 +230,9 @@ pub fn view_series_detail(
     if seasons_error {
         model
             .sections
-            .push(missing_notice(state, series_id, "seasons"));
+            .push(missing_rail(state, series_id, "seasons"));
     } else if seasons.is_empty() {
-        model.sections.push(warning_notice(
+        model.sections.push(empty_rail(
             "No seasons yet",
             "New seasons will appear here when they’re added to your library.",
         ));
@@ -452,9 +452,9 @@ pub fn view_season_detail(
     if episodes_error {
         model
             .sections
-            .push(missing_notice(state, *series_id, "episodes"));
+            .push(missing_rail(state, *series_id, "episodes"));
     } else if episodes.is_empty() {
-        model.sections.push(warning_notice(
+        model.sections.push(empty_rail(
             "No episodes yet",
             "New episodes will appear here when they’re added to your library.",
         ));
@@ -669,7 +669,7 @@ pub fn view_episode_detail(
                 parent_season,
                 error
             );
-            model.sections.push(missing_notice(
+            model.sections.push(missing_rail(
                 state,
                 parent_series,
                 "other episodes",
@@ -1323,34 +1323,34 @@ fn tv_actions(
 }
 
 /// What a page shows in place of the seasons or episodes it does not have.
-fn missing_notice(
+fn missing_rail(
     state: &State,
     series_id: SeriesID,
     what: &'static str,
 ) -> DetailSection {
     match series::status(state, series_id) {
         SeriesStatus::Loading | SeriesStatus::NotLoaded => {
-            DetailSection::Notice(DetailNotice {
+            DetailSection::Empty(DetailEmptyState {
                 title: format!("Loading {what}…"),
                 message: "They appear here as soon as they arrive.".into(),
-                tone: DetailTone::Neutral,
+                icon: None,
             })
         }
-        SeriesStatus::Loaded | SeriesStatus::Failed => warning_notice(
+        SeriesStatus::Loaded | SeriesStatus::Failed => empty_rail(
             format!("Couldn’t load {what}"),
             "Ferrex keeps trying while this page is open.",
         ),
     }
 }
 
-fn warning_notice(
+fn empty_rail(
     title: impl Into<String>,
     message: impl Into<String>,
 ) -> DetailSection {
-    DetailSection::Notice(DetailNotice {
+    DetailSection::Empty(DetailEmptyState {
         title: title.into(),
         message: message.into(),
-        tone: DetailTone::Warning,
+        icon: None,
     })
 }
 

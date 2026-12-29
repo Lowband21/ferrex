@@ -502,7 +502,6 @@ pub(in super::super) fn view<'a>(
     state: &'a PersonalState,
     c: Context<'a>,
 ) -> Element<'a, Message> {
-    let p = c.palette;
     let builder = &state.builder;
     let kit = c.root.domains.ui.state.size_provider.kit();
     let mut header = row![
@@ -527,10 +526,7 @@ pub(in super::super) fn view<'a>(
                 .disabled(state.reads.in_flight(&ReadTarget::FindSource)),
         );
     }
-    let mut body = column![header].width(Length::Fill).spacing(c.scale(22.));
-    if let Some(error) = builder.error.as_ref().or(state.error.as_ref()) {
-        body = body.push(c.label(error, 16.).color(p.accent));
-    }
+    let body = column![header].width(Length::Fill).spacing(c.scale(22.));
     let form = if builder.pending.is_some() {
         column![
             row![working(&kit), c.label("Planning your channel…", 21.).width(Length::Fill),

@@ -653,7 +653,14 @@ async fn a_title_that_did_not_open_can_be_opened_again_from_its_message() {
     // A draft that is ready did not stop because of it either.
     for workspace in [Workspace::Search, Workspace::Builder] {
         s.domains.ui.state.search_sessions.workspace = workspace;
-        let view = || search_workspace::view(&s, false);
+        s.is_authenticated = true;
+        let view = || {
+            crate::domains::ui::feedback_ui::alerts::compose(
+                &s,
+                crate::domains::ui::windows::WindowKind::Search,
+                search_workspace::view(&s, false),
+            )
+        };
         let title = "The title did not open";
         assert!(stage.find(view(), title).is_some(), "{workspace:?}");
         let again = iced::widget::Id::new("search-retry-action");

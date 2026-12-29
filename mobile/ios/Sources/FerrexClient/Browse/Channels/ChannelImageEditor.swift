@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import PhotosUI
 import FerrexConnectFfi
 
@@ -65,8 +66,6 @@ struct ChannelImageEditor: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 preview
-                if let problem { Text(problem).font(.callout).foregroundStyle(GuideInk.quiet) }
-                if busy { ProgressView(saving ? "Saving…" : "Preparing photo…") }
                 sourceButtons
                 if let images = browse?.images, !options.isEmpty {
                     suggestions(images)
@@ -106,6 +105,10 @@ struct ChannelImageEditor: View {
             }
             .tint(GuideInk.accent)
         }
+        .overlay {
+            if busy { ProgressView(saving ? "Saving…" : "Preparing photo…").padding().background(.regularMaterial) }
+        }
+        .ferrexFeedback(problem.map { FerrexFeedback("Channel artwork", $0, onDismiss: { problem = nil }) })
         .task { await candidates() }
         .task(id: source) { await load() }
         .task(id: picked) { await readPhoto() }

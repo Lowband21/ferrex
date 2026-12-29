@@ -1,5 +1,9 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FerrexActionRole
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.selection.selectableGroup
@@ -184,12 +188,19 @@ internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean
         failure?.code == "channel_access_denied" -> "This channel is unavailable."
         else -> failure?.displayMessage ?: "Channel unavailable."
     }
-    Row(Modifier.fillMaxWidth().background(ChannelPhoneColors.Surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else if (pending != null && pending.mutation.kind != ChannelMutationKind.Archive) ChannelTextButton(onClick = onRetry) { Text("Retry") }
-        else ChannelTextButton(onClick = onReload) { Text("Reload") }
-        if (!sending && pending != null && onDiscard != null) ChannelTextButton(onClick = onDiscard) { Text("Discard and reload") }
+    if (sending) {
+        FerrexFeedback(text, kind = FeedbackKind.Progress)
+    } else {
+        val kind = if (pending == null && failure?.delivery == ChannelDelivery.ReadOnly)
+            FeedbackKind.WarningToast else FeedbackKind.Alert
+        FerrexFeedback(text, kind = kind, subject = pending, actions = buildList {
+            if (pending != null && pending.mutation.kind != ChannelMutationKind.Archive) {
+                add(FerrexStatusAction("Retry", onClick = onRetry))
+            } else add(FerrexStatusAction("Reload", onClick = onReload))
+            if (pending != null && onDiscard != null) {
+                add(FerrexStatusAction("Discard and reload", role = FerrexActionRole.DestructiveReset, onClick = onDiscard))
+            }
+        })
     }
 }
 // A partial turn can run out of eligible episodes, or simply reach the

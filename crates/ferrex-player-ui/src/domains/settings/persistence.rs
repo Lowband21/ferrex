@@ -86,14 +86,14 @@ pub fn save(state: &State) -> Result<(), String> {
     std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(temporary, path).map_err(|e| e.to_string())
 }
-/// Banner after a settings change that took effect but was not written.
+/// Error after a settings change that took effect but was not written.
 pub const APPLIED_NOT_SAVED: &str = "Settings applied but could not be saved";
-/// Banner after a runtime setting that was not written.
+/// Error after a runtime setting that was not written.
 pub const NOT_SAVED: &str = "Settings could not be saved";
 
-/// Show a failed save in the settings banner, or clear a stale save failure
+/// Report a failed save, or clear a stale save failure
 /// once a later save succeeds; every save writes the whole file. Other
-/// banners, such as auto-login errors, are left alone.
+/// errors, such as those from auto-login, are left alone.
 pub fn record_save(
     error: &mut Option<String>,
     saved: Result<(), String>,
@@ -426,7 +426,7 @@ mod tests {
         assert!(decode(b"{\"scale\": 1.5").is_err());
     }
     #[test]
-    fn a_later_successful_save_clears_only_the_save_failure_banner() {
+    fn a_later_successful_save_clears_only_the_save_failure() {
         let mut error = None;
         record_save(&mut error, Err("disk full".into()), APPLIED_NOT_SAVED);
         assert_eq!(

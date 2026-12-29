@@ -3,6 +3,7 @@ package com.ferrex.android.tv.ui
 import com.ferrex.android.ui.library.LibraryCursor
 import com.ferrex.android.ui.library.LocalLibrarySweep
 import com.ferrex.android.ui.library.rememberLibraryCursor
+import com.ferrex.android.ui.home.CatalogFeedback
 
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
@@ -28,7 +29,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.style.TextOverflow
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -98,7 +98,6 @@ import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.tvfocus.TvFocusRestoreState
 import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
-import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
@@ -156,6 +155,7 @@ internal fun TvLibraryGridScreen(
     onConnections: ((LibraryMediaCard) -> Unit)? = null,
 ) {
     val screen = personal?.screen
+    CatalogFeedback(screen)
     val folder = screen?.selected
     val titles = screen?.page?.titles.orEmpty()
     val personalViewport = if (folder != null) {
@@ -251,7 +251,7 @@ internal fun TvLibraryGridScreen(
                 )
                 if (personal != null && folder != null) {
                     if (titles.isEmpty()) {
-                        TvCompactText(screen.notice ?: if (screen.busy) "Loading videos…" else "No videos yet.",
+                        TvCompactText(if (screen.busy) "Loading videos…" else "No videos yet.",
                             modifier = Modifier.padding(contentPadding).padding(horizontal = TvCompactGeometry.gridSideInset))
                     } else {
                         val index = remember(titles) { TvGridIndex(titles) { it.target.item } }
@@ -528,7 +528,7 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
                 actions = actions, focusRestorer = focus, autoFocus = screen.playback == null && detail != null,
                 title = title?.title ?: "Loading video…",
                 supportingText = listOfNotNull(
-                    screen.notice, detail?.publishedOn, if (detail == null || playable) null else "Playback unavailable",
+                    detail?.publishedOn, if (detail == null || playable) null else "Playback unavailable",
                 ).joinToString(" · "),
             )
             detail?.choices?.forEach { choice ->
@@ -670,7 +670,7 @@ private fun TvGridControlPanelOverlay(
         }
         TvGridControlPanel.StatusMore -> if (personal != null && folder != null) {
             title = "Library status"
-            supportingText = listOfNotNull(folder.name, LibraryTypeChoice.PersonalVideos.label, screen.notice).joinToString("\n")
+            supportingText = listOf(folder.name, LibraryTypeChoice.PersonalVideos.label).joinToString("\n")
             actions = listOf(
                 TvActionPanelAction("refresh", "Refresh", TvActionRole.Retry, enabled = !screen.busy) {
                     personal.send(screen.visit, CatalogCommand.Refresh)

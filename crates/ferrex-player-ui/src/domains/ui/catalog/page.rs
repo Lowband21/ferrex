@@ -11,7 +11,7 @@ use ferrex_player_kit::{
     panel, prose, scroll, space, statement, surface, switch, tone,
 };
 use iced::{
-    Alignment, Element, Length, Padding,
+    Alignment, Element, Length,
     widget::{Column, Row, row},
 };
 
@@ -109,17 +109,6 @@ pub(crate) fn details<'a>(
     let s = active(state).filter(|s| on_page(state) && s.managing)?;
     let folder = s.selected()?;
     let shares = matches!(s.nav.visit().route, CatalogRoute::Sharing { .. });
-    let notice = if s.busy && !shares {
-        Some("Ferrex looks through the folders. This can take a while.")
-    } else {
-        s.notice.as_deref()
-    };
-    let notice = notice.map(|notice| {
-        let words = prose(kit, notice, Type::Small, Ink::Soft);
-        let below = Padding::ZERO.bottom(kit.px(space::GAP));
-        surface(Paint::none(), words).padding(below)
-    });
-
     let name = field::text(kit, &s.query)
         .placeholder("Exact user name")
         .icon(Icon::Search)
@@ -155,9 +144,6 @@ pub(crate) fn details<'a>(
         .push(Column::with_children(people))
         .push(pages(kit, s))
         .spacing(kit.px(space::GAP));
-    // The notice has its place when there is none too, so that the page
-    // keeps the keyboard.
-    let content = Column::new().push(Column::new().push(notice)).push(content);
     let content = surface(Paint::none(), content)
         .padding(kit.pad(16.0, space::EDGE))
         .width(Length::Fill);

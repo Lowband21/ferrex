@@ -88,51 +88,7 @@ fn picker<'a>(
                 .style(move |_| p.panel(p.panel)),
         );
     }
-    if following {
-        if let Some(error) = &state.following.error {
-            results =
-                results.push(c.muted(error.clone(), 15.0)).push(c.helper(
-                    Icon::RefreshCw,
-                    "Check Follow status",
-                    Message::RefreshFollowing,
-                    true,
-                ));
-        }
-        if let Some((_, command, _)) = state.preset_follow {
-            if let Some(attempt) = state.writes.get(&command) {
-                if attempt.unresolved() {
-                    results = results
-                        .push(c.muted("Following isn’t confirmed yet.", 15.0));
-                    if attempt.phase != WritePhase::Pending {
-                        results = results.push(c.action(
-                            "Retry original Follow",
-                            Message::RetryWrite(command),
-                            true,
-                            true,
-                        ));
-                    }
-                } else if let Some(error) = &attempt.failure {
-                    results = results.push(c.muted(error.to_string(), 15.0));
-                }
-            }
-        }
-        results = results.push(visual::errors(state, c));
-    }
-    if let Some(error) = &page.error {
-        results = results.push(
-            row![
-                c.label(error, 15.0),
-                c.helper(
-                    Icon::RefreshCw,
-                    "Retry",
-                    Message::PickerSearch,
-                    !busy
-                )
-            ]
-            .align_y(iced::Alignment::Center)
-            .spacing(12),
-        );
-    } else if busy {
+    if busy && page.items.is_empty() {
         results = results.push(c.muted(
             if tab == PickerTab::Collections && !query.trim().is_empty() {
                 "Searching saved collections…"

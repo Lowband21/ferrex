@@ -16,6 +16,14 @@ pub fn update_feedback_ui(
     message: FeedbackMessage,
 ) -> DomainUpdateResult {
     match message {
+        FeedbackMessage::DismissAlert(key) => {
+            state.domains.ui.state.toast_manager.history.dismiss(key);
+            DomainUpdateResult::task(Task::none())
+        }
+        FeedbackMessage::ReviewAlert(key) => {
+            state.domains.ui.state.toast_manager.history.review = Some(key);
+            DomainUpdateResult::task(Task::none())
+        }
         FeedbackMessage::ClearError => {
             state.domains.ui.state.error_message = None;
             DomainUpdateResult::task(Task::none())

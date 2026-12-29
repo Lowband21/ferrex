@@ -6,6 +6,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.ferrex.android.ui.library.LocalLibrarySweep
 import com.ferrex.android.ui.library.PhoneLibraryCursor
 import com.ferrex.android.ui.library.rememberLibraryCursor
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.ui.connections.PhonePoster
 import com.ferrex.android.ui.connections.PosterShape
@@ -25,7 +28,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,7 +42,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -72,10 +73,6 @@ import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.BrowseMediaPresentation
 import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.LibraryMediaCard
-import com.ferrex.android.core.browse.MovieFilterMode
-import com.ferrex.android.core.browse.MovieSortMode
-import com.ferrex.android.core.browse.SeriesSortMode
-import com.ferrex.android.core.browse.SeriesFilterMode
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -156,12 +153,20 @@ internal fun LibraryDestinationContent(
 ) {
     val selection=com.ferrex.android.ui.watch.LocalBulkWatchActions.current?.selection
     val personalFolder = personal?.screen?.selected
+    // A background recheck can retire the selected folder.
+    if (personalFolder == null) CatalogFeedback(personal?.screen)
     val indexed = movieLibraryInfos + seriesLibraryInfos + movieLibraries.map { it.library } + seriesLibraries.map { it.library }
     val panels = shellPanels ?: remember { PhoneBrowsePanels() }
     val activeCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
     val activeInfo = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val fullCachedCount = movieLibraries.firstOrNull { it.library.id == activeInfo?.id }?.accessor?.movieCount ?: 0
     val summary = libraryQueryStatusSummary(selectedTab, activeInfo?.name, freshness, browseQuery)
+    if (browseQuery.currentOrder != null && personalFolder == null) {
+        browseQuery.state.error?.let {
+            FerrexFeedback("Couldn’t refresh Browse", it, FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Retry", onClick = onRetryQuery))
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = 16.dp).testTag(FerrexQaTags.Phone.Libraries)) {
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val columns = policy.columns(wide = layout == PhoneLibraryViewMode.Wide)
@@ -328,6 +333,8 @@ internal fun LibraryPickerRows(libraries: List<LibraryChoice>, selectedId: Strin
 internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, layout: PhoneLibraryViewMode) {
     val screen = libraries.screen
     val selected = screen.selected ?: return
+    CatalogFeedback(screen)
+    if (screen.busy) FerrexFeedback("Checking with the server…", kind = FeedbackKind.Progress)
     val state = rememberPersonalViewport(libraries, layout == PhoneLibraryViewMode.Wide)
     if (screen.visit.route is com.ferrex.presentation.core.CatalogRoute.Detail || screen.playback != null) {
         PersonalDetails(libraries, Modifier.fillMaxSize())
@@ -335,8 +342,6 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
     }
     val titles = screen.page?.titles.orEmpty()
     Column(Modifier.fillMaxSize()) {
-        if (screen.busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-        screen.notice?.let { Text(it, color = PhoneMediaColors.Secondary) }
         if (titles.isEmpty()) {
             if (screen.busy) return@Column
             val canScan = selected in screen.managed && screen.controls?.scan == true
@@ -391,12 +396,8 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
 private fun BoxScope.BrowseSummaryStatus(loading: Boolean, error: String?, onRetry: () -> Unit) {
     val showLoading by produceState(false, loading) { delay(if (loading) 400L else 250L); value = loading }
     if (error != null) {
-        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 8.dp)
-            .background(com.ferrex.android.ui.theme.ModernBrowseTheme.Drawer, RoundedCornerShape(4.dp)).padding(start = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(error, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary, modifier = Modifier.weight(1f))
-            TextButton(onClick = onRetry) { Text("Retry") }
-        }
+        FerrexFeedback("Artwork and summaries", error, FeedbackKind.WarningToast,
+            action = FerrexStatusAction("Retry", onClick = onRetry))
     } else if (showLoading) {
         LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp)
             .semantics { contentDescription = "Loading artwork and summaries" },

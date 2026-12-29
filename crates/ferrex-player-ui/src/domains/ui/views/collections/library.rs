@@ -13,11 +13,9 @@ use crate::{
         collections::{
             self, CollectionsMessage,
             commands::CollectionWorkspaceCommand as C,
-            projection::CollectionRows,
-            state::{CollectionWorkspace, EDIT_SOURCE_CHANGED},
+            projection::CollectionRows, state::CollectionWorkspace,
         },
         interaction_ui::InteractionMessage,
-        library_ui::LibraryUiMessage,
         menu::DesktopMenu,
         messages::UiMessage,
         sharing,
@@ -48,8 +46,8 @@ use ferrex_core::{
 };
 use ferrex_model::{ImageSize, MediaID};
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, attention, bar, empty, ends, failed, framed,
-    height, icon, label, loading,
+    Icon, Ink, Kit, Type, action, bar, empty, ends, failed, framed, height,
+    icon, label, loading,
     paint::{Edges, Paint, Side},
     press, prose, scroll, space, surface, tone, word,
 };
@@ -116,7 +114,6 @@ fn collection_content_at<'a>(
     let details = tab.is_some_and(|tab| tab.details_are_open(id));
     column![
         page.head(bounds.width, compact, details),
-        page.problems(),
         if details {
             page.details(refresh_state, compact)
         } else {
@@ -302,68 +299,6 @@ impl<'a> Page<'a> {
             .into()
     }
 
-    /// What did not work, and what to do about it. The titles stay in view.
-    fn problems(self) -> Element<'a, UiMessage> {
-        let kit = &self.kit();
-        let pictures = card_summaries::capability_error(self.state)
-            .or_else(|| card_summaries::error(self.state))
-            .map(|error| {
-                let again = LibraryUiMessage::CardSummaries(
-                    card_summaries::Message::Retry,
-                );
-                let words = "Some titles have no picture or details";
-                attention(kit, words, error).action(
-                    action(kit, "Try again")
-                        .bare()
-                        .id("collection-retry-pictures")
-                        .on_press(again.into()),
-                )
-            });
-        // Without any title the page says it instead of them.
-        let listed = || {
-            let input = self.workspace.and_then(|w| w.library_input());
-            input.is_some_and(|input| !input.rows.is_empty())
-        };
-        let titles = self.failure().filter(|_| listed());
-        let titles = titles.map(|(words, why, again)| {
-            attention(kit, words, why).action(again.bare())
-        });
-        Column::new()
-            .push(pictures)
-            .push(self.trouble())
-            .push(titles)
-            .into()
-    }
-
-    /// Why the collection could not be changed, or its saved titles not be
-    /// shown, and what does exactly that again.
-    fn trouble(self) -> Option<Element<'a, UiMessage>> {
-        use CollectionsMessage as M;
-        let kit = &self.kit();
-        let id = self.id();
-        let workspace = self.workspace?;
-        let why = workspace.error.as_deref()?;
-        let (words, why, name, again) = if self.is_editing() {
-            ("Nothing was changed", why, "Reload", M::Retry)
-        } else if workspace.lacks_saved_titles() {
-            let words = "The changes are saved, but not shown yet";
-            let why = why.strip_prefix("Saved. ").unwrap_or(why);
-            (words, why, "Try again", M::ReadSavedTitles(id))
-        } else {
-            let words = "The collection cannot be edited right now";
-            if why == EDIT_SOURCE_CHANGED {
-                (words, why, "Reload", M::Retry)
-            } else {
-                (words, why, "Try again", M::LoadEditSnapshot(id))
-            }
-        };
-        let again = action(kit, name)
-            .bare()
-            .id("collection-reload")
-            .on_press(again.into());
-        Some(attention(kit, words, why).action(again).into())
-    }
-
     /// The titles as they are now, or why there are none.
     fn titles(self) -> Element<'a, UiMessage> {
         let input = self.workspace.and_then(|w| w.library_input());
@@ -510,9 +445,6 @@ impl<'a> Page<'a> {
                 .busy(busy)
                 .on_press_maybe((!busy).then(|| update.into()))
         });
-        let failed = status.refresh_error.map(|error| {
-            attention(kit, "The collection was not updated", error)
-        });
         let updates = (!status.refresh_available)
             .then(|| "Refresh unavailable for this source".to_owned());
         let placed = shelf_placements_summary(&self.detail.shelf_placements);
@@ -537,7 +469,6 @@ impl<'a> Page<'a> {
             paint,
             Column::new()
                 .push(bar(kit, "Details").back(back).action(update))
-                .push(failed)
                 .push(facts),
         )
         .padding(1.0)

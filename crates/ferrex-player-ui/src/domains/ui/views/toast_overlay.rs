@@ -1,41 +1,20 @@
 //! What happened a moment ago, in the corner of the window.
 
 use crate::{
-    domains::ui::{
-        feedback_ui::{ActiveToast, FeedbackMessage, ToastLevel},
-        messages::UiMessage,
-    },
-    state::State,
+    common::messages::DomainMessage,
+    domains::ui::feedback_ui::{ActiveToast, FeedbackMessage, ToastLevel},
 };
-use ferrex_player_kit::{Kit, height, notice::News, space, toast};
-use iced::{
-    Alignment, Element, Length, Padding,
-    widget::{Column, Space, container},
-};
+use ferrex_player_kit::{Kit, notice::News, toast};
+use iced::Element;
 
-pub fn view_toast_overlay(state: &State) -> Element<'_, UiMessage> {
-    let toasts = &state.domains.ui.state.toast_manager.toasts;
-    if toasts.is_empty() {
-        return Space::new().width(0).height(0).into();
-    }
-    let kit = &state.domains.ui.state.size_provider.kit();
-    let toasts = toasts.iter().map(|toast| one(kit, toast));
-    let toasts = Column::with_children(toasts).spacing(kit.px(space::SMALL));
-    // The header stays free.
-    container(toasts)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: kit.px(height::HEADER + space::WIDE),
-            ..Padding::new(kit.px(space::WIDE))
-        })
-        .align_x(Alignment::End)
-        .align_y(Alignment::Start)
-        .into()
-}
-
-fn one<'a>(kit: &Kit, active: &'a ActiveToast) -> Element<'a, UiMessage> {
+pub(crate) fn one<'a>(
+    kit: &Kit,
+    active: &'a ActiveToast,
+    playback: bool,
+) -> Element<'a, DomainMessage> {
+    let send = |m: FeedbackMessage| DomainMessage::Ui(m.into());
     let news = match active.level {
+        ToastLevel::Info if playback => News::Attention,
         ToastLevel::Info => News::Plain,
         ToastLevel::Success => News::Good,
         ToastLevel::Warning => News::Attention,
@@ -43,10 +22,16 @@ fn one<'a>(kit: &Kit, active: &'a ActiveToast) -> Element<'a, UiMessage> {
     };
     // Pressing it closes it and sends its action.
     let follow = active.action.is_some();
-    toast(kit, news, active.message.as_str())
+    let item = toast(kit, news, active.message.as_str())
+        .id(format!("toast-action:{:?}", active.id))
+        .close_id(format!("toast-close:{:?}", active.id))
         .on_press_maybe(
-            follow.then(|| FeedbackMessage::ActivateToast(active.id).into()),
+            follow.then(|| send(FeedbackMessage::ActivateToast(active.id))),
         )
-        .on_close(FeedbackMessage::DismissToast(active.id).into())
-        .into()
+        .on_close(send(FeedbackMessage::DismissToast(active.id)));
+    if playback {
+        item.id("ordinary-playback-again").into()
+    } else {
+        item.into()
+    }
 }

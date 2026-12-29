@@ -70,6 +70,7 @@ pub enum HeaderTarget {
     NowPlaying,
     Account,
     WatchRecovery,
+    Notifications,
 }
 
 impl HeaderTarget {
@@ -86,6 +87,7 @@ impl HeaderTarget {
             Self::NowPlaying => "Devices",
             Self::Account => "Account",
             Self::WatchRecovery => "Retry watch update",
+            Self::Notifications => "Review warnings",
         }
     }
     pub fn message(self) -> UiShellMessage {
@@ -110,6 +112,9 @@ impl HeaderTarget {
                 UiShellMessage::TenFoot(Message::OpenRemoteController)
             }
             Self::Account => UiShellMessage::OpenAccount,
+            Self::Notifications => {
+                UiShellMessage::TenFoot(Message::ReviewWarnings)
+            }
             Self::WatchRecovery => {
                 UiShellMessage::TenFoot(Message::RetryBulkWatch)
             }
@@ -153,6 +158,10 @@ pub(crate) fn header_slots(
             )
             .then_some(HeaderTarget::Connections),
         )
+        .chain(
+            super::super::feedback_ui::alerts::can_review(state)
+                .then_some(HeaderTarget::Notifications),
+        )
 }
 
 pub(crate) fn header_targets(state: &State) -> Vec<HeaderTarget> {
@@ -170,6 +179,7 @@ pub enum Message {
     BackToTop,
     Input(SpatialAction),
     RetryBulkWatch,
+    ReviewWarnings,
     OpenConnections,
     WidgetInput {
         action: SpatialAction,
@@ -371,7 +381,7 @@ pub fn synchronize_controller(state: &mut State) {
         )
     });
     let signature = format!(
-        "{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}:{}",
+        "{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}:{}:{:?}",
         binding.map(|b| (b.window, b.generation)),
         tenfoot::route(state),
         super::remote_scope::current_scene(state),
@@ -381,6 +391,7 @@ pub fn synchronize_controller(state: &mut State) {
         state.domains.ui.state.tenfoot_shell.confirm_sign_out,
         state.domains.ui.state.poster_menu_open,
         crate::remote::controller::scene(state),
+        super::super::feedback_ui::alerts::scene(state),
     );
     let shell = &mut state.domains.ui.state.tenfoot_shell;
     if shell.controller_signature.as_ref() != Some(&signature) {
@@ -1326,6 +1337,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 super::super::connections::Message::Start,
             );
         }
+        Message::ReviewWarnings => {
+            super::super::feedback_ui::alerts::review(state);
+        }
         Message::RetryBulkWatch => {
             if super::super::bulk_watch::recovery_footer_visible(state) {
                 return super::super::bulk_watch::update(
@@ -1349,15 +1363,28 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::ActivateHeader(target) => {
             state.domains.ui.state.tenfoot_shell.browse_library_picker = false;
-            if !matches!(target, HeaderTarget::Back | HeaderTarget::Connections)
-            {
+            if !matches!(
+                target,
+                HeaderTarget::Back
+                    | HeaderTarget::Connections
+                    | HeaderTarget::Notifications
+            ) {
                 state.domains.ui.state.tenfoot_shell.remembered_header =
                     Some(target);
             }
-            state.domains.ui.state.tenfoot_shell.header_focus = None;
+            // A warning opens over this page. Keep the controller on its
+            // button when the user closes the dialog without acting.
+            if target != HeaderTarget::Notifications {
+                state.domains.ui.state.tenfoot_shell.header_focus = None;
+            }
             return super::update_shell_ui(state, target.message());
         }
         Message::Input(action) => {
+            if let Some(result) =
+                super::super::feedback_ui::alerts::spatial(state, action)
+            {
+                return result;
+            }
             if let Some(result) =
                 super::super::playback_ui::ordinary::finder::spatial(
                     state, action,
@@ -1451,6 +1478,15 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     SpatialAction::Back
                     | SpatialAction::Move(SpatialDirection::Right) => {
                         update(state, Message::FocusContent)
+                    }
+                    SpatialAction::Move(SpatialDirection::Down)
+                        if super::super::feedback_ui::alerts::can_review(
+                            state,
+                        ) =>
+                    {
+                        state.domains.ui.state.tenfoot_shell.header_focus =
+                            Some(HeaderTarget::Notifications);
+                        DomainUpdateResult::task(Task::none())
                     }
                     SpatialAction::Move(SpatialDirection::Up) => {
                         state.domains.ui.state.tenfoot_shell.header_focus =

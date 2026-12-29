@@ -2,6 +2,9 @@
 
 package com.ferrex.android.ui.player
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -108,6 +111,8 @@ internal fun rememberStory(
     val display = remember(context) { StoryCardPreference(context) }
     val generation = host.nativeGeneration
     val controls = host.controlGeneration
+    var playerNotice by remember(route, generation) { mutableStateOf<String?>(null) }
+    playerNotice?.let { FerrexFeedback(it, kind = FeedbackKind.Toast, toastAlignment = Alignment.TopCenter, onDismiss = { playerNotice = null }) }
     val story = remember(host, lifecycle, route, parent, attachment, generation, controls) {
         host.storyConnection(route)?.let { connection ->
             StorySession(connection, parent, scope,
@@ -122,9 +127,7 @@ internal fun rememberStory(
                 sourcePin = host.storySourcePin,
                 initiallyHidden = display.hidden,
                 saveHidden = { display.hidden = it },
-                playerNotice = { message ->
-                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
-                },
+                playerNotice = { message -> playerNotice = message },
             )
         }
     } ?: return null
@@ -161,14 +164,17 @@ internal fun StoryPanel(story: StorySession, tv: Boolean, parent: Player) {
     ) {
         CompositionLocalProvider(LocalDensity provides density) {
             val reader = story.reader
-            Box(Modifier.fillMaxSize().onPreviewKeyEvent { reader == null && story.mediaKey(it.nativeKeyEvent) }) {
-                if (reader != null) {
-                    StoryVideo(story, reader, parent, tv, captions) { captions = !captions }
-                } else {
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f)).safeDrawingPadding().imePadding()
-                        .padding(14.dp), contentAlignment = Alignment.Center) {
-                        Surface(Modifier.widthIn(max = 500.dp).fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-                            StoryChoices(story, tv)
+            FerrexFeedbackHost(tv) {
+                if (!story.exchanging) story.message?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
+                Box(Modifier.fillMaxSize().onPreviewKeyEvent { reader == null && story.mediaKey(it.nativeKeyEvent) }) {
+                    if (reader != null) {
+                        StoryVideo(story, reader, parent, tv, captions) { captions = !captions }
+                    } else {
+                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f)).safeDrawingPadding().imePadding()
+                            .padding(14.dp), contentAlignment = Alignment.Center) {
+                            Surface(Modifier.widthIn(max = 500.dp).fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+                                StoryChoices(story, tv)
+                            }
                         }
                     }
                 }
@@ -254,7 +260,7 @@ internal fun StoryChoices(story: StorySession, tv: Boolean) {
                 }
             }
             else -> {
-                story.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+
                 when {
                     story.unverified -> {
                         Text(if (story.reportFailed) "Couldn’t save the last few seconds. Check your connection, verify Story and play a little more."
@@ -338,7 +344,7 @@ private fun StoryScenePicker(
                     Text("Play from a scene", style = MaterialTheme.typography.headlineSmall)
                     Text(selected.name, style = MaterialTheme.typography.titleMedium)
                     Text("Choose where to start this full edit. It may show scenes you haven’t watched. Your place is saved separately from the original video.")
-                    story.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+
                 }
             }
             items(rows, key = { it.ordinal }) { row ->

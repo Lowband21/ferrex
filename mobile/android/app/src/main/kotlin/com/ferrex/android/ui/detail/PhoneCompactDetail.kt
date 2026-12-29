@@ -2,6 +2,9 @@
 
 package com.ferrex.android.ui.detail
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -145,6 +148,26 @@ internal fun PhoneCompactDetail(
         }
         credits.revealed()
     }
+    composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
+    composition.recovery.forEach { notice -> PhoneDetailRecoveryNotice(notice) }
+    if (bar.retries.isEmpty()) page.statusNote?.let { FerrexFeedback("Watch progress", it, FeedbackKind.WarningToast) }
+    bar.retries.forEach { retry ->
+        val write = (retry.target as? WatchBarTarget.Action)?.action?.source == com.ferrex.presentation.core.DetailActionKind.RetryWatchWrite
+        PhoneDetailRecoveryNotice(PhoneDetailRecovery(page.statusNote ?: "Progress unavailable", "Retry", retry.enabled) {
+            retry.select(callbacks.onAction)
+        }, if (write) FeedbackKind.Alert else FeedbackKind.WarningToast)
+    }
+    page.recovery.freshness?.takeIf { it.kind != DetailFreshnessKind.Fresh }?.let { freshness ->
+        val retry = page.recovery.actions.firstOrNull { it.kind == DetailPageActionKind.RetryCache }
+        PhoneDetailRecoveryNotice(PhoneDetailRecovery(when (freshness.kind) {
+            DetailFreshnessKind.Syncing -> freshness.title
+            DetailFreshnessKind.Empty -> "Details unavailable"
+            DetailFreshnessKind.StaleOffline -> "Offline details"
+            else -> "Couldn't update details"
+        }, retry?.let { "Retry" }, retry?.enabled ?: false, retry?.let { { callbacks.onAction(it) } }),
+            if (freshness.kind == DetailFreshnessKind.Syncing) FeedbackKind.Progress else FeedbackKind.WarningToast)
+    }
+
     PhonePageColumn(
         state = scroll,
         // Inset the scroll layer once. Some older Android renderers clip its
@@ -230,7 +253,6 @@ internal fun PhoneCompactDetail(
                     }
                     Text(hint, style = MaterialTheme.typography.bodySmall)
                 }
-                composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
                 bar.primary?.takeIf { !it.enabled }?.let { Text(it.reason ?: "Playback unavailable", style = MaterialTheme.typography.bodySmall) }
             }
         }
@@ -282,25 +304,15 @@ internal fun PhoneCompactDetail(
         rails.drop(preceding).forEach { railItem(it) }
         item(key = "recovery") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                composition.recovery.forEach { notice -> PhoneDetailRecoveryNotice(notice) }
-                bar.retries.forEach { retry ->
-                    PhoneDetailRecoveryNotice(PhoneDetailRecovery("Progress unavailable", "Retry", retry.enabled) { retry.select(callbacks.onAction) })
-                }
-                page.recovery.freshness?.takeIf { it.kind != DetailFreshnessKind.Fresh }?.let { freshness ->
-                    val retry = page.recovery.actions.firstOrNull { it.kind == DetailPageActionKind.RetryCache }
-                    PhoneDetailRecoveryNotice(PhoneDetailRecovery(when (freshness.kind) {
-                        DetailFreshnessKind.Syncing -> freshness.title
-                        DetailFreshnessKind.Empty -> "Details unavailable"
-                        DetailFreshnessKind.StaleOffline -> "Offline details"
-                        else -> "Couldn't update details"
-                    }, retry?.let { "Retry" }, retry?.enabled ?: false, retry?.let { { callbacks.onAction(it) } }))
-                }
                 TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp).testTag("phone-detail-details")) { Text(if (expanded) "Hide details" else "Details") }
                 if (expanded) {
                     // Original diagnostic and recovery contracts remain reachable without dominating the page.
                     composition.technicalDetails()
                     page.facts.forEach { Text("${it.label}: ${it.value}", style = MaterialTheme.typography.bodySmall) }
-                    presentation.slabs.forEach { slab -> FerrexDetailStatusSlab(slab, page.recovery.actions, mode, callbacks) }
+                    presentation.slabs.forEach { slab ->
+                        Text(listOf(slab.title, slab.message).filter(String::isNotBlank).joinToString(" · "),
+                            modifier = Modifier.testTag(slab.testTag), style = MaterialTheme.typography.bodySmall)
+                    }
                     page.recovery.actions.filter { it.kind != DetailPageActionKind.Back }.forEach { action ->
                         TextButton(enabled = action.enabled, onClick = { callbacks.onAction(action) }) { Text(action.label) }
                     }
@@ -314,15 +326,12 @@ internal fun PhoneCompactDetail(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PhoneDetailRecoveryNotice(notice: PhoneDetailRecovery) {
-    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(notice.label, modifier = Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodyMedium)
-        if (notice.actionLabel != null && notice.onAction != null) TextButton(onClick = notice.onAction, enabled = notice.enabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(notice.actionLabel) }
-    }
+internal fun PhoneDetailRecoveryNotice(notice: PhoneDetailRecovery, kind: FeedbackKind = FeedbackKind.Alert) {
+    val action = if (notice.actionLabel != null && notice.onAction != null)
+        FerrexStatusAction(notice.actionLabel, enabled = notice.enabled, onClick = notice.onAction) else null
+    FerrexFeedback(notice.label, kind = kind, action = action)
 }
-
 
 /** Phone-only card material. Identity/order and activation stay with the shared page/presenter. */
 @Composable

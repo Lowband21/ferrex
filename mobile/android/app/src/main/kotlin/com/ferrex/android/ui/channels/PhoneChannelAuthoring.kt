@@ -1,8 +1,10 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFieldGuidance
+import com.ferrex.android.ui.components.FerrexFeedback
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import kotlin.math.roundToInt
@@ -52,6 +54,9 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     libraryOf: (CollectionMediaId) -> String? = { null }) {
     val form = model.form
     val missing = form.outOfScopePicks(libraryOf)
+    if (model.issues.any { it.code == "channel_definition_changed" }) {
+        FerrexFeedback("The saved channel changed", "Your draft is here for comparison. Discard it to edit the latest version.", FeedbackKind.WarningToast)
+    }
     val selection = (form.draft as? ChannelAuthoringDraft.Finite)?.request?.let {
         (listOf(it.library_id) + it.additional_library_ids).filter(String::isNotBlank)
     }.orEmpty()
@@ -99,10 +104,8 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                     ChannelInput(form.draft.title(), { onEdit(ChannelFormEdit.Title(it)) }, Modifier.fillMaxWidth(), enabled = editable,
                         label = "Channel name", placeholder = if (personal == null) "Friday movie night" else "Weeknight mix",
                         maxLines = 3, isError = model.issues.any { it.code == "channel_title_too_long" })
-                    if (model.issues.any { it.code == "channel_title_too_long" }) Text("Choose a shorter name.", color = MaterialTheme.colorScheme.error)
+                    FerrexFieldGuidance("Choose a shorter name.".takeIf { model.issues.any { it.code == "channel_title_too_long" } })
                     recovery()
-                    if (model.issues.any { it.code == "channel_definition_changed" })
-                        Text("The saved channel changed. Your draft is here for comparison. Discard it to edit the latest version.", color = MaterialTheme.colorScheme.error)
                 }
             }
             when (model) {
@@ -435,8 +438,8 @@ internal fun PhoneChannelTurnLengthControls(model: ChannelAuthoringReadModel.Per
                 Text("Uses whole episodes or movies.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
-        issues.firstOrNull()?.let { issue ->
-            Text(when (issue.code) {
+        FerrexFieldGuidance(issues.firstOrNull()?.let { issue ->
+            when (issue.code) {
                 "channel_turn_unavailable" -> "This turn length is unavailable."
                 "channel_turn_count_required" -> "Enter an episode count."
                 "channel_turn_count_limit" -> "Choose 1–${model.choices.maxTurnItems} episodes."
@@ -444,8 +447,8 @@ internal fun PhoneChannelTurnLengthControls(model: ChannelAuthoringReadModel.Per
                 "channel_turn_duration_required" -> "Enter a duration."
                 "channel_turn_duration_invalid" -> "Enter a positive duration with seconds below 60."
                 else -> "Review this turn length."
-            }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
+            }
+        })
     }
 }
 

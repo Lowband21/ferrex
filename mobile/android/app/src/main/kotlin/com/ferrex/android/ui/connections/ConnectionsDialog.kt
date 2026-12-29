@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.connections
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -201,7 +204,9 @@ internal fun ConnectionDialog(
                             Choice("Close", icon = "close", iconOnly = compact) { entry.replace(trail, null) }
                         }
                         key(entry, trail.current.request, trail.steps.size) {
-                            ConnectionResults(entry, trail, images, loader, cover, backdrop, onDetails, tv, first, turned) { turned = it }
+                            FerrexFeedbackHost(tv) {
+                                ConnectionResults(entry, trail, images, loader, cover, backdrop, onDetails, tv, first, turned) { turned = it }
+                            }
                         }
                     }
                 }
@@ -306,6 +311,8 @@ private fun ConnectionResults(
         return
     }
 
+    data.notice?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
+    error?.let { FerrexFeedback("Connections", it, onDismiss = { error = null }) }
     val entryProgress = remember { Animatable(0f) }
     LaunchedEffect(data) { entryProgress.animateTo(1f, tween(200)) }
     val distance = if (trail.returning) (-32).dp else 32.dp
@@ -473,7 +480,6 @@ private fun Origin(
             }
         }
         if (page.profile != null) about()
-        page.notice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Colors.Teal) }
         choices?.invoke()
         page.searchHint?.let { hint ->
             OutlinedTextField(query, { if (it.codePointCount(0, it.length) <= 96) update(it) },

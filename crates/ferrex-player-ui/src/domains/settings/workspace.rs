@@ -145,6 +145,7 @@ pub struct Workspace {
     pub busy: bool,
     /// It is only busy with reading a page, which nobody has to wait for.
     reading: bool,
+    pub(crate) read_failed: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
     pub confirm: Option<Action>,
@@ -188,6 +189,7 @@ impl Workspace {
     /// The number of the next question. An answer to an earlier one is late.
     fn ask(&mut self) -> u64 {
         self.busy = true;
+        self.read_failed = false;
         self.generation = next_request();
         self.generation
     }
@@ -329,6 +331,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Loaded(asked, page) if asked == w.generation => {
             w.busy = false;
             w.reading = false;
+            w.read_failed = page.is_err();
             match page {
                 Ok(loaded) => w.show(loaded),
                 Err(error) => w.error = Some(error),
@@ -338,7 +341,15 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Finished(asked, outcome) if asked == w.generation => {
             w.busy = false;
             match outcome {
-                Ok(outcome) => w.finish(outcome),
+                Ok(outcome) => {
+                    if let Outcome::Read {
+                        done: true, words, ..
+                    } = &outcome
+                    {
+                        state.domains.ui.state.toast_manager.success(words);
+                    }
+                    w.finish(outcome)
+                }
                 Err(error) => {
                     w.error = Some(error);
                     Task::none()
@@ -468,6 +479,7 @@ fn send(state: &mut State, change: Change) -> Task<DomainMessage> {
     };
     let asked = w.ask();
     w.reading = false;
+    w.read_failed = false;
     w.error = None;
     w.notice = None;
     let auth = state.domains.auth.state.auth_service.clone();

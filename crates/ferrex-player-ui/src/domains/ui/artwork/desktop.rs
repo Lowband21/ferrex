@@ -5,8 +5,8 @@ use super::{
     *,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, attention, bar, cell, empty, ends, failed,
-    field, framed, icon, item, label, loading,
+    Icon, Ink, Kit, Type, action, bar, cell, empty, ends, failed, field,
+    framed, icon, item, label, loading,
     notice::working,
     paint::{Edges, Paint, Side},
     panel, press, prose, scroll, slider,
@@ -73,13 +73,7 @@ impl<'a> Desk<'a> {
                 .width(Length::FillPortion(3));
             row![picture, sources].height(Length::Fill).into()
         };
-        let page = column![
-            self.top(narrow),
-            self.pictures(narrow),
-            // What is below keeps the keyboard when a problem comes or goes.
-            Column::new().push(self.problem()),
-            below,
-        ];
+        let page = column![self.top(narrow), self.pictures(narrow), below,];
         panel(page.height(Length::Fill)).into()
     }
 
@@ -162,29 +156,6 @@ impl<'a> Desk<'a> {
             }
         });
         tabs(kit, cells).into()
-    }
-
-    /// What did not work, and what to do about it.
-    fn problem(self) -> Option<Element<'a, UiMessage>> {
-        let (kit, editor) = (&self.kit, self.editor);
-        // While it uploads again it stays, and so does the keyboard.
-        let again = editor.pending_upload.is_some().then(|| {
-            action(kit, "Retry upload")
-                .bare()
-                .id("artwork-Retry upload")
-                .busy(editor.busy)
-                .on_press(Message::RetryUpload.into())
-        });
-        let words = match &editor.error {
-            Some(error) => error.as_str(),
-            None if again.is_some() && !editor.busy => {
-                "The upload is not finished."
-            }
-            None => return None,
-        };
-        let (what, next) = words.split_once(". ").unwrap_or((words, ""));
-        let what = what.trim_end_matches('.');
-        Some(attention(kit, what, next).action(again).into())
     }
 
     /// The picture as it will look, and which part of it shows.

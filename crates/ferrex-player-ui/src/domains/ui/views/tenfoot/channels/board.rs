@@ -69,7 +69,6 @@ fn board_contents<'a>(
                     Message::Back,
                     true
                 ),
-                controls::errors(state, c),
             ]
             .spacing(c.scale(24.0))
             .into(),
@@ -158,9 +157,7 @@ fn board_contents<'a>(
     );
     let mut content = column![navigation.wrap(), heading].spacing(c.scale(18.));
     if section == Section::Activity {
-        content = content
-            .push(super::supplement::activity(state, c, id))
-            .push(controls::errors(state, c));
+        content = content.push(super::supplement::activity(state, c, id));
         return board_page(c, id, content.into());
     }
     if section == Section::Schedule {
@@ -251,11 +248,7 @@ fn board_contents<'a>(
                 .spacing(c.scale(14.0)),
             );
         }
-        return board_page(
-            c,
-            id,
-            content.push(controls::errors(state, c)).into(),
-        );
+        return board_page(c, id, content.into());
     }
     let shared = state.guide.shared(id);
     if !shared
@@ -297,11 +290,7 @@ fn board_contents<'a>(
             .padding(c.scale(24.))
             .width(Length::Fill)
             .style(move |_| c.palette.panel(c.palette.panel));
-        return board_page(
-            c,
-            id,
-            content.push(panel).push(controls::errors(state, c)).into(),
-        );
+        return board_page(c, id, content.push(panel).into());
     }
     let takeover = state.takeover_offered(id);
     let retained=crate::domains::ui::channels::playback_bridge::personal::retained_ticket(c.root)
@@ -497,13 +486,9 @@ fn board_contents<'a>(
                 ..c.palette.panel(c.palette.panel)
             }),
     );
-    content = content.push(playback_status(state, c, id));
+
     if shared {
-        return board_page(
-            c,
-            id,
-            content.push(controls::errors(state, c)).into(),
-        );
+        return board_page(c, id, content.into());
     }
     if let Some(turn) = &board.current {
         if turn.items.len() > board.item_index.saturating_add(1) {
@@ -547,7 +532,6 @@ fn board_contents<'a>(
         }
     }
     content = content.push(forecast(state, c, board, viewport_width));
-    content = content.push(controls::errors(state, c));
     board_page(c, id, content.into())
 }
 
@@ -681,47 +665,6 @@ pub(super) fn detail(
     })
 }
 
-fn playback_status<'a>(
-    state: &'a PersonalState,
-    c: PresentationContext<'a>,
-    id: Uuid,
-) -> Element<'a, DomainMessage> {
-    let mut content = column![].spacing(c.scale(14.0));
-    if state.playback_pending.is_some() {
-        content = content.push(c.muted(
-            if state.playback_error.is_some() {
-                "Playback unconfirmed"
-            } else {
-                "Playback pending…"
-            },
-            24.0,
-        ));
-    }
-    if let Some(error) = state.playback_error_for(id)
-        && !state.takeover_offered(id)
-    {
-        content = content.push(c.label(error.to_string(), 24.0));
-        content = content.push(if state.playback_pending.is_some() {
-            controls::helper(
-                c,
-                Icon::RefreshCw,
-                "Retry playback action",
-                Message::RetryPlayback,
-                true,
-            )
-        } else {
-            controls::helper(
-                c,
-                Icon::RefreshCw,
-                "Reload channel",
-                Message::Refresh,
-                true,
-            )
-        });
-    }
-    content.into()
-}
-
 fn forecast<'a>(
     state: &'a PersonalState,
     c: PresentationContext<'a>,
@@ -759,19 +702,7 @@ fn forecast<'a>(
         )
     ]
     .spacing(c.scale(18.0));
-    if state.forecast_error.is_some() {
-        content = content.push(c.label(
-            if committed {
-                "Upcoming refresh failed · Current turn kept"
-            } else {
-                "Upcoming refresh failed"
-            },
-            24.0,
-        ));
-        if let Some(error) = &state.forecast_error {
-            content = content.push(c.muted(error, 22.0));
-        }
-    } else if future.is_stale() {
+    if future.is_stale() && state.forecast_error.is_none() {
         content = content.push(c.muted("Upcoming out of date", 24.0));
     }
     if future.is_stale() || state.forecast_error.is_some() {

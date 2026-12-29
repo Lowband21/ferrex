@@ -243,7 +243,9 @@ async fn terminal_failure_survives_restart_and_explicit_retry_uses_fresh_identit
         let path = dir.path().join("failed.json");
         let (mut state, api) = fixture(&path).await;
         let original = failed_discover(&mut state, &api, kind).await;
-        assert!(view::status(&state, 1.0).is_some());
+        assert!(
+            view::stopped(&state, &ferrex_player_kit::Kit::new(1.0)).is_some()
+        );
         restart(&mut state, &path).await;
         assert_eq!(api.discovery_requests().len(), 1, "restore is GET-only");
         assert!(api.reviewed_reads().contains(&original.request_id));
@@ -274,7 +276,9 @@ async fn terminal_failure_survives_restart_and_explicit_retry_uses_fresh_identit
             assert_eq!(failure.details.missing_clause_mappings, Some(1));
         }
         assert!(state.domains.ui.state.exploration.failed_retry_available());
-        assert!(view::status(&state, 1.0).is_some());
+        assert!(
+            view::stopped(&state, &ferrex_player_kit::Kit::new(1.0)).is_some()
+        );
         state.domains.search.state.query =
             "a different search entered later".into();
         act(&mut state, Message::RetryFailed).await;
@@ -336,7 +340,7 @@ async fn filtered_failure_requires_edited_prompt_and_preserves_original_settings
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             iced::Size::new(646., 369.),
-            view::status(&state, 1.).unwrap(),
+            view::stopped(&state, &ferrex_player_kit::Kit::new(1.0)).unwrap(),
         );
         assert!(
             ui.find(iced_test::selector::id("exploration-retry-failed"))

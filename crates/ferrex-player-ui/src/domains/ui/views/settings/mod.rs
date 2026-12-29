@@ -20,14 +20,10 @@ use crate::{
     state::State,
 };
 use ferrex_player_kit::{
-    Icon, Kit, Room, Seam, attention, over, panel, rail, scroll, section,
-    workbench,
+    Icon, Kit, Room, Seam, over, panel, rail, scroll, section, workbench,
     workbench::{Rail, inspector_seam},
 };
-use iced::{
-    Element,
-    widget::{Column, column},
-};
+use iced::Element;
 
 const DETAILS: Seam = inspector_seam("settings.details");
 
@@ -63,13 +59,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         #[cfg(not(feature = "demo"))]
         SettingsSection::Demo => iced::widget::Space::new().into(),
     };
-    let error = state.domains.settings.preferences.error.as_deref();
-    let error = error.map(|error| {
-        attention(kit, "This device did not keep the change", error)
-    });
-    // The notice has its place without an error too, so that the page keeps
-    // the keyboard and how far it was scrolled.
-    let page = column![Column::new().push(error), page];
     let room = Room::new(kit, state.window_size);
     let panes = &state.domains.settings.panes;
     let moved = |change| SettingsUiMessage::Pane(change).into();

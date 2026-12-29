@@ -100,12 +100,7 @@ private struct PlayerTracks: View {
 
     var body: some View {
         List {
-            if let error {
-                Section {
-                    Text(error)
-                    Button("Try again") { attempt += 1 }
-                }
-            } else if let tracks {
+            if let tracks {
                 Section("Audio") {
                     if tracks.audio.isEmpty {
                         Text("No alternate audio tracks").foregroundStyle(.secondary)
@@ -122,15 +117,20 @@ private struct PlayerTracks: View {
                     }
                     rows(tracks.subtitles, audio: false)
                 }
-            } else {
+            } else if error == nil {
                 ProgressView("Loading tracks…")
+            } else {
+                Button("Reload tracks") { attempt += 1 }
             }
         }
         .disabled(changing)
         .overlay { if changing { ProgressView() } }
+        .ferrexFeedback(error.map { message in
+            FerrexFeedback("Audio and subtitles", message, kind: .warningToast,
+                           action: FerrexStatusAction("Try again") { attempt += 1 })
+        })
         .task(id: attempt) {
             self.error = nil
-            tracks = nil
             do { tracks = try await owner.playbackTracks() }
             catch { if !Task.isCancelled { self.error = "Tracks are unavailable right now." } }
         }

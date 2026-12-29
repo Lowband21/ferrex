@@ -1,5 +1,8 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,8 +21,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.PopupProperties
-import com.ferrex.presentation.core.SaveNotice
 import com.ferrex.presentation.core.SavePhase
 import kotlinx.coroutines.delay
 import coil.ImageLoader
@@ -33,28 +34,6 @@ import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 internal data class TvCollectionAction(val id: String, val label: String, val enabled: Boolean = true, val failed: Boolean = false, val select: () -> Unit)
-
-/**
- * A save outcome reached out of sight (D24), as one remote-focusable line over the current screen:
- * select reopens its operation; Back, or a few seconds, close it.
- */
-@Composable
-internal fun TvCollectionSaveNotice(notice: SaveNotice, onSelect: () -> Unit, onDismiss: () -> Unit) {
-    LaunchedEffect(notice) { delay(6_000); onDismiss() }
-    TvScaledPopup(alignment = Alignment.BottomCenter, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
-        // The popup composes in its own window; focus is requested there, once its button exists.
-        val focus = remember(notice) { FocusRequester() }
-        LaunchedEffect(notice) { runCatching { focus.requestFocus() } }
-        CompositionLocalProvider(LocalTvFocusAllowed provides true) {
-            Surface(Modifier.padding(28.dp).widthIn(max = 620.dp), color = MaterialTheme.colorScheme.surface) {
-                TvCompactButton(notice.text.en, onSelect, Modifier.padding(8.dp), focusRequester = focus, testTag = "tv-collection-notice") {
-                    TvCompactText(notice.text.en, TvCompactTextRole.Control, maxLines = 2,
-                        color = if (notice.failed) MaterialTheme.colorScheme.error else null)
-                }
-            }
-        }
-    }
-}
 
 /** A separate window owns remote input; operation identity outlives dismissal. */
 @Composable
@@ -190,8 +169,9 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.directoryGap)) {
         if (inspection==null) {
             Column(Modifier.width(TvCompactGeometry.directoryWidth).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            if (state.directoryLoading) TvCompactText("Loading collections…")
-            state.directoryError?.let { TvCompactText("Couldn't load collections · Refresh to retry") }
+            if (state.directoryLoading) FerrexFeedback("Loading collections…", kind = FeedbackKind.Progress)
+            if (state.directoryError != null) FerrexFeedback("Couldn’t load collections", kind = FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Refresh") { if (admitted()) controller.loadDirectory() })
             if (!state.directoryLoading && state.directoryError == null && state.destinations.isEmpty()) TvCompactText("No saved collections yet")
             val entries = listOfNotNull(onBuild?.let { TvCollectionAction("builder", builderLabel, select = it) }) +
                 state.destinations.map { d -> TvCollectionAction("destination:${d.identity.id}",d.title) { if (controller.state.value.authority==state.authority) onInspect(d.identity.id,d.title) } } +
@@ -258,15 +238,17 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
                 TvCompactText("${summary.visibility.replaceFirstChar { it.uppercase() }} · View only", TvCompactTextRole.Metadata)
             }
             if (shownCollectionId == null) TvCompactText("Select a collection")
-            if (loading) TvCompactText("Loading collection…")
-            error?.let {
-                TvCompactText("Couldn't refresh collection")
-                TvCollectionActions(listOf(TvCollectionAction("retry-members", "Retry") {
-                    if (admitted()) {
-                        if (inspection != null && controller.state.value.inspection?.id == inspection.id) controller.refreshInspection()
-                        else directoryPreview?.let { controller.preview(it.collectionId) }
-                    }
-                }), restorer, "collection-recovery", members.isEmpty())
+            if (loading) FerrexFeedback("Loading collection…", kind = FeedbackKind.Progress)
+            if (error != null) {
+                // A directory preview follows D-pad movement. Only an explicit open should take focus.
+                FerrexFeedback("Couldn’t refresh collection", previewTitle.orEmpty(),
+                    if (inspection == null) FeedbackKind.WarningToast else FeedbackKind.Alert,
+                    subject = shownCollectionId, action = FerrexStatusAction("Retry") {
+                        if (admitted()) {
+                            if (inspection != null && controller.state.value.inspection?.id == inspection.id) controller.refreshInspection()
+                            else directoryPreview?.let { controller.preview(it.collectionId) }
+                        }
+                    })
             }
             if (shownCollectionId != null && !loading && members.isEmpty() && error == null) TvCompactText("No members")
             TvCollectionMemberGrid(members,cardForMember,showWide,inspection==null,images,imageLoader,scope,restorer,gridState,

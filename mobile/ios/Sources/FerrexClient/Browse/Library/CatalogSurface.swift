@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import ImageIO
 import FerrexConnectFfi
 import FerrexPresentationCore
@@ -110,6 +111,17 @@ private extension CatalogTitle {
     }
 }
 
+extension CatalogBrowser.Screen {
+    @MainActor var feedback: FerrexFeedback? {
+        guard let notice else { return nil }
+        switch noticeKind {
+        case .confirmation: return FerrexFeedback(notice, kind: .toast)
+        case .warning: return FerrexFeedback(notice, kind: .warningToast)
+        case .failedAction: return FerrexFeedback(notice)
+        }
+    }
+}
+
 struct PersonalLibraryContent: View {
     let browser: CatalogBrowser
     let layout: BrowseLayout
@@ -150,15 +162,14 @@ struct PersonalLibraryContent: View {
                 LibraryPageButtons(browser: browser, screen: screen)
             } else if !screen.busy {
                 let owner = browser.managed.contains { $0.id == browser.selected?.id }
-                BrowseStatusBand(title: "No videos yet",
+                BrowseEmptyState(title: "No videos yet",
                                  message: owner && screen.controls?.scan == true ? "Scan the folders in Administration under Libraries." : "")
                     .padding(16)
             }
-            if screen.busy { ProgressView().padding() }
-            if let notice = screen.notice { Text(notice).font(.footnote).padding(12) }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay { if screen.busy { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
         .privacySensitive()
     }
 

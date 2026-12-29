@@ -1,7 +1,7 @@
 //! How the account signs in: password, PIN, and whether this device asks at
 //! all.
 
-use super::{account, below, said};
+use super::account;
 use crate::{
     domains::{
         auth::security::secure_credential::SecureCredential,
@@ -12,9 +12,9 @@ use crate::{
 };
 use ferrex_player_auth::pin_policy::{PIN_LONGEST_ANYWHERE, PinPolicyRules};
 use ferrex_player_kit::{
-    Ink, Kit, Type, action, field,
+    Ink, Kit, action, field,
     paint::{Paint, Side},
-    pin, prose, setting, space, statement, surface, switch, tone,
+    pin, setting, space, statement, surface, switch, tone,
 };
 use iced::{
     Element, Length, Padding,
@@ -89,14 +89,7 @@ pub(in super::super) fn sign_in<'a>(
         .push(Column::new().push(pin_form))
         .push(by_itself)
         .push(forget);
-    let page = super::super::scrolls(state, kit, rows);
-    // The form for the password says itself what went wrong.
-    let notice = if security.showing_password_change {
-        None
-    } else {
-        said(kit, &settings.workspace)
-    };
-    below(notice, page)
+    super::super::scrolls(state, kit, rows)
 }
 
 /// Enter in an input goes on to the next one.
@@ -119,7 +112,7 @@ fn form<'a>(
     let first = first.unwrap_or_else(|| Space::new().into());
     let first = surface(Paint::none(), first)
         .padding(Padding::ZERO.bottom(kit.px(below)));
-    let error = error.map(|error| prose(kit, error, Type::Small, Ink::Danger));
+    let error = field::guidance(kit, error);
     let actions = Row::with_children(actions)
         .spacing(kit.px(space::SMALL))
         .wrap();

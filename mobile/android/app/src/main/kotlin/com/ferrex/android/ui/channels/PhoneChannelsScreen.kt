@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -14,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.channels.*
-import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.*
@@ -117,14 +118,16 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                 artModifier.clip(RoundedCornerShape(4.dp)), category = key.category)
             else ChannelCover(title.orEmpty(), artModifier)
         }
+        ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, ::retryRecovery) {
+            feature.controller.discardAndReload()
+        }
+        notice?.let { FerrexFeedback("Channels", it, onDismiss = { notice = null }) }
+        if (openingDetails) FerrexFeedback("Opening details…", kind = FeedbackKind.Progress)
+        if (model.forecastFailure != null && model.authoring == null) {
+            FerrexFeedback("Upcoming turns unavailable.", kind = FeedbackKind.WarningToast)
+        }
         val recovery: @Composable () -> Unit = {
-            Column {
-                ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, ::retryRecovery, { feature.controller.discardAndReload() })
-                if (state.status == ChannelFeatureStatus.Unsupported) Text("Channels aren’t available on this server.", color = ChannelPhoneColors.Muted)
-                notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (openingDetails) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (model.forecastFailure != null && model.authoring == null) Text("Upcoming turns unavailable.", color = ChannelPhoneColors.Muted)
-            }
+            if (state.status == ChannelFeatureStatus.Unsupported) Text("Channels aren’t available on this server.", color = ChannelPhoneColors.Muted)
         }
         Surface(modifier.fillMaxSize(), color = ChannelPhoneColors.Canvas) {
             when {

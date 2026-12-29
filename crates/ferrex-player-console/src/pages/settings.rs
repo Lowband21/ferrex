@@ -6,13 +6,12 @@ use crate::window::Window;
 use ferrex_console::{
     console::Console,
     desk::{Message, Subject},
-    health::Need,
     page::Page,
     settings::{Mark, say, step},
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Source, Type, above, action, attention, bar, changes,
-    choice, code, entry, field, footer, label,
+    Icon, Ink, Kit, Seam, Source, Type, above, action, bar, changes, choice,
+    code, entry, field, footer, label,
     paint::{Mark as Line, Paint, Side},
     panel, prose, scroll, segments,
     setting::{origin, setting},
@@ -84,30 +83,6 @@ pub(super) fn page<'a>(
     explained(desk, kit, &sections)
 }
 
-/// What needs somebody on the open page.
-pub(super) fn needed<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-) -> impl Iterator<Item = Element<'a, Message>> {
-    let kit = *kit;
-    desk.needs_on(desk.page())
-        .map(move |need| attended(desk, &kit, need))
-}
-
-/// Something that needs somebody, with what can be done about it.
-pub(super) fn attended<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-    need: &'a Need,
-) -> Element<'a, Message> {
-    let said = need.said(desk.console.clock());
-    let row = attention(kit, need.title.as_str(), said);
-    match super::overview::remedy(desk, kit, need) {
-        Some(remedy) => row.action(remedy).into(),
-        None => row.into(),
-    }
-}
-
 /// The rows of some sections, with the bar for what is not applied and the
 /// explanation of the chosen setting.
 fn explained<'a>(
@@ -115,7 +90,7 @@ fn explained<'a>(
     kit: &Kit,
     sections: &[&'a SectionView],
 ) -> Parts<'a, Message> {
-    let mut rows = Column::with_children(needed(desk, kit));
+    let mut rows = Column::new();
     for section in sections {
         let head = statement(kit, section.title.as_str());
         rows = rows
@@ -123,8 +98,15 @@ fn explained<'a>(
             .extend(self::rows(desk, kit, section));
     }
     let list = panel(scroll(kit, rows));
-    Parts::new(above(list, bar_of(desk, kit)))
-        .inspector(EXPLAINED, details(desk, kit, sections))
+    Parts::new(above(
+        list,
+        bar_of(
+            desk,
+            kit,
+            sections.iter().flat_map(|section| &section.settings),
+        ),
+    ))
+    .inspector(EXPLAINED, details(desk, kit, sections))
 }
 
 /// Explains the setting that was chosen, if it is in one of these sections.
@@ -141,16 +123,17 @@ pub(super) fn details<'a>(
     Some(explanation(desk, kit, one))
 }
 
-/// The bar that holds changes back until somebody applies them.
+/// Keep the editing controls in a stable footer.
 pub(super) fn bar_of<'a>(
     desk: &'a Window,
     kit: &Kit,
+    shown: impl IntoIterator<Item = &'a SettingView>,
 ) -> Option<Element<'a, Message>> {
-    let bar = desk.console.settings.bar()?;
+    let bar = desk.console.settings.footer(shown)?;
     let busy = desk.console.settings.is_sending();
     let apply = bar.ready.then_some(Message::Apply);
-    let bar = changes(kit, bar.title, bar.effect, Message::Discard, apply);
-    Some(bar.busy(busy).into())
+    let footer = changes(kit, bar.title, bar.effect, Message::Discard, apply);
+    Some(footer.disabled(!bar.pending).busy(busy).into())
 }
 
 pub(super) fn rows<'a>(

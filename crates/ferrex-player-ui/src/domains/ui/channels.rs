@@ -2563,45 +2563,6 @@ pub(crate) fn playback_recovery_available(state: &State) -> bool {
     let controller = &state.domains.ui.state.channels.personal_playback;
     controller.error.is_some() && controller.retry_available()
 }
-pub(crate) fn playback_recovery_id() -> iced::widget::Id {
-    iced::widget::Id::from("tenfoot-channel-original-retry")
-}
-pub(crate) fn playback_recovery(
-    state: &State,
-) -> Option<Element<'_, UiMessage>> {
-    use super::views::components::primitives::couch_button;
-    playback_recovery_available(state).then(|| {
-        let sizes = &state.domains.ui.state.size_provider;
-        let scale = sizes.scale;
-        let retry: UiMessage = ChannelsMessage::PersonalPlayback(
-            personal_playback::Message::Retry,
-        ).into();
-        let words = "Retry original action";
-        row![
-            text(state.domains.ui.state.channels.personal_playback.recovery_message()).size(24.0 * scale),
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                couch_button(sizes, words, Some(retry.clone()), false),
-                retry, scale, playback_recovery_id(),
-            ),
-        ]
-        .spacing(12.0 * scale)
-        .into()
-    })
-}
-
-pub(crate) fn with_playback_recovery<'a>(
-    state: &'a State,
-    content: Element<'a, DomainMessage>,
-) -> Element<'a, DomainMessage> {
-    if let Some(recovery) = playback_recovery(state) {
-        column![recovery.map(DomainMessage::from), content]
-            .spacing(12.0 * state.domains.ui.state.size_provider.scale)
-            .into()
-    } else {
-        content
-    }
-}
-
 /// A retained channel request must be recoverable without leaving the paused
 /// player. Keep the video geometry and original request intact, and isolate
 /// transport input until that request can be reconciled.
@@ -2718,26 +2679,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         } else {
             view
         };
-        let playback = &state.domains.ui.state.channels.personal_playback;
-        if let Some(error) = &playback.error
-            && playback.retry_available()
-        {
-            let again = personal_playback::Message::Retry;
-            let again: UiMessage =
-                ChannelsMessage::PersonalPlayback(again).into();
-            let kit = &state.domains.ui.state.size_provider.kit();
-            let notice = ferrex_player_kit::attention(
-                kit,
-                playback.recovery_message(),
-                error.to_string(),
-            )
-            .action(
-                ferrex_player_kit::action(kit, "Retry original action")
-                    .id("channel-playback-again")
-                    .on_press(again),
-            );
-            return column![notice, view].height(Length::Fill).into();
-        }
         return view;
     }
     if !lineup_ready(state) {
@@ -2870,18 +2811,6 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             ]
             .spacing(10),
         );
-    }
-    if let Some(notice) = &s.preview_notice {
-        body = body.push(text(notice).size(14));
-    }
-    if let Some(notice) = &s.runtime_notice {
-        body = body.push(text(notice));
-    }
-    if s.upcoming_applied && s.draft.is_none() {
-        body = body.push(text("Upcoming changes applied to this session. The saved channel program is unchanged.").size(14));
-    }
-    if let Some(error) = &s.error {
-        body = body.push(text(error));
     }
     if let Some(command) = lineup::takeover(s) {
         body = body.push(action("Move playback here", command));
@@ -3257,13 +3186,13 @@ mod tests {
         state.interface_mode = crate::state::InterfaceMode::TenFoot;
         state.domains.ui.state.view = ViewState::Channels;
         state.domains.ui.state.tenfoot_shell.header_focus = None;
-        assert!(playback_recovery(&state).is_none());
+        assert!(!playback_recovery_available(&state));
         state.domains.ui.state.channels.personal_playback.error =
             Some(ferrex_player_api::channels::PersonalChannelError::protocol(
                 ferrex_player_api::channels::PersonalDelivery::Uncertain,
             ));
         assert!(
-            playback_recovery(&state).is_none(),
+            !playback_recovery_available(&state),
             "An error without a retained command must not offer Retry"
         );
         let finite = Uuid::new_v4();
@@ -3331,11 +3260,15 @@ mod tests {
         ]
         .spacing(20)
         .into();
-        let content = with_playback_recovery(&state, content);
-        let mut ui =
-            iced_test::Simulator::new(remote_scope::channels(&state, content));
-        ui.tap_key(Named::ArrowDown);
-        ui.tap_key(Named::ArrowUp);
+        state.is_authenticated = true;
+        let content = remote_scope::channels(&state, content);
+        let content = crate::domains::ui::feedback_ui::alerts::compose(
+            &state,
+            crate::domains::ui::windows::WindowKind::Main,
+            content,
+        );
+        let mut ui = iced_test::Simulator::new(content);
+        ui.tap_key(Named::Tab);
         assert_eq!(ui.tap_key(Named::Enter), iced::event::Status::Captured);
         ui.simulate([iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Enter),

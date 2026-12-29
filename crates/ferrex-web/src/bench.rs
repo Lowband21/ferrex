@@ -1,7 +1,6 @@
 //! The desk in this browser, and what it asks the browser to do.
 
 use crate::{
-    frame::CANCEL,
     pages::settings,
     seam::Panes,
     sign_in::{self, State},
@@ -138,9 +137,6 @@ impl Bench {
         };
         if !*self.security.peek() && (page != before || strayed) {
             web::go(page.name());
-        }
-        if asks && !asked {
-            spawn_forever(web::focus_soon(CANCEL));
         }
         for effect in effects {
             self.carry_out(effect);

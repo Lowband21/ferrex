@@ -95,7 +95,7 @@ impl ChannelsState {
         }
     }
 
-    pub(super) fn review_preview(&self) -> Option<&ChannelPreview> {
+    pub(crate) fn review_preview(&self) -> Option<&ChannelPreview> {
         self.save_attempt
             .as_ref()
             .map(|s| &s.preview)

@@ -1,13 +1,12 @@
 //! What a demonstration shows: how much of it there is, and where it is.
 
-use super::below;
 use crate::{
     domains::ui::{messages::UiMessage, settings_ui::SettingsUiMessage},
     state::State,
 };
 use ferrex_player_kit::{
-    Elide, Ink, Kit, Source, above, action, attention, changes, failed, field,
-    label, loading, panel, setting, statement,
+    Elide, Ink, Kit, Source, above, action, changes, failed, field, label,
+    loading, panel, setting, statement,
 };
 use iced::{Element, widget::Column};
 
@@ -113,9 +112,7 @@ pub(in super::super) fn demo<'a>(
         .busy(demo.is_updating)
         .into()
     });
-    let error =
-        error.map(|error| attention(kit, "That did not work", error).into());
-    below(error, above(page, bar))
+    above(page, bar)
 }
 
 #[cfg(test)]

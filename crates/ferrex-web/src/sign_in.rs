@@ -1,6 +1,6 @@
 //! Signing in, and creating the first account of a new server.
 
-use crate::{bench::Bench, controls::sign, web};
+use crate::{bench::Bench, web};
 use dioxus::prelude::*;
 use ferrex_api_types::api::routes::v1::setup;
 use ferrex_console::{
@@ -355,12 +355,7 @@ pub fn SignIn(away: State) -> Element {
                     }
                 }
                 }
-                if let Some(wrong) = wrong() {
-                    p { class: "problem", role: "alert",
-                        {sign("triangle-alert")}
-                        "{wrong}."
-                    }
-                }
+                {crate::controls::guidance(wrong().map(|why| format!("{why}.")))}
                 button {
                     class: "action lead",
                     class: if busy() { "busy" },

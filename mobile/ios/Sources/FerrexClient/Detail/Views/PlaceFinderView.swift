@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 /// A silent, forward-only preview. The current image remains until its
 /// successor arrives, so a release always acts on the picture on screen.
@@ -47,6 +48,7 @@ struct PlaceFinderView: View {
         .onChange(of: scene) { _, phase in if phase != .active { end(.cancel) } }
         .onChange(of: finder.confirmed) { _, result in if result != nil { end(.play) } }
         .onDisappear { if !finished { finder.close() } }
+        .ferrexFeedback(feedback)
         .task {
             finder.open()
             while !Task.isCancelled && !finished {
@@ -135,25 +137,19 @@ struct PlaceFinderView: View {
         }
     }
 
+    private var feedback: FerrexFeedback? {
+        guard let notice = finder.notice else { return nil }
+        let action: FerrexStatusAction?
+        if finder.needsRefresh { action = FerrexStatusAction("Reload title") { end(.reload) } }
+        else if finder.canRetry { action = FerrexStatusAction("Retry preview") { finder.tryAgain() } }
+        else { action = nil }
+        return FerrexFeedback("Find my place", notice, action: action)
+    }
+
     private var controls: some View {
         ScrollView {
             VStack(spacing: verticalSize == .compact ? 8 : 14) {
                 if let frame = finder.frame { position(frame) }
-                if let notice = finder.notice {
-                    Text(notice)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(DetailPalette.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if finder.needsRefresh {
-                        Button("Reload title") { end(.reload) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.large)
-                    } else if finder.canRetry {
-                        Button("Retry preview") { finder.tryAgain() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.large)
-                    }
-                }
                 if let frame = finder.frame {
                     if frame.cursor.pass == .confirm { confirm(frame) }
                     else { inspect(frame) }

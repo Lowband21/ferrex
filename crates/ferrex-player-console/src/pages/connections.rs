@@ -1,14 +1,12 @@
 //! Programs that bring films and series, places that messages go to, and
 //! keys for other programs.
 
-use super::{
-    Parts, ink, known, libraries::turned, offered, settings::attended,
-};
+use super::{Parts, ink, known, libraries::turned, offered};
 use crate::window::Window;
 use ferrex_console::{
     connections::{
         By, Connections, Folder, May, Part, Program, Wish,
-        draft::{Asked, Blank, Draft, Edit, SENT, Way},
+        draft::{Asked, Blank, Draft, Edit, Way},
         shown::Row as Line,
     },
     desk::{Message, Subject},
@@ -17,7 +15,7 @@ use ferrex_console::{
 use ferrex_player_kit::{
     Elide, Icon, Ink, Kit, Seam, Type,
     action::{Action, action},
-    attention, bar, code, empty, entry, field, footer, icon, label,
+    bar, code, empty, entry, field, footer, icon, label,
     paint::{Paint, Side},
     panel, prose, ruled, scroll, segments, space, statement, surface, tone,
     workbench::inspector_seam,
@@ -34,8 +32,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         return Parts::waiting(desk, kit);
     };
     let part = Part::on(desk.tab).unwrap_or(Part::Program);
-    let mistakes = desk.mistakes().map(|need| attended(desk, kit, need));
-    let content = Column::with_children(mistakes);
+    let content = Column::new();
     let add = action(kit, part.add()).icon(Icon::Plus);
     let rows = all.rows(part, desk.console.clock());
     let list: Element<'_, Message> = if rows.is_empty() {
@@ -113,25 +110,24 @@ fn explained<'a>(
     id: &'a str,
 ) -> Option<Element<'a, Message>> {
     let clock = desk.console.clock();
-    let (name, trouble, facts) = match part {
+    let (name, facts) = match part {
         Part::Program => {
             let one = all.program(id)?;
-            (&one.name, one.trouble(), one.facts(clock))
+            (&one.name, one.facts(clock))
         }
         Part::Target => {
             let one = all.target(id)?;
-            (&one.name, one.trouble(), one.facts(clock))
+            (&one.name, one.facts(clock))
         }
         Part::Key | Part::Unknown => {
             let one = all.key(id)?;
-            (&one.name, one.trouble(), one.facts(clock))
+            (&one.name, one.facts(clock))
         }
     };
-    let trouble = trouble.map(|(title, why)| attention(kit, title, why));
     let facts = surface(Paint::none(), known(kit, facts))
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill);
-    let mut content = Column::new().push(trouble).push(facts);
+    let mut content = Column::new().push(facts);
     let program = all.program(id).filter(|_| part == Part::Program);
     let program = program.filter(|one| one.folders.len() + one.hidden > 0);
     if let Some(one) = program {
@@ -298,14 +294,13 @@ fn form<'a>(
             .push(title(kit, "It hears when"))
             .push(padded(Column::with_children(wishes)));
     }
-    let answer: Option<Element<'_, Message>> =
-        match (&draft.wrong, draft.arrived) {
-            (Some((title, why)), _) => {
-                Some(attention(kit, *title, format!("{why}.")).into())
-            }
-            (None, true) => Some(told(kit, format!("{SENT}."))),
-            (None, false) => None,
-        };
+    let answer = field::guidance(
+        kit,
+        draft
+            .wrong
+            .as_ref()
+            .map(|(title, why)| format!("{title}. {why}.")),
+    );
     let all = Column::new()
         .push(bar(kit, draft.title()))
         .push(scroll(kit, content))

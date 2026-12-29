@@ -473,16 +473,6 @@ pub fn finite_tenfoot_view<'a>(
     {
         content = content.push(label(root, reason, 24.0).color(p.muted));
     }
-    for notice in [
-        s.error.as_ref(),
-        s.runtime_notice.as_ref(),
-        s.preview_notice.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        content = content.push(label(root, notice, 24.0).color(p.muted));
-    }
     if s.commands.pending.is_some() {
         content = content.push(label(
             root,
@@ -511,12 +501,6 @@ pub fn finite_tenfoot_view<'a>(
             authoring::Phase::ReadbackRequired => "The saved result needs verification.",
         }, 24.0));
     }
-    if s.upcoming_applied {
-        content = content.push(
-            c.label("Upcoming changes applied to this run.", 23.)
-                .color(p.accent),
-        );
-    }
     if s.draft.is_some() {
         content = content.push(
             label(root, "Your edits are kept but haven’t been applied.", 24.0)
@@ -539,11 +523,6 @@ pub fn finite_tenfoot_view<'a>(
         content = content
             .push(c.label("Updated lineup", 28.).color(p.accent))
             .push(c.label(s.review_explanation(), 24.));
-        if let Some(d) = definition {
-            for warning in &d.preview.warnings {
-                content = content.push(c.muted(warning, 22.));
-            }
-        }
     } else if let Some(bookmark) =
         definition.and_then(|d| s.personal.guide.shared_bookmark(d.id))
     {

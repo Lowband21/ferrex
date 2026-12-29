@@ -598,6 +598,35 @@ fn press(stage: &mut Stage, desk: &mut Window, name: &str) -> Vec<Effect> {
 }
 
 #[test]
+fn the_issue_count_opens_the_list_but_only_a_failed_action_interrupts() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    let kit = Kit::new(1.0);
+    let search = iced::widget::Id::from("console:search");
+    let before = stage.find(desk.view(&kit), search.clone()).unwrap();
+    assert!(desk.alarms() > 0 && desk.console.alert().is_none());
+    assert!(stage.find(desk.view(&kit), "Server issues").is_none());
+    let icon = iced::widget::Id::from("console:issues");
+    let point = stage.find(desk.view(&kit), icon).unwrap().center();
+    stage.point(desk.view(&kit), point.x, point.y);
+    let mut messages = stage.press(desk.view(&kit));
+    messages.extend(stage.release(desk.view(&kit)));
+    for message in messages {
+        desk.update(message);
+    }
+    assert!(desk.reviewing_issues);
+    assert!(stage.find(desk.view(&kit), "Server issues").is_some());
+    press(&mut stage, &mut desk, "Close");
+    assert!(!desk.reviewing_issues);
+    act(&mut desk, Do::NoBrowser("Help"));
+    assert!(stage.find(desk.view(&kit), "Action failed").is_some());
+    let effects = press(&mut stage, &mut desk, "Dismiss");
+    assert!(asked(&effects).is_empty());
+    assert!(desk.console.alert().is_none());
+    assert_eq!(stage.find(desk.view(&kit), search), Some(before));
+}
+
+#[test]
 fn stopping_a_film_asks_first() {
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
@@ -690,7 +719,7 @@ fn a_place_for_messages_is_tried_and_added() {
     assert_eq!(asked(&effects), Vec::<String>::new(), "it has no address");
     assert!(
         stage
-            .find(desk.view(&kit), "Something is missing")
+            .find(desk.view(&kit), "Something is missing. Enter the address.")
             .is_some()
     );
     let address = "https://discord.com/api/webhooks/2237/secret";
@@ -846,11 +875,39 @@ fn details_that_are_pushed_shut_open_again_with_the_next_row() {
 }
 
 #[test]
+fn a_health_poll_keeps_the_streams_in_place_in_a_narrow_window() {
+    let mut desk = desk();
+    let mut stage = Stage::new(760.0, 740.0);
+    let kit = Kit::new(1.0);
+    let before = stage.find(desk.view(&kit), "Watching now").unwrap();
+    let mut healthy = ferrex_console::sample::health();
+    healthy.needs.clear();
+    act(&mut desk, Do::Answered(Ask::Health, ok(&healthy)));
+    assert!(stage.find(desk.view(&kit), "Everything is well").is_some());
+    assert_eq!(stage.find(desk.view(&kit), "Watching now"), Some(before));
+    act(
+        &mut desk,
+        Do::Answered(Ask::Health, ok(&ferrex_console::sample::health())),
+    );
+    assert_eq!(stage.find(desk.view(&kit), "Watching now"), Some(before));
+    assert!(desk.console.alert().is_none());
+}
+
+#[test]
 fn a_setting_waits_until_it_is_applied() {
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
     press(&mut stage, &mut desk, "Libraries");
     press(&mut stage, &mut desk, "Folders and scanning");
+    let kit = Kit::new(1.0);
+    let top = stage.find(desk.view(&kit), "Apply").unwrap().y;
+    assert!(press(&mut stage, &mut desk, "Apply").is_empty());
+    act(
+        &mut desk,
+        Do::Type("scanning.watch.every".into(), "soon".into()),
+    );
+    assert_eq!(stage.find(desk.view(&kit), "Apply").unwrap().y, top);
+    assert!(press(&mut stage, &mut desk, "Apply").is_empty());
     act(
         &mut desk,
         Do::Type("scanning.watch.every".into(), "5".into()),
@@ -861,4 +918,5 @@ fn a_setting_waits_until_it_is_applied() {
     let applied = settings(&[("scanning.watch.every", Value::from("5m"))]);
     act(&mut desk, Do::Answered(Ask::Apply, ok(&applied)));
     assert!(!desk.has_drafts());
+    assert_eq!(stage.find(desk.view(&kit), "Apply").unwrap().y, top);
 }

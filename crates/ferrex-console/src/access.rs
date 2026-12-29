@@ -373,6 +373,7 @@ impl Desk {
             | Message::Brought(_)
             | Message::Yes
             | Message::No
+            | Message::Issues(_)
             | Message::Dismiss(_) => return true,
             Message::Open(page) => return access.opens(*page),
             Message::Tab(tab) => (Get, tab.reads()),

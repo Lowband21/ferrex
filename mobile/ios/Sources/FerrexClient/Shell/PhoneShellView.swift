@@ -23,9 +23,12 @@ struct PhoneShellView: View {
     var body: some View {
         VStack(spacing: 0) {
             ShellHeader(model: model)
-            ShellRestoreNotice(model: model)
             ShellFrameStack(model: model)
         }
+        .ferrexFeedback(model.view.restore == .failed
+            ? FerrexFeedback("Could not return to where you were", kind: .warningToast,
+                             action: FerrexStatusAction("Retry") { model.retryRestore() })
+            : nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {

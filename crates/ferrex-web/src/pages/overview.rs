@@ -280,9 +280,6 @@ fn storage(bench: Bench) -> Element {
         {bar(title, &whole.room(), vec![])}
         div { class: "storage",
             {capacity(parts, whole.free)}
-            if let Some(words) = all.crowded() {
-                p { class: "crowded", {sign("triangle-alert")} "{words}" }
-            }
         }
     }
 }

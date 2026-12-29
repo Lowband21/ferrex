@@ -6,7 +6,6 @@ use crate::domains::ui::theme;
 use crate::domains::ui::types::ViewState;
 use crate::domains::ui::views::auth::view_auth;
 use crate::domains::ui::views::collections::view_collection_detail;
-use crate::domains::ui::views::components::primitives::couch_button;
 #[cfg(test)]
 use crate::domains::ui::views::detail::DetailTheaterPlateRect;
 use crate::domains::ui::views::detail::{
@@ -18,7 +17,7 @@ use crate::domains::ui::views::movies::view_movie_detail;
 use crate::domains::ui::views::settings;
 use crate::domains::ui::views::tenfoot::{
     self,
-    detail::{is_tenfoot_detail_route, view_tenfoot_detail},
+    detail::{is_tenfoot_detail_route, view_with_reports},
     home::view_tenfoot_home,
     player_overlay::{
         view_loading_status as view_tenfoot_loading_status,
@@ -40,10 +39,8 @@ use ferrex_core::player_prelude::{
     EpisodeSize, ImageRequest, ImageSize, Media, MediaID, TheaterPlateColor,
     TheaterPlateViewport, theater_plate_backdrop_size_for_viewport,
 };
-use ferrex_player_kit::{Icon, action, bar, loading};
-use iced::widget::{
-    Column, Space, Stack, column, container, row, scrollable, text,
-};
+use ferrex_player_kit::loading;
+use iced::widget::{Space, Stack, column, container, row, scrollable, text};
 use iced::{Element, Font, Length, Theme};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -60,10 +57,18 @@ pub fn view(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage, Theme, iced::Renderer> {
-    container(crate::remote::controller::wrap(
+    let mut detail = None;
+    let content = crate::remote::controller::wrap(
         state,
-        view_content(state, window_id),
+        view_content(state, window_id, &mut detail),
         window_id,
+    );
+    let kind = state
+        .windows
+        .get_kind(window_id)
+        .unwrap_or(ui::windows::WindowKind::Main);
+    container(ui::feedback_ui::alerts::window(
+        state, kind, content, detail,
     ))
     .id(crate::common::input_focus::scope_id(
         window_id,
@@ -72,37 +77,11 @@ pub fn view(
     .into()
 }
 
-/// What lies above a page on the desktop, whichever page it is. It has a place
-/// there without any notice too, so that the page keeps how far it was scrolled
-/// when one comes or goes.
-fn desktop_notices(state: &State) -> Element<'_, DomainMessage> {
-    use crate::domains::ui::{
-        playback_ui::{PlaybackMessage, ordinary},
-        shell_ui::{UiShellMessage, tenfoot::editor_active},
-        views::error::unconfirmed_playback,
-    };
-    let kit = &state.domains.ui.state.size_provider.kit();
-    let couch = editor_active(state).then(|| {
-        let back = UiShellMessage::ReturnFromDesktopEditor.into();
-        bar(kit, "Desktop mode").action(
-            action(kit, "Return to couch view")
-                .icon(Icon::Tv)
-                .id("return-to-couch")
-                .on_press(DomainMessage::Ui(back)),
-        )
-    });
-    let playback = state.ordinary_playback.retry_available().then(|| {
-        let again = PlaybackMessage::Ordinary(ordinary::Message::Retry);
-        let again = DomainMessage::Ui(again.into());
-        unconfirmed_playback(kit, "ordinary-playback-again", again)
-    });
-    Column::new().push(couch).push(playback).into()
-}
-
-fn view_content(
-    state: &State,
+fn view_content<'a>(
+    state: &'a State,
     window_id: iced::window::Id,
-) -> Element<'_, DomainMessage> {
+    detail: &mut Option<Vec<ui::feedback_ui::alerts::Alert>>,
+) -> Element<'a, DomainMessage> {
     if state.endpoint.draining() {
         let sizes = &state.domains.ui.state.size_provider;
         let error = state.endpoint.error.as_deref();
@@ -211,7 +190,7 @@ fn view_content(
     let content = if tenfoot_home_active {
         view_tenfoot_home(state).map(DomainMessage::from)
     } else if tenfoot_detail_active {
-        view_tenfoot_detail(state).map(DomainMessage::from)
+        view_with_reports(state, detail).map(DomainMessage::from)
     } else if let Some(route) = crate::domains::ui::views::tenfoot::route(state)
         .filter(|route| {
             matches!(
@@ -319,10 +298,6 @@ fn view_content(
                 )
             }
             ViewState::Channels => {
-                let content =
-                    crate::domains::ui::channels::with_playback_recovery(
-                        state, content,
-                    );
                 crate::domains::ui::shell_ui::remote_scope::channels(
                     state, content,
                 )
@@ -333,34 +308,6 @@ fn view_content(
         content
     };
 
-    let content = if state.interface_mode.is_tenfoot() {
-        if let Some(notice) = state
-            .domains
-            .ui
-            .state
-            .tenfoot_shell
-            .notice
-            .as_deref()
-            .filter(|notice| !notice.trim().is_empty())
-        {
-            use crate::domains::ui::shell_ui::{UiShellMessage, tenfoot};
-            let sizes = &state.domains.ui.state.size_provider;
-            let dismiss =
-                UiShellMessage::TenFoot(tenfoot::Message::DismissNotice);
-            let dismiss = Some(DomainMessage::Ui(dismiss.into()));
-            let notice = column![
-                text(notice).size(sizes.scale_font(24.0)),
-                couch_button(sizes, "Dismiss", dismiss, false),
-            ];
-            let notice = notice.spacing(sizes.scale(12.0));
-            column![container(notice).padding(sizes.scale(24.0)), content]
-                .into()
-        } else {
-            content
-        }
-    } else {
-        content
-    };
     // Pair preview composes below all production search/Save overlays.
     let content = crate::domains::ui::views::pair::compose(state, content);
     let content = crate::domains::ui::views::collection_continuation::compose(
@@ -369,12 +316,6 @@ fn view_content(
 
     let content =
         crate::domains::ui::views::atmosphere::compose(state, content);
-
-    let content = if state.interface_mode.is_tenfoot() {
-        content
-    } else {
-        column![desktop_notices(state), content].into()
-    };
 
     let content_with_header = if state.domains.ui.state.view.has_header()
         && !state.interface_mode.is_tenfoot()
@@ -609,7 +550,7 @@ fn view_content(
         ui::bulk_watch::compose(state, with_collection_save);
     let with_collection_save =
         ui::connections::compose(state, with_collection_save);
-    let with_collection_save = if state.interface_mode.is_tenfoot()
+    if state.interface_mode.is_tenfoot()
         && state.domains.ui.state.tenfoot_shell.confirm_sign_out
     {
         crate::domains::ui::shell_ui::tenfoot::sign_out_view(
@@ -618,18 +559,7 @@ fn view_content(
         )
     } else {
         with_collection_save
-    };
-
-    // The layer for notices is always there. If it came and went, the page
-    // below would lose its place and the keyboard each time.
-    let notices =
-        crate::domains::ui::views::toast_overlay::view_toast_overlay(state);
-    Stack::new()
-        .push(with_collection_save)
-        .push(notices.map(DomainMessage::from))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

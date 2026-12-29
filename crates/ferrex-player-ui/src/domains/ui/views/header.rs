@@ -141,7 +141,7 @@ fn context_header(
     }
     tools.push((
         Icon::Sofa,
-        "TV mode",
+        mode_label(state),
         UiShellMessage::ToggleInterfaceMode.into(),
     ));
     tools.push((
@@ -359,6 +359,7 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
             HeaderTarget::NowPlaying => Icon::Cast,
             HeaderTarget::Account => Icon::User,
             HeaderTarget::WatchRecovery => Icon::RotateCcw,
+            HeaderTarget::Notifications => Icon::TriangleAlert,
         };
         let mut glyph = icon_text_with_size(icon, icon_size);
         if target == HeaderTarget::BackToTop {
@@ -402,8 +403,19 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         };
         let focused =
             state.domains.ui.state.tenfoot_shell.header_focus == Some(target);
+        let content: Element<'_, UiMessage> =
+            if target == HeaderTarget::Notifications {
+                let count = super::super::feedback_ui::alerts::count(state);
+                let number = text(count.to_string()).size(icon_size * 0.68);
+                row![glyph, number]
+                    .spacing(2)
+                    .align_y(iced::Alignment::Center)
+                    .into()
+            } else {
+                glyph.into()
+            };
         let button = button(
-            container(glyph)
+            container(content)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill),
         )
@@ -778,7 +790,7 @@ pub(super) fn desktop_primary_parts<'a>(
         ),
         header_icon(
             Icon::Sofa,
-            "TV mode",
+            mode_label(state),
             Some(UiShellMessage::ToggleInterfaceMode.into()),
             false,
             scale,
@@ -806,6 +818,14 @@ pub(super) fn desktop_primary_parts<'a>(
     ));
     (navigation.into(), tools.into())
 }
+fn mode_label(state: &State) -> &'static str {
+    if crate::domains::ui::shell_ui::tenfoot::editor_active(state) {
+        "Return to couch view"
+    } else {
+        "TV mode"
+    }
+}
+
 fn fullscreen_icon(state: &State) -> Icon {
     if state.is_fullscreen
         || state.domains.ui.state.is_fullscreen

@@ -1,5 +1,9 @@
 package com.ferrex.android.ui.artwork
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedbackHost
+import com.ferrex.android.ui.components.FerrexStatusAction
 import android.graphics.BitmapFactory
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -163,142 +167,143 @@ private fun ArtworkSlider(
         }
     }
     ArtworkEditorDialog(onDismissRequest = ::close, maxWidth = 880.dp) {
-        ArtworkWorkspace(remote, preview = {
-            val start = remember { FocusRequester() }
-            RemoteDialogFocus(remote, start, !pickingExisting && !confirmDiscard)
-            Text(if (draft.entity.kind == "channel") "Channel artwork" else "Artwork",
-                style = MaterialTheme.typography.headlineSmall)
-            Text(draft.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ArtworkSlot.entries.forEach { variant ->
-                    FilterChip(selected = slot == variant, onClick = { selected = variant.name; closePicker() },
-                        modifier = Modifier.then(if (variant == slot) Modifier.focusRequester(start) else Modifier).remoteFocusRing(remote),
-                        label = { Text(variant.label) })
-                }
-            }
-            val previewHeight = if (remote) 178.dp else if (slot == ArtworkSlot.Poster) 240.dp else 180.dp
-            Box(Modifier.fillMaxWidth().heightIn(max = previewHeight), contentAlignment = Alignment.Center) {
-                ArtworkImage(shown, slot, "${slot.label} preview",
-                    Modifier.aspectRatio(MediaArtDisplaySize.forCategory(slot.category).aspectRatio, matchHeightConstraintsFirst = true),
-                    stage?.path, sourceKey = previewSources[slot]?.takeIf { value?.source?.kind == "existing" && it.iid == shown?.iid })
-            }
-            Text(draft.slotCaption(slot), style = MaterialTheme.typography.labelLarge)
-            if (remote && value != null && !pickingExisting) {
-                Text("Use left or right to adjust a slider. Move up or down to change controls.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }, changes = {
-            LaunchedEffect(restoreChooser, enabled) {
-                if (restoreChooser && enabled) {
-                    restoreChooser = false
-                    chooseFocus.requestFocus()
-                }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({
-                    if (pickingExisting) closePicker()
-                    else { pickingExisting = true; queryFocused = remote }
-                }, enabled = enabled, modifier = Modifier.focusRequester(chooseFocus).remoteFocusRing(remote)) {
-                    Text(if (pickingExisting) "Close search" else if (remote) "Choose from library" else "Choose existing")
-                }
-                if (!pickerUnavailable) OutlinedButton({
-                    pendingPickerSlot = slot.name
-                    try {
-                        picker.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        pendingPickerSlot = null
-                        pickerUnavailable = true
-                        restoreChooser = remote
-                    } catch (_: SecurityException) {
-                        pendingPickerSlot = null
-                        pickerUnavailable = true
-                        restoreChooser = remote
+        FerrexFeedbackHost(tv = remote) {
+            if (!state.supported) FerrexFeedback("Artwork editing unavailable", "Check the connection and server version.", FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Retry connection") { owner.checkAvailability() })
+            state.message?.let { FerrexFeedback("Artwork", it, if (pickingExisting) FeedbackKind.WarningToast else FeedbackKind.Alert) }
+            if (state.busy) FerrexFeedback("Updating artwork…", kind = FeedbackKind.Progress)
+            ArtworkWorkspace(remote, preview = {
+                val start = remember { FocusRequester() }
+                RemoteDialogFocus(remote, start, !pickingExisting && !confirmDiscard)
+                Text(if (draft.entity.kind == "channel") "Channel artwork" else "Artwork",
+                    style = MaterialTheme.typography.headlineSmall)
+                Text(draft.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ArtworkSlot.entries.forEach { variant ->
+                        FilterChip(selected = slot == variant, onClick = { selected = variant.name; closePicker() },
+                            modifier = Modifier.then(if (variant == slot) Modifier.focusRequester(start) else Modifier).remoteFocusRing(remote),
+                            label = { Text(variant.label) })
                     }
-                }, enabled = enabled && draft.stages.size < 8, modifier = Modifier.remoteFocusRing(remote)) { Text("Upload image") }
-                TextButton({ owner.edit(slot, null) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Automatic ${slot.label.lowercase()}") }
-                if(value == null) draft.base.variant(slot)?.let { current ->
-                    TextButton({ owner.edit(slot, ArtworkOverride(ArtworkSource("existing", iid = current.iid), current.crop)) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Use current image") }
                 }
-            }
-            if (pickerUnavailable) {
-                Text("This device can’t open image files. You can choose artwork from your library.", style = MaterialTheme.typography.bodyMedium)
-            }
-            if(pickingExisting) {
-                val queryBringIntoView = remember { BringIntoViewRequester() }
-                val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-                val configuration = LocalConfiguration.current
-                OutlinedTextField(query, { query = it; owner.searchCandidates(slot, it.text) }, Modifier.fillMaxWidth().bringIntoViewRequester(queryBringIntoView).focusRequester(queryFocus)
-                    // Disposal can report a transient focus loss during recreation.
-                    .onFocusChanged { if (it.isFocused) queryFocused = true }, label = { Text("Find artwork") }, singleLine = true)
-                LaunchedEffect(queryFocused) { if (queryFocused) queryFocus.requestFocus() }
-                LaunchedEffect(queryFocused, imeBottom, configuration.screenWidthDp, configuration.screenHeightDp) {
-                    if (queryFocused) queryBringIntoView.bringIntoView()
+                val previewHeight = if (remote) 178.dp else if (slot == ArtworkSlot.Poster) 240.dp else 180.dp
+                Box(Modifier.fillMaxWidth().heightIn(max = previewHeight), contentAlignment = Alignment.Center) {
+                    ArtworkImage(shown, slot, "${slot.label} preview",
+                        Modifier.aspectRatio(MediaArtDisplaySize.forCategory(slot.category).aspectRatio, matchHeightConstraintsFirst = true),
+                        stage?.path, sourceKey = previewSources[slot]?.takeIf { value?.source?.kind == "existing" && it.iid == shown?.iid })
                 }
-                val search = state.search
-                val currentSearch = search.commandId == draft.command.command_id && search.slot == slot && search.query == query.text.trim()
-                val choices = if (currentSearch) search.choices else emptyList()
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(choices, key = { it.key.iid }) { choice ->
-                        Surface(onClick = { if (owner.selectCandidate(search.serial, choice)) { previewSources[slot] = choice.key; closePicker() } }, enabled = enabled && !search.loading,
-                            color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small, modifier = Modifier.remoteFocusRing(remote)) {
-                            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ArtworkImage(ArtworkVariant(choice.key.iid, "selected"), slot, choice.title, Modifier.size(60.dp, 72.dp), sourceKey = choice.key)
-                                Text(choice.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text(draft.slotCaption(slot), style = MaterialTheme.typography.labelLarge)
+                if (remote && value != null && !pickingExisting) {
+                    Text("Use left or right to adjust a slider. Move up or down to change controls.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }, changes = {
+                LaunchedEffect(restoreChooser, enabled) {
+                    if (restoreChooser && enabled) {
+                        restoreChooser = false
+                        chooseFocus.requestFocus()
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({
+                        if (pickingExisting) closePicker()
+                        else { pickingExisting = true; queryFocused = remote }
+                    }, enabled = enabled, modifier = Modifier.focusRequester(chooseFocus).remoteFocusRing(remote)) {
+                        Text(if (pickingExisting) "Close search" else if (remote) "Choose from library" else "Choose existing")
+                    }
+                    if (!pickerUnavailable) OutlinedButton({
+                        pendingPickerSlot = slot.name
+                        try {
+                            picker.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            pendingPickerSlot = null
+                            pickerUnavailable = true
+                            restoreChooser = remote
+                        } catch (_: SecurityException) {
+                            pendingPickerSlot = null
+                            pickerUnavailable = true
+                            restoreChooser = remote
+                        }
+                    }, enabled = enabled && draft.stages.size < 8, modifier = Modifier.remoteFocusRing(remote)) { Text("Upload image") }
+                    TextButton({ owner.edit(slot, null) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Automatic ${slot.label.lowercase()}") }
+                    if(value == null) draft.base.variant(slot)?.let { current ->
+                        TextButton({ owner.edit(slot, ArtworkOverride(ArtworkSource("existing", iid = current.iid), current.crop)) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Use current image") }
+                    }
+                }
+                if (pickerUnavailable) {
+                    Text("This device can’t open image files. You can choose artwork from your library.", style = MaterialTheme.typography.bodyMedium)
+                }
+                if(pickingExisting) {
+                    val queryBringIntoView = remember { BringIntoViewRequester() }
+                    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+                    val configuration = LocalConfiguration.current
+                    OutlinedTextField(query, { query = it; owner.searchCandidates(slot, it.text) }, Modifier.fillMaxWidth().bringIntoViewRequester(queryBringIntoView).focusRequester(queryFocus)
+                        // Disposal can report a transient focus loss during recreation.
+                        .onFocusChanged { if (it.isFocused) queryFocused = true }, label = { Text("Find artwork") }, singleLine = true)
+                    LaunchedEffect(queryFocused) { if (queryFocused) queryFocus.requestFocus() }
+                    LaunchedEffect(queryFocused, imeBottom, configuration.screenWidthDp, configuration.screenHeightDp) {
+                        if (queryFocused) queryBringIntoView.bringIntoView()
+                    }
+                    val search = state.search
+                    val currentSearch = search.commandId == draft.command.command_id && search.slot == slot && search.query == query.text.trim()
+                    val choices = if (currentSearch) search.choices else emptyList()
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(choices, key = { it.key.iid }) { choice ->
+                            Surface(onClick = { if (owner.selectCandidate(search.serial, choice)) { previewSources[slot] = choice.key; closePicker() } }, enabled = enabled && !search.loading,
+                                color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small, modifier = Modifier.remoteFocusRing(remote)) {
+                                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    ArtworkImage(ArtworkVariant(choice.key.iid, "selected"), slot, choice.title, Modifier.size(60.dp, 72.dp), sourceKey = choice.key)
+                                    Text(choice.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                }
                             }
                         }
+                        if(choices.isEmpty()) item { Text(when {
+                            query.text.isBlank() -> "Search titles in your libraries."
+                            !currentSearch || search.loading -> "Searching artwork…"
+                            search.error != null -> "No artwork to show."
+                            else -> "No matching artwork found. Try another title."
+                        }) }
                     }
-                    if(choices.isEmpty()) item { Text(when {
-                        query.text.isBlank() -> "Search titles in your libraries."
-                        !currentSearch || search.loading -> "Searching artwork…"
-                        search.error != null -> search.error
-                        else -> "No matching artwork found. Try another title."
-                    }) }
+                    if (currentSearch && search.error != null) FerrexFeedback("Artwork search", search.error, FeedbackKind.WarningToast,
+                        action = FerrexStatusAction("Retry search", enabled = enabled) { owner.searchCandidates(slot, query.text, retry = true) })
+                    if (currentSearch && search.more) FerrexFeedback("More titles match. Refine your search.", kind = FeedbackKind.Toast)
                 }
-                if (currentSearch && search.error != null) TextButton({ owner.searchCandidates(slot, query.text, retry = true) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Retry search") }
-                if (currentSearch && search.more) Text("More titles match. Refine your search.")
-            }
-            if(value != null) {
-                Text("Crop and position", style = MaterialTheme.typography.titleMedium)
-                val crop = value.crop
-                fun adjust(next: ArtworkCrop) = owner.edit(slot, value.copy(crop = next))
-                val zoomLevel = 10000f / crop.width
-                Text(if (remote) "Zoom  %.1f×".format(zoomLevel) else "Zoom", style = MaterialTheme.typography.labelLarge)
-                ArtworkSlider("Artwork zoom", zoomLevel, 1f..5f, enabled, remote) { zoom ->
-                    val width = (10000 / zoom).roundToInt().coerceIn(2000,10000)
-                    val centerX = crop.x + crop.width / 2; val centerY = crop.y + crop.height / 2
-                    adjust(ArtworkCrop((centerX-width/2).coerceIn(0,10000-width), (centerY-width/2).coerceIn(0,10000-width), width, width))
+                if(value != null) {
+                    Text("Crop and position", style = MaterialTheme.typography.titleMedium)
+                    val crop = value.crop
+                    fun adjust(next: ArtworkCrop) = owner.edit(slot, value.copy(crop = next))
+                    val zoomLevel = 10000f / crop.width
+                    Text(if (remote) "Zoom  %.1f×".format(zoomLevel) else "Zoom", style = MaterialTheme.typography.labelLarge)
+                    ArtworkSlider("Artwork zoom", zoomLevel, 1f..5f, enabled, remote) { zoom ->
+                        val width = (10000 / zoom).roundToInt().coerceIn(2000,10000)
+                        val centerX = crop.x + crop.width / 2; val centerY = crop.y + crop.height / 2
+                        adjust(ArtworkCrop((centerX-width/2).coerceIn(0,10000-width), (centerY-width/2).coerceIn(0,10000-width), width, width))
+                    }
+                    Text("Horizontal position", style = MaterialTheme.typography.labelLarge)
+                    ArtworkSlider("Artwork horizontal position", crop.x.toFloat(),
+                        0f..(10000 - crop.width).coerceAtLeast(1).toFloat(), enabled && crop.width < 10000, remote) {
+                        adjust(crop.copy(x = it.roundToInt().coerceIn(0, 10000 - crop.width)))
+                    }
+                    Text("Vertical position", style = MaterialTheme.typography.labelLarge)
+                    ArtworkSlider("Artwork vertical position", crop.y.toFloat(),
+                        0f..(10000 - crop.height).coerceAtLeast(1).toFloat(), enabled && crop.height < 10000, remote) {
+                        adjust(crop.copy(y = it.roundToInt().coerceIn(0, 10000 - crop.height)))
+                    }
                 }
-                Text("Horizontal position", style = MaterialTheme.typography.labelLarge)
-                ArtworkSlider("Artwork horizontal position", crop.x.toFloat(),
-                    0f..(10000 - crop.width).coerceAtLeast(1).toFloat(), enabled && crop.width < 10000, remote) {
-                    adjust(crop.copy(x = it.roundToInt().coerceIn(0, 10000 - crop.width)))
+                draft.stages.filter { it.uploaded == null }.forEach { stage ->
+                    Text("Unfinished ${stage.slot.label.lowercase()} upload")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { TextButton({ owner.upload(stage.id) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Retry upload") }; TextButton({ owner.discardStage(stage.id) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Discard upload") } }
                 }
-                Text("Vertical position", style = MaterialTheme.typography.labelLarge)
-                ArtworkSlider("Artwork vertical position", crop.y.toFloat(),
-                    0f..(10000 - crop.height).coerceAtLeast(1).toFloat(), enabled && crop.height < 10000, remote) {
-                    adjust(crop.copy(y = it.roundToInt().coerceIn(0, 10000 - crop.height)))
+                TextButton(owner::reset, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Reset all to automatic") }
+            }, footer = {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement =
+                    Arrangement.spacedBy(8.dp, if (remote) Alignment.End else Alignment.Start),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(::close, enabled = !state.busy, modifier = Modifier.remoteFocusRing(remote)) { Text("Cancel") }
+                    if(draft.conflict) Button(owner::reload, enabled = !state.busy, modifier = Modifier.remoteFocusRing(remote)) { Text("Reload latest") }
+                    else Button(owner::save, enabled = state.supported && !state.busy && draft.canSave(), modifier = Modifier.remoteFocusRing(remote)) { Text(if(draft.pending) "Retry save" else "Save artwork") }
                 }
-            }
-            draft.stages.filter { it.uploaded == null }.forEach { stage ->
-                Text("Unfinished ${stage.slot.label.lowercase()} upload")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { TextButton({ owner.upload(stage.id) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Retry upload") }; TextButton({ owner.discardStage(stage.id) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Discard upload") } }
-            }
-            if(!state.supported) {
-                Text("Artwork editing is unavailable. Check the connection and server version.")
-                TextButton(owner::checkAvailability, modifier = Modifier.remoteFocusRing(remote)) { Text("Retry connection") }
-            }
-            state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if(state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton(owner::reset, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Reset all to automatic") }
-        }, footer = {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement =
-                Arrangement.spacedBy(8.dp, if (remote) Alignment.End else Alignment.Start),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(::close, enabled = !state.busy, modifier = Modifier.remoteFocusRing(remote)) { Text("Cancel") }
-                if(draft.conflict) Button(owner::reload, enabled = !state.busy, modifier = Modifier.remoteFocusRing(remote)) { Text("Reload latest") }
-                else Button(owner::save, enabled = state.supported && !state.busy && draft.canSave(), modifier = Modifier.remoteFocusRing(remote)) { Text(if(draft.pending) "Retry save" else "Save artwork") }
-            }
-        })
+            })
+        }
     }
     if(confirmDiscard) ArtworkEditorDialog(onDismissRequest = { confirmDiscard = false }, maxWidth = 560.dp) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {

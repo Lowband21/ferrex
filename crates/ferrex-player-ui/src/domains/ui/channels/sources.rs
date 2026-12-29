@@ -272,10 +272,9 @@ fn sources<'a>(
     }
     let preview = preview(state, c);
     let save_blocked_reason = state.save_blocked_reason();
-    let mut footer = column![].spacing(c.scale(8.0));
-    if let Some(reason) = save_blocked_reason {
-        footer = footer.push(c.muted(reason, 15.0));
-    }
+    let reason = c.muted(save_blocked_reason.unwrap_or_default(), 15.0);
+    let footer =
+        column![scrollable(reason).height(c.scale(40.0))].spacing(c.scale(8.0));
     let save = state.preview.as_ref().map_or(Message::Noop, |preview| {
         Message::SaveReviewed {
             scene: state.scene,
@@ -353,7 +352,6 @@ fn sources<'a>(
                 },
                 false
             ),
-            visual::errors(state, c),
             c.split(
                 list.into(),
                 preview,
@@ -389,10 +387,17 @@ fn preview<'a>(
             .limits
             .as_ref()
             .is_some_and(|l| draft.validate(l).is_ok());
-    let mut heading =
-        row![c.label("Schedule preview", 20.).width(Length::Fill)]
-            .align_y(iced::Alignment::Center)
-            .spacing(c.scale(10.));
+    let updating = state.reads.in_flight(&ReadTarget::Preview(draft.id));
+    let title = match &state.preview {
+        Some(_) if updating => "Schedule preview · Updating…",
+        Some(preview) if preview.generation != draft.generation => {
+            "Schedule preview · Earlier settings"
+        }
+        _ => "Schedule preview",
+    };
+    let mut heading = row![c.label(title, 20.).width(Length::Fill)]
+        .align_y(iced::Alignment::Center)
+        .spacing(c.scale(10.));
     if refresh && !c.tv_editor() {
         heading = heading.push(c.tool(
             "Refresh preview",
@@ -478,25 +483,11 @@ fn preview<'a>(
         ));
         return content.into();
     }
-    if state.reads.in_flight(&ReadTarget::Preview(draft.id)) {
-        content = content.push(c.muted(
-            if state.preview.is_some() {
-                "Updating… The last preview is shown below."
-            } else {
-                "Updating preview…"
-            },
-            15.0,
-        ));
-    } else if let Some(error) = &state.forecast_error {
-        content = content
-            .push(c.label("Couldn’t update upcoming turns.", 15.0))
-            .push(c.muted(error, 12.0))
-            .push(c.helper(
-                Icon::RefreshCw,
-                "Retry preview",
-                Message::Refresh,
-                true,
-            ));
+    if updating {
+        if state.preview.is_none() {
+            content = content.push(c.muted("Updating preview…", 15.0));
+        }
+    } else if state.forecast_error.is_some() {
         return content.into();
     } else if refresh && c.tv_editor() {
         content = content.push(c.helper(
@@ -507,10 +498,6 @@ fn preview<'a>(
         ));
     }
     if let Some(preview) = &state.preview {
-        if preview.generation != draft.generation {
-            content = content
-                .push(c.muted("Preview is for your earlier settings.", 12.0));
-        }
         for source in &draft.sources {
             if preview.initialization.get(&source.id)
                 == Some(&InitializationHint::RequiresChoice)

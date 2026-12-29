@@ -75,15 +75,10 @@ pub(super) fn view<'a>(
                 let part = part.width(Length::Fill).height(kit.px(units));
                 Some(part.into())
             };
-            // Up to three needs are there with their buttons.
-            let health = desk.console.health.as_ref();
-            let needs = health.map_or(0, |health| health.needs.len());
-            let needs = match needs {
-                0 => 180.0,
-                some => 46.0 + 152.0 * some.min(3) as f32,
-            };
+            // Only the inside of the health panel scrolls when more
+            // issues arrive. The player tiles below it keep their places.
             let parts = [
-                part(needed, needs),
+                part(needed, 220.0),
                 part(watching, 320.0),
                 part(libraries, 230.0),
                 part(storage, 210.0),
@@ -471,23 +466,9 @@ fn storage<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         .collect();
     parts.push(Part::free("Free", size(whole.free), whole.free as f32));
     let names = legend(kit, &parts);
-    let crowded = all.crowded().map(|words| {
-        row![
-            icon(kit, Icon::TriangleAlert)
-                .size(15.0)
-                .ink(Ink::Attention),
-            label(kit, words)
-                .size(Type::Small)
-                .ink(Ink::Attention)
-                .fill(),
-        ]
-        .spacing(kit.px(space::SMALL))
-        .align_y(Alignment::Center)
-    });
     let content = Column::new()
         .push(capacity(kit, parts).height(Length::Fill))
         .push(names)
-        .push(crowded)
         .spacing(kit.px(space::GAP))
         .height(Length::Fill);
     let content = surface(Paint::none(), content)

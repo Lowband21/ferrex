@@ -395,15 +395,17 @@ pub fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
         state.guide.facts.remove(&change.id);
         state.following.invalidate();
         state.boards.remove(&change.id);
-        state.guide.feedback=Some(if !success {
-            "The change couldn’t be confirmed. Check the refreshed guide before trying again."
-        }else if change.archived {
-            "Channel archived. Find it in Archived to restore it."
-        }else{
-            state.guide.filter=Filter::All;
+        if !success {
+            state.error = Some("The change couldn’t be confirmed. Check the refreshed guide before trying again.".into());
+        } else if change.archived {
+            state.guide.feedback = Some(
+                "Channel archived. Find it in Archived to restore it.".into(),
+            );
+        } else {
+            state.guide.filter = Filter::All;
             state.guide.query.clear();
-            "Channel restored."
-        }.into());
+            state.guide.feedback = Some("Channel restored.".into());
+        }
         return state.request(ReadTarget::Directory, ReadRequest::Directory);
     }
     if matches!(action, Action::ContinueDraft)

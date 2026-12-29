@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import UIKit
 
 /// The sort and filter editor (Android `PhoneBrowseQueryEditor`). Edits stage
@@ -43,12 +44,6 @@ struct LibraryQueryEditor: View {
                     }
                     .disabled(controls.draft.activeFilterCount == 0 && controls.selection.inputs == nil)
                     .listRowBackground(Color.clear)
-                    if let error = controls.error {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(BrowsePalette.error)
-                            .listRowBackground(Color.clear)
-                    }
                 }
             }
             .listStyle(.plain)
@@ -56,6 +51,7 @@ struct LibraryQueryEditor: View {
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .background(BrowsePalette.canvas)
+            .ferrexFeedback(controls.error.map { FerrexFeedback("Sort and filter", $0, kind: .warningToast) })
             .navigationTitle("Sort and filter")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -244,16 +240,8 @@ struct BrowseEditorField: View {
                 }
                 // The typed text stays the field's value; an error joins its label.
                 .accessibilityLabel("\(field.group.title), \(prompt)" + (message.map { ", error: \($0)" } ?? ""))
-            if let message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(BrowsePalette.error)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-            }
-        }
-        .onChange(of: message) { _, message in
-            if let message { AccessibilityNotification.Announcement(message).post() }
+            FerrexFieldGuidance(message)
+                .accessibilityHidden(true)
         }
     }
 }

@@ -15,7 +15,7 @@ use ferrex_core::domain::watch::*;
 use ferrex_model::{MediaID, SeasonID};
 use ferrex_player_api::channels::{PersonalDelivery, PersonalResult};
 use ferrex_player_kit::{
-    Kit, action, attention, decision, dialog, dialog::Dialog, over,
+    Kit, action, decision, dialog, dialog::Dialog, notice::News, over, toast,
 };
 use ferrex_presentation::{
     selection::MultiSelection,
@@ -119,6 +119,11 @@ fn kind(scope: &BulkWatchScope) -> WatchScopeKind {
         BulkWatchScope::Items { .. } => WatchScopeKind::Items,
     }
 }
+pub(crate) fn dialog_open(state: &State) -> bool {
+    let b = &state.domains.ui.state.bulk_watch;
+    !b.hidden && !matches!(b.phase, Phase::Idle)
+}
+
 pub(crate) fn recovery_footer_visible(state: &State) -> bool {
     let b = &state.domains.ui.state.bulk_watch;
     b.hidden && matches!(b.phase, Phase::Unknown)
@@ -1161,34 +1166,45 @@ pub fn compose<'a>(
 ) -> Element<'a, DomainMessage> {
     // Keep the browse tree in the same child slot across selection and modal
     // visibility, preserving widget-owned scroll, focus and poster state.
-    let mut background = column![container(background).height(Length::Fill)];
     let b = &state.domains.ui.state.bulk_watch;
-    if !state.interface_mode.is_tenfoot() {
-        let kit = &state.domains.ui.state.size_provider.kit();
-        let background = background.push(selection_bar(state, kit));
-        let waits = b.hidden && !matches!(b.phase, Phase::Idle);
-        if !waits {
-            return over(background, question(state, kit));
-        }
-        let again = action(kit, "Try again").on_press(msg(Message::Retry));
-        let again = attention(
-            kit,
-            "The server did not confirm what you marked",
-            "Trying again does the same once more, and never twice.",
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let layer = |page: Element<'a, DomainMessage>,
+                 retry: Option<Element<'a, DomainMessage>>| {
+        let corner = container(
+            retry.unwrap_or_else(|| iced::widget::Space::new().into()),
         )
-        .action(again.bare());
-        return over(background.push(again), None);
-    }
-    let dialog = couch_question(state);
-    let dialog = dialog.map(|dialog| dialog.map(DomainMessage::Ui));
-    let dialog = if b.hidden {
-        if let Some(footer) = dialog {
-            background = background.push(footer);
-        }
-        None
-    } else {
-        dialog
+        .padding(kit.px(18.0))
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill);
+        iced::widget::Stack::new()
+            .push(page)
+            .push(corner)
+            .width(Length::Fill)
+            .height(Length::Fill)
     };
+    if !state.interface_mode.is_tenfoot() {
+        let page = column![container(background).height(Length::Fill)]
+            .push(selection_bar(state, kit));
+        let waits = b.hidden && !matches!(b.phase, Phase::Idle);
+        let again = waits.then(|| {
+            toast(
+                kit,
+                News::Attention,
+                "Watch update unconfirmed. Try the same request again.",
+            )
+            .id("bulk-watch-retry")
+            .on_press_maybe(Some(msg(Message::Retry)))
+            .into()
+        });
+        return over(
+            layer(page.into(), again),
+            (!waits).then(|| question(state, kit)).flatten(),
+        );
+    }
+    let mut dialog =
+        couch_question(state).map(|dialog| dialog.map(DomainMessage::Ui));
+    let retry = if b.hidden { dialog.take() } else { None };
+    let background = layer(background, retry);
     super::widgets::optional_modal_scope(
         background,
         dialog,

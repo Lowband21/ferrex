@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.artwork
 
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedback
 import android.content.Context
 import android.util.AtomicFile
 import androidx.compose.runtime.*
@@ -68,6 +70,10 @@ internal val LocalArtworkUi = staticCompositionLocalOf<ArtworkUi?> { null }
         content()
         controller?.let { owner ->
             val state by owner.state.collectAsState()
+            if (state.draft == null) state.message?.let {
+                // Recovery can fail on startup before any editing is possible.
+                FerrexFeedback("Artwork", it, if (state.supported) FeedbackKind.Alert else FeedbackKind.WarningToast)
+            }
             state.draft?.let { draft ->
                 ModernBrowseTypography {
                     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(

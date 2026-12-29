@@ -4,7 +4,7 @@ use super::{
     Message, PersonalState,
     guide::{Action, Facts, Filter, send},
     model::{ChannelRow, ReadTarget},
-    visual::{self, Context},
+    visual::Context,
 };
 use crate::domains::ui::views::components::metadata::{self, Fact, fact};
 use crate::domains::ui::{
@@ -522,7 +522,6 @@ pub(super) fn view<'a>(
     state: &'a PersonalState,
     c: Context<'a>,
 ) -> Element<'a, Message> {
-    let p = c.palette;
     let guide = &state.guide;
     let loading = state.reads.in_flight(&ReadTarget::Directory);
     let wide = c.bounds.width >= c.scale(910.);
@@ -561,24 +560,9 @@ pub(super) fn view<'a>(
             row![title.width(Length::Fill), header].align_y(Alignment::Center),
         );
     }
-    if finite.guide_save_checks().next().is_some() {
-        content = content.push(c.muted("A lineup save needs checking. Open it to review the order before retrying.", 16.));
-    }
-    for save in finite.guide_save_checks() {
-        content = content.push(c.action(
-            format!("Check save · {}", save.preview.request.title),
-            send(Action::CheckLineupSave(save.id)),
-            !finite.busy && finite.commands.pending.is_none(),
-            false,
-        ));
-    }
     if (!wide && guide.creating) || make_now {
         content = content.push(creation(state, c));
     }
-    if let Some(message) = &guide.feedback {
-        content = content.push(c.label(message, 15.).color(p.accent));
-    }
-    content = content.push(visual::errors(state, c));
     if loading && state.channels.is_empty() {
         use crate::domains::ui::views::placeholders::{Page, page_view};
         content = content.push(if c.root.interface_mode.is_tenfoot() {

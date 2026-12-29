@@ -5,7 +5,7 @@ use super::{Parts, device, settings};
 use crate::{
     bench::Bench,
     charts::parts,
-    controls::{action, attention, bar, entry, link, loading, statement},
+    controls::{action, bar, entry, loading, statement},
     seam::{Seam, details as details_seam},
 };
 use dioxus::prelude::*;
@@ -60,7 +60,6 @@ pub fn view(bench: Bench) -> Parts {
     });
     let main = rsx! {
         div { class: "scroll",
-            {settings::needed(bench)}
             {converters}
             if let Some(section) = limits {
                 {statement("Limits", Some(&section.help), None)}
@@ -68,7 +67,7 @@ pub fn view(bench: Bench) -> Parts {
             }
             {devices}
         }
-        {settings::changes(bench)}
+        {settings::changes(bench, limits.into_iter().flat_map(|section| &section.settings))}
     };
     let sections: Vec<_> = limits.into_iter().collect();
     if let Some(details) = settings::details(bench, &sections) {
@@ -83,8 +82,14 @@ pub fn view(bench: Bench) -> Parts {
 fn converter(bench: Bench, one: &ConverterStatus) -> Element {
     if !one.works {
         let title = format!("{} cannot be used", one.name);
-        let how = link("How to set it up", activity::HELP);
-        return attention(&title, &one.about, Some(how));
+        let row = entry(title)
+            .sign("triangle-alert")
+            .detail(one.about.as_str(), "warn")
+            .aside("How to set it up", "")
+            .view(bench);
+        return rsx! {
+            a { class: "setup-link", href: activity::HELP, target: "_blank", rel: "noopener noreferrer", {row} }
+        };
     }
     let films = match one.films {
         0 => String::new(),

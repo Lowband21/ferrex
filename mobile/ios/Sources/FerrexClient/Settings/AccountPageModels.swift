@@ -2,14 +2,25 @@ import Foundation
 import Observation
 import FerrexFoundation
 
-/// One line of page feedback (Android's notice band).
+/// An unavailable read leaves the current draft usable. Only an unsuccessful
+/// account action needs an immediate answer.
 public struct AccountPageNotice: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case confirmation, unavailable, failedAction
+    }
+
     public let message: String
-    public let isError: Bool
+    public let kind: Kind
+    public var isError: Bool { kind != .confirmation }
 
     public init(_ message: String, isError: Bool = false) {
         self.message = message
-        self.isError = isError
+        kind = isError ? .failedAction : .confirmation
+    }
+
+    public init(unavailable message: String) {
+        self.message = message
+        kind = .unavailable
     }
 }
 
@@ -64,7 +75,7 @@ public final class AccountProfilePage {
         } catch {
             guard isCurrent() else { return }
             state = .failed
-            notice = AccountPageNotice("Could not load your profile. Pull to refresh.", isError: true)
+            notice = AccountPageNotice(unavailable: "Could not load your profile. Pull to refresh.")
         }
     }
 
@@ -303,7 +314,7 @@ public final class AccountDevicesPage {
                 return
             }
             state = .failed
-            notice = AccountPageNotice("Could not load your devices. Pull to refresh.", isError: true)
+            notice = AccountPageNotice(unavailable: "Could not load your devices. Pull to refresh.")
         }
     }
 
@@ -468,7 +479,7 @@ public final class AccountSignInsPage {
         } catch {
             guard isCurrent() else { return }
             state = .failed
-            notice = AccountPageNotice("Could not load your sessions. Pull to refresh.", isError: true)
+            notice = AccountPageNotice(unavailable: "Could not load your sessions. Pull to refresh.")
         }
     }
 
@@ -585,7 +596,7 @@ public final class AdministrationListPage {
         } catch {
             guard isCurrent(), ticket == revision else { return }
             state = .failed
-            notice = AccountPageNotice("Could not load \(page.settingsTitle.lowercased()). Pull to refresh.", isError: true)
+            notice = AccountPageNotice(unavailable: "Could not load \(page.settingsTitle.lowercased()). Pull to refresh.")
         }
     }
 

@@ -71,7 +71,15 @@ class PhoneServerScreenTest {
             screen.tap("Connection status, open Account")
             screen.tap("Server")
             screen.until("Running. Two things need you.")
-            for (words in listOf("A folder of Series does not answer", "3 people are watching", "Anna · Living room",
+            assertFalse(screen.displays("A folder of Series does not answer"))
+            screen.until("Server issues (2)")
+            val before = screen.button("account.refresh").boundsInRoot
+            screen.tap("server.issues")
+            screen.until("A folder of Series does not answer")
+            screen.capture("server-issues", at = "Close")
+            screen.tap("server.issues.close")
+            assertEquals(before, screen.button("account.refresh").boundsInRoot)
+            for (words in listOf("3 people are watching", "Anna · Living room",
                 "The connection carries 18 Mb/s", "0:06:20 of 1:57:00", "Scanning, 312 of 1,204 folders", "Paddington 2 (2017)",
                 "6 running, 212 waiting", "14 jobs failed", "Open the whole console")) screen.until(words)
             assertFalse("the scan is told by its library", screen.displays("Reading folders"))
@@ -156,12 +164,17 @@ class PhoneServerScreenTest {
             for (path in server.answers.keys) if (path.startsWith("/admin/")) server.answers[path] = {
                 MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
             }
-            screen.until("The server does not answer since 19:58. This is how it was then.", step = 1_000)
+            screen.until("Server issues (3)", step = 1_000)
+            screen.tap("server.issues")
+            screen.until("The server does not answer since 19:58. This is how it was then.")
+            screen.tap("server.issues.close")
             assertTrue(screen.displays("Spirited Away"))
             screen.capture("server-lost")
         }
         PhoneScreen(server).use { screen ->
             screen.tap("Server")
+            screen.until("Server issues (1)")
+            screen.tap("server.issues")
             screen.until("The server does not answer. This fills in as soon as it is back.")
             screen.capture("server-never-answered")
         }
@@ -179,15 +192,21 @@ class PhoneServerScreenTest {
                 screen.until("3 people are watching")
                 assertFalse("nobody knows yet whether it has one", screen.displays(help))
                 late.countDown()
-                for (words in listOf(help, "The last backup could not be made", "Check again")) screen.until(words)
+                screen.until(help)
+                screen.tap("server.issues")
+                screen.revealIssue("Check again")
+                screen.revealIssue("The last backup could not be made")
                 assertFalse(screen.displays("Open setting"))
                 assertFalse(screen.displays("Open the whole console"))
-                screen.capture("server-direct")
+                screen.capture("server-direct", at = "Close")
+                screen.tap("server.issues.close")
 
                 server.answers["/admin/health"] = { answer(ServerSample.healthAt(server.address)) }
                 screen.until("Open the whole console", step = 1_000)
                 screen.until("Settings, backups, people and logs are there. It opens in the browser at ${server.address}/")
                 screen.capture("server-direct-address")
+                screen.tap("server.issues")
+                screen.revealIssue("Open setting")
                 screen.tap("Open setting")
                 assertEquals("${server.address}/#settings", screen.opened()?.dataString)
             }
@@ -213,7 +232,10 @@ class PhoneServerScreenTest {
         server.console = { MockResponse().setResponseCode(404) }
         PhoneScreen(server).use { screen ->
             screen.tap("Server")
-            for (words in listOf(noConsole(server), "The last backup could not be made", "Check again")) screen.until(words)
+            screen.until(noConsole(server))
+            screen.tap("server.issues")
+            screen.revealIssue("Check again")
+            screen.revealIssue("The last backup could not be made")
             assertFalse(screen.displays("Open setting"))
             assertFalse(screen.displays("Open the whole console"))
         }
@@ -222,7 +244,9 @@ class PhoneServerScreenTest {
     @Test fun aRemedyThatOnlyTheConsoleHasOpensItsPage() = troubled().use { server ->
         PhoneScreen(server).use { screen ->
             screen.tap("Server")
-            screen.until("Open setting")
+            screen.until("Server issues (2)")
+            screen.tap("server.issues")
+            screen.revealIssue("Open setting")
             screen.tap("Open setting")
             assertEquals("${server.address}/#settings", screen.opened()?.dataString)
             assertNull("one press, one page", screen.opened())
@@ -235,7 +259,14 @@ class PhoneServerScreenTest {
             PhoneScreen(server).use { screen ->
                 screen.tap("Server")
                 screen.until("Running. Two things need you.")
-                for (words in listOf("Check again", "Open setting", "Stop Arrival for Anna", "Pause the scan of Films",
+                screen.tap("server.issues")
+                for (words in listOf("Check again", "Open setting")) {
+                    screen.revealIssue(words)
+                    val button = screen.button(words)
+                    assertTrue(button.positionInRoot.x >= 0f && button.positionInRoot.x + button.size.width <= screen.width)
+                }
+                screen.tap("server.issues.close")
+                for (words in listOf("Stop Arrival for Anna", "Pause the scan of Films",
                     "Stop the scan of Films", "Try again", "Open the whole console")) {
                     val button = screen.button(words)
                     val (left, wide) = button.positionInRoot.x to button.size.width

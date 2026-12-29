@@ -253,9 +253,10 @@ impl Bar {
 /// Something that failed, with what can be done about it.
 #[derive(Debug, Clone)]
 pub(super) struct Notice {
-    pub(super) title: String,
+    pub(super) title: &'static str,
     pub(super) message: Option<String>,
     pub(super) retry: Option<Control>,
+    pub(super) failed_action: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -426,14 +427,9 @@ impl Page {
 
     /// The rows this page draws, for the shared controller.
     pub(super) fn rows(&self, about_pages: u32) -> Vec<CouchRowFact> {
-        let mut rows = vec![
-            CouchRowFact::Bar {
-                controls: self.bar.row(),
-            },
-            CouchRowFact::Notices {
-                count: self.retries().count() as u32,
-            },
-        ];
+        let mut rows = vec![CouchRowFact::Bar {
+            controls: self.bar.row(),
+        }];
         if let Some(seasons) = &self.seasons {
             rows.push(CouchRowFact::Section {
                 kind: SectionKind::Seasons,
@@ -483,7 +479,7 @@ impl Page {
         };
         match series {
             SeriesStatus::Loading | SeriesStatus::NotLoaded => Self {
-                notices: Vec::new(),
+                status: None,
                 ..Self::unavailable("Loading the series…")
             },
             SeriesStatus::Loaded | SeriesStatus::Failed => {
@@ -502,13 +498,8 @@ impl Page {
             art: Art::None,
             bar: Bar::default(),
             progress: None,
-            status: None,
-            // Back is in the sidebar; there is nothing here to press.
-            notices: vec![Notice {
-                title: "This title isn’t in the library right now.".into(),
-                message: None,
-                retry: None,
-            }],
+            status: Some("This title isn’t in the library right now.".into()),
+            notices: Vec::new(),
             seasons: None,
             rails: Vec::new(),
             facts: Vec::new(),
@@ -839,19 +830,19 @@ impl Page {
         .filter(|status| !status.is_empty());
         page.set_bar(controls, BarScope::Episodes);
         if walk.failed {
-            let title = match series::status(state, id) {
+            match series::status(state, id) {
                 SeriesStatus::Loading | SeriesStatus::NotLoaded => {
-                    "Loading episodes…"
+                    page.status = Some("Loading episodes…".into());
                 }
                 SeriesStatus::Loaded | SeriesStatus::Failed => {
-                    "Some episodes can’t be read right now."
+                    page.notices.push(Notice {
+                        title: "Some episodes can’t be read right now.",
+                        message: None,
+                        retry: None,
+                        failed_action: false,
+                    });
                 }
-            };
-            page.notices.push(Notice {
-                title: title.into(),
-                message: None,
-                retry: None,
-            });
+            }
         }
         page.seasons = (!walk.seasons.is_empty())
             .then(|| seasons(state, id, &walk, shown));
@@ -955,9 +946,13 @@ impl Page {
             .bar
             .retries()
             .map(|retry| Notice {
-                title: "Watch progress unavailable".into(),
+                title: "Watch progress unavailable",
                 message: retry.reason.clone(),
                 retry: Some(retry.clone()),
+                failed_action: matches!(
+                    retry.source,
+                    Some((_, DetailActionKind::RetryWatchWrite))
+                ),
             })
             .collect();
     }
@@ -985,9 +980,10 @@ fn refused(state: &State, media: MediaID) -> Option<Notice> {
         })
         .find_map(|attempt| attempt.failure.as_ref())?;
     Some(Notice {
-        title: "The watch change wasn’t saved.".into(),
+        title: "The watch change wasn’t saved.",
         message: Some(refusal.to_string()),
         retry: None,
+        failed_action: true,
     })
 }
 

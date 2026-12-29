@@ -839,6 +839,48 @@ impl Operation<NativeOutcome> for FocusedAction {
     }
 }
 
+/// Use the same live controls as Tab and Enter. The modal scope excludes the
+/// page, and a stale operation cannot activate an item on a different page.
+pub(crate) fn alert_input(
+    state: &State,
+    window: crate::domains::ui::windows::WindowKind,
+    alert: Id,
+    action: crate::common::focus::SpatialAction,
+) -> iced::Task<DomainMessage> {
+    use crate::common::focus::{SpatialAction, SpatialDirection};
+    use ferrex_player_kit::focus;
+    let Some(window) = state.windows.get(window) else {
+        return iced::Task::none();
+    };
+    let id = crate::common::input_focus::scope_id(
+        window,
+        state.focus.input_generation(),
+    );
+    let step: Box<dyn Operation> = match action {
+        SpatialAction::Move(SpatialDirection::Left | SpatialDirection::Up) => {
+            Box::new(focus::previous())
+        }
+        SpatialAction::Move(_) => Box::new(focus::next()),
+        SpatialAction::Activate => {
+            return iced::advanced::widget::operate(operation::scope(
+                id,
+                operation::scope(alert, FocusedAction::default()),
+            ))
+            .then(|outcome| {
+                iced::Task::batch(
+                    outcome.messages.into_iter().map(iced::Task::done),
+                )
+            });
+        }
+        _ => return iced::Task::none(),
+    };
+    iced::advanced::widget::operate(operation::scope(
+        id,
+        operation::scope(alert, step),
+    ))
+    .map(|()| DomainMessage::NoOp)
+}
+
 /// Browse naming already owns its text and enabled native buttons. Controller
 /// traversal uses that exact modal graph; activation reads its current button.
 pub fn browse_save_input(
@@ -1986,110 +2028,104 @@ pub fn channels<'a>(
     }
     let current = &state.domains.ui.state.channels.personal;
     let scene = channel_scene(current);
-    let preferred =
-        if crate::domains::ui::channels::playback_recovery_available(state) {
-            Some(crate::domains::ui::channels::playback_recovery_id())
-        } else if current.keypad().is_some() {
-            Some(Id::from("channel-entry:0:0"))
-        } else if let Some(id) = current.editor_focus() {
-            Some(id)
-        } else if current.guide.finding.is_some() {
-            Some(Id::from("channel-guide-key:0:0"))
-        } else if personal::standard::following_picker(current) {
-            let focus = if current.guide.follow_choice.is_some() {
-                personal::Message::Guide(personal::guide::Action::Cancel)
-            } else if personal::standard::pending_follow(current) {
-                personal::Message::Back
-            } else {
-                personal::Message::Guide(personal::guide::Action::Find)
-            };
-            Some(personal::action_id(&focus))
-        } else if current.guide.confirm.is_some()
-            && matches!(
-                current.presentation.route,
-                personal::model::Route::Directory
-            )
-        {
-            Some(personal::action_id(&personal::Message::Guide(
-                personal::guide::Action::Cancel,
-            )))
-        } else if matches!(
-            current.presentation.route,
-            personal::model::Route::Directory
-        ) && (current.guide.creating || current.channels.is_empty())
-        {
-            Some(Id::from(if current.draft.is_some() {
-                "tenfoot-channels-retained-draft"
-            } else if current.limits.is_some() {
-                "tenfoot-personal-editor"
-            } else {
-                "tenfoot-lineup-editor"
-            }))
-        } else if current.current_board().is_some()
-            && current.section != personal::programme::Section::Programme
-        {
-            Some(personal::action_id(&personal::Message::Programme(
-                personal::programme::Action::Switch {
-                    scene: current.scene,
-                    section: current.section,
-                },
-            )))
-        } else if let Some(board) = current.current_board() {
-            if board.sources.is_empty()
-                && board.current.is_none()
-                && !board.has_started
-                && board.status
-                    != personal::model::PlaybackStatus::NeedsAttention
-                && !current.takeover_offered(board.channel_id)
-            {
-                Some(personal::action_id(&personal::Message::Edit(
-                    board.channel_id,
-                )))
-            } else {
-                Some(personal::action_id(&personal::Message::Play(
-                    board.channel_id,
-                )))
-            }
-        } else if matches!(
-            current.presentation.route,
-            personal::model::Route::Directory
-        ) {
-            // Keep the last opener when returning from its board. On first
-            // entry use the selected programme at the top of the guide.
-            let rows = current.guide.rows(&current.channels);
-            let mut available = rows.iter().copied().filter(|row| {
-                !row.archived && (!row.personal || current.limits.is_some())
-            });
-            let first = available.next();
-            let last = match current.presentation.focus {
-                Some(personal::model::FocusKey::Channel(id)) => Some(id),
-                _ => None,
-            };
-            available
-                .find(|row| Some(row.id) == last)
-                .or(first)
-                .map(|row| {
-                    personal::focus_id(&personal::model::FocusKey::Channel(
-                        row.id,
-                    ))
-                })
-                .or_else(|| {
-                    rows.first().and_then(|row| current.guide.offer(row)).map(
-                        |change| {
-                            personal::action_id(&personal::Message::Guide(
-                                personal::guide::Action::Ask(change),
-                            ))
-                        },
-                    )
-                })
-                .or_else(|| {
-                    Some(personal::action_id(&personal::Message::Guide(
-                        personal::guide::Action::Show(current.guide.filter),
-                    )))
-                })
+    let preferred = if current.keypad().is_some() {
+        Some(Id::from("channel-entry:0:0"))
+    } else if let Some(id) = current.editor_focus() {
+        Some(id)
+    } else if current.guide.finding.is_some() {
+        Some(Id::from("channel-guide-key:0:0"))
+    } else if personal::standard::following_picker(current) {
+        let focus = if current.guide.follow_choice.is_some() {
+            personal::Message::Guide(personal::guide::Action::Cancel)
+        } else if personal::standard::pending_follow(current) {
+            personal::Message::Back
         } else {
-            current.presentation.focus.as_ref().map(personal::focus_id)
+            personal::Message::Guide(personal::guide::Action::Find)
         };
+        Some(personal::action_id(&focus))
+    } else if current.guide.confirm.is_some()
+        && matches!(
+            current.presentation.route,
+            personal::model::Route::Directory
+        )
+    {
+        Some(personal::action_id(&personal::Message::Guide(
+            personal::guide::Action::Cancel,
+        )))
+    } else if matches!(
+        current.presentation.route,
+        personal::model::Route::Directory
+    ) && (current.guide.creating || current.channels.is_empty())
+    {
+        Some(Id::from(if current.draft.is_some() {
+            "tenfoot-channels-retained-draft"
+        } else if current.limits.is_some() {
+            "tenfoot-personal-editor"
+        } else {
+            "tenfoot-lineup-editor"
+        }))
+    } else if current.current_board().is_some()
+        && current.section != personal::programme::Section::Programme
+    {
+        Some(personal::action_id(&personal::Message::Programme(
+            personal::programme::Action::Switch {
+                scene: current.scene,
+                section: current.section,
+            },
+        )))
+    } else if let Some(board) = current.current_board() {
+        if board.sources.is_empty()
+            && board.current.is_none()
+            && !board.has_started
+            && board.status != personal::model::PlaybackStatus::NeedsAttention
+            && !current.takeover_offered(board.channel_id)
+        {
+            Some(personal::action_id(&personal::Message::Edit(
+                board.channel_id,
+            )))
+        } else {
+            Some(personal::action_id(&personal::Message::Play(
+                board.channel_id,
+            )))
+        }
+    } else if matches!(
+        current.presentation.route,
+        personal::model::Route::Directory
+    ) {
+        // Keep the last opener when returning from its board. On first
+        // entry use the selected programme at the top of the guide.
+        let rows = current.guide.rows(&current.channels);
+        let mut available = rows.iter().copied().filter(|row| {
+            !row.archived && (!row.personal || current.limits.is_some())
+        });
+        let first = available.next();
+        let last = match current.presentation.focus {
+            Some(personal::model::FocusKey::Channel(id)) => Some(id),
+            _ => None,
+        };
+        available
+            .find(|row| Some(row.id) == last)
+            .or(first)
+            .map(|row| {
+                personal::focus_id(&personal::model::FocusKey::Channel(row.id))
+            })
+            .or_else(|| {
+                rows.first().and_then(|row| current.guide.offer(row)).map(
+                    |change| {
+                        personal::action_id(&personal::Message::Guide(
+                            personal::guide::Action::Ask(change),
+                        ))
+                    },
+                )
+            })
+            .or_else(|| {
+                Some(personal::action_id(&personal::Message::Guide(
+                    personal::guide::Action::Show(current.guide.filter),
+                )))
+            })
+    } else {
+        current.presentation.focus.as_ref().map(personal::focus_id)
+    };
     let mut native = scope_widget(state, content, scene, preferred, false);
     if current.guide.confirm.is_some() {
         // The same channel can be archived or restored repeatedly. Always

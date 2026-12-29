@@ -37,6 +37,7 @@ final class AccountPageTests: XCTestCase {
         XCTAssertEqual(source.saves.first?.password, AccountPasswordChange(current: "old-secret", new: "new-secret"))
         XCTAssertTrue(page.mustSignIn)
         XCTAssertEqual(page.notice, AccountPageNotice("Password changed. Sign in again."))
+        XCTAssertEqual(page.notice?.kind, .confirmation)
         XCTAssertEqual([page.currentPassword, page.newPassword, page.confirmPassword], ["", "", ""])
         XCTAssertFalse(page.canSave, "Nothing more is saved once the session must sign in again")
     }
@@ -73,6 +74,7 @@ final class AccountPageTests: XCTestCase {
         await page.save()
         XCTAssertTrue(page.mustSignIn)
         XCTAssertEqual(page.notice, AccountPageNotice("The password result is uncertain. Sign in to check it.", isError: true))
+        XCTAssertEqual(page.notice?.kind, .failedAction)
     }
 
     /// Device rows name this iPhone from the session's device-session id, use
@@ -330,7 +332,7 @@ final class AccountPageTests: XCTestCase {
         let failing = AdministrationListPage(page: .users, source: source)
         await failing.reload()
         XCTAssertEqual(failing.state, .failed)
-        XCTAssertEqual(failing.notice, AccountPageNotice("Could not load users. Pull to refresh.", isError: true))
+        XCTAssertEqual(failing.notice, AccountPageNotice(unavailable: "Could not load users. Pull to refresh."))
     }
 
     /// Without a source a page stays the explicit seam; with one, pages are

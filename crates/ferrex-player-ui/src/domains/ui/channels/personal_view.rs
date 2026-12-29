@@ -1,5 +1,5 @@
 //! Approved personal-channel visual roles through native semantic tokens.
-use super::{Message, PersonalState, model::*};
+use super::{Message, model::*};
 use crate::domains::ui::views::components::metadata::{self, Fact, fact};
 use crate::{
     domains::ui::{
@@ -745,56 +745,6 @@ pub fn header<'a>(
         .align_y(iced::Alignment::Center)
         .wrap()
         .into()
-}
-pub fn errors<'a>(
-    state: &'a PersonalState,
-    c: Context<'a>,
-) -> Element<'a, Message> {
-    let mut content = column![].spacing(c.scale(8.0));
-    if let Some(error) = &state.error {
-        content = content.push(
-            row![
-                c.label(error, 15.0),
-                c.helper(Icon::RefreshCw, "Reload", Message::Refresh, true)
-            ]
-            .spacing(12)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    for (id, attempt) in &state.writes {
-        let relevant = match &attempt.payload {
-            super::WritePayload::Save { draft, .. } => {
-                state.draft.as_ref().is_some_and(|d| d.id == draft.id)
-            }
-            super::WritePayload::Manual { .. } => {
-                matches!(state.presentation.route, Route::WatchRecord(id) if state.manual_attempt_matches(attempt, id))
-            }
-            super::WritePayload::Follow { .. } => false,
-        };
-        if !relevant || attempt.phase == WritePhase::Committed {
-            continue;
-        }
-        if attempt.phase == WritePhase::Rejected
-            && matches!(&attempt.payload, super::WritePayload::Save { draft, .. }
-                if state.definition_review.as_ref().is_some_and(|review| review.draft_id == draft.id))
-        {
-            content = content.push(c.muted(
-                "Saved settings changed. Review them before saving again.",
-                15.0,
-            ));
-            continue;
-        }
-        let status: Element<'a, Message> = match attempt.phase {
-            WritePhase::Pending => c.muted("Saving…", 15.0).into(),
-            _ => row![
-                c.label(if attempt.was_uncertain { "This action isn’t confirmed. Retry uses the same request." }
-                    else { "Couldn’t complete this action." }, 15.0),
-                c.action("Retry", Message::RetryWrite(*id), true, true),
-            ].spacing(12).align_y(iced::Alignment::Center).into(),
-        };
-        content = content.push(status);
-    }
-    content.into()
 }
 
 /// Native consumers can use these labels after the focused control proposal is

@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -45,8 +48,10 @@ internal fun UpcomingSheet(
             target != SheetValue.Hidden || !interceptClose()
         })) {
         FerrexDialogSystemBars()
-        UpcomingEditor(draft, stale, enabled, ::close) { ids ->
-            if (apply(base, ids)) dismiss() else rejected = true
+        FerrexFeedbackHost {
+            UpcomingEditor(draft, stale, enabled, ::close) { ids ->
+                if (apply(base, ids)) dismiss() else rejected = true
+            }
         }
     }
     if (discarding && !stale) AlertDialog(
@@ -92,7 +97,7 @@ internal fun UpcomingEditor(draft: UpcomingDraft, stale: Boolean, enabled: Boole
             return@Column
         }
         Text(if (reviewing) "Review lineup" else "Edit upcoming", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-        if (stale) Text("This session changed. Close this draft and check the latest lineup.", color = MaterialTheme.colorScheme.error)
+        if (stale) FerrexFeedback("This session changed", "Close this draft and check the latest lineup.", FeedbackKind.WarningToast)
         PhonePageColumn(Modifier.weight(1f, fill = false), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Text(if (base.has_started) "Only upcoming titles change. Your current programme and saved lineup stay the same."

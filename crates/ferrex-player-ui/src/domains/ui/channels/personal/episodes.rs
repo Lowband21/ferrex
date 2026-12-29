@@ -385,9 +385,6 @@ pub fn choices<'a>(
         )
     ]
     .spacing(c.scale(10.));
-    if let Some(error) = &state.selection.error {
-        list = list.push(c.label(error, 15.));
-    }
     let reviewing = working.review.as_ref().is_some_and(|review| {
         review.key.scene == state.scene
             && review.key.generation == draft.generation

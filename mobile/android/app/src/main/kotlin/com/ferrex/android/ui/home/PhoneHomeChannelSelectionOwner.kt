@@ -1,5 +1,6 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.FeedbackKind
 import android.os.Bundle
 import android.util.Log
 import com.ferrex.android.BuildConfig
@@ -262,15 +263,18 @@ private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState
         original.selected.filterNot(available::contains).map { PhoneHomeChannelChoice(it, null, null, false) }
     val canUse = editable && original.selected.all { it in available || it in saved } &&
         (original.selected.isNotEmpty() || original.home.rows.any { it.row_key == "channels" })
+    val feedback = when {
+        original.applying -> FeedbackKind.Progress to "Updating choices…"
+        original.message != null -> FeedbackKind.Alert to original.message
+        !baseCurrent(original) -> FeedbackKind.WarningToast to "Home changed. Go back and reload choices."
+        admitted?.status == ChannelFeatureStatus.Loading -> FeedbackKind.Progress to "Loading channels…"
+        !directoryReady -> FeedbackKind.WarningToast to "Channel choices could not be loaded. Go back and try again."
+        original.selected.any { it !in available && it !in saved } ->
+            FeedbackKind.WarningToast to "Some choices are unavailable. Remove them or go back."
+        else -> null
+    }
     val picker = PhoneHomeChannelSelectionBinding(choices, original.selected, editable, canUse,
-        original.message ?: when {
-            original.applying -> "Updating choices…"
-            !baseCurrent(original) -> "Home changed. Go back and reload choices."
-            admitted?.status == ChannelFeatureStatus.Loading -> "Loading channels…"
-            !directoryReady -> "Channel choices could not be loaded. Go back and try again."
-            original.selected.any { it !in available && it !in saved } -> "Some choices are unavailable. Remove them or go back."
-            else -> null
-        }, onSelected = { id, selected ->
+        feedback?.second, feedback?.first ?: FeedbackKind.WarningToast, onSelected = { id, selected ->
             if (editable && current() && (id in available || id in original.selected || id in saved) &&
                 (!selected || id in available || id in saved)) {
                 val next = if (selected) (original.selected + id).distinct() else original.selected - id
@@ -284,7 +288,7 @@ private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState
             }
         }, onUseSelection = {
             if (canUse && current() && controller != null) {
-                val pending = original.copy(applying = true, revision = original.revision + 1)
+                val pending = original.copy(applying = true, message = null, revision = original.revision + 1)
                 visit = pending
                 scope.launch {
                     val result = controller.editChannels(HomeChannelsChange.Set(original.selected), original.draft.id).await()

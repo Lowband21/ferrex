@@ -1247,19 +1247,24 @@ fn rows<'a>(state: &'a State, ui: &Layout<'_>) -> Body<'a> {
             None => ui.hint(Icon::Play, words),
         });
     }
-    if let Some(feedback) = operation(state, ui) {
-        body = body.push(feedback);
-    } else if let Some(source) = source.filter(|d| {
-        staged.is_none() && d.group().is_some_and(|g| g.screens > 1)
-    }) {
-        body = body.push(ui.hint(
+    // Operation feedback belongs to the open picker. Keep its height
+    // fixed so an acknowledgement cannot move a device under the pointer.
+    let feedback = operation(state, ui).or_else(|| {
+        let source = source.filter(|d| {
+            staged.is_none() && d.group().is_some_and(|g| g.screens > 1)
+        })?;
+        Some(ui.hint(
             Icon::ArrowRight,
             format!(
                 "Move switches playback from {}. Other screens keep playing.",
                 device_name(source)
             ),
-        ));
-    }
+        ))
+    });
+    let words: View<'_> =
+        feedback.unwrap_or_else(|| widget::Space::new().into());
+    body =
+        body.push(scrollable(words).height(ui.body * 3.6).width(Length::Fill));
     list(state, ui, body)
 }
 

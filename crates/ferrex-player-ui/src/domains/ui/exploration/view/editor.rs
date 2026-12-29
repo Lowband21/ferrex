@@ -20,9 +20,9 @@ use ferrex_core::api::types::semantic_discovery::{
 };
 use ferrex_model::MediaID;
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action::Action, attention, bar, ends, field, footer,
-    icon, label, paint::Paint, press::Press, prose, ruled, scroll, space,
-    surface, switch, tip, tone,
+    Icon, Ink, Kit, Type, action::Action, bar, ends, field, footer, icon,
+    label, paint::Paint, press::Press, prose, ruled, scroll, space, surface,
+    switch, tip, tone,
 };
 use iced::{
     Alignment, Element, Length,
@@ -171,21 +171,22 @@ fn saving<'a>(
     let usable = e.can_edit();
     let rule = &current.rule;
     let mut lines: Vec<Element<'a, DomainMessage>> = Vec::new();
-    // Whatever keeps it from being saved comes first.
+    // A restriction belongs to the draft form and keeps its own space.
     if rule.use_watch_history {
-        let title = "This draft follows your watch history";
-        let words = "Build a draft without watch history to save a live \
-                     collection.";
-        lines.push(attention(kit, title, words).into());
+        lines.push(field::guidance(kit, Some("Build a draft without watch history to save a live collection.")).into());
     }
     if save.automatic {
-        // Older drafts can have a schedule. The server takes none.
-        let manual = Message::Automatic(false);
-        let manual =
-            step(kit, "Switch to manual refresh", manual, usable).bare();
-        let title = "This draft has a schedule";
-        let words = "A collection is refreshed by hand.";
-        lines.push(attention(kit, title, words).action(manual).into());
+        // Old schedules are corrected in place by the existing command.
+        lines.push(
+            step(
+                kit,
+                "Switch to manual refresh",
+                Message::Automatic(false),
+                usable,
+            )
+            .bare()
+            .into(),
+        );
     }
     let channel =
         crate::domains::ui::channels::personal_root::returning_channel(state);

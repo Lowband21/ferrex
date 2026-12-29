@@ -32,6 +32,7 @@ use iced::{
 pub use options::controls;
 pub use shelf::{shelf, shelf_bounded};
 pub use status::status;
+pub(crate) use status::stopped;
 pub use titles::{
     card_actions, considered, considered_actions, considered_confidence,
     considered_navigation,
@@ -255,14 +256,99 @@ fn tool_toggle<'a>(
     tip(kit, control, name).into()
 }
 
-/// What the draft says about itself is one text: what happened, and mostly
-/// what to do about it. This finds where the second part begins.
-fn said(error: &str) -> (&str, &str) {
-    let (first, rest) = error.split_once(". ").unwrap_or((error, ""));
-    if first.chars().count() <= 64 {
-        (first.trim_end_matches('.'), rest)
-    } else {
-        ("The draft needs attention", error)
+/// A failed request belongs to the active session, including when its
+/// recovery is shown over a detached window.
+pub(crate) fn alerts(
+    state: &State,
+    all: &mut Vec<crate::domains::ui::feedback_ui::alerts::Alert>,
+) {
+    use crate::domains::ui::feedback_ui::alerts::Alert;
+    let draft = &state.domains.ui.state.exploration;
+    let search = &state.domains.search.state;
+    let next = |alert: Alert, name: &'static str, sends: Message| {
+        alert.action(name, action_key(&sends, name), message(sends))
+    };
+    if draft.quarantined.is_some() || draft.blocked {
+        if !draft.loading {
+            let words = draft
+                .error
+                .as_deref()
+                .unwrap_or("Check the saved request before continuing.");
+            let alert = Alert::new("This draft did not open", words);
+            all.push(if draft.quarantined.is_some() {
+                next(alert, "Check saved request status", Message::CheckStatus)
+            } else {
+                next(alert, "Try restoring again", Message::RetryRestore)
+            });
+        }
+        return;
+    }
+    if let Some(failed) =
+        draft.failed_attempt().filter(|_| draft.pending().is_none())
+    {
+        let title = if matches!(failed.command, Command::Discover(_)) {
+            "Build stopped"
+        } else {
+            "Update stopped"
+        };
+        let run = draft.failed_operation.as_ref().map(|op| op.record.run_id);
+        all.push(
+            Alert::new(title, "")
+                .about((run, search.generation))
+                .draft(),
+        );
+    }
+    if let Some(pending) = draft.pending().filter(|_| !draft.busy) {
+        let detail = draft
+            .error
+            .as_deref()
+            .unwrap_or("Check the status of the original request.");
+        let alert = Alert::new("Request needs attention", detail);
+        let mut alert = next(alert, "Check status", Message::CheckStatus);
+        if !pending.cancel_requested {
+            alert = next(alert, "Retry request", Message::Retry);
+        }
+        if progress::can_stop(pending) {
+            alert = next(alert, "Cancel", Message::Cancel);
+        }
+        all.push(alert);
+    } else if let Some(why) = &draft.error
+        && search.error.as_ref() != Some(why)
+        && draft.failed_attempt().is_none()
+    {
+        if draft.considered_error.as_ref() == Some(why) {
+            let alert =
+                Alert::new("The titles did not load", why).about(draft.epoch);
+            all.push(if draft.considered_action {
+                alert
+            } else {
+                alert.quietly()
+            });
+        } else {
+            all.push(
+                Alert::new("The draft needs attention", why).about(draft.epoch),
+            );
+        }
+    }
+    if let Some(why) = &draft.capabilities_error
+        && !draft.capabilities_loading
+    {
+        all.push(next(
+            Alert::new("Couldn’t check builder availability", why).quietly(),
+            "Check again",
+            Message::RefreshModels,
+        ));
+    }
+    if let Some(why) = search.discovery_explanation_notice() {
+        let mut alert = Alert::new("Older draft", why).quietly();
+        if !search.is_discovering && draft.can_start() {
+            alert = alert.action(
+                "Rebuild draft",
+                "search-rerun-discovery",
+                crate::domains::search::SearchMessage::Discover,
+            );
+        }
+        all.push(alert);
     }
 }
 

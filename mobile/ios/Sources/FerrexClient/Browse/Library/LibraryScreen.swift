@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexPresentationFfi
 
 /// The Libraries destination (Android `LibraryDestinationContent` under the
@@ -28,7 +29,7 @@ struct LibraryScreen: View {
                                        canPlay: store.catalogPlayer?.acceptsCatalogStart == true)
                     .id(folder.id)
             } else if model.libraries.isEmpty, current?.personalLibraries.isEmpty == false {
-                BrowseStatusBand(title: "Choose a library").padding(16)
+                BrowseEmptyState(title: "Choose a library").padding(16)
                 Spacer(minLength: 0)
             } else {
                 LibraryContent(store: store, navigator: navigator)
@@ -36,6 +37,8 @@ struct LibraryScreen: View {
             }
         }
         .background(BrowsePalette.canvas)
+        // The last result must remain visible even if a refresh retired the selected folder.
+        .ferrexFeedback(current?.screen.feedback)
         .connectionsPresentation(.browse(.libraries))
         .overlay { if folder != nil && phase != .active { Color.black.ignoresSafeArea() } }
         .task(id: store.bindingRevision) { await model.loadIfNeeded() }
@@ -171,21 +174,21 @@ struct LibraryContent: View {
         let model = store.library
         switch model.phase {
         case .unbound:
-            band(BrowseStatusBand(title: "Browse is unavailable until the protected connection is ready"))
+            empty(BrowseEmptyState(title: "Browse is unavailable until the protected connection is ready"))
         case .loading:
-            band(BrowseStatusBand(title: "Loading libraries", loading: true))
+            empty(BrowseEmptyState(title: "Loading libraries", loading: true))
         case .failed(let message):
-            band(BrowseStatusBand(title: "Libraries could not be loaded", message: message, tone: .error,
-                                  action: BrowseBandAction(label: "Retry", symbol: "arrow.clockwise") {
+            empty(BrowseEmptyState(title: "Libraries could not be loaded", message: message, tone: .error,
+                                  action: BrowseRecoveryAction(label: "Retry", symbol: "arrow.clockwise") {
                                       Task { await model.load() }
                                   }))
         case .ready:
             if model.libraries.isEmpty {
-                band(BrowseStatusBand(title: "No permitted libraries are available"))
+                empty(BrowseEmptyState(title: "No permitted libraries are available"))
             } else if let library = model.selectedLibrary {
                 results(model, library)
             } else {
-                band(BrowseStatusBand(title: "Choose a library"))
+                empty(BrowseEmptyState(title: "Choose a library"))
             }
         }
     }
@@ -195,13 +198,13 @@ struct LibraryContent: View {
         if let page = model.currentPage, let key = model.viewportKey {
             if page.counts.total == 0 || page.cards.isEmpty && page.counts.matched > 0 {
                 let copy = model.status.copy
-                band(BrowseStatusBand(title: copy.title, message: copy.detail,
+                empty(BrowseEmptyState(title: copy.title, message: copy.detail,
                                       tone: copy.isRecoverableError ? .error : copy.isStale ? .stale : .neutral,
-                                      action: BrowseBandAction(label: "Retry sync", symbol: "arrow.clockwise") {
+                                      action: BrowseRecoveryAction(label: "Retry sync", symbol: "arrow.clockwise") {
                                           Task { await model.retrySync() }
                                       }))
             } else if page.counts.matched == 0 {
-                band(BrowseStatusBand(title: "No \(library.kind.label.lowercased()) match the applied filters in \(library.name)"))
+                empty(BrowseEmptyState(title: "No \(library.kind.label.lowercased()) match the applied filters in \(library.name)"))
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(model.appliedSummary)
@@ -225,23 +228,18 @@ struct LibraryContent: View {
                 }
             }
         } else if model.controls.loading {
-            band(BrowseStatusBand(title: "Updating Browse…", loading: true))
+            empty(BrowseEmptyState(title: "Updating Browse…", loading: true))
         } else {
-            band(BrowseStatusBand(title: model.controls.error ?? "Browse results not ready",
+            empty(BrowseEmptyState(title: model.controls.error ?? "Browse results not ready",
                                   tone: model.controls.error == nil ? .neutral : .error,
-                                  action: BrowseBandAction(label: "Retry", symbol: "arrow.clockwise") {
+                                  action: BrowseRecoveryAction(label: "Retry", symbol: "arrow.clockwise") {
                                       Task { await model.retryQuery() }
                                   }))
         }
     }
 
-    private func band(_ band: BrowseStatusBand) -> some View {
-        VStack(spacing: 0) {
-            band
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+    private func empty(_ state: BrowseEmptyState) -> some View {
+        state.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -567,9 +565,6 @@ struct LibraryStatusSheet: View {
                             LabeledContent("Library", value: library.name).listRowBackground(Color.clear)
                             LabeledContent("Browse", value: model.countLabel).listRowBackground(Color.clear)
                         }
-                        if let error = model.listError {
-                            Text(error).foregroundStyle(BrowsePalette.error).listRowBackground(Color.clear)
-                        }
                     }
                     Section("Recovery") {
                         actionRow("Retry sync", symbol: "arrow.clockwise") { await model.retrySync() }
@@ -584,6 +579,7 @@ struct LibraryStatusSheet: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(BrowsePalette.canvas)
+            .ferrexFeedback(model.listError.map { FerrexFeedback("Library status", $0, kind: .warningToast) })
             .navigationTitle("Library status")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

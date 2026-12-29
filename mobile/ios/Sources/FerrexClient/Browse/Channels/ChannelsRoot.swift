@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 import FerrexFoundation
 
@@ -81,6 +82,7 @@ private struct ChannelList: View {
     @State private var reading = false
     @State private var writing = false
     @State private var message: String?
+    @State private var readNotice: String?
     @State private var readID = 0
     @State private var visit = UUID()
     @State private var returnID: String?
@@ -91,7 +93,7 @@ private struct ChannelList: View {
         Group {
             if let directory, let selected {
                 ChannelBoard(features: features, directory: directory, selection: selected,
-                             navigator: navigator, busy: busy, message: message, back: back,
+                             navigator: navigator, busy: busy, message: message ?? readNotice, back: back,
                              edit: { begin(.editing(selected)) }, refresh: { reload(selected.detail.card.id) })
                     .id(selected.detail.card.id)
             } else {
@@ -147,11 +149,6 @@ private struct ChannelList: View {
         ScrollViewReader { proxy in
             PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    if reading { ProgressView("Checking channels…") }
-                    if let message {
-                        Text(message).font(.callout).foregroundStyle(GuideInk.quiet)
-                        Button("Refresh channels") { reload(nil) }.disabled(busy)
-                    }
                     if let directory {
                         heading(directory)
                         if let draft {
@@ -179,6 +176,14 @@ private struct ChannelList: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .top) {
+                if reading { ProgressView("Checking channels…").padding().background(.regularMaterial) }
+            }
+            .ferrexFeedback((message ?? readNotice).map { words in
+                FerrexFeedback("Channels", words, kind: message == nil ? .warningToast : .alert, action: FerrexStatusAction("Refresh channels") {
+                    if !busy { reload(nil) }
+                })
+            })
             .refreshable { if !busy { await load(id: nil) } }
             .task(id: directory?.visit) {
                 guard let snapshot = directory else { return }
@@ -415,6 +420,7 @@ private struct ChannelList: View {
         selected = nil
         guideState.selectedID = nil
         message = nil
+        readNotice = nil
     }
 
     private func reload(_ id: String?) {
@@ -430,6 +436,7 @@ private struct ChannelList: View {
         readID &+= 1
         let token = readID
         message = nil
+        readNotice = nil
         archive = nil
         reading = true
         defer { if token == readID { reading = false } }
@@ -447,9 +454,9 @@ private struct ChannelList: View {
             guideState.selectedID = detail?.detail.card.id
             returnID = detail?.detail.card.id
             if id != nil && detail == nil {
-                message = "The channel changed or is unavailable."
+                readNotice = "The channel changed or is unavailable."
             } else if guideState.uncertainPlayback {
-                message = "Playback stopped before the last update was confirmed. Showing your saved position."
+                readNotice = "Playback stopped before the last update was confirmed. Showing your saved position."
                 guideState.uncertainPlayback = false
             }
         } catch {
@@ -458,9 +465,9 @@ private struct ChannelList: View {
                 directory = nil
                 titles = [:]
                 if case ChannelDeliveryError.changed = error {
-                    message = "The play order changed. Refresh for the latest programme."
+                    readNotice = "The play order changed. Refresh for the latest programme."
                 } else {
-                    message = "Channels couldn’t be refreshed. Check your connection and try again."
+                    readNotice = "Channels couldn’t be refreshed. Check your connection and try again."
                 }
             }
         }
@@ -472,6 +479,7 @@ private struct ChannelList: View {
         let token = readID
         reading = true
         message = nil
+        readNotice = nil
         Task { @MainActor in
             defer { if token == readID { reading = false } }
             let answer = try? await features.channel(card, from: directory)

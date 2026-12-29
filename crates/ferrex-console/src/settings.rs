@@ -69,13 +69,15 @@ pub enum Mark {
     Draft,
 }
 
-/// The bar that appears while something is not applied.
+/// The footer shared by pages that can edit settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bar {
     /// Such as `2 changes not applied yet`.
     pub title: String,
     /// What applying them does.
     pub effect: String,
+    /// Whether there are edits to discard.
+    pub pending: bool,
     /// Whether they can be applied as they are.
     pub ready: bool,
 }
@@ -439,7 +441,26 @@ impl SettingsDesk {
         layers
     }
 
-    /// The bar to show, if anything is not applied.
+    /// Keep the same footer before and after the first edit. An existing
+    /// draft can also be finished while looking at another section.
+    pub fn footer<'a>(
+        &self,
+        shown: impl IntoIterator<Item = &'a SettingView>,
+    ) -> Option<Bar> {
+        self.bar().or_else(|| {
+            shown
+                .into_iter()
+                .any(|one| self.may_change(one))
+                .then(|| Bar {
+                    title: "No pending changes".into(),
+                    effect: String::new(),
+                    pending: false,
+                    ready: false,
+                })
+        })
+    }
+
+    /// The changes to apply, if any.
     pub fn bar(&self) -> Option<Bar> {
         let count = self.drafts.len();
         if count == 0 {
@@ -457,6 +478,7 @@ impl SettingsDesk {
             return Some(Bar {
                 title,
                 effect,
+                pending: true,
                 ready: false,
             });
         }
@@ -485,6 +507,7 @@ impl SettingsDesk {
         Some(Bar {
             title,
             effect,
+            pending: true,
             ready: !self.sending,
         })
     }
@@ -829,6 +852,26 @@ mod tests {
         let mut desk = SettingsDesk::default();
         desk.show(view(&[], 1));
         desk
+    }
+
+    #[test]
+    fn the_footer_stays_for_editable_settings_without_activating_an_empty_save()
+    {
+        let mut desk = desk();
+        let footer =
+            |desk: &SettingsDesk| desk.footer(desk.setting(EVERY)).unwrap();
+        assert_eq!(desk.footer([]), None);
+        let idle = footer(&desk);
+        assert!(!idle.pending && !idle.ready);
+        assert_eq!(desk.apply(), None);
+        desk.type_text(EVERY, "5x".into());
+        assert!(footer(&desk).pending && !footer(&desk).ready);
+        desk.type_text(EVERY, "5".into());
+        assert!(footer(&desk).ready);
+        desk.discard(None);
+        assert_eq!(footer(&desk), idle);
+        desk.read_only = true;
+        assert_eq!(desk.footer(desk.setting(EVERY)), None);
     }
 
     #[test]

@@ -13,8 +13,6 @@ struct PersonalLibraryFolders: View {
         let send: @MainActor (CatalogBrowser.Command) -> Void = { command in
             Task { await browser.act(command, shown: screen.visit) }
         }
-        if screen.busy { ProgressView() }
-        if let notice = screen.notice { Text(notice) }
         Section {
             ForEach(selected, id: \.self) { path in
                 HStack {
@@ -65,8 +63,6 @@ struct PersonalLibrarySettings: View {
             Task { await browser.act(command, shown: screen.visit) }
         }
         if let library = browser.selected, browser.managed.contains(library) {
-            if screen.busy { ProgressView() }
-            if let notice = screen.notice { Text(notice) }
             Section("Library") {
                 LabeledContent("Name", value: library.name)
                 LabeledContent("Type", value: LibraryTypeChoice.personal.rawValue)

@@ -41,16 +41,16 @@ struct BrowseRule: View {
     }
 }
 
-/// An action offered by a status band: an icon when it has one, its label otherwise.
-struct BrowseBandAction {
+/// An action offered when a section has no content.
+struct BrowseRecoveryAction {
     let label: String
     var symbol: String?
     let perform: @MainActor () -> Void
 }
 
-/// A status line between rules (Android `HomeStageStatusBand`): loading,
-/// empty, stale and error states, never boxed.
-struct BrowseStatusBand: View {
+/// Replaces a missing page, rail or search result. Feedback over existing
+/// content belongs to the screen's feedback host.
+struct BrowseEmptyState: View {
     enum Tone {
         case neutral, stale, error
     }
@@ -59,49 +59,32 @@ struct BrowseStatusBand: View {
     var message = ""
     var tone = Tone.neutral
     var loading = false
-    var action: BrowseBandAction?
+    var action: BrowseRecoveryAction?
 
     var body: some View {
-        VStack(spacing: 0) {
-            BrowseRule()
-            HStack(alignment: .center, spacing: 12) {
-                if loading {
-                    ProgressView().controlSize(.small).tint(BrowsePalette.accent)
-                } else if let symbol {
-                    Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(BrowsePalette.text)
-                    if !message.isEmpty {
-                        Text(message)
-                            .font(.footnote)
-                            .foregroundStyle(BrowsePalette.muted)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                if let action {
-                    Button(action: action.perform) {
-                        if let symbol = action.symbol {
-                            Image(systemName: symbol)
-                                .font(.body.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 44)
-                        } else {
-                            Text(action.label)
-                                .font(.subheadline.weight(.semibold))
-                                .frame(minHeight: 44)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(BrowsePalette.accent)
-                    .accessibilityLabel(action.label)
-                }
+        VStack(spacing: 8) {
+            if loading {
+                ProgressView().tint(BrowsePalette.accent)
+            } else if let symbol {
+                Image(systemName: symbol).font(.title2).foregroundStyle(color).accessibilityHidden(true)
             }
-            .padding(.vertical, 8)
-            BrowseRule()
+            Text(title).font(.headline).foregroundStyle(BrowsePalette.text)
+            if !message.isEmpty {
+                Text(message).font(.callout).foregroundStyle(BrowsePalette.muted)
+            }
+            if let action {
+                Button(action: action.perform) {
+                    if let symbol = action.symbol { Label(action.label, systemImage: symbol) }
+                    else { Text(action.label) }
+                }
+                .frame(minHeight: 44)
+                .foregroundStyle(BrowsePalette.accent)
+            }
         }
+        .multilineTextAlignment(.center)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
     }
 
     private var symbol: String? {

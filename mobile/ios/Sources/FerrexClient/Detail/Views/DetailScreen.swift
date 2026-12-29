@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexPresentationCore
 
 /// Owns one page visit's model and keeps it projected as readiness changes,
@@ -87,6 +88,7 @@ struct DetailScreen: View {
                 backButton
             }
         }
+        .ferrexFeedback(feedback)
         .connectionsPresentation(.detail(model.item))
         .task(id: model.storyActions) { await readStoryControls() }
         .fullScreenCover(item: $picker, onDismiss: playChosenPlace) { finder in
@@ -210,9 +212,6 @@ struct DetailScreen: View {
                 }
             }
         }
-        if let placeNotice {
-            Text(placeNotice).font(.callout).foregroundStyle(DetailPalette.warning)
-        }
         if let series = model.followSeriesID, let features = store?.features,
            let session = features.session, session.fullAccess {
             SeriesFollowAction(features: features, session: session, item: model.item, series: series)
@@ -221,12 +220,6 @@ struct DetailScreen: View {
         if let summary = model.watchSummary {
             DetailWatchSummaryView(summary: summary)
         }
-        if let status = model.status {
-            Text(status)
-                .font(.footnote)
-                .foregroundStyle(DetailPalette.muted)
-        }
-        notices(content)
         if let overview = content.overview, !overview.isEmpty {
             DetailSynopsis(text: overview)
         }
@@ -307,27 +300,26 @@ struct DetailScreen: View {
         .accessibilityIdentifier(id)
     }
 
-    @ViewBuilder
-    private func notices(_ content: DetailContent) -> some View {
+    private var feedback: [FerrexFeedback] {
+        guard case .ready = model.phase, let content = model.content else { return [] }
         let shown = model.actions
-        ForEach(shown.layout.retries, id: \.kind) { action in
-            DetailNoticeRow(title: action.kind == .retryWatchWrite ? "Watch change not confirmed" : "Watch state unavailable",
-                            message: nil, actionLabel: action.label.en, enabled: action.isEnabled,
-                            reason: action.disabledReason) {
-                Task { await model.activate(action, in: shown) }
-            }
+        var reports: [FerrexFeedback] = []
+        if let placeNotice {
+            reports.append(FerrexFeedback("Find my place", placeNotice, onDismiss: { self.placeNotice = nil }))
         }
-        ForEach(content.notices) { notice in
-            if notice.retriesDetails {
-                DetailNoticeRow(title: notice.title, message: notice.message, actionLabel: "Retry", enabled: true,
-                                reason: nil) {
-                    Task { await model.retryDetails() }
-                }
-            } else {
-                DetailNoticeRow(title: notice.title, message: notice.message, actionLabel: nil, enabled: true,
-                                reason: nil, tap: nil)
-            }
+        for action in shown.layout.retries {
+            let retry = FerrexStatusAction(action.label.en) { Task { await model.activate(action, in: shown) } }
+            let title = action.kind == .retryWatchWrite ? "Watch change not confirmed" : "Watch state unavailable"
+            reports.append(FerrexFeedback(title, action.disabledReason,
+                                          kind: action.kind == .retryWatchWrite ? .alert : .warningToast, action: action.isEnabled ? retry : nil))
         }
+        for notice in content.notices {
+            let retry = FerrexStatusAction("Retry") { Task { await model.retryDetails() } }
+            reports.append(FerrexFeedback(notice.title, notice.message, kind: .warningToast,
+                                          subject: notice.id, action: notice.retriesDetails ? retry : nil))
+        }
+        if let status = model.status { reports.append(FerrexFeedback(status, kind: .warningToast)) }
+        return reports
     }
 
     @ViewBuilder
@@ -338,7 +330,6 @@ struct DetailScreen: View {
                 .foregroundStyle(DetailPalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        notices(content)
         let shown = model.actions
         HStack(spacing: 20) {
             ForEach(model.recovery, id: \.kind) { action in

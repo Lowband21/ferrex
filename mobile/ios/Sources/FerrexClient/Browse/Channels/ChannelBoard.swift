@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexFoundation
 import FerrexConnectFfi
 
@@ -67,11 +68,7 @@ struct ChannelBoard: View {
         PageScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 header
-                if let message { Text(message).foregroundStyle(GuideInk.quiet) }
                 spotlight
-                if !shared, session?.definitionRevision != nil && session?.definitionRevision != card.revision {
-                    Text(changeNotice).font(.callout).foregroundStyle(GuideInk.quiet)
-                }
                 if !shared, !selection.editable.isEmpty, let mode = directory.mode, mode.active == nil || mode.onThisDevice {
                     Button("Edit upcoming", systemImage: "list.number") { changingOrder = true }
                         .frame(minHeight: 44).disabled(busy)
@@ -101,6 +98,7 @@ struct ChannelBoard: View {
             EditUpcoming(features: features, directory: directory, selection: selection, refresh: refresh)
         }
         .accessibilityAction(.escape) { back() }
+        .ferrexFeedback(feedback)
         .task(id: selection.validUntil) {
             now = .now
             guard let deadline = selection.validUntil, deadline > now else { return }
@@ -117,6 +115,19 @@ struct ChannelBoard: View {
         if directory.client.extras().episodes && card.kind == .personal {
             Button("Included episodes", systemImage: "list.bullet.rectangle") { supplement = .episodes }
         }
+    }
+
+    private var feedback: [FerrexFeedback] {
+        var reports: [FerrexFeedback] = []
+        if let message {
+            reports.append(FerrexFeedback(card.title, message, kind: .warningToast, action: FerrexStatusAction("Refresh") {
+                if !busy { refresh() }
+            }))
+        }
+        if !shared, session?.definitionRevision != nil && session?.definitionRevision != card.revision {
+            reports.append(FerrexFeedback(changeNotice, kind: .warningToast))
+        }
+        return reports
     }
 
     private var header: some View {

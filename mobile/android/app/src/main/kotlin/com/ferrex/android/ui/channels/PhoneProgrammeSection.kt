@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -82,6 +85,12 @@ internal fun PhoneProgrammeSection(
         if (next in seen) { next = null; failed = true }
         busy = false
     }
+    if (available && failed) FerrexFeedback(
+        if (history) "Couldn’t load activity" else "Couldn’t load saved choices",
+        if (history) "" else "Check the latest schedule.",
+        kind = FeedbackKind.WarningToast, subject = request.attempt,
+        action = FerrexStatusAction("Try again") { request = PageRequest(attempt = request.attempt + 1) },
+    )
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         PhonePageColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = channelListInset(), vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -137,10 +146,7 @@ internal fun PhoneProgrammeSection(
             if (available) item("status") {
                 when {
                     busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    failed -> {
-                        Text(if (history) "Couldn’t load activity." else "Couldn’t load saved choices. Check the latest schedule.")
-                        ChannelButton("Try again") { request = PageRequest(attempt = request.attempt + 1) }
-                    }
+                    failed -> ChannelButton("Try again") { request = PageRequest(attempt = request.attempt + 1) }
                     next != null -> ChannelButton(if (history) "Earlier activity" else "More series") {
                         request = PageRequest(next, request.attempt + 1)
                     }

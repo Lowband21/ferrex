@@ -185,20 +185,3 @@ fn reached<'a>(
         None => control.into(),
     }
 }
-
-pub(super) fn errors<'a>(
-    state: &'a personal::PersonalState,
-    c: PresentationContext<'a>,
-) -> Element<'a, DomainMessage> {
-    let mut content = iced::widget::column![].spacing(c.scale(12.0));
-    if let Some(error) = &state.error {
-        content = content.push(c.label(error, 24.0)).push(helper(
-            c,
-            Icon::RefreshCw,
-            "Reload",
-            Message::Refresh,
-            true,
-        ));
-    }
-    content.into()
-}

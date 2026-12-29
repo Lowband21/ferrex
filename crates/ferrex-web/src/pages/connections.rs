@@ -1,12 +1,12 @@
 //! Programs that bring films and series, places that messages go to, and
 //! keys for other programs.
 
-use super::{Parts, libraries::turned, settings::attended};
+use super::{Parts, libraries::turned};
 use crate::{
     bench::Bench,
     controls::{
-        Action, Field, action, attention, bar, code, empty, entry, facts,
-        footer, ink, segments, sign, statement,
+        Action, Field, action, bar, code, empty, entry, facts, footer, ink,
+        segments, sign, statement,
     },
     seam::{Seam, details as details_seam},
 };
@@ -14,7 +14,7 @@ use dioxus::prelude::*;
 use ferrex_console::{
     connections::{
         By, Connections, Folder, May, Part, Program, Wish,
-        draft::{Asked, Blank, Draft, Edit, SENT, Way},
+        draft::{Asked, Blank, Draft, Edit, Way},
         shown::Row,
     },
     desk::{Message, Subject},
@@ -29,13 +29,11 @@ pub fn view(bench: Bench) -> Parts {
         return Parts::waiting();
     };
     let part = Part::on(desk.tab).unwrap_or(Part::Program);
-    let mistakes = desk.mistakes().map(|need| attended(bench, need));
     let add = action(part.add()).sign("plus");
     let add = add.on_press(Message::Connect(part));
     let rows = all.rows(part, desk.console.clock());
     let main = if rows.is_empty() {
         rsx! {
-            {mistakes}
             {empty(part.sign(), part.title(), &part.invites())}
             div { class: "first", {add.lead().view(bench)} }
         }
@@ -44,7 +42,6 @@ pub fn view(bench: Bench) -> Parts {
         let rows = rows.into_iter().map(|one| row(bench, part, one));
         rsx! {
             div { class: "scroll",
-                {mistakes}
                 {statement(&all.summary(part), Some(part.purpose()), Some(add))}
                 {rows}
                 p { class: "aside-note connection-file", "{all.note()}." }
@@ -80,22 +77,20 @@ fn explained(
 ) -> Option<Element> {
     let desk = bench.desk.read();
     let clock = desk.console.clock();
-    let (name, trouble, known) = match part {
+    let (name, known) = match part {
         Part::Program => {
             let one = all.program(id)?;
-            (&one.name, one.trouble(), one.facts(clock))
+            (&one.name, one.facts(clock))
         }
         Part::Target => {
             let one = all.target(id)?;
-            (&one.name, one.trouble(), one.facts(clock))
+            (&one.name, one.facts(clock))
         }
         Part::Key | Part::Unknown => {
             let one = all.key(id)?;
-            (&one.name, one.trouble(), one.facts(clock))
+            (&one.name, one.facts(clock))
         }
     };
-    let trouble =
-        trouble.map(|(title, detail)| attention(title, &detail, None));
     let program = all.program(id).filter(|_| part == Part::Program);
     let folders = program.into_iter().flat_map(|one| {
         let folders = one.folders.iter();
@@ -126,7 +121,6 @@ fn explained(
     Some(rsx! {
         {bar(name, "", vec![])}
         div { class: "scroll",
-            {trouble}
             {facts(known)}
             if has_folders {
                 section { class: "why devices",
@@ -235,9 +229,12 @@ fn form(bench: Bench, draft: &Draft) -> Element {
             }
         }
     });
-    let wrong = draft.wrong.as_ref();
-    let wrong =
-        wrong.map(|(title, why)| attention(title, &format!("{why}."), None));
+    let wrong = crate::controls::guidance(
+        draft
+            .wrong
+            .as_ref()
+            .map(|(title, why)| format!("{title}. {why}.")),
+    );
     rsx! {
         {bar(&draft.title(), "", vec![])}
         div {
@@ -257,12 +254,6 @@ fn form(bench: Bench, draft: &Draft) -> Element {
             }
         }
         {wrong}
-        if draft.arrived {
-            p { class: "connection-sent", role: "status",
-                {sign("check")}
-                "{SENT}."
-            }
-        }
         {footer(bench, buttons(draft))}
     }
 }

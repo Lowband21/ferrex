@@ -17,6 +17,36 @@ use crate::{
     state::State,
 };
 pub use desktop::editor_view;
+
+pub(crate) fn alerts(
+    state: &State,
+    all: &mut Vec<super::feedback_ui::alerts::Alert>,
+) {
+    use super::feedback_ui::alerts::Alert;
+    let Some(editor) = state.domains.ui.state.artwork.editor.as_ref() else {
+        return;
+    };
+    if editor.busy {
+        return;
+    }
+    let again = editor.pending_upload.is_some();
+    let Some(words) = editor
+        .error
+        .as_deref()
+        .or(again.then_some("The upload is not finished."))
+    else {
+        return;
+    };
+    let mut alert = Alert::new("Artwork", words);
+    if again {
+        alert = alert.ui(
+            "Retry upload",
+            "artwork-Retry upload",
+            Message::RetryUpload,
+        );
+    }
+    all.push(alert);
+}
 use ferrex_player_api::{
     artwork::*,
     history::{Delivery, HistoryError, HistoryFailure},

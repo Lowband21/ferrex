@@ -63,7 +63,6 @@ import com.ferrex.android.core.browse.LayoutChoice
 import androidx.compose.runtime.rememberUpdatedState
 import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.browse.CollectionLayoutAnchor
-import com.ferrex.android.core.browse.CollectionLayoutRetention
 import com.ferrex.android.core.mediaart.MediaRailIdentityResolver
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.detail.DetailPageMapper
@@ -72,19 +71,14 @@ import com.ferrex.android.core.detail.DetailPageActionKind
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.BrowseMediaType
-import com.ferrex.android.core.browse.HomeBackdropModels
 import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.LibraryBrowseModels
-import com.ferrex.android.core.browse.LibraryIndexResult
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.core.browse.MediaRouteArgs
-import com.ferrex.android.core.browse.MovieFilterMode
-import com.ferrex.android.core.browse.MovieSortMode
 import com.ferrex.android.core.detail.DetailCache
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.image.FerrexImagePipeline
 import com.ferrex.android.core.image.ImageRepository
-import com.ferrex.android.core.image.VisibleImageRequestPlanner
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryKind
@@ -103,9 +97,7 @@ import com.ferrex.android.core.playback.PlaybackTicketTransport
 import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.core.tvfocus.TvHomeFocusPolicy
-import com.ferrex.android.core.tvfocus.TvSearchFocusPolicy
 import com.ferrex.android.core.watch.ContinueWatchingRepository
-import com.ferrex.android.core.watch.ContinueWatchingState
 import com.ferrex.android.core.watch.WatchRepository
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchStateInvalidationBus
@@ -370,12 +362,6 @@ internal fun TvHomeScreen(
             browseRestoreOpener = false
         }
     }
-    // D24: an outcome reached out of sight, handed over once (NoticeShown) and kept here while it shows.
-    var saveNotice by remember { mutableStateOf<com.ferrex.presentation.core.SaveNotice?>(null) }
-    val noticesAllowed = playbackSession?.activeRoute == null
-    LaunchedEffect(collectionSaveController, noticesAllowed) {
-        if (noticesAllowed) collectionSaveController?.notices()?.collect { saveNotice = it }
-    }
     val deviceConnection = remember(connectedPlayback) { connectedPlayback?.let { com.ferrex.android.ui.companion.DeviceConnection(it) } }
     val watchParty = deviceConnection?.party
     val partyOpen by watchParty?.panel?.collectAsState() ?: remember { mutableStateOf(false) }
@@ -387,7 +373,7 @@ internal fun TvHomeScreen(
             collectionActionId == null && playbackSession?.activeRoute == null,
     ) { nav.isCurrent(connectionCaller) && nav.playback == null }
     val connectionImages = connections?.let { it.images + it.detailImages }.orEmpty()
-    val modalVisible = connections?.visible == true || partyOpen || collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
+    val modalVisible = connections?.visible == true || partyOpen || collectionState.layer != null || collectionActionId != null || browseEditorVisit != null
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
         if (browseTab == HomeLibraryTab.Movies) queryOwner.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
     val selectedSeriesCards = if (browseTab == HomeLibraryTab.Series) queryOwner.cards else emptyList()
@@ -1751,9 +1737,8 @@ internal fun TvHomeScreen(
             viewCurrent={ playbackSession?.activeRoute == null &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
                 admittedCollectionAuthority() == collectionState.authority })
-        saveNotice?.let { notice ->
-            TvCollectionSaveNotice(notice, onSelect = { saveNotice = null; controller.reopen(notice.op) }, onDismiss = { saveNotice = null })
-        }
+        com.ferrex.android.ui.collections.CollectionSaveNoticeHost(controller,
+            enabled = playbackSession?.activeRoute == null && !modalVisible, tv = true)
     }
     }
     }

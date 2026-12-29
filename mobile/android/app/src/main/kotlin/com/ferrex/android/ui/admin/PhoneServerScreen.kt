@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.admin
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -26,9 +28,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +38,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,11 +47,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -163,17 +161,12 @@ internal fun rememberConsoleOpener(watch: ServerWatch): (page: String?) -> Unit 
 internal fun ServerFrame(watch: ServerWatch?, content: @Composable () -> Unit) {
     if (watch == null) { content(); return }
     WhileInFront(watch, null) { watch.follow() }
-    val answers = remember { SnackbarHostState() }
-    val notice = watch.notice
-    LaunchedEffect(notice) {
-        if (notice == null) return@LaunchedEffect
-        answers.showSnackbar(notice.text, withDismissAction = notice.wrong,
-            duration = if (notice.wrong) SnackbarDuration.Long else SnackbarDuration.Short)
-        watch.heard(notice)
+    watch.notice?.let { notice ->
+        FerrexFeedback(notice.text, kind = if (notice.wrong) FeedbackKind.Alert else FeedbackKind.Toast,
+            subject = notice, onDismiss = { watch.heard(notice) })
     }
     PullToRefreshBox(watch.refreshing, watch::refresh, Modifier.fillMaxSize().testTag("server.pull")) {
         content()
-        SnackbarHost(answers, Modifier.align(Alignment.BottomCenter))
     }
     watch.question?.let { viewer ->
         AlertDialog(
@@ -209,11 +202,6 @@ internal fun rememberServerClock(watch: ServerWatch): ServerClock {
  */
 internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions, roomy: Boolean,
     open: (page: String?) -> Unit) {
-    watch.loss?.let { loss ->
-        item("server:loss") {
-            Band(Calls, "warning", Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Words(loss.said(clock)) }
-        }
-    }
     val refused = listOf(watch.health, watch.playback, watch.libraries, watch.jobs).map { it.denied }
     if (null !in refused) item("server:denied") {
         Words(refused.firstNotNullOfOrNull { it?.ifBlank { null } } ?: "Your account may not do this")
@@ -243,33 +231,78 @@ internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, r
 private fun LazyListScope.healthItems(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions, canOpen: Boolean,
     open: (String?) -> Unit) {
     val health = watch.health
-    if (!health.isFor(rights, AdminRights.WORK)) return
     item("server:health") {
         val known = health.known
-        if (known == null) Part("How it is") { Status(health.why()) }
-        else Part(known.summary(), Modifier.testTag("server.summary").semantics { liveRegion = LiveRegionMode.Polite }) {
-            Quiet(known.about(clock))
-            health.why()?.let { Status(it) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                if (!health.isFor(rights, AdminRights.WORK)) {
+                    Text("Server issues", style = MaterialTheme.typography.titleMedium)
+                } else if (known == null) {
+                    Part("How it is") { Status(health.why()) }
+                } else {
+                    Part(known.summary(), Modifier.testTag("server.summary")) { Quiet(known.about(clock)) }
+                }
+            }
+            ServerIssues(watch, clock, rights, canOpen, open)
         }
     }
-    items(health.known?.needs.orEmpty().named { it.key }, { "server:need:${it.first}" }) { (_, need) ->
-        NeedItem(need, clock, watch, rights, canOpen, open)
+}
+
+/** Polling can change the count. Only opening the list shows its remedies. */
+@Composable
+private fun ServerIssues(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions,
+    canOpen: Boolean, open: (String?) -> Unit) {
+    var showing by remember(watch) { mutableStateOf(false) }
+    val needs = if (watch.health.denied == null) watch.health.known?.needs.orEmpty() else emptyList()
+    val loss = watch.loss
+    val warnings = if (loss != null) listOf(loss.said(clock)) else
+        listOf(watch.health, watch.playback, watch.libraries, watch.jobs)
+            .mapNotNull { if (it.known != null && it.denied == null) it.why() else null }.distinct()
+    val count = needs.size + warnings.size
+    val tint = if (count == 0) MaterialTheme.colorScheme.onSurfaceVariant else Calls
+    TextButton(onClick = { showing = true }, modifier = Modifier.testTag("server.issues")
+        .semantics { contentDescription = "Server issues ($count)" }) {
+        BrowseIcon("warning", tint = tint)
+        Text(count.toString(), Modifier.padding(start = 6.dp), color = tint)
+    }
+    if (showing) {
+        AlertDialog(
+            onDismissRequest = { showing = false },
+            title = { Text("Server issues") },
+            text = {
+                Column(Modifier.testTag("server.issues.list").verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (count == 0) Text("No current issues.")
+                    warnings.forEach { Text(it) }
+                    if (warnings.isNotEmpty()) {
+                        OutlinedButton({ showing = false; watch.refresh() }, enabled = !watch.refreshing) { Text("Refresh") }
+                    }
+                    needs.forEach { need ->
+                        NeedItem(need, clock, watch, rights, canOpen, open) { showing = false }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton({ showing = false }, Modifier.testTag("server.issues.close")) { Text("Close") }
+            },
+        )
     }
 }
 
 @Composable
 private fun NeedItem(need: ServerNeed, clock: ServerClock, watch: ServerWatch, rights: AdminPermissions, canOpen: Boolean,
-    open: (String?) -> Unit) {
+    open: (String?) -> Unit, close: () -> Unit) {
     Band(if (need.calls) Calls else MaterialTheme.colorScheme.onSurfaceVariant, if (need.calls) "warning" else "status") {
         Together {
             Text(need.title, style = MaterialTheme.typography.titleMedium)
             Quiet(need.said(clock))
         }
         when (val remedy = need.remedy?.let { ServerRemedy.of(it) }) {
-            ServerRemedy.LookAgain -> if (rights.has(RUN_JOBS)) OutlinedButton({ watch.lookAgain(need) }, enabled = !watch.isLooking()) {
+            ServerRemedy.LookAgain -> if (rights.has(RUN_JOBS)) OutlinedButton({ close(); watch.lookAgain(need) }, enabled = !watch.isLooking()) {
                 Text(if (watch.isLooking()) "Checking…" else "Check again")
             }
-            is ServerRemedy.Console -> if (canOpen && rights.hasAny(remedy.rights)) OutlinedButton({ open(remedy.page) }) { Text(remedy.word) }
+            is ServerRemedy.Console -> if (canOpen && rights.hasAny(remedy.rights)) OutlinedButton({ close(); open(remedy.page) }) { Text(remedy.word) }
             null -> Unit
         }
     }
@@ -281,7 +314,7 @@ private fun LazyListScope.viewerItems(watch: ServerWatch, rights: AdminPermissio
     item("server:watching") {
         Part("Watching now") {
             playback.known?.let { Quiet(it.summary()) }
-            if (playback.known == null || playback.trouble != null) Status(playback.why())
+            if (playback.known == null) Status(playback.why())
         }
     }
     val viewers = playback.known?.watching.orEmpty()
@@ -325,7 +358,7 @@ private fun LazyListScope.workItems(watch: ServerWatch, clock: ServerClock, righ
     item("server:work") {
         Part("Scans and jobs") {
             // An older server has neither, and it is enough to say so once.
-            val why = parts.mapNotNull { it.why() }.distinct()
+            val why = parts.filter { it.known == null }.mapNotNull { it.why() }.distinct()
             why.forEach { Status(it) }
             if (why.isEmpty() && parts.any { it.known == null }) Status(null)
             if (parts.all { it.known != null } && scans.isEmpty() && others.isEmpty() && tasks.isEmpty()) Quiet("Nothing to do")

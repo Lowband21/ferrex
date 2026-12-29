@@ -55,7 +55,7 @@ pub fn view(bench: Bench) -> Parts {
             }
             {elsewhere.iter().map(leads)}
         }
-        {settings::changes(bench)}
+        {settings::changes(bench, found.iter().take(MOST).copied())}
     };
     let view = desk.console.settings.view();
     let all: Vec<_> = view.iter().flat_map(|view| &view.sections).collect();

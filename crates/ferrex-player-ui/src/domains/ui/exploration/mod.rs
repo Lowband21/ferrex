@@ -92,7 +92,6 @@ struct PreviewConsidered {
     cards: std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
     request: Option<Uuid>,
     loading: bool,
-    failed: bool,
     cursor: Option<String>,
     sort: DiscoveryConsideredSort,
     history: Vec<Option<String>>,
@@ -109,7 +108,6 @@ impl PreviewConsidered {
             cards: Default::default(),
             request: None,
             loading: false,
-            failed: false,
             cursor: None,
             sort: DiscoveryConsideredSort::Relevance,
             history: vec![],
@@ -120,7 +118,6 @@ impl PreviewConsidered {
     /// The page that was asked for did not come. The one that is shown stays,
     /// and so does its place.
     fn stay(&mut self) {
-        self.failed = true;
         if let Some((cursor, history)) = self.from.take() {
             self.cursor = cursor;
             self.history = history;
@@ -155,7 +152,10 @@ pub struct ExplorationState {
     pub considered_results:
         Vec<(MediaID, ferrex_player_search::types::SearchResponse)>,
     pub considered_loading: bool,
-    considered_failed: bool,
+    /// Automatic reads of alternatives must leave the draft usable. A
+    /// failed navigation or sort is an answer to a specific action.
+    considered_action: bool,
+    considered_error: Option<String>,
     considered_request: Option<Uuid>,
     considered_skipped: std::collections::HashSet<Option<String>>,
     pub considered_history: Vec<Option<String>>,
@@ -197,7 +197,8 @@ impl Default for ExplorationState {
             considered: None,
             considered_results: vec![],
             considered_loading: false,
-            considered_failed: false,
+            considered_action: false,
+            considered_error: None,
             considered_request: None,
             considered_skipped: Default::default(),
             considered_history: vec![],
@@ -560,13 +561,10 @@ impl ExplorationState {
             self.considered_loading
         }
     }
-    /// Whether the page that was asked for last did not come.
-    fn displayed_considered_failed(&self) -> bool {
-        if self.preview.is_some() {
-            self.preview_pool().is_some_and(|pool| pool.failed)
-        } else {
-            self.considered_failed
-        }
+    fn fail_considered(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        self.considered_error = Some(why.clone());
+        self.error = Some(why);
     }
     pub fn displayed_considered_cursor(&self) -> Option<String> {
         if self.preview.is_some() {
@@ -607,7 +605,6 @@ impl ExplorationState {
     /// The page that was asked for did not come. The one that is shown stays,
     /// and so does its place.
     fn stay_on_considered(&mut self) {
-        self.considered_failed = true;
         let Some((cursor, history)) = self.considered_from.take() else {
             return;
         };
@@ -618,7 +615,8 @@ impl ExplorationState {
     }
     /// Pages without anything to show are passed once. Whoever turns a page
     /// may come by them again.
-    fn forget_skipped(&mut self) {
+    fn begin_considered_action(&mut self) {
+        self.considered_action = true;
         if self.preview.is_none() {
             self.considered_skipped.clear();
         } else if let Some(pool) = self.preview_considered.as_mut() {
@@ -2041,7 +2039,7 @@ fn browse_considered(
     let left = e.displayed_considered_place();
     e.considered_from = e.considered.is_some().then_some(left);
     e.considered_history = history;
-    e.considered_failed = false;
+    e.considered_error = None;
     e.considered_loading = true;
     e.considered_request = Some(request_id);
     e.error = None;
@@ -2112,7 +2110,7 @@ fn browse_preview_considered(
     pool.from = pool.page.is_some().then_some(left);
     pool.cursor = cursor.clone();
     pool.history = history;
-    pool.failed = false;
+    e.considered_error = None;
     pool.loading = true;
     pool.request = Some(request_id);
     let sort = pool.sort;
@@ -2155,18 +2153,16 @@ fn ensure_considered(state: &mut State) -> Task<DomainMessage> {
         {
             return Task::none();
         }
-        state
-            .domains
-            .ui
-            .state
-            .exploration
-            .pause_current_considered();
+        let e = &mut state.domains.ui.state.exploration;
+        e.pause_current_considered();
+        e.considered_action = false;
         return browse_preview_considered(state, Place::default());
     }
     if e.considered.is_some() || !e.can_edit() || !view::is_showing(state) {
         return Task::none();
     }
     let place = e.displayed_considered_place();
+    state.domains.ui.state.exploration.considered_action = false;
     browse_considered(state, place)
 }
 fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
@@ -2363,7 +2359,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if follows {
                 history.push(here);
             }
-            e.forget_skipped();
+            e.begin_considered_action();
             browse_considered(state, (cursor, history))
         }
         Message::PreviousConsidered => {
@@ -2375,7 +2371,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let Some(cursor) = history.pop() else {
                 return Task::none();
             };
-            e.forget_skipped();
+            e.begin_considered_action();
             browse_considered(state, (cursor, history))
         }
         Message::ConsideredSort(sort) => {
@@ -2394,7 +2390,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             } else {
                 return Task::none();
             }
-            e.forget_skipped();
+            e.begin_considered_action();
             browse_considered(state, Place::default())
         }
         Message::CloseConsidered => {
@@ -2437,7 +2433,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                                 snapshot.revision != page.evidence_revision
                             })
                     {
-                        e.error = Some("These considered titles belong to different results. Reopen the current results.".into());
+                        e.fail_considered("These considered titles belong to different results. Reopen the current results.");
                         e.stay_on_considered();
                         return persist(state);
                     }
@@ -2469,7 +2465,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                                 .contains(&Some(next.clone()))
                             || e.considered_skipped.len() >= page.total
                         {
-                            e.error = Some("The stored candidates could not advance. Reload these results.".into());
+                            e.fail_considered("The stored candidates could not advance. Reload these results.");
                             return Task::none();
                         }
                         e.considered_skipped.insert(cursor);
@@ -2478,7 +2474,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     }
                 }
                 Err(error) => {
-                    e.error = Some(error);
+                    e.fail_considered(error);
                     e.stay_on_considered();
                     return persist(state);
                 }
@@ -2518,12 +2514,12 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 Ok(page) if binding.matches_page(&page) => page,
                 Ok(_) => {
                     pool.stay();
-                    e.error=Some("These considered titles belong to different preview results. Reload the preview.".into());
+                    e.fail_considered("These considered titles belong to different preview results. Reload the preview.");
                     return Task::none();
                 }
                 Err(error) => {
                     pool.stay();
-                    e.error = Some(error);
+                    e.fail_considered(error);
                     return Task::none();
                 }
             };
@@ -2554,7 +2550,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     || pool.skipped.contains(&Some(next.clone()))
                     || pool.skipped.len() >= page.total
                 {
-                    e.error=Some("The stored preview candidates could not advance. Reload the preview.".into());
+                    e.fail_considered("The stored preview candidates could not advance. Reload the preview.");
                     return Task::none();
                 }
                 pool.skipped.insert(pool.cursor.clone());
@@ -3995,6 +3991,28 @@ fn finish(
             journal.pending = None;
             journal.save = None;
             e.receipt = Some(receipt.clone());
+            use super::feedback_ui::ToastNotification;
+            let news = if receipt.collection_available {
+                ToastNotification::success(
+                    "Live collection saved · Open collection",
+                )
+                .on_press(
+                    super::shell_ui::UiShellMessage::ViewCollection(
+                        receipt.collection_id,
+                    )
+                    .into(),
+                )
+            } else {
+                ToastNotification::info(
+                    "Collection was saved and is no longer available",
+                )
+            };
+            state
+                .domains
+                .ui
+                .state
+                .toast_manager
+                .push(news, std::time::Duration::from_secs(6));
             let session = state.domains.ui.state.search_sessions.active;
             let builder = &mut state.domains.ui.state.channels.personal.builder;
             if receipt.collection_available

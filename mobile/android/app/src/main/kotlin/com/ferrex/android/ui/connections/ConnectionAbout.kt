@@ -1,5 +1,9 @@
 package com.ferrex.android.ui.connections
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FerrexFeedbackHost
+import com.ferrex.android.ui.components.FerrexStatusAction
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -106,8 +110,10 @@ internal fun ConnectionAbout(
         val close = { showing = false }
         ProfileWindow(tv, close) {
             if (entry.current() && current()) {
-                ProfileDetails(tv, name, reply?.profile ?: profile, credit, portrait,
-                    reply?.libraryTitles().orEmpty(), failed, { failed = false; refresh++ }, close)
+                FerrexFeedbackHost(tv) {
+                    ProfileDetails(tv, name, reply?.profile ?: profile, credit, portrait,
+                        reply?.libraryTitles().orEmpty(), failed, { failed = false; refresh++ }, close)
+                }
             }
         }
     }
@@ -202,12 +208,11 @@ private fun ProfileDetails(
             Heading(profile.count)
             if (titles.isNotEmpty()) Text(titles.joinToString(" · ") +
                 (if (profile.titleCount > titles.size) " …" else ""), color = Colors.Muted)
-            if (failed) Text("Couldn’t load the profile.", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            else if (profile.about != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Colors.Teal)
+            if (failed) FerrexFeedback("Couldn’t load the profile.", action = FerrexStatusAction("Try again", onClick = retry))
+            else if (profile.about != null) FerrexFeedback("Loading profile…", kind = FeedbackKind.Progress)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = if (tv) 12.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (failed) Choice("Try again", press = retry)
             Spacer(Modifier.weight(1f))
             if (tv && scroll.canScrollForward) Text("↓ More", color = Colors.Muted, style = MaterialTheme.typography.labelMedium)
             Choice("Done", Modifier.focusRequester(done), prominent = true, press = close)

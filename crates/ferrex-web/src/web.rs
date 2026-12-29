@@ -381,6 +381,44 @@ pub fn follow_the_keyboard() {
         // Ctrl K leads to the search from everywhere on the page. A browser
         // would open its own otherwise.
         let held = event.ctrl_key() || event.meta_key();
+        if let Some(dialog) = find("cancel")
+            .and_then(|cancel| cancel.closest(".over").ok().flatten())
+        {
+            if held && key.eq_ignore_ascii_case("k") {
+                event.prevent_default();
+            }
+            if key == "Tab" {
+                let mut available =
+                    successors(dialog.first_element_child(), after)
+                        .take_while(|one| lies_in(one, ".over"))
+                        .filter(|one| {
+                            one.tag_name() == "BUTTON"
+                                && one.get_attribute("tabindex").as_deref()
+                                    != Some("-1")
+                        });
+                let first = available.next();
+                let last = available.last().or_else(|| first.clone());
+                let (from, to) =
+                    if back { (first, last) } else { (last, first) };
+                // Clicking a heading or the body of the dialog can focus
+                // the panel itself. Start from the appropriate end then.
+                let inside = holder().filter(|one| {
+                    one.tag_name() == "BUTTON"
+                        && lies_in(one, ".over")
+                        && one.get_attribute("tabindex").as_deref()
+                            != Some("-1")
+                });
+                if inside.is_none() || inside == from {
+                    event.prevent_default();
+                    if let Some(to) =
+                        to.and_then(|node| node.dyn_into::<HtmlElement>().ok())
+                    {
+                        let _ = to.focus();
+                    }
+                }
+            }
+            return;
+        }
         if held && key.eq_ignore_ascii_case("k") {
             event.prevent_default();
             focus("search");
@@ -461,7 +499,7 @@ pub fn give_back() {
     if holder().is_some() || USED.get() == Used::Pointer {
         return;
     }
-    let all = ".details, .seam, .over, .changes, .notice";
+    let all = ".details, .seam, .over, .changes, .toast";
     let before = HOLDERS.with_borrow_mut(|holders| {
         // Where only a part of them went away, or the whole page, the browser
         // goes on from that place by itself.
@@ -473,7 +511,13 @@ pub fn give_back() {
         holders.retain(|one| one.is_connected());
         if went { holders.clone() } else { Vec::new() }
     });
-    give(before.into_iter().rev());
+    // Restore an input's caret and selection without selecting its value.
+    for control in before.into_iter().rev() {
+        let _ = control.focus();
+        if holder().is_some() {
+            break;
+        }
+    }
 }
 
 /// What has the keyboard, if anything on the page has.

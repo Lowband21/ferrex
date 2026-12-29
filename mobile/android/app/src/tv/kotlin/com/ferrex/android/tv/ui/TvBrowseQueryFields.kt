@@ -1,5 +1,6 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFieldGuidance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -204,6 +205,6 @@ internal fun TvBrowseQueryInput(
                 }
             },
         )
-        inputError?.let { TvCompactText(it, modifier = Modifier.padding(top = 8.dp), color = ModernBrowseTheme.Copper) }
+        FerrexFieldGuidance(inputError)
     }
 }

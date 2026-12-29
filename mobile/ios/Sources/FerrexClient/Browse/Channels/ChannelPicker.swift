@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 import FerrexFoundation
 import FerrexPresentationCore
@@ -64,11 +65,7 @@ struct ChannelPicker: View {
                 ContentUnavailableView(allTitles ? "Find titles" : "Find a series",
                                        systemImage: "magnifyingglass", description: Text(explanation))
             } else {
-                if loading { ProgressView("Searching…") }
-                if let problem {
-                    Text(problem)
-                    Button("Try again") { version &+= 1 }
-                } else if rows.isEmpty && !loading {
+                if rows.isEmpty && !loading && problem == nil {
                     Text("No results. Try another title.").foregroundStyle(GuideInk.quiet)
                 }
                 ForEach(rows, id: \.route) { row in resultRow(row) }
@@ -90,6 +87,11 @@ struct ChannelPicker: View {
         }
         .onChange(of: tab) { _, _ in restart() }
         .onChange(of: text) { _, _ in restart() }
+        .overlay { if loading { ProgressView("Searching…").padding().background(.regularMaterial) } }
+        .ferrexFeedback(problem.map { message in
+            FerrexFeedback("Search", message, kind: .warningToast,
+                           action: FerrexStatusAction("Try again") { version &+= 1 })
+        })
         .task(id: version) { await search() }
     }
 

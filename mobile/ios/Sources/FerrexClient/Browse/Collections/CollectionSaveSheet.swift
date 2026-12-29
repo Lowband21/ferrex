@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 
 /// The same small confirmation surface handles Save from a library,
@@ -32,14 +33,16 @@ struct CollectionSaveSheet: View {
                     Button(editor.submission == nil ? "Cancel" : "Done") { dismiss() }
                 }
             }
+            .overlay { if editor.loading { ProgressView("Checking collection…").padding().background(.regularMaterial) } }
+            .ferrexFeedback(editor.submission?.saveProblem ?? (editor.problem ?? editor.validation).map {
+                FerrexFeedback("Save to collection", $0)
+            })
             .task { await editor.load() }
         }
     }
 
     @ViewBuilder private var fields: some View {
         @Bindable var model = editor
-        if editor.loading { ProgressView("Checking collection…") }
-        if let problem = editor.problem { Text(problem) }
         Group {
             if let preview = editor.preview {
                 Text("Save all \(preview.count()) matching titles in library order.")
@@ -68,7 +71,6 @@ struct CollectionSaveSheet: View {
                 if case .edit = editor.target.intent, let original = editor.original {
                     order(original)
                 }
-                if let validation = editor.validation { Text(validation) }
                 Button {
                     Task { await editor.save() }
                 } label: {
@@ -103,6 +105,15 @@ struct CollectionSaveSheet: View {
     }
 }
 
+extension CollectionSubmission {
+    @MainActor var saveProblem: FerrexFeedback? {
+        guard failed else { return nil }
+        return FerrexFeedback("No confirmation received",
+                              "Check this operation again before making more changes.",
+                              subject: command.operation)
+    }
+}
+
 struct CollectionResult: View {
     let submission: CollectionSubmission
     let features: LiveFeatureData
@@ -110,16 +121,12 @@ struct CollectionResult: View {
 
     var body: some View {
         Group {
-            if submission.busy { ProgressView("Checking save…") }
-            if submission.failed {
-                Text("No confirmation received. Check this operation again before making more changes.")
-            }
             switch submission.result {
             case nil:
-                Button("Retry this save") { Task { await submission.update(using: features) } }
+                check("Retry this save")
             case .pending, .unresolved:
                 Text(submission.result == .pending ? "Waiting for confirmation." : "The outcome is unknown.")
-                Button("Check status") { Task { await submission.update(using: features) } }
+                check("Check status")
                 if submission.result == .unresolved, submission.canResolve {
                     Button(submission.isBuilder ? "Retry original save…" : "Resolve save…") { confirm = true }
                         .confirmationDialog(submission.isBuilder
@@ -139,37 +146,30 @@ struct CollectionResult: View {
         }
         .disabled(submission.busy)
     }
+
+    private func check(_ label: String) -> some View {
+        Button { Task { await submission.update(using: features) } } label: {
+            HStack {
+                Text(label)
+                ProgressView().opacity(submission.busy ? 1 : 0)
+                    .accessibilityHidden(!submission.busy).accessibilityLabel("Checking save")
+            }
+        }
+    }
 }
 
 struct OutstandingSaves: View {
     let features: LiveFeatureData
-    let session: FeatureSession
-    @State private var saves: [CollectionSubmission] = []
-    @State private var failed = false
-    @State private var refresh = 0
+    let saves: [CollectionSubmission]
 
     var body: some View {
-        Group {
-            if failed {
-                Button("Retry loading pending saves") { refresh &+= 1 }
-            }
-            if !saves.isEmpty {
-                Section("Pending saves") {
-                    ForEach(saves, id: \.command.operation) { save in
-                        DisclosureGroup(save.isBuilder ? "Collection from draft" : "Save \(save.command.operation.prefix(8))") {
-                            CollectionResult(submission: save, features: features)
-                        }
+        if !saves.isEmpty {
+            Section("Pending saves") {
+                ForEach(saves, id: \.command.operation) { save in
+                    DisclosureGroup(save.isBuilder ? "Collection from draft" : "Save \(save.command.operation.prefix(8))") {
+                        CollectionResult(submission: save, features: features)
                     }
                 }
-            }
-        }
-        .task(id: refresh) {
-            guard features.canSaveCollections else { return }
-            failed = false
-            do {
-                saves = try await features.outstanding(in: session)
-            } catch {
-                failed = true
             }
         }
     }

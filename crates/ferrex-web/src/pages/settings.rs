@@ -5,15 +5,14 @@ use super::Parts;
 use crate::{
     bench::Bench,
     controls::{
-        Field, action, attention, bar, choice, code, entry, footer, segments,
-        statement, switch,
+        Field, action, bar, choice, code, entry, footer, segments, statement,
+        switch,
     },
     seam::{Seam, details as details_seam, list},
 };
 use dioxus::prelude::*;
 use ferrex_console::{
     desk::{Message, Subject},
-    health::Need,
     page::Page,
     settings::{Mark, say, step},
 };
@@ -83,27 +82,10 @@ fn of(bench: Bench, sections: &[&SectionView]) -> Parts {
         }
     });
     let main = rsx! {
-        div { class: "scroll", {needed(bench)} {shown} }
-        {changes(bench)}
+        div { class: "scroll", {shown} }
+        {changes(bench, sections.iter().flat_map(|section| &section.settings))}
     };
     Parts::new(main).details(EXPLAINED, details(bench, sections))
-}
-
-/// What needs somebody on the open page.
-pub fn needed(bench: Bench) -> Element {
-    let desk = bench.desk.read();
-    let needs = desk.needs_on(desk.page()).map(|need| attended(bench, need));
-    rsx! { {needs} }
-}
-
-/// Something that needs somebody, with what can be done about it.
-pub fn attended(bench: Bench, need: &Need) -> Element {
-    let desk = bench.desk.read();
-    let said = need.said(desk.console.clock());
-    let remedy = super::overview::remedy(bench, false, need);
-    rsx! {
-        div { key: "{need.key}", {attention(&need.title, &said, remedy)} }
-    }
 }
 
 /// Explains the setting that was chosen, if it is in one of these sections.
@@ -117,18 +99,23 @@ pub fn details(bench: Bench, sections: &[&SectionView]) -> Option<Element> {
     Some(explanation(bench, one))
 }
 
-/// The bar that holds changes back until somebody applies them.
-pub fn changes(bench: Bench) -> Element {
+/// Keep the editing controls in a stable footer.
+pub fn changes<'a>(
+    bench: Bench,
+    shown: impl IntoIterator<Item = &'a SettingView>,
+) -> Element {
     let desk = bench.desk.read();
     let settings = &desk.console.settings;
-    let Some(bar) = settings.bar() else {
+    let Some(bar) = settings.footer(shown) else {
         return rsx! {};
     };
-    let discard = action("Discard").on_press(Message::Discard);
+    let discard = action("Discard")
+        .off(!bar.pending || settings.is_sending())
+        .on_press(Message::Discard);
     let apply = action("Apply").lead().busy(settings.is_sending());
     let apply = apply.off(!bar.ready).on_press(Message::Apply);
     rsx! {
-        div { class: "changes", role: "status",
+        div { class: "changes settings-footer", class: if !bar.pending { "idle" },
             div { b { "{bar.title}" } p { "{bar.effect}" } }
             {discard.view(bench)}
             {apply.view(bench)}
@@ -197,6 +184,7 @@ fn control(bench: Bench, one: &SettingView) -> Element {
         name: one.title.clone(),
         text: settings.text(&one.key).to_owned(),
         wrong: settings.wrong(&one.key).map(str::to_owned),
+        validates: true,
         locked,
         ..Field::default()
     };

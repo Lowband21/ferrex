@@ -1,5 +1,8 @@
 package com.ferrex.android.tv.ui.channels
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -120,7 +123,7 @@ internal fun TvChannelsScreen(
                 key(p.model.fence, panel) { TvChannelPanel(p, manager, panel, panels, focus, library, options, images, imageLoader, editorDemand) }
                 return@Column
             }
-            panels.message?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
+            panels.message?.let { FerrexFeedback("Channels", it, kind = FeedbackKind.WarningToast) }
             val directory = p.model.directory
             if (readyGuide && library != null &&
                 directory.items.isEmpty() && directory.archived.isEmpty() && !directory.loading && filters.search.isEmpty() &&
@@ -131,19 +134,29 @@ internal fun TvChannelsScreen(
                 return@Column
             }
             if (showHeader || p.board != null) TvCompactText(p.board?.board?.title ?: "Channels", TvCompactTextRole.Heading)
-            p.state.failure?.let { TvCompactText(it.displayMessage) }
-            if (!p.state.recoveryRestored && p.state.binding != null) TvCompactText("Loading channel recovery…")
-            if (p.state.pending != null) TvCompactText(if (p.state.sending) "Updating channel…" else "Action needs recovery")
-            if (p.state.failure != null || p.state.pending != null || !p.state.recoveryRestored || (!readyGuide && p.board == null)) {
-                TvButtonRow((listOf(
-                    TvButtonAction("back", "Back", TvActionRole.Back, onSelect = onBack),
-                ) + if (p.state.failure != null || (p.board == null && p.state.status == ChannelFeatureStatus.Ready)) listOf(
-                    TvButtonAction("reload", "Reload", TvActionRole.Retry, enabled = p.state.binding != null) { p.actions.reload() },
-                ) else emptyList()) + if (p.state.pending?.mutation?.canRetryIdentically == true) listOf(
-                    TvButtonAction("retry-original", "Retry original action", TvActionRole.Retry) { p.actions.retryPending() },
-                ) else emptyList(), focusRestorer = focus, surfaceKey = "channel-recovery",
-                    autoFocus = (p.board == null && p.state.scene.surface != ChannelSurface.Directory) ||
-                        (!p.playBound && focus.state.lastTarget(focus.screen)?.surface == "channel-playback"), compact = true)
+            if (!p.state.recoveryRestored && p.state.binding != null) {
+                FerrexFeedback("Loading channel recovery…", kind = FeedbackKind.Progress)
+            } else if (p.state.sending) {
+                FerrexFeedback("Updating channel…", kind = FeedbackKind.Progress)
+            } else if (p.state.pending != null || p.state.failure != null) {
+                val kind = if (p.state.pending == null && p.state.failure?.delivery == ChannelDelivery.ReadOnly)
+                    FeedbackKind.WarningToast else FeedbackKind.Alert
+                FerrexFeedback("Channels", p.state.failure?.displayMessage ?: "Action needs recovery",
+                    kind = kind, subject = p.state.pending, actions = buildList {
+                        if (p.state.pending?.mutation?.canRetryIdentically == true) {
+                            add(FerrexStatusAction("Retry original action") { p.actions.retryPending() })
+                        }
+                        if (p.state.binding != null) add(FerrexStatusAction("Reload") { p.actions.reload() })
+                    })
+            }
+            if (!readyGuide && p.board == null) {
+                TvButtonRow(buildList {
+                    add(TvButtonAction("back", "Back", TvActionRole.Back, onSelect = onBack))
+                    if (p.state.status == ChannelFeatureStatus.Ready) {
+                        add(TvButtonAction("reload", "Reload", TvActionRole.Retry, enabled = p.state.binding != null) { p.actions.reload() })
+                    }
+                }, focusRestorer = focus, surfaceKey = "channel-recovery",
+                    autoFocus = p.state.scene.surface != ChannelSurface.Directory, compact = true)
             }
             if (manager != null && p.board != null) ChannelTools(p, manager, panels, options, focus)
             when (val board = p.board) {
@@ -415,9 +428,12 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             TvCompactText("Up next", TvCompactTextRole.Section)
-            p.state.forecastFailure?.let { TvCompactText(it.displayMessage) }
+            p.state.forecastFailure?.let {
+                FerrexFeedback("Up next", it.displayMessage, FeedbackKind.WarningToast, action = FerrexStatusAction("Refresh") { p.actions.refreshForecast() })
+            }
             val stale = board.forecastStale && p.board is ChannelBoardReadModel.Personal
-            if (stale) TvCompactText("Later turns may have changed")
+            if (stale && p.state.forecastFailure == null) FerrexFeedback("Later turns may have changed", kind = FeedbackKind.WarningToast)
+            if (board.notices.isNotEmpty()) FerrexFeedback("Channel", board.notices.map { it.message }.distinct().joinToString("\n\n"), FeedbackKind.WarningToast)
             val forecastActions = buildList {
                 if (p.board is ChannelBoardReadModel.Personal && (stale || p.state.forecastFailure != null))
                     add(TvButtonAction("refresh", "Refresh", TvActionRole.Retry) { p.actions.refreshForecast() })
@@ -459,7 +475,6 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                 else if (!stale && upcoming.isEmpty()) item(key = "channel:end") {
                     TvCompactText(if (p.board is ChannelBoardReadModel.Finite) "The lineup stops here." else "No upcoming turns.")
                 }
-                items(board.notices) { notice -> Column(Modifier.fillMaxWidth().channelReadingStop()) { TvCompactText(notice.message, maxLines = 4) } }
             }
         }
     }

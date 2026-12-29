@@ -51,7 +51,7 @@ pub mod standard;
 mod standard_tests;
 #[path = "turn_board.rs"]
 mod turn_board;
-pub(crate) use turn_board::board_navigation;
+pub(crate) use turn_board::{board_navigation, visible_forecast};
 #[path = "personal_view.rs"]
 mod visual;
 pub use visual::{activity_label, activity_subtitle, selection_label};

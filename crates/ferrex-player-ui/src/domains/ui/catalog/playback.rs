@@ -435,9 +435,12 @@ pub(super) fn saved(
             p.uncertain = false;
             if p.active.is_none() && !p.writer.unsettled() {
                 state.catalog.pending = None;
-                if let Some(s) = state.catalog.surface.as_mut() {
-                    s.notice = Some("Progress saved.".into())
-                }
+                state
+                    .domains
+                    .ui
+                    .state
+                    .toast_manager
+                    .success("Progress saved.");
             } else if p.active.is_none() || p.paused {
                 return p.write(true);
             }
@@ -448,11 +451,18 @@ pub(super) fn saved(
         {
             p.writer.failed(&operation);
             p.uncertain = true;
-            if let Some(s) = state.catalog.surface.as_mut() {
-                s.notice = Some(
-                    "Progress was not confirmed. Retry to reconcile this save."
-                        .into(),
-                )
+            if let Some(s) = &state.catalog.surface {
+                let news =
+                    crate::domains::ui::feedback_ui::ToastNotification::info(
+                        "Progress was not confirmed. Retry save.",
+                    )
+                    .on_press(s.click(super::Action::Retry));
+                state
+                    .domains
+                    .ui
+                    .state
+                    .toast_manager
+                    .push(news, std::time::Duration::from_secs(8));
             }
         }
         _ => {

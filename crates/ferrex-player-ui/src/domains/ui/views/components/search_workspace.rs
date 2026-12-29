@@ -32,7 +32,7 @@ use crate::{
 pub(crate) use card::Card;
 use ferrex_core::player_prelude::{MediaID, MediaOps};
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Room, Type, above, action, attention, bar, cell, empty,
+    Icon, Ink, Kit, Room, Type, above, action, bar, cell, empty,
     field::{self, key_cap},
     icon, label,
     notice::working,
@@ -184,7 +184,6 @@ fn page(state: &State, detached: bool, room: Size) -> Element<'_, Message> {
     let content = column![
         strip(state, kit, detached, room.width),
         Column::new().push(summary(state, kit, room.width)),
-        Column::new().push(problem(state, kit)),
         above(below(state, kit, detached, room), shelf),
     ];
     // A page of the main window shows the picture behind all of them.
@@ -438,7 +437,10 @@ fn status<'a>(
 }
 
 /// What did not work, and the way to try just that again.
-fn problem<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, Message>> {
+pub(crate) fn problem(
+    state: &State,
+) -> Option<crate::domains::ui::feedback_ui::alerts::Alert> {
+    use crate::domains::ui::feedback_ui::alerts::Alert;
     let search = &state.domains.search.state;
     let why = search.error.as_deref()?;
     let (what, again) = match search.failed {
@@ -461,13 +463,16 @@ fn problem<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, Message>> {
             ("The search stopped", typed.then_some(again))
         }
     };
-    let again = again.map(|again| {
-        action(kit, "Try again")
-            .bare()
-            .id("search-retry-action")
-            .on_press(again)
-    });
-    Some(attention(kit, what, why).action(again).into())
+    let mut alert = Alert::new(what, why).about(search.generation);
+    if search.background_request
+        && matches!(search.failed, Attempt::Search | Attempt::Page)
+    {
+        alert = alert.quietly();
+    }
+    if let Some(again) = again {
+        alert = alert.action("Try again", "search-retry-action", again);
+    }
+    Some(alert)
 }
 
 /// Opens one of the titles, as "Details" on its card does.
@@ -616,7 +621,6 @@ fn about<'a>(state: &'a State, kit: &Kit, grid: &Grid) -> Column<'a, Message> {
         draft_view::controls(state, scale),
         review,
         requirements(state, kit),
-        outdated(state, kit),
     ];
     let parts = parts.map(|part| grid.part(part.into_iter().collect()));
     Column::with_children(parts.map(Element::from))
@@ -648,24 +652,6 @@ fn requirements<'a>(
     let words = tip(kit, words, source).stop();
     let words = container(words).id("search-effective-requirements");
     Some(words.into())
-}
-
-/// Says that a draft is from an older version, which cannot explain it.
-fn outdated<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, Message>> {
-    let search = &state.domains.search.state;
-    let notice = search.discovery_explanation_notice()?;
-    let draft = &state.domains.ui.state.exploration;
-    let builds = !search.is_discovering && draft.can_start();
-    let builds = builds.then_some(Message::Search(SearchMessage::Discover));
-    let again = action(kit, "Rebuild draft")
-        .bare()
-        .icon(Icon::RefreshCw)
-        .id("search-rerun-discovery")
-        .on_press_maybe(builds);
-    let line = row![prose(kit, notice, Type::Body, Ink::Soft), again]
-        .spacing(kit.px(space::GAP))
-        .align_y(Alignment::Center);
-    Some(line.wrap().into())
 }
 
 /// The titles that were found or picked, or a word when there are none.
@@ -841,13 +827,6 @@ fn rest<'a>(state: &'a State, kit: &Kit) -> Vec<Element<'a, Message>> {
             .busy(search.is_searching)
             .on_press(Message::Search(SearchMessage::LoadMore));
         lines.push(more.into());
-    }
-    if builder(state)
-        && let Some(proposal) = &search.discovery
-    {
-        for notice in &proposal.notices {
-            lines.push(prose(kit, notice, Type::Small, Ink::Dim).into());
-        }
     }
     lines
 }

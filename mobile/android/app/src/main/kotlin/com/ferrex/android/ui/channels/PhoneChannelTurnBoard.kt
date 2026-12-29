@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -44,6 +46,8 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     onVisibilityChanged: () -> Unit = {},
     onVisibleProgramme: (Set<String>) -> Unit = {}) {
     val board = model.board
+    if (board.notices.isNotEmpty()) FerrexFeedback("Channel", board.notices.map { it.message }.distinct().joinToString("\n\n"),
+        FeedbackKind.WarningToast, subject = board.channelId)
     val personal = model as? ChannelBoardReadModel.Personal
     val finite = (model as? ChannelBoardReadModel.Finite)?.session
     val revision = when (model) {
@@ -165,7 +169,6 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                             personal.definition.source_order == SourceOrder.ShuffledRounds -> "Preview · sources shuffle each round."
                             else -> "Preview · sources take turns in order."
                         }, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-                        board.notices.distinctBy { it.message }.forEach { Text(it.message, color = ChannelPhoneColors.Muted) }
                     }
                 }
                 itemsIndexed(if (next != null) board.future.drop(1) else board.future, key = { _, turn -> "future:${turn.key}" }) { index, turn ->

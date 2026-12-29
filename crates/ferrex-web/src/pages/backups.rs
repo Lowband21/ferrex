@@ -3,8 +3,7 @@
 use super::{Parts, settings};
 use crate::{
     bench::Bench,
-    charts::meter,
-    controls::{action, attention, bar, entry, facts, footer, statement},
+    controls::{action, bar, entry, facts, footer, statement},
     seam::{Seam, details as details_seam},
 };
 use dioxus::prelude::*;
@@ -36,13 +35,6 @@ pub fn view(bench: Bench) -> Parts {
     let begin = action("Start from nothing").danger().busy(is_busy);
     let begin = begin.on_press(nothing).view(bench);
     let next = known.next(clock);
-    let missed = desk.missed_backups().map(|need| {
-        let keep = action("Keep what is there now");
-        let keep = keep.busy(desk.console.is_busy("go on"));
-        let keep = keep.on_press(Message::GoOn).view(bench);
-        attention(&need.title, &need.said(clock), Some(keep))
-    });
-    let trouble = known.trouble(clock);
     let rows = known.list.iter().map(|one| row(bench, one));
     let view = desk.console.settings.view();
     let section = view.and_then(|view| {
@@ -52,16 +44,6 @@ pub fn view(bench: Bench) -> Parts {
     let main = rsx! {
         div { class: "scroll",
             {statement(&known.summary(clock), next.as_deref(), Some(both))}
-            {missed}
-            if let Some((title, why)) = trouble {
-                {attention(&title, why, None)}
-            }
-            if let Some(busy) = &known.busy {
-                div { class: "making",
-                    p { "Making a backup. The server goes on as usual." }
-                    {meter(busy.done)}
-                }
-            }
             {rows}
             if let Some(section) = section {
                 {statement("When and where", Some(&place), None)}
@@ -71,7 +53,7 @@ pub fn view(bench: Bench) -> Parts {
                 {statement("Begin again", Some(NOTHING), Some(begin))}
             }
         }
-        {settings::changes(bench)}
+        {settings::changes(bench, section.into_iter().flat_map(|section| &section.settings))}
     };
     let section: Vec<_> = section.into_iter().collect();
     if let Some(details) = settings::details(bench, &section) {
@@ -129,9 +111,6 @@ fn details(bench: Bench, one: &Backup) -> Element {
         {bar("Backup", "", vec![])}
         div { class: "scroll",
             {facts(one.facts(clock))}
-            if let Some(problem) = &one.problem {
-                p { class: "help warn", "{problem}" }
-            }
             p { class: "help dim", "{PRIVATE}" }
         }
         {footer(bench, actions)}

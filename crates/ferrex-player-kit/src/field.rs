@@ -121,6 +121,7 @@ pub struct Field<'a, Message> {
     width: Length,
     locked: bool,
     problem: Option<Cow<'a, str>>,
+    validates: bool,
 }
 
 crate::opaque_debug!(Field);
@@ -142,6 +143,7 @@ impl<'a, Message> Field<'a, Message> {
             width: Length::Fill,
             locked: false,
             problem: None,
+            validates: false,
         }
     }
 
@@ -241,6 +243,7 @@ impl<'a, Message> Field<'a, Message> {
     pub fn problem(self, problem: Option<impl IntoFragment<'a>>) -> Self {
         Self {
             problem: problem.map(IntoFragment::into_fragment),
+            validates: true,
             ..self
         }
     }
@@ -402,21 +405,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         if flat {
             return well.into();
         }
-        let words = self.problem.map(|problem| {
-            let sign = icon(&kit, Icon::TriangleAlert)
-                .size(13.0)
-                .ink(Ink::Attention);
-            row![
-                // In the middle of the first line.
-                surface(Paint::none(), sign)
-                    .padding(Padding::ZERO.top(kit.px(1.5))),
-                prose(&kit, problem, Type::Fine, Ink::Attention)
-                    .width(Length::Fill),
-            ]
-            .spacing(kit.px(6.0))
-        });
-        // Also without a problem, so that the input stays the same one while
-        // it is being corrected.
+        let words = self.validates.then(|| guidance(&kit, self.problem));
         Column::new()
             .push(well)
             .push(words)
@@ -424,6 +413,27 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
             .width(self.width)
             .into()
     }
+}
+
+/// A predictable two-line space under a field. A long explanation scrolls
+/// without moving the input or its submit button.
+pub fn guidance<'a, Message: Clone + 'static>(
+    kit: &Kit,
+    words: Option<impl IntoFragment<'a>>,
+) -> Element<'a, Message> {
+    let lines = 2.0 * kit.type_size(Type::Small).1;
+    let Some(words) = words else {
+        return iced::widget::Space::new().height(lines).into();
+    };
+    let explanation =
+        prose(kit, words, Type::Small, Ink::Attention).width(Length::Fill);
+    let sign = icon(kit, Icon::TriangleAlert)
+        .size(14.0)
+        .ink(Ink::Attention);
+    row![sign, crate::scroll(kit, explanation).height(lines)]
+        .spacing(kit.px(space::SMALL))
+        .height(lines)
+        .into()
 }
 
 /// Where the words of an empty search and its shortcut go. The shortcut

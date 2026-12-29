@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -251,6 +253,14 @@ internal fun TvAccountServerScreen(
 
     // Connection tools close first (I6); the account root's own Back is TvHomeScreen's (D14).
     BackHandler(enabled = toolsVisible) { toolsVisible = false }
+    if (toolsVisible && cacheStatus != null) {
+        val kind = when (cacheStatus.outcome.phase) {
+            TvAccountCachePhase.Pending -> FeedbackKind.Progress
+            TvAccountCachePhase.Completed -> FeedbackKind.Toast
+            else -> if (cacheStatus.retained) FeedbackKind.WarningToast else FeedbackKind.Alert
+        }
+        FerrexFeedback(cacheStatus.message, kind = kind, subject = cacheStatus.action)
+    }
     TvFullScreenSurface(contentPadding = contentPadding) {
         Column(
             modifier = Modifier
@@ -266,7 +276,6 @@ internal fun TvAccountServerScreen(
                     supportingText = listOfNotNull(
                         "Selected library: ${selectedLibraryName ?: "None · select a library in Browse"}",
                         "Downloaded caches belong to this server and account.",
-                        cacheStatus?.message,
                     ).joinToString("\n"),
                     actions = listOf(
                         TvActionPanelAction("retry-connection", "Retry connection", TvActionRole.Retry, enabled = cacheStatus?.pending != true, onSelect = onRetryConnection),

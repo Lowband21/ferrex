@@ -7,7 +7,9 @@ struct ServerPageView: View {
     let watch: ServerWatch
     /// They tell which parts and buttons there are.
     let rights: AccountPermissions
-    @State private var toasts = FerrexToastCenter()
+    @State private var receipt: ServerNotice?
+    @State private var showingIssues = false
+    @State private var failure: String?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
@@ -18,16 +20,42 @@ struct ServerPageView: View {
         TimelineView(.everyMinute) { _ in
             ServerList(watch: watch, rights: rights, clock: ServerClock(now: watch.now)) { open($0) }
         }
-        .ferrexToastHost(toasts)
+        .ferrexFeedback(reports)
         .settingsPage(SettingsRoute.server.settingsTitle)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showingIssues = true } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle")
+                        Text(issueCount.formatted()).monospacedDigit()
+                    }
+                    .foregroundStyle(issueCount == 0 ? SettingsPalette.muted : ServerInk.calls)
+                }
+                .accessibilityLabel("Server issues")
+                .accessibilityValue(issueCount.formatted())
+            }
+        }
+        .sheet(isPresented: $showingIssues) {
+            NavigationStack {
+                TimelineView(.everyMinute) { _ in
+                    issueList(ServerClock(now: watch.now))
+                }
+                .navigationTitle("Server issues")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { showingIssues = false }
+                    }
+                }
+            }
+        }
         .task(id: scenePhase) {
             if scenePhase == .active { await watch.follow() }
         }
         .task(id: console) { await watch.lookForConsole(at: console) }
         .onChange(of: watch.notice) { _, notice in
             guard let notice else { return }
-            toasts.show(notice.text, tone: notice.wrong ? .error : .secondary,
-                        duration: notice.wrong ? .seconds(10) : FerrexToastCenter.defaultDuration)
+            receipt = notice
             watch.heard(notice)
         }
         .alert(watch.question?.stopQuestion ?? "", isPresented: $binding.isAsking, presenting: watch.question) { viewer in
@@ -38,10 +66,60 @@ struct ServerPageView: View {
         }
     }
 
+    private var reports: [FerrexFeedback] {
+        var reports: [FerrexFeedback] = []
+        if let failure {
+            reports.append(FerrexFeedback("Server", failure, onDismiss: { self.failure = nil }))
+        }
+        if let receipt {
+            reports.append(FerrexFeedback(receipt.text, kind: receipt.wrong ? .alert : .toast,
+                                          subject: String(receipt.number)))
+        }
+        return reports
+    }
+
+    private var needs: [ServerNeed] {
+        watch.health.denied == nil ? watch.health.known?.needs ?? [] : []
+    }
+
+    private func warnings(_ clock: ServerClock) -> [String] {
+        if let loss = watch.loss { return [loss.said(clock)] }
+        let reports = [watch.health.issue, watch.playback.issue, watch.libraries.issue, watch.jobs.issue]
+        return reports.compactMap { $0 }.reduce(into: []) { list, message in
+            if !list.contains(message) { list.append(message) }
+        }
+    }
+
+    private var issueCount: Int {
+        needs.count + warnings(ServerClock(now: watch.now)).count
+    }
+
+    private func issueList(_ clock: ServerClock) -> some View {
+        let reports = warnings(clock)
+        let available = watch.console() != nil && !watch.hasNoConsole
+        return List {
+            if needs.isEmpty && reports.isEmpty {
+                SettingsNote("No current issues.").settingsRow()
+            }
+            if !reports.isEmpty {
+                ForEach(reports, id: \.self) { text in ServerStatus(why: text) }
+                Button("Refresh") {
+                    showingIssues = false
+                    Task { await watch.refresh() }
+                }
+            }
+            ForEach(ServerRow.all(needs) { $0.key }) { row in
+                ServerNeedRow(need: row.value, clock: clock, watch: watch, rights: rights,
+                              open: available ? open : nil)
+            }
+        }
+        .settingsList()
+    }
+
     private func open(_ page: String?) {
         guard let url = watch.console(page: page) else { return }
         openURL(url) { accepted in
-            if !accepted { toasts.show("The browser did not open.", tone: .error) }
+            if !accepted { failure = "The browser did not open." }
         }
     }
 }
@@ -52,6 +130,10 @@ private extension AccountPermissions {
 }
 
 private extension ServerPart {
+    // With no data the section itself explains why it is empty.
+    var issue: String? { known != nil && denied == nil ? why : nil }
+
+
     /// What this account may not see is not waited for either. The server decides that, `rights` only
     /// tell it sooner.
     func isFor(_ rights: AccountPermissions, _ needed: [String]) -> Bool {
@@ -73,9 +155,6 @@ private struct ServerList: View {
 
     var body: some View {
         List {
-            if let loss = watch.loss {
-                ServerBand(calls: true) { ServerLines(loss.said(clock)) }
-            }
             if let refusal {
                 SettingsNote(refusal).settingsRow()
             }
@@ -105,16 +184,12 @@ private struct ServerList: View {
                         Text(known.summary)
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(SettingsPalette.text)
-                        ServerLines(known.about(clock), health.why)
+                        ServerLines(known.about(clock))
                     }
                     .padding(.vertical, 4)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isHeader)
                     .settingsRow()
-                    ForEach(ServerRow.all(known.needs) { $0.key }) { row in
-                        ServerNeedRow(need: row.value, clock: clock, watch: watch, rights: rights,
-                                      open: address == nil || watch.hasNoConsole ? nil : open)
-                    }
                 } else {
                     ServerStatus(why: health.why)
                 }
@@ -130,7 +205,7 @@ private struct ServerList: View {
         if playback.isFor(rights, AccountPermissions.viewers) {
             Section {
                 if let known = playback.known {
-                    ServerLines(known.summary, playback.why).settingsRow()
+                    ServerLines(known.summary).settingsRow()
                     // Without a single picture, as from an older server, the room is better used for words.
                     let pictures = known.watching.contains { $0.backdrop != nil }
                     ForEach(ServerRow.all(known.watching) { $0.key?.written ?? "\($0.user) \($0.device ?? "") \($0.title)" }) { row in
@@ -187,7 +262,8 @@ private struct ServerList: View {
     private func workStatus(idle: Bool) -> some View {
         let libraries = watch.libraries
         let jobs = watch.jobs
-        let why = [seesLibraries ? libraries.why : nil, seesJobs ? jobs.why : nil].compactMap { $0 }
+        let why = [seesLibraries && libraries.known == nil ? libraries.why : nil,
+                   seesJobs && jobs.known == nil ? jobs.why : nil].compactMap { $0 }
         let waiting = seesLibraries && libraries.known == nil || seesJobs && jobs.known == nil
         if let first = why.first {
             ServerStatus(why: first)
@@ -248,6 +324,7 @@ enum ServerInk {
 
 /// Something that does not go away by itself, with what can be done about it.
 private struct ServerNeedRow: View {
+    @Environment(\.dismiss) private var dismiss
     let need: ServerNeed
     let clock: ServerClock
     let watch: ServerWatch
@@ -261,13 +338,19 @@ private struct ServerNeedRow: View {
             switch need.remedy {
             case .lookAgain:
                 if rights.runsJobs {
-                    Button(watch.isLooking ? "Checking…" : "Check again") { watch.lookAgain(at: need) }
+                    Button(watch.isLooking ? "Checking…" : "Check again") {
+                        dismiss()
+                        watch.lookAgain(at: need)
+                    }
                         .buttonStyle(.bordered)
                         .disabled(watch.isLooking)
                 }
             case .console(let page, let word, let needed):
                 if let open, rights.allowsAny(needed) {
-                    Button(word) { open(page) }.buttonStyle(.bordered)
+                    Button(word) {
+                        dismiss()
+                        open(page)
+                    }.buttonStyle(.bordered)
                 }
             case nil:
                 EmptyView()

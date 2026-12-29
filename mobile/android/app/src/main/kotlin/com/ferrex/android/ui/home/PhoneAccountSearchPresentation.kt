@@ -20,14 +20,11 @@ import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
 import com.ferrex.android.core.theaterplate.TheaterPlateViewport
 import com.ferrex.android.ui.components.FerrexActionButton
-import com.ferrex.android.ui.components.FerrexActionRole
-import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.search.PhoneSearchPresentation
 import com.ferrex.android.ui.search.PhoneSearchPanel
 import com.ferrex.android.ui.search.phoneSearchNeedsCompactEditing
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theaterplate.tokens
@@ -47,6 +44,7 @@ internal fun SearchDestinationContent(
     onOpenAccountServer: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
+    ConnectionFeedback(connectionStatus, onRetryConnection, onOpenAccountServer)
     val analyzer = remember { TheaterPlateAnalyzer() }
     BoxWithConstraints(
         modifier = Modifier
@@ -92,39 +90,6 @@ internal fun SearchDestinationContent(
                 onResetConnection = onResetConnection,
                 density = density,
                 compactEditing = compactEditing,
-                leadingContent = {
-                    if (connectionStatus.visible) {
-                        item(key = "search:connection", contentType = "status") {
-                            HomeStageStatusBand(
-                                title = connectionStatus.title,
-                                body = connectionStatus.message,
-                                density = density,
-                                tone = if (connectionStatus.retryEnabled) FerrexStatusTone.Retry else FerrexStatusTone.StaleOffline,
-                                action = if (connectionStatus.retryEnabled) {
-                                    HomeStageAction(
-                                        label = connectionStatus.retryLabel,
-                                        role = FerrexActionRole.Retry,
-                                        onClick = onRetryConnection,
-                                    )
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    }
-                },
-                trailingContent = {
-                    if (connectionStatus.visible) item(key = "search:account", contentType = "recovery") {
-                        StateCard(
-                            title = "Account and server recovery",
-                            body = "Sign out, change server, reset connection, diagnostics, and cache repair stay available without wiping app data.",
-                            density = density,
-                            variant = FerrexStageSurfaceVariant.ControlShelf,
-                            action = "Open Account" to onOpenAccountServer,
-                            actionRole = FerrexActionRole.Secondary,
-                        )
-                    }
-                },
             )
         }
     }

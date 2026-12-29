@@ -20,8 +20,8 @@ use crate::{
     state::State,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, attention, bar, dialog, empty, ends, field,
-    height, icon, label,
+    Icon, Ink, Kit, Type, action, bar, dialog, empty, ends, field, height,
+    icon, label,
     notice::working,
     over,
     paint::{Paint, Side},
@@ -100,9 +100,6 @@ pub(super) fn focus_order(
         } else {
             Focus::Lookup
         });
-    }
-    if s.history_problem().is_some() && !s.loading {
-        items.push(Focus::Retry);
     }
     if !full && builder {
         items.extend(controls.iter().cloned().map(Focus::BuilderControl));
@@ -196,9 +193,7 @@ fn page(state: &State, room: Size) -> Element<'_, DomainMessage> {
     let below = scroll(kit, sheets)
         .id("history-scroll")
         .height(Length::Fill);
-    // The list keeps its place when a problem comes or goes.
-    let page = column![top, Column::new().push(problem(state, kit)), below]
-        .height(Length::Fill);
+    let page = column![top, below].height(Length::Fill);
     input::scope(over(page, question(state, kit)), state)
 }
 
@@ -282,10 +277,10 @@ fn above_history<'a>(
 }
 
 /// What did not work, and the way on from there.
-fn problem<'a>(
-    state: &'a State,
-    kit: &Kit,
-) -> Option<Element<'a, DomainMessage>> {
+pub(crate) fn problem(
+    state: &State,
+) -> Option<crate::domains::ui::feedback_ui::alerts::Alert> {
+    use crate::domains::ui::feedback_ui::alerts::Alert;
     let s = &state.domains.ui.state.search_sessions;
     if s.rename.is_some() && s.restore_failure.is_none() {
         // The question says itself why the name was not saved.
@@ -293,15 +288,27 @@ fn problem<'a>(
     }
     let why = s.history_problem()?;
     let what = match (&s.restore_failure, s.workspace.builder()) {
+        (None, _) if s.removal_failure.is_some() => {
+            "The history change wasn’t saved"
+        }
         (None, _) => "There is a problem with the history",
         (Some(_), true) => "The draft did not open",
         (Some(_), false) => "The search did not open",
     };
-    let again = action(kit, s.retry_label())
-        .bare()
-        .id(Focus::Retry.id())
-        .on_press_maybe((!s.loading).then(|| message(Session::Retry)));
-    Some(attention(kit, what, why).action(again).into())
+    (!s.loading).then(|| {
+        let alert = Alert::new(what, why).about(s.active);
+        let alert =
+            if s.restore_failure.is_some() || s.removal_failure.is_some() {
+                alert
+            } else {
+                alert.quietly()
+            };
+        alert.action(
+            s.retry_label(),
+            Focus::Retry.id(),
+            message(Session::Retry),
+        )
+    })
 }
 
 /// What belongs together, on a surface of its own.
@@ -379,19 +386,8 @@ fn start<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
         }
     }
     let mut sheets = column![about].spacing(kit.px(space::WIDE));
-    if builder {
-        let draft = &state.domains.ui.state.exploration;
-        let stopped = draft.blocked
-            || draft.quarantined.is_some()
-            || draft.error.is_some();
-        let status = stopped
-            .then(|| exploration::view::status(state, kit.scale()))
-            .flatten();
-        if !preparing {
-            sheets =
-                sheets.push(exploration::view::controls(state, kit.scale()));
-        }
-        sheets = sheets.push(status);
+    if builder && !preparing {
+        sheets = sheets.push(exploration::view::controls(state, kit.scale()));
     }
     if examples(state) {
         sheets = sheets.push(ideas(kit));

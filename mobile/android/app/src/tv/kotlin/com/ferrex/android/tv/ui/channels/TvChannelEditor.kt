@@ -109,9 +109,8 @@ internal fun TvChannelEditor(
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
             PhoneChannelTheme {
                 Surface(Modifier.fillMaxSize(), color = ChannelPhoneColors.Canvas) {
-                    AndroidChannelEditor(feature, p.model, library, list, artwork, syncLibrary, status = {
-                        ChannelStateNotice(p.model, p.state.sending, { p.actions.reload() }, { p.actions.retryPending() }, null)
-                    }, active = manager::active)
+                    ChannelStateNotice(p.model, p.state.sending, { p.actions.reload() }, { p.actions.retryPending() }, null)
+                    AndroidChannelEditor(feature, p.model, library, list, artwork, syncLibrary, status = {}, active = manager::active)
                 }
             }
         }

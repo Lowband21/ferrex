@@ -1,7 +1,8 @@
 package com.ferrex.android.ui.home
 
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.runtime.Composable
 import com.ferrex.android.core.home.*
 
@@ -21,9 +22,10 @@ internal fun phoneHomeRecoveryBinding(rendered: HomeState, currentState: () -> H
 @Composable
 internal fun PhoneHomeRecoveryContext(recovery: PhoneHomeRecoveryBinding?) {
     if (recovery != null) {
-        Text(recovery.message)
-        TextButton(enabled = recovery.canRecover, onClick = recovery.onRecover) {
-            Text(if (recovery.busy) "Recovering…" else "Retry Home change")
-        }
+        if (recovery.busy) FerrexFeedback("Recovering…", kind = FeedbackKind.Progress)
+        // The journal can be left over from a previous session, even after
+        // a successful save. Keep recovery available without taking focus.
+        else FerrexFeedback(recovery.message, kind = FeedbackKind.WarningToast, subject = recovery.operation,
+            action = FerrexStatusAction("Retry Home change", enabled = recovery.canRecover, onClick = recovery.onRecover))
     }
 }

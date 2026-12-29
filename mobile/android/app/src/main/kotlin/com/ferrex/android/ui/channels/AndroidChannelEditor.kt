@@ -1,12 +1,13 @@
 package com.ferrex.android.ui.channels
 
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedback
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.library.*
@@ -155,13 +156,9 @@ internal fun AndroidChannelEditor(
         }
     }
     BackHandler(enabled = active()) { back() }
-    val recovery: @Composable () -> Unit = {
-        Column {
-            status()
-            notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (picked != null && !pickedCurrent) Text("Source changed. Go back to select it again.", color = MaterialTheme.colorScheme.error)
-        }
-    }
+    notice?.let { FerrexFeedback("Channel settings", it, onDismiss = { notice = null }) }
+    if (picked != null && !pickedCurrent) FerrexFeedback("Source changed", "Go back to select it again.", FeedbackKind.WarningToast)
+    val recovery = status
     val personal = authoring as? ChannelAuthoringReadModel.Personal
     val row = personal?.sources?.find { it.source.source_id == sourceEditor }
     val pending = picked

@@ -31,6 +31,8 @@ internal sealed interface CatalogCommand {
     data class Play(val replay: Boolean) : CatalogCommand
 }
 
+internal enum class CatalogNoticeKind { Confirmation, Warning, FailedAction }
+
 /** No fields from this view state go into the saved shell or disk cache. */
 internal data class CatalogScreen(
     val visit: CatalogVisit,
@@ -46,6 +48,7 @@ internal data class CatalogScreen(
     val earlier: Boolean = false,
     val busy: Boolean = false,
     val notice: String? = null,
+    val noticeKind: CatalogNoticeKind = CatalogNoticeKind.FailedAction,
     val playback: CatalogStream? = null,
 ) {
     val personalLibraries: List<CatalogFolder> get() = if (controls == null) emptyList() else
@@ -179,17 +182,17 @@ internal class CatalogBrowser(
         closed = true
         clear()
     }
-    private fun clear(notice: String? = null) {
+    private fun clear(notice: String? = null, kind: CatalogNoticeKind = CatalogNoticeKind.Warning) {
         mutable.value.playback?.stop()
-        mutable.value = CatalogScreen(nav.reset(), notice = notice)
+        mutable.value = CatalogScreen(nav.reset(), notice = notice, noticeKind = kind)
         directory = null
         managing = false
         pages.clear()
         next = null
     }
-    fun revoke() {
+    fun revoke(kind: CatalogNoticeKind = CatalogNoticeKind.Warning) {
         if (closed) return
-        clear("Access changed or playback is no longer available. Refresh to check your libraries.")
+        clear("Access changed or playback is no longer available. Refresh to check your libraries.", kind)
         if (network.current()) reverify(null)
     }
     private fun current(serial: ULong) = !closed && nav.visit().serial == serial && network.current()
@@ -208,12 +211,13 @@ internal class CatalogBrowser(
     }
 
     suspend fun start() {
-        if (nav.visit().route == CatalogRoute.Libraries) act(nav.visit(), CatalogCommand.Refresh)
+        if (nav.visit().route == CatalogRoute.Libraries) act(nav.visit(), CatalogCommand.Refresh, background = true)
     }
 
-    suspend fun act(shown: CatalogVisit, command: CatalogCommand) {
+    suspend fun act(shown: CatalogVisit, command: CatalogCommand, background: Boolean = false) {
         if (closed || shown != nav.visit()) return
-        if (!network.current()) { revoke(); return }
+        val failure = if (background || command == CatalogCommand.Check) CatalogNoticeKind.Warning else CatalogNoticeKind.FailedAction
+        if (!network.current()) { revoke(failure); return }
         val old = state.value
         val back = command == CatalogCommand.Back
         val checking = command == CatalogCommand.Check
@@ -248,7 +252,7 @@ internal class CatalogBrowser(
         val route = visit.route
         if (back) old.playback?.stop()
         var model = if (route != shown.route) CatalogScreen(visit, old.controls, old.libraries)
-            else old.copy(visit = visit, notice = if (checking) old.notice else null)
+            else old.copy(visit = visit, notice = if (checking) old.notice else null, noticeKind = if (checking) old.noticeKind else CatalogNoticeKind.FailedAction)
         if (!checking) mutable.value = model.copy(busy = true)
         try {
             if (command is CatalogCommand.Folders) model = model.copy(parent = command.parent)
@@ -305,17 +309,17 @@ internal class CatalogBrowser(
             when (val value = reply?.value) {
                 is CatalogValue.Managed -> when (val result = value.result) {
                     is CatalogManaged.Created -> {
-                        clear("Created. Refreshing library access…")
+                        clear("Created. Refreshing library access…", CatalogNoticeKind.Confirmation)
                         reverify(result.library)
                         return
                     }
                     is CatalogManaged.Scanned -> {
                         val report = result.report
-                        model = model.copy(notice = "Scan finished. ${report.published} changed · ${report.unchanged} unchanged · ${report.unavailable} unavailable · ${report.quarantined} skipped · ${report.warnings} warnings")
+                        model = model.copy(noticeKind = CatalogNoticeKind.Confirmation, notice = "Scan finished. ${report.published} changed · ${report.unchanged} unchanged · ${report.unavailable} unavailable · ${report.quarantined} skipped · ${report.warnings} warnings")
                         reload = true
                     }
                     is CatalogManaged.Shared -> {
-                        model = model.copy(people = emptyList(), notice = if (result.shared) "Access granted." else "Access revoked.")
+                        model = model.copy(people = emptyList(), noticeKind = CatalogNoticeKind.Confirmation, notice = if (result.shared) "Access granted." else "Access revoked.")
                         reload = true
                     }
                     else -> Unit
@@ -364,7 +368,7 @@ internal class CatalogBrowser(
                     if (ordinary(reference, detail.summary.target.library, file) { current(token) }) {
                         close()
                         dismiss()
-                    } else if (current(token)) mutable.value = model.copy(busy = false, notice = "Title unavailable. Refresh and try again.")
+                    } else if (current(token)) mutable.value = model.copy(busy = false, noticeKind = failure, notice = "Title unavailable. Refresh and try again.")
                 }
                 return
             }
@@ -395,20 +399,20 @@ internal class CatalogBrowser(
         } catch (error: Exception) {
             if (closed || nav.visit().serial != token) return
             when {
-                !network.current() || error is CatalogFailure && error.expired -> revoke()
+                !network.current() || error is CatalogFailure && error.expired -> revoke(failure)
                 error is CatalogFailure && error.status == 426 -> clear()
                 error is CatalogFailure && error.status == 409 -> {
-                    clear("Library access or content changed. Refresh before trying again.")
+                    clear("Library access or content changed. Refresh before trying again.", failure)
                     reverify(null)
                 }
                 command is CatalogCommand.Create && error is CatalogFailure &&
                     (error.status == null || error.status >= 500) -> {
-                    clear("Creation was not confirmed. Check your libraries before trying again.")
+                    clear("Creation was not confirmed. Check your libraries before trying again.", failure)
                     reverify(null)
                 }
-                error is FeatureRequestException -> mutable.value = model.copy(busy = false, notice =
+                error is FeatureRequestException -> mutable.value = model.copy(busy = false, noticeKind = failure, notice =
                     if (route == CatalogRoute.Create) "Check the name and choose separate folders." else "This action is not supported for this title.")
-                else -> clear("The server could not confirm this request. Refresh to check the result.")
+                else -> clear("The server could not confirm this request. Refresh to check the result.", failure)
             }
         }
     }

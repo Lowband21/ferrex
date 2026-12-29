@@ -1,5 +1,9 @@
 package com.ferrex.android.tv.ui.search
 
+import com.ferrex.android.ui.components.FerrexFieldGuidance
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -215,9 +219,9 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
     val review = state.review
     val record = review?.record
     val width = Modifier.fillMaxWidth()
-    if (!p.online) TvCompactText("Reconnect to build, check progress or save.", TvCompactTextRole.Metadata)
-    save.message?.let { TvCompactText(it) }
-    if (step != Step.Check) review?.message?.let { TvCompactText(it) }
+    if (!p.online) FerrexFeedback("Reconnect to build, check progress or save.", kind = FeedbackKind.WarningToast)
+    save.message?.let { FerrexFeedback(it, kind = if (save.completed) FeedbackKind.Toast else FeedbackKind.Alert) }
+    if (step != Step.Check) review?.message?.let { FerrexFeedback(it, kind = FeedbackKind.WarningToast) }
     when (step) {
         Step.Restoring -> TvCompactText("Checking for a draft…")
         Step.Receipt -> {
@@ -254,7 +258,7 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
             TvCompactText("What belongs together?", TvCompactTextRole.Section)
             TvCompactText("Describe a mood, theme or occasion. Review picks from your library before saving.")
             BuilderField("Collection idea", state.query, a.onQueryChange, main)
-            if (state.query.trim().toByteArray().size > 2048) TvCompactText("Shorten your description to continue.")
+            FerrexFieldGuidance(if (state.query.trim().toByteArray().size > 2048) "Shorten your description to continue." else null)
             TvCompactButton("Build draft", if (state.canRerunDiscovery) a.onRerunDiscovery else a.onDiscover, width, enabled = state.canDiscover || state.canRerunDiscovery, role = TvActionRole.Primary, containerColor = ModernBrowseTheme.Teal.copy(alpha = .16f))
             if (state.query.isNotBlank()) TvCompactButton("Clear idea", a.onClear, width)
             if (record?.current != null) {
@@ -274,7 +278,7 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
             val valid = title.isNotBlank() && title.trim().toByteArray().size <= 512
             TvCompactText("Save a private collection", TvCompactTextRole.Section)
             BuilderField("Collection name", title, a.onSaveTitle, main)
-            if (!valid) TvCompactText(if (title.isBlank()) "Enter a name." else "Try a shorter name.")
+            FerrexFieldGuidance(if (valid) null else if (title.isBlank()) "Enter a name." else "Try a shorter name.")
             TvCompactText("Refresh manually. Pin a pick to keep it when the collection refreshes.")
             TvCompactButton("Save collection", a.onSaveProposal, width, enabled = valid && p.online && save.canSubmit,
                 role = TvActionRole.Primary, containerColor = ModernBrowseTheme.Teal.copy(alpha = .16f))
@@ -285,7 +289,7 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
             TvCompactText("Refine your draft", TvCompactTextRole.Section)
             TvCompactText("Locked picks stay. Removed titles stay out.")
             BuilderField("What should change?", draft.instruction, a.onRefinementText, main)
-            review.draftError?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
+            FerrexFieldGuidance(review.draftError)
             TvCompactButton("Update draft",
                 if (draft.isFollowUp || draft.reviewing) a.onContinueRefinement else a.onReviewRefinement,
                 width, enabled = p.online && review.editable && review.draftError == null, role = TvActionRole.Primary, containerColor = ModernBrowseTheme.Teal.copy(alpha = .16f))
@@ -325,10 +329,7 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
             PhoneSearchResultTab.entries.forEach {
                 TvCompactButton(it.label, { a.onResultTab(it) }, width, selected = it == state.resultTab)
             }
-            more.error?.let {
-                TvCompactText(it)
-                TvCompactButton("Try again", a.onRetryConsidered, width, enabled = canLoad)
-            }
+            more.error?.let { FerrexFeedback(it, action = FerrexStatusAction("Try again", enabled = canLoad, onClick = a.onRetryConsidered)) }
             if (more.page?.nextCursor != null) TvCompactButton("Next page", a.onNextConsidered, width, enabled = canLoad)
             if (!more.view?.history.isNullOrEmpty()) TvCompactButton("Previous page", a.onPreviousConsidered, width, enabled = canLoad)
         }

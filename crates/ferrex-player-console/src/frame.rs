@@ -4,22 +4,18 @@
 use crate::pages::{self, Parts};
 use crate::window::{Message, Window};
 use ferrex_console::{
-    clock::Clock,
-    console::Notice,
     desk::{Message as Do, Subject},
     log,
-    page::Page,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Room, action, cell, dialog, field, foot, header, height,
-    icon, label, over,
-    paint::{Paint, Side},
-    rail, section, space, surface, tone,
+    Icon, Ink, Kit, Room, action, cell, dialog, field, foot, header,
+    notice::News,
+    over, rail, section, toast, with_toasts,
     workbench::{STRIP, workbench},
 };
 use iced::{
-    Alignment, Element, Length,
-    widget::{Column, Row, responsive},
+    Element,
+    widget::{Column, responsive},
 };
 
 pub(crate) fn view<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
@@ -36,12 +32,7 @@ fn bench<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Message> {
             inspector,
         },
     ) = pages::view(desk, kit, room);
-    let notices = desk.console.notices().iter().map(|one| notice(kit, one));
-    let head = Column::new()
-        .push(top(desk, kit, room))
-        .push(lost(desk, kit))
-        .extend(notices);
-    let head = Element::from(head).map(Message::Desk);
+    let head = top(desk, kit, room).map(Message::Desk);
     let mut bench =
         workbench(kit, room, &desk.panes, Message::Moved, name, main)
             .header(head)
@@ -77,30 +68,81 @@ fn bench<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Message> {
             // Whoever presses Enter twice has not said yes.
             .starts_on("question:no")
     });
-    over(bench, question)
+    let ask = question.or_else(|| {
+        let notice = desk.console.alert()?;
+        let close = Message::Desk(Do::Dismiss(notice.id));
+        Some(
+            dialog(kit, "Action failed", close.clone())
+                .centered()
+                .warning(notice.text.as_str())
+                .action(
+                    action(kit, "Dismiss").id("notice:dismiss").on_press(close),
+                )
+                .starts_on("notice:dismiss"),
+        )
+    });
+    let ask = ask.or_else(|| {
+        if !desk.reviewing_issues {
+            return None;
+        }
+        let close = Message::Desk(Do::Issues(false));
+        let mut panel = dialog(kit, "Server issues", close.clone())
+            .centered()
+            .width(560.0)
+            .action(action(kit, "Close").id("issues:close").on_press(close))
+            .starts_on("issues:close");
+        let issues = desk.issues();
+        if issues.is_empty() {
+            panel = panel.say("All issues have been resolved.");
+        }
+        for issue in issues {
+            let mut tile =
+                ferrex_player_kit::attention(kit, issue.title, issue.detail);
+            if let Some((label, go, busy)) = issue.remedy {
+                tile = tile.action(
+                    action(kit, label).busy(busy).on_press(Message::Desk(go)),
+                );
+            }
+            panel = panel.push(tile.tile());
+        }
+        Some(panel)
+    });
+    let news = desk.console.toasts().map(|notice| {
+        let close = Message::Desk(Do::Dismiss(notice.id));
+        toast(kit, News::Good, notice.text.as_str())
+            .close_id(format!("console-toast-close:{}", notice.id))
+            .on_close(close)
+            .into()
+    });
+    let page = with_toasts(kit, bench, Column::with_children(news));
+    over(page, ask)
 }
 
 fn top<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Do> {
     let needs = desk.alarms();
     let version = desk.console.health.as_ref().map(|one| one.version.as_str());
     let server = cell(kit, desk.place.server.as_str())
+        .width(kit.px((room.units.width * 0.25).clamp(94.0, 260.0)))
         .strong()
         .selected(true);
-    let server = match version {
-        Some(version) if !room.signs => server.note(version, Ink::Dim),
-        _ => server,
+    let server = if desk.console.lost_since().is_some() {
+        server.ink(Ink::Attention).note("Offline", Ink::Attention)
+    } else if let Some(version) = version.filter(|_| !room.signs) {
+        server.note(version, Ink::Dim)
+    } else {
+        server
     };
     let search = field::search(kit, &desk.search, desk.finds())
         .id("console:search")
         .shortcut("Ctrl K")
         .on_input(Do::Search);
-    let alarm = (needs > 0).then(|| {
-        cell(kit, needs.to_string())
-            .icon(Icon::TriangleAlert)
-            .ink(Ink::Attention)
-            .strong()
-            .on_press(Do::Open(Page::Overview))
-    });
+    let alarm = cell(kit, needs.to_string())
+        .width(kit.px(96.0))
+        .icon(Icon::TriangleAlert)
+        .ink(if needs > 0 { Ink::Attention } else { Ink::Dim })
+        .strong()
+        .id("console:issues")
+        .on_press(Do::Issues(true));
     let person = (!room.stacked && !desk.place.person.is_empty())
         .then(|| cell(kit, desk.place.person.as_str()));
     header(
@@ -112,59 +154,8 @@ fn top<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Do> {
             server,
         ],
         search,
-        alarm.into_iter().chain(person),
+        std::iter::once(alarm).chain(person),
     )
-}
-
-/// What was known stays on the page, so it has to say how old that is.
-fn lost<'a>(desk: &Window, kit: &Kit) -> Option<Element<'a, Do>> {
-    let since = Clock::new(desk.console.lost_since()?, 0);
-    let since = desk.console.clock().since(&since.written());
-    let words =
-        format!("The server does not answer {since}. This is how it was then.");
-    Some(strip(kit, words, None))
-}
-
-fn notice<'a>(kit: &Kit, notice: &'a Notice) -> Element<'a, Do> {
-    if notice.wrong {
-        let close = action(kit, "Close")
-            .only_icon(Icon::X)
-            .quiet()
-            .on_press(Do::Dismiss(notice.id));
-        return strip(kit, notice.text.clone(), Some(close.into()));
-    }
-    let line = Row::new()
-        .push(icon(kit, Icon::Check).ink(Ink::Good))
-        .push(label(kit, notice.text.as_str()).ink(Ink::Soft))
-        .spacing(kit.px(space::GAP))
-        .align_y(Alignment::Center);
-    surface(Paint::fill(tone::raised()), line)
-        .padding(kit.pad(0.0, space::EDGE))
-        .width(Length::Fill)
-        .height(kit.px(height::CONTROL))
-        .align_y(Alignment::Center)
-        .edge(Side::Bottom, tone::seam())
-        .into()
-}
-
-fn strip<'a>(
-    kit: &Kit,
-    words: String,
-    close: Option<Element<'a, Do>>,
-) -> Element<'a, Do> {
-    let line = Row::new()
-        .push(icon(kit, Icon::TriangleAlert).ink(Ink::Attention))
-        .push(label(kit, words).ink(Ink::Text).fill())
-        .push(close)
-        .spacing(kit.px(space::GAP))
-        .align_y(Alignment::Center);
-    surface(Paint::fill(tone::warm()), line)
-        .padding(kit.pad(0.0, space::EDGE))
-        .width(Length::Fill)
-        .at_least(kit.px(height::BAR))
-        .align_y(Alignment::Center)
-        .edge(Side::Bottom, tone::warm_seam())
-        .into()
 }
 
 fn sections<'a>(

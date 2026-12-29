@@ -31,7 +31,7 @@ final class PhoneEntryPointTests: XCTestCase {
         XCTAssertNil(fixture.panels.panel)
         XCTAssertNotNil(fixture.session.pinProfile)
         XCTAssertEqual(fixture.session.deviceNameDraft, device.proposedDeviceName)
-        present(IncomingLinkBanner(links: fixture.links))
+        present(Color.clear.modifier(IncomingLinkFeedback(links: fixture.links)))
         present(SessionSignInView(model: fixture.session, server: grant.server))
 
         fixture.ready()

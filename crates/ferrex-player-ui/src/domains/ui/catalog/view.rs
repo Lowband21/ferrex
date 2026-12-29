@@ -437,18 +437,6 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
     .wrap();
     let mut body =
         column![container(bar).padding(horizontal)].spacing(8. * scale);
-    if let Some(notice) = &s.notice {
-        body = body.push(container(caption(notice)).padding(horizontal));
-    }
-    if playback::uncertain(state) {
-        body = body.push(
-            container(caption("A previous save is waiting for confirmation."))
-                .padding(horizontal),
-        );
-    }
-    if s.busy {
-        body = body.push(container(caption("Loading…")).padding(horizontal));
-    }
     if let Some(detail) = &s.detail {
         let title = &detail.summary;
         let mut facts =

@@ -536,7 +536,7 @@ impl<'a, Message: 'a> From<Cells<'a, Message>> for Element<'a, Message> {
 /// The bar for changes that wait to be applied, at the bottom of a page.
 ///
 /// `summary` counts them and `effect` says what applying them does, such as
-/// what restarts. Show it only while there are changes. In a narrow page the
+/// what restarts. Keep it disabled until the first edit. In a narrow page the
 /// effect leaves first, and then the bar takes more lines.
 pub fn changes<'a, Message: 'a>(
     kit: &Kit,
@@ -601,6 +601,17 @@ impl<'a, Message> Changes<'a, Message> {
         }
     }
 
+    /// Keep the footer at its usual size when no changes are pending.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.actions = self
+            .actions
+            .into_iter()
+            .map(|one| one.disabled(disabled))
+            .collect();
+        self
+    }
+
     /// Shows that the changes are being applied. Neither action can be
     /// pressed until that is over.
     #[must_use]
@@ -638,7 +649,11 @@ impl<'a, Message: Clone + 'static> From<Changes<'a, Message>>
         let line = Arranged {
             kit,
             children,
-            rule: settle,
+            rule: if matches!(changes.line, Ink::Lead) {
+                settle_settings
+            } else {
+                settle
+            },
             cells: Some((2, tone::seam())),
         };
         let edge = match changes.line {
@@ -659,6 +674,20 @@ impl<'a, Message: Clone + 'static> From<Changes<'a, Message>>
 /// The words give way first, all but the summary. Actions that still have too
 /// little room go below it, on as many lines as they need, and fill them.
 fn settle(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    settle_bar(kit, sizes, room, None)
+}
+
+fn settle_settings(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    // A new count or validation message must not move the buttons to another line.
+    settle_bar(kit, sizes, room, Some(kit.px(224.0)))
+}
+
+fn settle_bar(
+    kit: &Kit,
+    sizes: &[Size],
+    room: f32,
+    summary_space: Option<f32>,
+) -> Vec<Rectangle> {
     let [summary, effect, actions @ ..] = sizes else {
         return Vec::new();
     };
@@ -667,7 +696,7 @@ fn settle(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
     let wide: f32 = actions.iter().map(|one| one.width + 1.0).sum();
     let summed_up = summary.width > 0.0;
     let least = if summed_up {
-        edge + summary.width + gap
+        edge + summary_space.unwrap_or(summary.width) + gap
     } else {
         0.0
     };

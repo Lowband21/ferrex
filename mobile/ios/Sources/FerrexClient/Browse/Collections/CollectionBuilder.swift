@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 
 /// The draft belongs to Collections. Leaving the page, opening a title, or
@@ -43,9 +44,6 @@ struct CollectionBuilder: View {
             PageScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     summary.padding(.top, 18).id("top")
-                    if let message = model.message {
-                        Text(message).font(.callout).foregroundStyle(BrowsePalette.warning)
-                    }
                     if model.building {
                         activity
                     } else if let submission = model.submission {
@@ -86,6 +84,9 @@ struct CollectionBuilder: View {
         .foregroundStyle(BrowsePalette.text)
         .tint(BrowsePalette.accent)
         .accessibilityAction(.escape) { model.leave() }
+        .ferrexFeedback(model.submission?.saveProblem ?? model.message.map {
+            FerrexFeedback("Collection builder", $0, kind: editing == nil ? .alert : .warningToast)
+        })
         .task { await model.prepare() }
     }
 
@@ -145,8 +146,8 @@ struct CollectionBuilder: View {
         } else if model.checking || !model.checked {
             ProgressView("Checking availability…")
         } else {
-            BrowseStatusBand(title: "Builder unavailable", message: model.availabilityMessage,
-                             action: BrowseBandAction(label: "Check again", symbol: "arrow.clockwise") {
+            BrowseEmptyState(title: "Builder unavailable", message: model.availabilityMessage,
+                             action: BrowseRecoveryAction(label: "Check again", symbol: "arrow.clockwise") {
                                  Task { await model.prepare() }
                              })
         }

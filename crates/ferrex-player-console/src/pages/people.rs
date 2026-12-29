@@ -12,7 +12,7 @@ use ferrex_console::{
 use ferrex_player_kit::{
     Icon, Ink, Kit, Seam, Type,
     action::{Action, action},
-    attention, bar, entry, field, footer, icon, label,
+    bar, entry, field, footer, icon, label,
     paint::{Paint, Side},
     panel, prose, ruled, scroll, segments, space, statement, surface, switch,
     tip, tone,
@@ -301,8 +301,8 @@ fn form<'a>(
         asked("Password", field.into())
     });
     // What else happens has to be there before somebody saves it.
-    let besides =
-        |words: &'static str| prose(kit, words, Type::Small, Ink::Soft);
+    let after_password = (!new && password.is_some())
+        .then(|| field::guidance(kit, draft.after_password()));
     let title =
         |text: &'static str| label(kit, text).size(Type::Small).strong();
     type Turn = fn(bool, uuid::Uuid) -> Edit;
@@ -333,14 +333,18 @@ fn form<'a>(
         let turn = |on| Message::EditAccount(Edit::Active(on));
         choose(kit, "Sign in".into(), draft.active, true, turn)
     });
-    let wrong = draft.wrong.as_deref().map(|wrong| {
-        attention(kit, "It is not saved yet", format!("{wrong}."))
-    });
+    let wrong = field::guidance(
+        kit,
+        draft
+            .wrong
+            .as_ref()
+            .map(|why| format!("Not saved yet. {why}.")),
+    );
     let fields = Column::new()
         .push(name)
         .push(username)
         .push(password)
-        .push(draft.after_password().map(besides))
+        .push(after_password)
         .spacing(kit.px(space::GAP));
     let mut content = Column::new().push(fields);
     if decides {
@@ -359,7 +363,10 @@ fn form<'a>(
     content = content
         .push(may.then(|| title("They may")))
         .push(signs_in)
-        .push(draft.after_switching_off().map(besides));
+        .push(
+            (!new && may)
+                .then(|| field::guidance(kit, draft.after_switching_off())),
+        );
     if decides {
         let rights = draft.rights(all);
         content = content.push(rights_of(desk, kit, rights, 0.0, |held| {

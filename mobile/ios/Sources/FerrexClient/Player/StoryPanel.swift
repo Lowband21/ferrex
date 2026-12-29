@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import UniformTypeIdentifiers
 
 struct StoryPanel: View {
@@ -23,9 +24,6 @@ struct StoryPanel: View {
                         Text("Story").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                         Spacer()
                         back
-                    }
-                    if let status {
-                        StoryStatus(message: status, waiting: story.busy || story.loadingContext)
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -96,6 +94,7 @@ struct StoryPanel: View {
         }
         .foregroundStyle(.white)
         .privacySensitive()
+        .ferrexFeedback(status.map { FerrexFeedback($0, kind: story.reportFailed || story.contextFailed ? .warningToast : .toast) })
         .accessibilityAction(.escape) {
             if story.confirmation != nil { story.cancelConfirmation() }
             else if !story.busy, !story.threads.isEmpty { story.closeThreads() }
@@ -250,7 +249,7 @@ struct StoryPanel: View {
     }
 
     /// Keep actions in place through a short lookup, a replay miss, or a
-    /// retry. The status lives outside the scroller, above those actions.
+    /// retry. Status messages float above the controls.
     private var keepControls: Bool {
         story.room == nil && !story.unverified && story.edits == nil && !story.composing
             && story.review == nil && story.scenePicker == nil && story.otherCut == nil

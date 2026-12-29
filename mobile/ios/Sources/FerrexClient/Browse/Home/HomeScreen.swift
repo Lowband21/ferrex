@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexPresentationCore
 
 /// The Home destination (Android `HomeDestinationContent`): status bands when
@@ -28,8 +29,8 @@ struct HomeScreen: View {
         ScrollViewReader { proxy in
             PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 20) {
-                    if presentation.status != .ready || presentation.rows.isEmpty || !presentation.message.isEmpty {
-                        BrowseStatusBand(
+                    if presentation.rows.isEmpty {
+                        BrowseEmptyState(
                             title: presentation.title, message: presentation.message,
                             tone: presentation.status == .error ? .error : .neutral,
                             loading: presentation.status == .loading || presentation.status == .unbound,
@@ -58,14 +59,28 @@ struct HomeScreen: View {
             .refreshable { await model.refresh() }
         }
         .background(BrowsePalette.canvas)
+        .overlay(alignment: .top) {
+            if !presentation.rows.isEmpty, presentation.status == .loading {
+                ProgressView().padding(8).background(.regularMaterial, in: Circle())
+            }
+        }
+        .ferrexFeedback(feedback)
         .connectionsPresentation(.browse(.home))
         .task(id: model.readRevision) { await model.loadIfNeeded() }
     }
 
-    private func retryAction(_ status: HomeStatus) -> BrowseBandAction? {
+    private var feedback: FerrexFeedback? {
+        let home = model.presentation
+        guard !home.rows.isEmpty, home.status != .loading, home.status != .unbound,
+              home.status == .error || !home.message.isEmpty else { return nil }
+        return FerrexFeedback(home.title, home.message, kind: .warningToast,
+                              action: FerrexStatusAction("Retry Home") { Task { await model.refresh() } })
+    }
+
+    private func retryAction(_ status: HomeStatus) -> BrowseRecoveryAction? {
         guard status != .unbound, status != .loading else { return nil }
         let model = self.model
-        return BrowseBandAction(label: "Retry Home", symbol: "arrow.clockwise") { Task { await model.refresh() } }
+        return BrowseRecoveryAction(label: "Retry Home", symbol: "arrow.clockwise") { Task { await model.refresh() } }
     }
 
     private func record(_ key: String?) {
@@ -100,7 +115,7 @@ struct HomeRowView: View {
             if row.rail.isEmpty {
                 // The server's reason (`unavailable_reason`, its subtitle) for every
                 // row kind, as Android's HomeStageStatusBand shows it.
-                BrowseStatusBand(
+                BrowseEmptyState(
                     title: emptyTitle, message: row.subtitle,
                     tone: row.state == .unavailable ? .error : .neutral,
                     action: retryAction)
@@ -146,10 +161,10 @@ struct HomeRowView: View {
         }
     }
 
-    private var retryAction: BrowseBandAction? {
+    private var retryAction: BrowseRecoveryAction? {
         guard row.state == .unavailable else { return nil }
         let model = self.model
-        return BrowseBandAction(label: "Retry Home", symbol: "arrow.clockwise") { Task { await model.refresh() } }
+        return BrowseRecoveryAction(label: "Retry Home", symbol: "arrow.clockwise") { Task { await model.refresh() } }
     }
 
     private var emptyTitle: String {

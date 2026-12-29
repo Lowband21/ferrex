@@ -54,17 +54,6 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             true,
         ));
     }
-    if let Some(error) = sessions.history_problem() {
-        content = content
-            .push(controls::label(state, error, 24.0, true))
-            .push(controls::helper(
-                state,
-                Focus::Retry.id(),
-                Icon::RefreshCw,
-                sessions.retry_label(),
-                (!sessions.loading).then(|| message(Message::Retry)),
-            ));
-    }
     if !full {
         content = content.push(controls::label(state, if sessions.workspace.builder() {
             "Describe a theme or a mood. Review the picks, then save your collection."

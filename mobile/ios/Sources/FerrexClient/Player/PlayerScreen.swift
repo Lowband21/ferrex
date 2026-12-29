@@ -8,6 +8,7 @@ import FerrexFoundation
 struct PlayerScreen: View {
     let controller: PlayerController
     @State private var display = PlayerDisplay()
+    @State private var feedback = FerrexToastCenter()
     @State private var visible = true
     @State private var scrubbing = false
     @State private var choosingRoute = false
@@ -50,9 +51,12 @@ struct PlayerScreen: View {
             PlayerOptions(choice: choice, controller: controller, display: display,
                           generation: controller.playbackGeneration)
         }
-        .alert("Playback", isPresented: Binding(get: { display.message != nil }, set: { if !$0 { display.message = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(display.message ?? "") }
+        .ferrexToastHost(sheet == nil && controller.party?.showing != true ? feedback : nil, at: .top)
+        .onChange(of: display.message) { _, message in
+            guard let message else { return }
+            feedback.show(message, duration: .seconds(7))
+            display.message = nil
+        }
         .confirmLineupEnd($endingLineup, controller: controller)
         .onChange(of: controller.playbackGeneration) { _, _ in
             endingLineup = nil
@@ -141,7 +145,7 @@ struct PlayerScreen: View {
 
     private var allowsStoryPause: Bool {
         scenePhase == .active && visible && !scrubbing && !choosingRoute && !needsAudioRetry
-            && sheet == nil && panel == nil && display.message == nil && controller.party?.showing != true
+            && sheet == nil && panel == nil && controller.party?.showing != true
             && !controller.catchingUp && controller.status == .paused && controller.canUseStory
             && controller.story.canSuggest
     }
@@ -150,8 +154,7 @@ struct PlayerScreen: View {
     /// updates are isolated to PlayerTimeline.
     private var hideAfter: Int? {
         guard visible, !controller.story.showing, controller.status == .playing, !scrubbing, !voiceOver, restoring == nil,
-              sheet == nil, panel == nil, endingLineup == nil, !choosingRoute, controller.party?.showing != true,
-              display.message == nil else { return nil }
+              sheet == nil, panel == nil, endingLineup == nil, !choosingRoute, controller.party?.showing != true else { return nil }
         return interaction
     }
 

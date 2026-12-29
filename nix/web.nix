@@ -90,6 +90,7 @@ folder.overrideAttrs (old: {
       __EGL_VENDOR_LIBRARY_DIRS = "${pkgs.mesa}/share/glvnd/egl_vendor.d";
     } ''
       export HOME=$(mktemp -d)
+      timeout --verbose 180 python3 ${../crates/ferrex-server/lab}/trial.py
       # All three take less than ten minutes.
       timeout --verbose 1500 python3 ${../crates/ferrex-web}/trial.py \
         ${folder} ${samples} "$out"

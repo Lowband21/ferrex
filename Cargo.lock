@@ -4085,6 +4085,7 @@ dependencies = [
  "dioxus-ssr",
  "ferrex-api-types",
  "ferrex-console",
+ "ferrex-design",
  "ferrex-settings",
  "js-sys",
  "serde",

@@ -932,9 +932,9 @@ pub(in crate::remote) fn panel<'a>(
                 Button::Primary,
             ));
     } else {
-        if let Some(message) = party.notice.or_else(|| v.problem.map(problem)) {
-            body = body.push(text(message).size(style.body));
-        }
+        let message = party.notice.or_else(|| v.problem.map(problem));
+        body = body
+            .push(ferrex_player_kit::field::guidance(&sizes.kit(), message));
         body = if let Some(room) = &v.current {
             if admitting(state) {
                 body.push(style.detail(if v.reconnecting {

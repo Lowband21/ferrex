@@ -7,6 +7,7 @@ use iced::widget::Id;
 /// A search that found so many titles, of which only the names are known.
 fn found(count: usize) -> State {
     let mut state = State::new("http://127.0.0.1:9".into());
+    state.is_authenticated = true;
     let search = &mut state.domains.search.state;
     search.query = "tide".into();
     let title = |at| SearchResponse {
@@ -92,6 +93,11 @@ async fn everything_beside_the_input_is_in_reach_in_every_window() {
     }
 }
 
+fn window(state: &State, detached: bool) -> Element<'_, Message> {
+    use crate::domains::ui::{feedback_ui::alerts, windows::WindowKind};
+    alerts::compose(state, WindowKind::Search, view(state, detached))
+}
+
 #[tokio::test]
 async fn a_search_that_failed_says_why_and_can_be_tried_again() {
     let mut state = found(0);
@@ -99,15 +105,15 @@ async fn a_search_that_failed_says_why_and_can_be_tried_again() {
     search.error = Some("The server did not answer.".into());
     let mut stage = Stage::new(900.0, 700.0);
     let why = "The server did not answer.";
-    assert!(stage.find(view(&state, false), why).is_some());
+    assert!(stage.find(window(&state, false), why).is_some());
     let nothing = Id::new("search-empty-results");
-    assert!(stage.find(view(&state, false), nothing).is_none());
+    assert!(stage.find(window(&state, false), nothing).is_none());
 
     let again = Id::new("search-retry-action");
-    let again = stage.find(view(&state, false), again).unwrap().center();
-    stage.point(view(&state, false), again.x, again.y);
-    stage.press(view(&state, false));
-    let said = stage.release(view(&state, false));
+    let again = stage.find(window(&state, false), again).unwrap().center();
+    stage.point(window(&state, false), again.x, again.y);
+    stage.press(window(&state, false));
+    let said = stage.release(window(&state, false));
     assert!(
         matches!(said[..], [Message::Search(SearchMessage::ExecuteSearch)]),
         "{said:?}"
@@ -120,10 +126,10 @@ async fn a_search_that_failed_says_why_and_can_be_tried_again() {
     let mut tried = |attempt: Attempt| {
         state.domains.search.state.fail(attempt, "No answer.");
         let again = Id::new("search-retry-action");
-        let again = stage.find(view(&state, false), again).unwrap().center();
-        stage.point(view(&state, false), again.x, again.y);
-        stage.press(view(&state, false));
-        let mut said = stage.release(view(&state, false));
+        let again = stage.find(window(&state, false), again).unwrap().center();
+        stage.point(window(&state, false), again.x, again.y);
+        stage.press(window(&state, false));
+        let mut said = stage.release(window(&state, false));
         assert_eq!(said.len(), 1, "{attempt:?}: {said:?}");
         said.remove(0)
     };
@@ -194,14 +200,8 @@ async fn the_keyboard_reaches_everything_while_there_is_no_title() {
     state.domains.search.state.escape_pending = true;
     let mut stage = Stage::new(1200.0, 800.0);
     let input = Id::new(SEARCH_WINDOW_INPUT_ID);
-    for way in ["search-empty-switch", "search-retry-action"] {
-        if way == "search-retry-action" {
-            state
-                .domains
-                .search
-                .state
-                .fail(Attempt::Search, "No answer.");
-        }
+    {
+        let way = "search-empty-switch";
         let page = || desktop_scope(&state, view(&state, false));
         let holder = |stage: &mut Stage| {
             stage.with(page(), |page, renderer, _| {
@@ -233,17 +233,33 @@ async fn the_keyboard_reaches_everything_while_there_is_no_title() {
         }
         stage.operate(page(), focus::on::<()>(way));
         let said = stage.key(page(), Named::Enter, Modifiers::empty());
-        let presses = match &said[..] {
-            [Message::Search(SearchMessage::SetMediaTab(_))] => {
-                way == "search-empty-switch"
-            }
-            [Message::Search(SearchMessage::ExecuteSearch)] => {
-                way == "search-retry-action"
-            }
-            _ => false,
-        };
-        assert!(presses, "{way}: {said:?}");
+        assert!(matches!(
+            &said[..],
+            [Message::Search(SearchMessage::SetMediaTab(_))]
+        ));
     }
+
+    state
+        .domains
+        .search
+        .state
+        .fail(Attempt::Search, "No answer.");
+    let page = || window(&state, true);
+    stage.operate(page(), focus::on::<()>("alert-dismiss"));
+    stage.key(page(), Named::Tab, Modifiers::empty());
+    let send = stage.key(page(), Named::Enter, Modifiers::empty());
+    assert!(matches!(
+        send[..],
+        [Message::Search(SearchMessage::ExecuteSearch)]
+    ));
+    stage.key(page(), Named::Tab, Modifiers::empty());
+    let dismiss = stage.key(page(), Named::Enter, Modifiers::empty());
+    assert!(matches!(
+        dismiss[..],
+        [Message::Ui(UiMessage::Feedback(
+            crate::domains::ui::feedback_ui::FeedbackMessage::DismissAlert(_)
+        ))]
+    ));
 }
 
 #[tokio::test]
@@ -251,22 +267,38 @@ async fn a_problem_comes_and_goes_without_moving_the_titles() {
     let mut state = found(30);
     let mut stage = Stage::new(900.0, 700.0);
     // Beside the cards, which scroll on their own.
-    stage.point(view(&state, true), 890.0, 600.0);
-    stage.wheel(view(&state, true), 40.0);
+    stage.point(window(&state, true), 890.0, 600.0);
+    stage.wheel(window(&state, true), 40.0);
     // The first title in sight, and where it ends.
     let first = |stage: &mut Stage, state: &State| {
         (0..30).find_map(|at| {
             let name = Id::from(format!("search-result:{at}"));
-            let place = stage.find(view(state, true), name)?;
+            let place = stage.find(window(state, true), name)?;
             Some((at, place.y + place.height))
         })
     };
     let (at, end) = first(&mut stage, &state).unwrap();
     assert!(at > 0, "it did not scroll");
     state.domains.search.state.error = Some("No answer.".into());
+    // An automatic request leaves input and scrolling available.
+    state.domains.search.state.background_request = true;
     let (still, lower) = first(&mut stage, &state).unwrap();
     assert_eq!(still, at);
-    assert!(lower > end, "the row above it takes room");
+    assert_eq!(lower, end);
+    state.domains.search.state.background_request = false;
+    let said = stage.key(
+        window(&state, true),
+        iced::keyboard::key::Named::Escape,
+        iced::keyboard::Modifiers::empty(),
+    );
+    let [Message::Ui(UiMessage::Feedback(dismiss))] = &said[..] else {
+        panic!("{said:?}")
+    };
+    drop(crate::domains::ui::feedback_ui::update_feedback_ui(
+        &mut state,
+        dismiss.clone(),
+    ));
+    assert_eq!(first(&mut stage, &state), Some((at, end)));
     state.domains.search.state.error = None;
     assert_eq!(first(&mut stage, &state), Some((at, end)));
 }

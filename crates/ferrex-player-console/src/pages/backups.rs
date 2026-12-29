@@ -9,14 +9,11 @@ use ferrex_console::{
     question::Question,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Type, above, action, actions, attention, bar, entry,
-    footer, instrument::meter, label, paint::Paint, panel, prose, scroll,
-    space, statement, surface, tone, workbench::inspector_seam,
+    Icon, Ink, Kit, Seam, Type, above, action, actions, bar, entry, footer,
+    paint::Paint, panel, prose, scroll, space, statement, surface, tone,
+    workbench::inspector_seam,
 };
-use iced::{
-    Element, Length,
-    widget::{Column, column},
-};
+use iced::{Element, Length, widget::Column};
 
 const DETAILS: Seam = inspector_seam("backups.details");
 
@@ -39,29 +36,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         None => head,
     };
 
-    let missed = desk.missed_backups().map(|need| {
-        let keep = action(kit, "Keep what is there now")
-            .busy(desk.console.is_busy("go on"));
-        attention(kit, need.title.as_str(), need.said(clock))
-            .action(desk.offer(keep, Message::GoOn))
-    });
-    let trouble = known.trouble(clock);
-    let trouble = trouble.map(|(title, why)| attention(kit, title, why));
-    let mut all = Column::new().push(head).push(missed).push(trouble);
-    if let Some(busy) = &known.busy {
-        let words = column![
-            label(kit, "Making a backup. The server goes on as usual.")
-                .size(Type::Small)
-                .ink(Ink::Soft),
-            meter(kit, busy.done),
-        ]
-        .spacing(kit.px(space::SMALL));
-        let words = surface(Paint::none(), words)
-            .measured(kit)
-            .padding(kit.pad(space::GAP, space::EDGE))
-            .width(Length::Fill);
-        all = all.push(words);
-    }
+    let mut all = Column::new().push(head);
     let rows = known.list.iter().map(|one| {
         let detail = match &one.problem {
             Some(problem) => (problem.clone(), Ink::Attention),
@@ -94,7 +69,14 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         let last = statement(kit, "Begin again").note(NOTHING, Ink::Dim);
         all = all.push(last.trail(button));
     }
-    let list = above(panel(scroll(kit, all)), settings::bar_of(desk, kit));
+    let list = above(
+        panel(scroll(kit, all)),
+        settings::bar_of(
+            desk,
+            kit,
+            section.into_iter().flat_map(|section| &section.settings),
+        ),
+    );
     let section: Vec<_> = section.into_iter().collect();
     if let Some(details) = settings::details(desk, kit, &section) {
         return Parts::new(list).inspector(settings::EXPLAINED, Some(details));
@@ -113,14 +95,10 @@ fn details<'a>(
     one: &'a Backup,
 ) -> Element<'a, Message> {
     let made = desk.console.clock().say(&one.made_at);
-    let words =
-        Column::new()
-            .push(super::known(kit, one.facts(desk.console.clock())))
-            .push(one.problem.as_deref().map(|problem| {
-                prose(kit, problem, Type::Small, Ink::Attention)
-            }))
-            .push(prose(kit, PRIVATE, Type::Small, Ink::Dim))
-            .spacing(kit.px(space::EDGE));
+    let words = Column::new()
+        .push(super::known(kit, one.facts(desk.console.clock())))
+        .push(prose(kit, PRIVATE, Type::Small, Ink::Dim))
+        .spacing(kit.px(space::EDGE));
     let words = surface(Paint::none(), words)
         .padding(kit.px(space::EDGE))
         .width(Length::Fill);

@@ -40,10 +40,9 @@ internal fun rememberTvHomeRailStates(scope: Any): MutableMap<String, LazyListSt
     remember(scope) { mutableMapOf() }
 
 /** Only actually rendered focusable surfaces may receive the retained entry. */
-internal fun tvHomePreferredSurface(home: HomeFeatureState, last: String?, connectionVisible: Boolean,
+internal fun tvHomePreferredSurface(home: HomeFeatureState, last: String?,
     additionalSurfaces: Set<String> = emptySet(), headerAvailable: Boolean = false): String? {
     if (headerAvailable && last == TvHomeHeaderSurface) return TvHomeHeaderSurface
-    val status = home.status != HomeStatus.Ready || home.rows.isEmpty()
     val available = buildList {
         home.rows.forEach { row ->
             if (row.surfaceKey in additionalSurfaces) add(row.surfaceKey)
@@ -51,8 +50,7 @@ internal fun tvHomePreferredSurface(home: HomeFeatureState, last: String?, conne
                     row.continueState.status.let { it == ContinueWatchingStatus.Empty || it is ContinueWatchingStatus.ErrorRetryable }))
                 add(row.surfaceKey)
         }
-        if (status) add("home-service-status")
-        if (connectionVisible) add("home-connection")
+        if (home.rows.isEmpty()) add("home-service-status")
     }
     if (last in available) return last
     return home.rows.firstOrNull { it.kind == HomeRowKind.ContinueWatching && it.items.isNotEmpty() }?.surfaceKey

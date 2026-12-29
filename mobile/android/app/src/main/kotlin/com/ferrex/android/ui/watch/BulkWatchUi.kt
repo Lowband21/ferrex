@@ -1,11 +1,13 @@
 package com.ferrex.android.ui.watch
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.selected
@@ -109,10 +111,10 @@ internal fun PhoneWatchHost(controller: BulkWatchController?, available: Boolean
             if (selection.active) Surface(tonalElevation = 3.dp) {
                 Column(Modifier.fillMaxWidth().padding(8.dp)) {
                     Text("${selection.keys.size} selected")
-                    if (selection.limitReached) Text("Select at most 500 items.")
-                    if (!available) Text("Bulk watch actions aren’t available on this server.")
-                    if (resolvingSelection) Text("Checking selected episodes…")
-                    selectionError?.let { Text(it) }
+                    if (selection.limitReached) FerrexFeedback("Select at most 500 items.", kind = FeedbackKind.WarningToast)
+                    if (!available) FerrexFeedback("Bulk watch actions aren’t available on this server.", kind = FeedbackKind.WarningToast)
+                    if (resolvingSelection) FerrexFeedback("Checking selected episodes…", kind = FeedbackKind.Progress)
+                    selectionError?.let { FerrexFeedback("Couldn’t check your selection", it, onDismiss = { selectionError = null }) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(true,false).forEach { watched -> TextButton(onClick = {
                             val expected=selection.revision
@@ -146,7 +148,9 @@ internal fun BulkWatchDialog(controller: BulkWatchController?, stillCurrent: () 
     LaunchedEffect(state.phase) { if(state.phase==BulkWatchState.Phase.Confirm) cancelFocus.requestFocus() }
     if (state.phase==BulkWatchState.Phase.Idle) return
     if (hidden && state.phase==BulkWatchState.Phase.Unknown) {
-        TextButton(onClick = { hidden=false }) { Text("Watch update unconfirmed · Retry") }; return
+        FerrexFeedback("Watch update unconfirmed", kind = FeedbackKind.WarningToast,
+            action = FerrexStatusAction("Review update") { hidden = false })
+        return
     }
     if (hidden) return
     val preview = state.preview

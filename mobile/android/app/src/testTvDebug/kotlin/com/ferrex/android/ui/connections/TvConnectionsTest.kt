@@ -157,9 +157,14 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
     fun browsingTheCastTakesPrecedenceOverALateReply() {
         val library = CreditLibrary()
         library.detailOnTv(watchReady = false).use { screen ->
-            screen.press(KEYCODE_DPAD_DOWN)
-            assertTrue("Retry watch state" in screen.focused().orEmpty())
-            screen.picture("design-tv-inline-recovery")
+            assertTrue(screen.visible("Retry watch state"))
+            val before = screen.focused()
+            screen.tap("tv-sidebar:issues")
+            assertEquals("Dismiss", screen.focused())
+            assertTrue(screen.visible("Retry watch state"))
+            screen.press(KEYCODE_BACK)
+            assertEquals(before, screen.focused())
+            screen.picture("design-tv-overlay-recovery")
             screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
             assertTrue("Willem Dafoe" in screen.focused().orEmpty())
             val held = CompletableDeferred<Unit>()

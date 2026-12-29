@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexFoundation
 
 struct TVApprovalView: View {
@@ -28,7 +29,7 @@ struct TVApprovalView: View {
                         .submitLabel(.go)
                         .onSubmit(load)
                         .font(.body.monospaced())
-                    Button("Review TV", action: load)
+                    Button(approval.retrySeconds > 0 ? "Check again in \(approval.retrySeconds) seconds" : "Review TV", action: load)
                         .disabled(code.isEmpty || approval.retrySeconds > 0)
                 } header: {
                     Text("Code on your TV")
@@ -75,19 +76,15 @@ struct TVApprovalView: View {
                 Text("This request ended. Get a new code to try again.")
             case .closed: EmptyView()
             }
-            if let failure = approval.failure {
-                Section {
-                    Text(failure.message)
-                    if failure == .denied {
-                        Button("Set up PIN & device trust") { setup() }
-                        Text("After setup, start a new TV review from Account.").font(.footnote)
-                    }
-                }
-            }
-            if approval.retrySeconds > 0 {
-                Text("Check again in \(approval.retrySeconds) seconds.").font(.footnote)
-            }
         }
+        .ferrexFeedback(approval.failure.map { failure in
+            if failure == .denied {
+                return FerrexFeedback(failure.message, "After setup, start a new TV review from Account.",
+                                      action: FerrexStatusAction("Set up PIN & device trust", perform: setup))
+            }
+            return FerrexFeedback("Sign in to a TV", failure.message,
+                                  kind: failure == .invalidCode ? .warningToast : .alert)
+        })
         .privacySensitive()
         .navigationTitle("Sign in to a TV")
         .navigationBarTitleDisplayMode(.inline)

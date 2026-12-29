@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexPresentationCore
 
 /// A new query rebuilds the page even when SwiftUI retains the same sheet.
@@ -35,6 +36,14 @@ private struct ConnectionsVisit: View {
     @State private var appeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var type
+
+    private var feedback: [FerrexFeedback] {
+        guard current, !busy, let page else { return [] }
+        var reports: [FerrexFeedback] = []
+        if let message { reports.append(FerrexFeedback("Connections", message, onDismiss: { self.message = nil })) }
+        if let notice = page.notice { reports.append(FerrexFeedback(notice, kind: .warningToast)) }
+        return reports
+    }
 
     private var movement: Animation? {
         reduceMotion ? nil : .easeInOut(duration: 0.22)
@@ -82,6 +91,7 @@ private struct ConnectionsVisit: View {
                                    images: images)
             }
             .foregroundStyle(ShellPalette.text)
+            .ferrexFeedback(feedback)
             .navigationTitle("Connections")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -175,8 +185,6 @@ private struct ConnectionsVisit: View {
                                 current: { current })
                     .id(person.id)
             }
-            if let notice = page.notice { Text(notice).foregroundStyle(ShellPalette.accent) }
-            if let message { Text(message).foregroundStyle(ShellPalette.accent) }
             if let hint = page.searchHint {
                 ViewThatFits(in: .horizontal) {
                     HStack { field(hint); searchButton.fixedSize() }

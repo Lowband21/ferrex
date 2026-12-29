@@ -1,5 +1,8 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import com.ferrex.android.core.detail.storyCatchUp
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -83,7 +86,6 @@ import com.ferrex.android.core.detail.DetailPageKind
 import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.DetailPageModel
 import com.ferrex.android.core.detail.DetailPageSession
-import com.ferrex.android.core.detail.DetailRail
 import com.ferrex.android.core.detail.DetailRailKind
 import com.ferrex.android.core.detail.DetailWatchBar
 import com.ferrex.android.core.detail.DetailWatchStateKind
@@ -261,7 +263,16 @@ internal fun TvMediaDetailScreen(
                 selector?.let { detailWatchBar(it.actions, emptyList(), BarScope.EPISODES, BarRoom.WIDE) } ?: DetailWatchBar.Empty
             }
             val findPlace = com.ferrex.android.ui.detail.findMyPlace(placeHost, detailResult, page, pageSession, pageRevision, tv = true)
-            val notices = buildList {
+            playbackNotice?.let { FerrexFeedback("Playback", it) }
+            tvDetailNotices(page, bar, connectionStatus, follow?.recovery, ::activate, onRetryConnection, onRetryCacheSync)
+                .forEach { notice -> key(notice.key) {
+                    val kind = if (notice.key == "follow" || notice.key == "watch-write") FeedbackKind.Alert
+                        else FeedbackKind.WarningToast
+                    FerrexFeedback(notice.title, notice.message.orEmpty(), kind, subject = page?.stableKey,
+                        testTag = "tv-detail-notice:" + notice.key,
+                        action = notice.action?.let { FerrexStatusAction(it, enabled = notice.enabled, onClick = notice.onAction) })
+                } }
+            val storyTools = buildList {
                 if (findPlace != null) {
                     add(TvDetailNotice("place", "Lost your place?", "Browse silent stills without moving your saved place.",
                         "Find my place", true) { findPlace() })
@@ -273,9 +284,7 @@ internal fun TvMediaDetailScreen(
                         if (pageSession.activate(pageRevision, recap)) recap.playbackContract?.let(onCatchUp)
                     })
                 }
-                addAll(tvDetailNotices(page, bar, connectionStatus, follow?.recovery, ::activate, onRetryConnection, onRetryCacheSync))
             }
-            val actionable = notices.filter { it.action != null }
             val rails = remember(page?.rails, selector) { page?.rails.orEmpty().filter { it.items.isNotEmpty() && it.kind in TvRails } }
             val discovery = rememberDetailCredits(page)
             val credits = discovery?.takeIf { it.visible }
@@ -288,7 +297,7 @@ internal fun TvMediaDetailScreen(
             val seasonIndex = selector?.entries?.indexOfFirst { it.stableId == selector.selectedSeasonId } ?: -1
             val rows = buildList {
                 add(CouchRowFact.Bar(bar.row))
-                add(CouchRowFact.Notices(actionable.size.toUInt()))
+                if (storyTools.isNotEmpty()) add(CouchRowFact.Notices(storyTools.size.toUInt()))
                 selector?.let { add(CouchRowFact.Section(SectionKind.SEASONS, it.entries.size.toUInt(), seasonIndex.takeIf { at -> at >= 0 }?.toUInt(), null)) }
                 for (index in 0..rails.size) {
                     if (index == beforeCredits && credits != null) {
@@ -406,13 +415,13 @@ internal fun TvMediaDetailScreen(
                             when {
                                 page == null -> TvCompactText("Loading details…", TvCompactTextRole.Heading)
                                 page.emptyState != null -> TvCompactText(page.emptyState.title, TvCompactTextRole.Heading)
-                                else -> TvDetailHero(page, detailResult, art, bar, couch, watchState, artwork, playbackNotice, onConnections, ::choose) {
+                                else -> TvDetailHero(page, detailResult, art, bar, couch, watchState, artwork, onConnections, ::choose) {
                                     options = TvDetailOptions(page.title, null, bar.more, titleActions = true)
                                 }
                             }
-                            if (notices.isNotEmpty()) TvDetailRow(CouchRow.Notices, couch, Modifier.padding(end = PageInset)) {
-                                notices.forEach { notice ->
-                                    key(notice.key) { TvNoticeRow(notice, CouchFocus(CouchRow.Notices, actionable.indexOf(notice).coerceAtLeast(0).toUInt()), couch) }
+                            if (storyTools.isNotEmpty()) TvDetailRow(CouchRow.Notices, couch, Modifier.padding(end = PageInset)) {
+                                storyTools.forEachIndexed { index, notice ->
+                                    key(notice.key) { TvNoticeRow(notice, CouchFocus(CouchRow.Notices, index.toUInt()), couch) }
                                 }
                             }
                             val railStates = retainedRailStates ?: remember { mutableMapOf() }
@@ -492,7 +501,7 @@ private fun tvHeroArt(page: DetailPageModel, width: Dp): TvHeroArt? {
 /** Title, facts, the first lines of the synopsis and the watch bar: everything needed to press Play. */
 @Composable
 private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: TvHeroArt?, bar: DetailWatchBar, couch: TvCouchPage,
-    watchState: WatchRepositoryState, artwork: TvDetailArtwork, notice: String?, onConnections: (() -> Unit)?,
+    watchState: WatchRepositoryState, artwork: TvDetailArtwork, onConnections: (() -> Unit)?,
     onSelect: (WatchBarItem) -> Unit, onMore: () -> Unit) {
     val playing = (bar.primary?.target as? WatchBarTarget.Action)?.action
     val saved = playing?.takeIf { it.kind == DetailPageActionKind.Resume }?.playbackContract?.logicalMediaId?.let(watchState::mediaProgress)
@@ -536,7 +545,7 @@ private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: 
                 else -> state.message.removeSuffix(".")
             } }
             // One line under the bar: why the focused control is off, what just happened, or where playback stands.
-            TvCompactText(focused?.takeIf { !it.enabled }?.reason ?: notice ?: page.statusNote ?: listOfNotNull(next, left, watch).joinToString("  ·  "),
+            TvCompactText(focused?.takeIf { !it.enabled }?.reason ?: page.statusNote ?: listOfNotNull(next, left, watch).joinToString("  ·  "),
                 TvCompactTextRole.Metadata, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2, minLines = 1)
         }
     }
@@ -573,7 +582,8 @@ private fun tvDetailNotices(page: DetailPageModel?, bar: DetailWatchBar, connect
         add(TvDetailNotice("paused", "Playback and watch updates paused", it, null, false) {}) }
     if (page == null) add(TvDetailNotice("loading", "Loading the selected title", null, "Retry", true, onRetryCacheSync))
     bar.retries.forEach { retry -> (retry.target as? WatchBarTarget.Action)?.let { target ->
-        add(TvDetailNotice("watch:${retry.name}", "Watch progress unavailable", retry.reason, retry.name, retry.enabled) { activate(target.action) }) } }
+        val write = target.action.source == com.ferrex.presentation.core.DetailActionKind.RetryWatchWrite
+        add(TvDetailNotice(if (write) "watch-write" else "watch:${retry.name}", "Watch progress unavailable", retry.reason, retry.name, retry.enabled) { activate(target.action) }) } }
     follow?.let { add(TvDetailNotice("follow", it.label, null, it.actionLabel, it.enabled) { it.onAction?.invoke() }) }
     val retry = page?.recovery?.actions?.firstOrNull { it.kind == DetailPageActionKind.RetryCache }
     val freshness = page?.recovery?.freshness?.takeIf { it.kind == DetailFreshnessKind.StaleOffline || it.kind == DetailFreshnessKind.RecoverableError }

@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexPresentationCore
 
 /// The Account destination: the hub and the page stack above it.
@@ -36,14 +37,6 @@ struct AccountHubView: View {
             AccountHubHeader(title: model.title, server: model.serverLabel, status: model.statusText)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-            if model.overviewRefreshFailed {
-                Button { Task { await model.loadOverview() } } label: {
-                    SettingsRowLabel(title: "Could not refresh your account",
-                                     detail: "Showing what loaded before. Tap to try again.",
-                                     symbol: "arrow.clockwise", tint: SettingsPalette.error)
-                }
-                .settingsRow()
-            }
             Section {
                 if model.canManageAccount {
                     hubLink(.profile)
@@ -84,6 +77,10 @@ struct AccountHubView: View {
             }
         }
         .settingsList()
+        .ferrexFeedback(model.overviewRefreshFailed
+            ? FerrexFeedback("Could not refresh your account", "Showing what loaded before.", kind: .warningToast,
+                             action: FerrexStatusAction("Try again") { Task { await model.loadOverview() } })
+            : nil)
         .refreshable { await model.loadOverview() }
         .settingsPage("Account")
     }

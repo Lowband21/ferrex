@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 import FerrexPresentationFfi
 
@@ -19,14 +20,29 @@ struct ManagementSheet: View {
     @State private var password = ""
     @Environment(\.dismiss) private var dismiss
 
+    private var feedback: [FerrexFeedback] {
+        guard form.source.session == form.session else { return [] }
+        var reports: [FerrexFeedback] = []
+        if let message = form.message {
+            reports.append(FerrexFeedback(message, kind: form.confirmed ? .toast : .alert))
+        }
+        if let message = form.scanMessage, !form.finished {
+            reports.append(FerrexFeedback("Active scans", message, kind: .warningToast, action: FerrexStatusAction("Retry") {
+                Task { await form.checkScans() }
+            }))
+        }
+        if (personal || managing), let report = browser?.screen.feedback {
+            reports.append(report)
+        }
+        return reports
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 if form.session != form.source.session {
                     Text("The account or its access changed. Reopen settings.")
                 } else {
-                    if form.busy { ProgressView("Checking with the server…") }
-                    if let message = form.message { Text(message).id(AccountPageNoticeAnchor.id) }
                     if form.ready && !form.finished {
                         if let reason = form.readOnly { Text(reason) }
                         switch form.target {
@@ -45,14 +61,13 @@ struct ManagementSheet: View {
             }
             .listBackToTop()
             .disabled(busy)
-            // A refusal leaves the form where it is, so its words have to be found.
-            .accountPageFollowsNotice(form.message.map { AccountPageNotice($0) })
-            .onChange(of: form.message) { _, message in
-                if let message { AccessibilityNotification.Announcement(message).post() }
-            }
+            .ferrexFeedback(feedback)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if busy { ProgressView().accessibilityLabel("Checking with the server") }
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     if managing, let browser, case .sharing = browser.screen.visit.route {
                         Button("Back") {
@@ -305,7 +320,6 @@ struct ManagementSheet: View {
         if form.allows("libraries:scan") {
             Section("Active scans") {
                 Button("Check active scans") { Task { await form.checkScans() } }
-                if let message = form.scanMessage { Text(message) }
                 if let scans = form.scans {
                     if scans.isEmpty { Text("No active scans") }
                     ForEach(scans, id: \.id) { run in

@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexConnectFfi
 import FerrexFoundation
 
@@ -192,10 +193,13 @@ struct GuidePlaybackControls: View {
                 Button("Exit channel", systemImage: "rectangle.portrait.and.arrow.right", action: exit)
                     .frame(minHeight: 44).disabled(player?.channel != nil)
             }
-            if releasing { ProgressView("Updating channel…") }
-            if let message { Text(message).font(.callout) }
         }
         .disabled(busy || releasing)
+        .overlay { if releasing { ProgressView("Updating channel…").padding().background(.regularMaterial) } }
+        .ferrexFeedback(message.map { message in
+            FerrexFeedback("Channel playback", message, kind: player?.channel != nil ? .warningToast : .alert,
+                           action: FerrexStatusAction("Refresh channel") { refresh() })
+        })
         .sheet(item: $review, onDismiss: startReviewedLineup) { presented in
             UpdatedLineupReview(features: features, directory: directory, review: presented) {
                 accepted = presented

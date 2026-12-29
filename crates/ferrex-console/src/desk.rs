@@ -116,6 +116,8 @@ pub struct Desk {
     pub all_rights: bool,
     /// A setting that somebody was led to, until its row is there.
     wanted: Option<String>,
+    /// The user opened the list of outstanding server problems.
+    pub reviewing_issues: bool,
     /// Something that waits for a yes.
     pub question: Option<Question>,
     /// Where somebody wants to go once they agree to lose what they typed.
@@ -126,6 +128,18 @@ pub struct Desk {
     pictures: BTreeSet<String>,
     /// What to write into the search while it is empty.
     finds: String,
+}
+
+/// One current health finding. The action is already filtered for this
+/// account. Both consoles display the same list and the same remedies.
+#[derive(Debug, Clone)]
+pub struct Issue {
+    /// The affected service.
+    pub title: String,
+    /// The latest information about it.
+    pub detail: String,
+    /// Label, action and whether that action is already in progress.
+    pub remedy: Option<(&'static str, Message, bool)>,
 }
 
 /// A form that is on its way to the server. Whoever sent it may write another
@@ -299,6 +313,8 @@ pub enum Message {
     Yes,
     /// The answer was no, or somebody closed what lies on top.
     No,
+    /// Opens or closes the server health list without navigating.
+    Issues(bool),
     /// Takes a notice away.
     Dismiss(u32),
 }
@@ -484,6 +500,17 @@ impl Desk {
 
     /// Something happened. Returns what to do about it.
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
+        if matches!(
+            message,
+            Message::Remedy(_)
+                | Message::ReviewLibrary(_)
+                | Message::GoOn
+                | Message::Open(_)
+                | Message::Leave
+                | Message::SignOut
+        ) {
+            self.reviewing_issues = false;
+        }
         if let Some(lost) = self.loses(&message) {
             self.question = Some(Question::Leave(lost));
             self.next = Some(message);
@@ -833,6 +860,10 @@ impl Desk {
                 self.next = None;
                 Vec::new()
             }
+            Message::Issues(open) => {
+                self.reviewing_issues = open;
+                Vec::new()
+            }
             Message::Dismiss(id) => {
                 self.console.dismiss(id);
                 Vec::new()
@@ -848,8 +879,20 @@ impl Desk {
         effects
     }
 
-    /// What needs somebody on a page, the heaviest first.
-    pub fn needs_on(&self, page: Page) -> impl Iterator<Item = &Need> {
+    // Polling keeps the last good snapshot during a network outage. Do not
+    // repeat its contents in the header after the server refuses access.
+    fn needs(&self) -> impl Iterator<Item = &Need> {
+        self.console
+            .health
+            .iter()
+            .filter(|_| {
+                self.console.access.reads(health::HEALTH)
+                    && !self.console.is_denied(Page::Overview)
+            })
+            .flat_map(|one| &one.needs)
+    }
+
+    fn applies_to(need: &Need, page: Page) -> bool {
         let about: &[&str] = match page {
             Page::Libraries => &["folder:"],
             Page::Metadata => &["metadata:"],
@@ -860,8 +903,13 @@ impl Desk {
             Page::AllSettings => &["settings:", "room:", "kept:"],
             _ => &[],
         };
-        let needs = self.console.health.iter().flat_map(|one| &one.needs);
-        needs.filter(|need| about.iter().any(|one| need.key.starts_with(one)))
+        about.iter().any(|one| need.key.starts_with(one))
+    }
+
+    /// What needs somebody on a page, the heaviest first.
+    pub fn needs_on(&self, page: Page) -> impl Iterator<Item = &Need> {
+        self.needs()
+            .filter(move |need| Self::applies_to(need, page))
     }
 
     /// Whether something in a part of the page does not work, which somebody
@@ -939,12 +987,133 @@ impl Desk {
         News { count, warns }
     }
 
-    /// How many things need somebody, for the sign at the top.
+    /// Problems are always available from the header. A poll must never
+    /// insert rows in a form, the list of backups or a library inspector.
+    pub fn issues(&self) -> Vec<Issue> {
+        let clock = self.console.clock();
+        let mut issues = Vec::new();
+        if let Some(lost) = self.console.lost_since() {
+            let last = clock.since(&Clock::new(lost, 0).written());
+            issues.push(Issue {
+                title: "Server offline".into(),
+                detail: format!(
+                    "Last update {last}. Ferrex will try again automatically."
+                ),
+                remedy: None,
+            });
+        }
+        let may_see_connections = !self.console.is_denied(Page::Connections);
+        if self.page() != Page::Connections
+            && may_see_connections
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(|draft| !draft.made.is_empty())
+        {
+            issues.push(Issue {
+                title: "Copy your new connection details".into(),
+                detail: "They can only be seen once. Copy them before choosing Done.".into(),
+                remedy: Some(("Open Connections", Message::Open(Page::Connections), false)),
+            });
+        }
+        for need in self.needs() {
+            if need.weight < Weight::Attention
+                && !Self::applies_to(need, self.page())
+            {
+                continue;
+            }
+            let remedy = if self.page() == Page::Backups
+                && self.missed_backups().is_some_and(|one| one.key == need.key)
+            {
+                self.may(&Message::GoOn).then(|| {
+                    (
+                        "Keep what is there now",
+                        Message::GoOn,
+                        self.console.is_busy("go on"),
+                    )
+                })
+            } else {
+                self.remedy(need).map(|(do_it, label)| {
+                    let busy = do_it == health::Remedy::LookAgain
+                        && self.console.is_busy("look again");
+                    (label, Message::Remedy(do_it), busy)
+                })
+            };
+            issues.push(Issue {
+                title: need.title.clone(),
+                detail: need.said(clock),
+                remedy,
+            });
+        }
+        let libraries = self
+            .console
+            .libraries
+            .as_ref()
+            .filter(|_| !self.console.is_denied(Page::Libraries));
+        if let Some(libraries) = libraries {
+            for disk in libraries.disks.iter().filter(|disk| disk.is_full()) {
+                let title = format!("{} is almost full", disk.place);
+                if !issues.iter().any(|issue| issue.title == title) {
+                    issues.push(Issue {
+                        title,
+                        detail: disk.room(),
+                        remedy: None,
+                    });
+                }
+            }
+        }
+        if self.page() == Page::Backups
+            && !self.console.is_denied(Page::Backups)
+            && let Some((title, detail)) =
+                self.console.backups.as_ref().and_then(|b| b.trouble(clock))
+            && !issues
+                .iter()
+                .any(|i| i.title == title || i.detail == detail)
+        {
+            issues.push(Issue {
+                title,
+                detail: detail.into(),
+                remedy: None,
+            });
+        }
+        if let Some(Subject::Library(id)) = &self.subject
+            && let Some(one) = libraries.and_then(|all| all.library(*id))
+            && let Some(title) = one.problems()
+        {
+            let open = Message::ReviewLibrary(Some(one.id));
+            issues.push(Issue {
+                title,
+                detail: format!("These titles are missing from {} until the problems are resolved.", one.name),
+                remedy: self.may(&open).then_some(("Look at them", open, false)),
+            });
+        }
+        if may_see_connections
+            && let Some(Subject::Connection(part, id)) = &self.subject
+            && let Some(all) = &self.console.connections
+        {
+            let trouble = match part {
+                Part::Program => all.program(id).and_then(|one| one.trouble()),
+                Part::Target => all.target(id).and_then(|one| one.trouble()),
+                Part::Key | Part::Unknown => {
+                    all.key(id).and_then(|one| one.trouble())
+                }
+            };
+            if let Some((title, detail)) = trouble
+                && !issues.iter().any(|i| i.detail == detail)
+            {
+                issues.push(Issue {
+                    title: title.into(),
+                    detail,
+                    remedy: None,
+                });
+            }
+        }
+        issues
+    }
+
+    /// Number beside the warning icon.
     pub fn alarms(&self) -> usize {
-        let needs = self.console.health.iter().flat_map(|one| &one.needs);
-        needs
-            .filter(|need| need.weight >= Weight::Attention)
-            .count()
+        self.issues().len()
     }
 
     fn open(&mut self, page: Page) -> Vec<Request> {
@@ -1157,7 +1326,9 @@ impl Desk {
         draft.sending = false;
         let part = draft.part;
         if part == Part::Key {
-            let said = match read::<NewKey>(answer) {
+            let result = read::<NewKey>(answer);
+            let failed = result.is_err();
+            let said = match result {
                 Ok(made) => {
                     draft.made = vec![("The new key", made.key)];
                     "The new key is on the page Connections. Copy it there, \
@@ -1173,7 +1344,7 @@ impl Desk {
             let page = self.console.page();
             // Whoever left meanwhile still hears what came of it.
             if page != Page::Connections {
-                self.console.tell(said, true);
+                self.console.tell(said, failed);
             }
             // The list should have it at once.
             return self.console.open(page);
@@ -1202,7 +1373,7 @@ impl Desk {
                         let said = "The new address is on the page \
                                     Connections. Copy it there, because it \
                                     can be seen only once.";
-                        self.console.tell(said.into(), true);
+                        self.console.tell(said.into(), false);
                         return Vec::new();
                     }
                 } else {
@@ -1230,7 +1401,12 @@ impl Desk {
         };
         match draft.part {
             Part::Program => draft.looked(read(answer)),
-            _ => draft.sent(done(answer)),
+            _ => {
+                draft.sent(done(answer));
+                if draft.arrived {
+                    self.console.tell(connections::draft::SENT.into(), false);
+                }
+            }
         }
     }
 
@@ -1618,6 +1794,43 @@ mod tests {
         let all = serde_json::json!({ "status": "success", "data": all });
         desk.update(Message::Brought(Some(Ok((200, all.to_string())))));
         assert_eq!(desk.console.backups.as_ref().unwrap().folder, "/b");
+    }
+
+    #[test]
+    fn low_space_is_counted_until_the_next_healthy_read() {
+        let mut desk = desk();
+        let mut libraries = sample::libraries();
+        libraries.disks.truncate(1);
+        let disk = &mut libraries.disks[0];
+        disk.free = 1;
+        let place = disk.place.clone();
+        desk.console.libraries = Some(libraries);
+        assert_eq!(desk.alarms(), 1);
+        assert!(desk.console.alert().is_none());
+        desk.update(Message::Issues(true));
+        assert!(desk.issues()[0].title.contains(&place));
+        let disk = &mut desk.console.libraries.as_mut().unwrap().disks[0];
+        disk.free = disk.size;
+        assert_eq!(desk.alarms(), 0);
+        assert!(desk.issues().is_empty());
+    }
+
+    #[test]
+    fn a_denied_feed_stops_contributing_to_the_open_issue_list() {
+        let mut desk = desk();
+        let mut libraries = sample::libraries();
+        libraries.disks.truncate(1);
+        libraries.disks[0].free = 1;
+        desk.console.libraries = Some(libraries);
+        desk.console.health = Some(sample::health());
+        desk.update(Message::Issues(true));
+        assert!(desk.alarms() > 1);
+        desk.console.answer(Ask::Health, Ok((403, String::new())));
+        assert_eq!(desk.alarms(), 1);
+        desk.console
+            .answer(Ask::Libraries, Ok((403, String::new())));
+        assert!(desk.issues().is_empty());
+        assert!(desk.console.alert().is_none());
     }
 
     #[test]
@@ -2364,6 +2577,11 @@ mod tests {
         desk.update(Message::Answered(save.ask, ok(&sample::connected())));
         let notice = desk.console.notices().last().unwrap();
         assert!(notice.text.starts_with("The new address"), "{notice:?}");
+        assert!(!notice.wrong);
+        assert!(desk.issues().iter().any(|issue| matches!(
+            issue.remedy,
+            Some((_, Message::Open(Page::Connections), false))
+        )));
         assert_eq!(desk.subject, None);
         stays(&mut desk, &secret);
     }
@@ -2388,6 +2606,9 @@ mod tests {
             desk.update(Message::Answered(save.ask, answer));
             let notice = desk.console.notices().last().unwrap();
             assert!(notice.text.starts_with(said), "{}", notice.text);
+            assert_eq!(notice.wrong, said == "The disk is full.");
+            assert_eq!(desk.console.alert().is_some(), notice.wrong);
+            assert_eq!(desk.alarms(), desk.issues().len());
         }
     }
 

@@ -1,6 +1,6 @@
 //! The name of the account, and the way out.
 
-use super::{account, awaited, below_what_was_said};
+use super::{account, awaited};
 use crate::{
     domains::{
         settings::workspace::{Message, field_id},
@@ -22,8 +22,7 @@ pub(in super::super) fn profile<'a>(
     let known = &workspace.loaded.data;
     let Some(username) = known["username"].as_str() else {
         let words = ["Your name is on its way.", "Your profile is missing"];
-        let page = awaited(kit, workspace, Icon::User, words);
-        return below_what_was_said(kit, workspace, page);
+        return awaited(kit, workspace, Icon::User, words);
     };
     let saved = known["display_name"].as_str().unwrap_or_default();
     let draft = workspace.name.as_deref().unwrap_or(saved);
@@ -73,5 +72,5 @@ pub(in super::super) fn profile<'a>(
         .busy(saving)
         .into()
     });
-    below_what_was_said(kit, workspace, above(page, bar))
+    above(page, bar)
 }

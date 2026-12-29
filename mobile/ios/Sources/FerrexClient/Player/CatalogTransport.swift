@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import FerrexDesign
 
 final class CatalogVideoView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -38,10 +39,6 @@ struct CatalogPlayerScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
                 if !player.ready && player.errorMessage == nil { ProgressView() }
-            }
-            if let error = player.errorMessage { Text(error).font(.callout) }
-            if player.writer.uncertain {
-                Text("Save not confirmed. Retry sends the same position before saving newer progress.").font(.callout)
             }
             HStack {
                 Text(clock(scrubbing ?? player.seconds))
@@ -82,9 +79,22 @@ struct CatalogPlayerScreen: View {
         .preferredColorScheme(.dark)
         .background(Color.black.ignoresSafeArea())
         .onChange(of: phase, initial: true) { _, new in player.sceneActive(new == .active) }
+        .ferrexFeedback(feedback, toastEdge: .top)
         .task { await player.run(revoke) }
         .onDisappear { player.stop() }
         .privacySensitive()
+    }
+
+    private var feedback: [FerrexFeedback] {
+        var reports: [FerrexFeedback] = []
+        if let error = player.errorMessage {
+            reports.append(FerrexFeedback("Playback", error, kind: player.playing ? .warningToast : .alert))
+        }
+        if player.writer.uncertain {
+            reports.append(FerrexFeedback("Save not confirmed", "Retry sends the same position before saving newer progress.",
+                                          kind: .warningToast))
+        }
+        return reports
     }
 
     private func clock(_ time: Double) -> String {

@@ -3,7 +3,7 @@
 //! This layer translates global [`FontTokens`] and [`SpacingTokens`] into
 //! detail-specific roles. Renderers can ask for a semantic role instead of
 //! duplicating composition checks for hero copy, facts, metadata, rails, cast,
-//! notices, and 10-foot affordances.
+//! and 10-foot affordances.
 
 use crate::infra::design_tokens::{FontTokens, SizeProvider, SpacingTokens};
 
@@ -75,8 +75,6 @@ pub enum DetailTextRole {
     RailSubtitle,
     CastName,
     CastRole,
-    NoticeTitle,
-    NoticeBody,
     TenFootFocusLabel,
     TenFootHelper,
 }
@@ -130,7 +128,6 @@ pub struct DetailCaptionBudgets {
     pub rail_subtitle_lines: u8,
     pub cast_name_lines: u8,
     pub cast_role_lines: u8,
-    pub notice_body_lines: u8,
 }
 
 /// Renderer-facing measures and layout strategies for detail text groups.
@@ -179,8 +176,6 @@ pub struct DetailTypography {
     pub rail_subtitle: DetailTextStyle,
     pub cast_name: DetailTextStyle,
     pub cast_role: DetailTextStyle,
-    pub notice_title: DetailTextStyle,
-    pub notice_body: DetailTextStyle,
     pub tenfoot_focus_label: DetailTextStyle,
     pub tenfoot_helper: DetailTextStyle,
 }
@@ -267,10 +262,6 @@ impl DetailTypography {
         let cast_role_size = match composition {
             DetailComposition::TenFoot => font.small,
             _ => font.micro,
-        };
-        let notice_title_size = match composition {
-            DetailComposition::TenFoot => font.title,
-            _ => font.subtitle,
         };
         let focus_label_size = match composition {
             DetailComposition::TenFoot => font.body_lg * 1.15,
@@ -453,26 +444,6 @@ impl DetailTypography {
                 },
                 DetailTextAlignment::Center,
             ),
-            notice_title: style(
-                notice_title_size,
-                1.16,
-                DetailColorIntent::Accent,
-                spacing.xs,
-                metrics.overview_measure,
-                DetailTextOverflow::MultiLine { max_lines: 2 },
-                DetailTextAlignment::Start,
-            ),
-            notice_body: style(
-                caption_size,
-                1.34,
-                DetailColorIntent::Secondary,
-                spacing.sm,
-                metrics.overview_measure,
-                DetailTextOverflow::MultiLine {
-                    max_lines: caption_budgets.notice_body_lines,
-                },
-                DetailTextAlignment::Start,
-            ),
             tenfoot_focus_label: style(
                 focus_label_size,
                 1.10,
@@ -513,8 +484,6 @@ impl DetailTypography {
             DetailTextRole::RailSubtitle => self.rail_subtitle,
             DetailTextRole::CastName => self.cast_name,
             DetailTextRole::CastRole => self.cast_role,
-            DetailTextRole::NoticeTitle => self.notice_title,
-            DetailTextRole::NoticeBody => self.notice_body,
             DetailTextRole::TenFootFocusLabel => self.tenfoot_focus_label,
             DetailTextRole::TenFootHelper => self.tenfoot_helper,
         }
@@ -587,7 +556,6 @@ fn detail_text_metrics(
             rail_subtitle_lines: 2,
             cast_name_lines: 2,
             cast_role_lines: 2,
-            notice_body_lines: 4,
         },
         DetailComposition::CompactLandscape => DetailCaptionBudgets {
             hero_title_lines: 2,
@@ -599,7 +567,6 @@ fn detail_text_metrics(
             rail_subtitle_lines: 1,
             cast_name_lines: 2,
             cast_role_lines: 1,
-            notice_body_lines: 3,
         },
         DetailComposition::BalancedDesktop => DetailCaptionBudgets {
             hero_title_lines: 3,
@@ -611,7 +578,6 @@ fn detail_text_metrics(
             rail_subtitle_lines: 1,
             cast_name_lines: 2,
             cast_role_lines: 1,
-            notice_body_lines: 4,
         },
         DetailComposition::CinematicWide => DetailCaptionBudgets {
             hero_title_lines: 2,
@@ -623,7 +589,6 @@ fn detail_text_metrics(
             rail_subtitle_lines: 1,
             cast_name_lines: 2,
             cast_role_lines: 1,
-            notice_body_lines: 4,
         },
         DetailComposition::TenFoot => DetailCaptionBudgets {
             hero_title_lines: 2,
@@ -635,7 +600,6 @@ fn detail_text_metrics(
             rail_subtitle_lines: 1,
             cast_name_lines: 1,
             cast_role_lines: 1,
-            notice_body_lines: 3,
         },
     };
 

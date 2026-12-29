@@ -1,30 +1,4 @@
 import SwiftUI
-import UIKit
-
-struct StoryStatus: View {
-    let message: String
-    let waiting: Bool
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if waiting { ProgressView().tint(.white).accessibilityHidden(true) }
-            else { Image(systemName: "info.circle").accessibilityHidden(true) }
-            Text(verbatim: message)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(12)
-        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("story-status")
-        .onChange(of: message) { _, next in
-            if UIAccessibility.isVoiceOverRunning, !waiting {
-                UIAccessibility.post(notification: .announcement, argument: next)
-            }
-        }
-    }
-}
 
 struct StoryPauseToggle: View {
     let story: StoryController

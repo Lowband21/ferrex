@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.admin
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -31,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -43,6 +47,7 @@ import com.ferrex.android.core.browse.LibraryIndexBinding
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.ui.home.LibraryTypeChoice
 import com.ferrex.android.ui.home.PersonalLibraries
+import com.ferrex.android.ui.home.CatalogFeedback
 import com.ferrex.android.ui.home.ProtectLibraryWindow
 import com.ferrex.android.ui.home.rememberPersonalLibraries
 import com.ferrex.presentation.core.CatalogRoute
@@ -174,13 +179,45 @@ internal fun PhoneAccountWorkspace(
                     // leaves composition. Keep these nonsecret drafts with the
                     // authenticated target route, even while its catalogue loads.
                     val permissionRows = rememberAccountPermissionRows()
-                    // Feedback used to be fixed above the body; keep new results visible
-                    // without allowing that chrome to exhaust a short IME viewport.
-                    LaunchedEffect(model.notice, model.createMatch) {
-                        if (model.notice != null || model.createMatch != null) scroll.animateScrollToItem(0)
+                    val feedbackActions = buildList {
+                        if (model.mustSignIn) add(FerrexStatusAction("Sign in with password", onClick = onSignOut))
+                        model.createMatch?.let { id ->
+                            val library = route.startsWith("library:")
+                            add(FerrexStatusAction(if (library) "Open saved library" else "Open saved account") {
+                                model.open(if (library) "library:$id" else "user:$id")
+                            })
+                            if (model.targetId == "new") add(FerrexStatusAction("Create another") { model.startAnother() })
+                        }
+                    }
+                    if (model.notice != null || feedbackActions.isNotEmpty()) {
+                        FerrexFeedback(model.notice ?: if (model.mustSignIn) "Sign in again" else "Saved",
+                            kind = when {
+                                model.refreshFailed -> FeedbackKind.WarningToast
+                                model.error -> FeedbackKind.Alert
+                                else -> FeedbackKind.Toast
+                            },
+                            subject = model.createMatch, actions = feedbackActions)
+                    }
+                    if ((managing || creating) && screen != null) {
+                        CatalogFeedback(screen)
                     }
                     val rights = model.permissions
                     val serverPage = model.route == "server" && model.seesServer
+                    if (libraryBusy || model.busy && !serverPage) FerrexFeedback("Checking with the server…", kind = FeedbackKind.Progress)
+                    if (route.startsWith("scans:") && model.scanPreview == null) {
+                        val observation = model.scanObservation
+                        if (observation?.checked == true && observation.active == null) {
+                            FerrexFeedback("Current active scans could not be verified.",
+                                "A separate scan is unavailable until that check succeeds.", FeedbackKind.WarningToast)
+                        }
+                        // A progress read can be newer than history. Skip only exact duplicates.
+                        model.scanProgress?.takeUnless { latest ->
+                            model.scans.any { scan ->
+                                scan.library_id == model.targetId &&
+                                    latest == "${scan.status.replaceFirstChar { it.uppercase() }} · ${scanCounts(scan)}."
+                            }
+                        }?.let { FerrexFeedback("Progress update", it, FeedbackKind.Toast) }
+                    }
                     val serverClock = if (serverPage) rememberServerClock(server) else null
                     val openConsole = rememberConsoleOpener(server)
                     val roomy = (if (expanded) policy.width - 264.dp else policy.width) >= (340 * policy.fontScale).dp
@@ -188,9 +225,6 @@ internal fun PhoneAccountWorkspace(
                     ServerFrame(server.takeIf { serverPage }) {
                     PhonePageColumn(state = scroll, modifier = Modifier.widthIn(max = 800.dp).fillMaxSize(), listModifier = Modifier.testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item("account:header") {
-                            // Keep transient read/feedback chrome in this fixed
-                            // item so a returning body's saved index cannot
-                            // resolve to the loading indicator instead.
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     if (model.route != "account") TextButton(onClick = ::back, enabled = !libraryBusy, modifier = Modifier.testTag("account.back")) { Text("Back") }
@@ -201,21 +235,6 @@ internal fun PhoneAccountWorkspace(
                                         if (personal != null && screen != null) personal.send(screen.visit, CatalogCommand.Refresh)
                                     }, enabled = !model.busy && !libraryBusy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
                                 }
-                                // The Server page says itself what it waits for, and would jump when this goes away.
-                                if (model.busy && !serverPage) LinearProgressIndicator(Modifier.fillMaxWidth())
-                                model.notice?.let { message ->
-                                    Surface(color = if (model.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(message, style = MaterialTheme.typography.bodyMedium)
-                                            if (model.mustSignIn) Button(onClick = onSignOut) { Text("Sign in with password") }
-                                            model.createMatch?.let { id -> TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") } }
-                                        }
-                                    }
-                                }
-                                if (model.notice == null) model.createMatch?.let { id ->
-                                    TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") }
-                                }
-                                if (model.createMatch != null && model.targetId == "new") TextButton(onClick = model::startAnother) { Text("Create another") }
                             }
                         }
                         when {
@@ -412,16 +431,10 @@ internal fun PhoneAccountWorkspace(
                                 val target = model.scanTarget()
                                 val observation = model.scanObservation
                                 val scans = model.scans.filter { it.library_id == model.targetId }
-                                // A details read may be newer than history. Hide only an exact
-                                // duplicate, keeping different snapshots and missing-event feedback.
-                                val progress = model.scanProgress?.takeUnless { latest -> scans.any { scan ->
-                                    latest == "${scan.status.replaceFirstChar { it.uppercase() }} · ${scanCounts(scan)}."
-                                } }
                                 item {
                                     Text(model.libraries.firstOrNull { it.id == model.targetId }?.name ?: "Library scan", style = MaterialTheme.typography.titleLarge)
-                                    Text("Starting a scan schedules work. Refresh to follow progress.")
                                     val sent = observation?.receipt?.dispatched == true
-                                    observation?.let { ScanReceiptSummary(it, busy = model.busy) }
+                                    ScanReceiptSummary(observation, busy = model.busy)
                                     Button(onClick = { target?.let { if (sent) model.checkScan(it) else model.startScan(it) } },
                                         enabled = target != null && !model.busy && model.scanPreview == null && model.allowed("libraries:scan"), modifier = Modifier.fillMaxWidth()) {
                                         Text(if (model.busy) "Please wait…" else if (sent) "Check scan request" else "Start scan")
@@ -441,10 +454,6 @@ internal fun PhoneAccountWorkspace(
                                         label = "Original request details")
                                 }
 
-                                progress?.let { latest -> item("scan:latest-progress") { FormColumn {
-                                    Text("Progress update", style = MaterialTheme.typography.titleMedium)
-                                    Text(latest)
-                                } } }
                                 if (scans.isEmpty() && !model.busy && !model.error) item { Text("No scans to show.") }
                                 if (scans.isNotEmpty()) item("scan:history") { SectionLabel("Scan status") }
                                 items(scans, key = { it.scan_id }) { scan -> FormColumn {
@@ -546,15 +555,17 @@ internal fun PhoneAccountWorkspace(
 }
 
 @Composable
-private fun ScanReceiptSummary(observation: AdminScanObservation, busy: Boolean = false) {
-    observation.run?.let { run ->
-        Text("${if (observation.savedTerminal) "Last observed " else ""}${run.status.replaceFirstChar { it.uppercase() }}")
-    } ?: when {
-        busy -> Text("Waiting for scan request confirmation…")
-        observation.receipt?.dispatched == true -> Text("Original outcome unresolved. Its request is retained.")
-        else -> Text("This request has not been sent.")
+private fun ScanReceiptSummary(observation: AdminScanObservation?, busy: Boolean = false) {
+    val run = observation?.run
+    val summary = when {
+        observation == null -> "Starting a scan schedules work. Refresh to follow progress."
+        run != null -> (if (observation.savedTerminal) "Last observed " else "") + run.status.replaceFirstChar { it.uppercase() }
+        busy -> "Waiting for scan request confirmation…"
+        observation.receipt?.dispatched == true -> "Original outcome unresolved. Its request is retained."
+        else -> "This request has not been sent."
     }
-    if (observation.checked && observation.active == null) Text("Current active scans could not be verified. A separate scan is unavailable until that check succeeds.")
+    val height = with(LocalDensity.current) { 52.sp.toDp() }
+    key(summary) { Text(summary, Modifier.fillMaxWidth().height(height).verticalScroll(rememberScrollState())) }
 }
 
 @Composable

@@ -13,7 +13,15 @@
   <a class="skip" href="#main">Skip to workspace</a>
   <header class="topbar">
     <a class="brand" href="#/recipes"><span class="brand-mark" aria-hidden="true">F</span> FERREX <span class="brand-detail">/ CHANNEL LAB</span></a>
-    <div id="account" class="account">Private authoring workspace</div>
+    <div class="account-tools">
+      <button type="button" class="issues quiet" id="issues" aria-haspopup="dialog" aria-label="Channel issues (0)">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linejoin="round" d="M12 3 2 21h20Z"/><path stroke-linecap="round" d="M12 9v5m0 3v.1"/>
+        </svg>
+        <span id="issue-count">0</span>
+      </button>
+      <div id="account" class="account"><span>Private authoring workspace</span></div>
+    </div>
   </header>
   <div class="layout">
     <aside class="sidebar">
@@ -26,10 +34,15 @@
       <div class="sidebar-note"><span class="status-dot"></span> Channel guide<p>Save a lineup here.<br>Open Channels on your phone, TV or desktop to play it.</p></div>
     </aside>
     <main id="main" tabindex="-1">
-      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
       <div id="view"></div>
     </main>
   </div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite" aria-relevant="additions"></div>
+  <dialog id="feedback" aria-labelledby="feedback-title" aria-describedby="feedback-body">
+    <h2 id="feedback-title"></h2>
+    <div id="feedback-body" tabindex="0"></div>
+    <form method="dialog"><button autofocus class="primary">Dismiss</button></form>
+  </dialog>
   <noscript>This private authoring workspace requires JavaScript.</noscript>
 </body>
 </html>

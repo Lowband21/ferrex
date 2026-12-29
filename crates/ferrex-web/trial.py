@@ -245,6 +245,7 @@ class Server(ThreadingHTTPServer):
         self.programs, self.quiet = {"Series finder"}, set()
         # What the account may do, if it is not everything.
         self.rights = None
+        self.healthy = False
         # The next answer from these paths comes late.
         self.late = {}
 
@@ -325,6 +326,8 @@ class Handler(BaseHTTPRequestHandler):
             nothing_new(answer["data"], int(parse_qs(address.query)["after"][0]))
         if self.server.empty:
             first_answer(path, answer["data"])
+        if self.server.healthy and path == "/api/v1/admin/health":
+            answer["data"]["needs"] = []
         if path == "/api/v1/admin/settings":
             apply(answer["data"], self.server.set)
         if path == CONNECTIONS:
@@ -341,6 +344,8 @@ class Handler(BaseHTTPRequestHandler):
         assert self.headers.get(OURS), f"{self.path} without our header"
         if path == "/api/v1/admin/backups/upload":
             self.server.changes.append((self.command, path, body))
+            if body == b"not a backup":
+                return self.refuse(403, "This backup cannot be imported")
             backups = self.server.samples / "api/v1/admin/backups/answer.json"
             return self.answer(200, backups.read_bytes())
         body = json.loads(body or b"null")
@@ -800,7 +805,10 @@ def connect(page, server, pictures, engine):
     webhook = "https://discord.com/api/webhooks/2237/secret"
     details.get_by_label("Address of the webhook").fill(webhook)
     press("Send a test")
-    expect(details.get_by_text("See whether it arrives")).to_be_visible()
+    sent = page.locator(".toast").filter(has_text="See whether it arrives")
+    expect(sent).to_be_visible()
+    sent.get_by_role("button", name="Dismiss").click()
+    expect(sent).to_have_count(0)
     album.keep_all("connections-place")
     method, path, body = server.changes[-1]
     assert (method, path) == ("POST", f"{CONNECTIONS}/notify/try"), path
@@ -848,6 +856,39 @@ def visit(page, server, pictures, engine):
     expect(page.get_by_text("Two things need you")).to_be_visible()
     page.wait_for_timeout(600)
     keep("overview")
+
+    # Polling can change the count. Reading it must leave the search where it was.
+    issues = page.get_by_role("button", name="Server issues")
+    search = page.locator("#search")
+    before = search.bounding_box()
+    issues.press("Enter")
+    more = page.get_by_role("dialog", name="Server issues")
+    expect(more.get_by_role("button", name="Close", exact=True)).to_be_focused()
+    expect(more.locator("section").first).to_be_visible()
+    page.keyboard.press("Control+k")
+    expect(search).not_to_be_focused()
+    page.keyboard.press("Escape")
+    expect(issues).to_be_focused()
+    assert search.bounding_box() == before
+
+    # The compact overview stacks health above the streams. A real poll
+    # changes its contents while leaving the next panel and the keyboard alone.
+    page.set_viewport_size(PHONE)
+    watching = page.get_by_text("Watching now", exact=True)
+    health = page.locator(".wall .pane.needs")
+    expect(health).to_have_css("height", "220px")
+    issues.focus()
+    top = watching.bounding_box()["y"]
+    panel = health.bounding_box()
+    for healthy, title in [(True, "Everything is well"), (False, "Two things need you")]:
+        server.healthy = healthy
+        page.clock.fast_forward(12_000)
+        expect(page.get_by_text(title, exact=True)).to_be_visible()
+        expect(issues).to_be_focused()
+        expect(page.get_by_role("alertdialog")).to_have_count(0)
+        assert health.bounding_box() == panel, (panel, health.bounding_box())
+        assert watching.bounding_box()["y"] == top, (top, watching.bounding_box(), title)
+    page.set_viewport_size(USUAL)
 
     # A tile leads to its details, and nothing is stopped without a yes.
     page.get_by_role("button", name="Spirited Away").click()
@@ -964,8 +1005,38 @@ def decide(page, server, pictures, engine):
     with page.expect_file_chooser() as chosen:
         page.get_by_role("button", name="Bring one in").click()
     chosen.value.set_files({"name": "a.tar", "mimeType": "application/x-tar", "buffer": b"all of it"})
-    expect(page.get_by_text("The backup is with the others")).to_be_visible()
+    toast = page.locator(".toast").filter(has_text="The backup is with the others")
+    expect(toast).to_be_visible()
     assert server.changes[-1] == ("POST", "/api/v1/admin/backups/upload", b"all of it")
+    bring = page.get_by_role("button", name="Bring one in")
+    before = bring.bounding_box()
+    toast.get_by_role("button", name="Dismiss").click()
+    expect(toast).to_have_count(0)
+    assert before == bring.bounding_box()
+
+    # A refusal stays until dismissed. Neither Tab nor the search shortcut can
+    # move behind it, and dismissal never repeats the upload.
+    with page.expect_file_chooser() as chosen:
+        bring.press("Enter")
+    chosen.value.set_files({"name": "b.tar", "mimeType": "application/x-tar", "buffer": b"not a backup"})
+    popup = page.get_by_role("alertdialog", name="Action failed")
+    dismiss = popup.get_by_role("button", name="Dismiss")
+    expect(dismiss).to_be_focused()
+    assert popup.evaluate("""one => {
+        const r = one.getBoundingClientRect();
+        return Math.abs(r.left + r.right - innerWidth) < 2 && Math.abs(r.top + r.bottom - innerHeight) < 2;
+    }""")
+    count = len(server.changes)
+    popup.get_by_role("heading").click()
+    page.keyboard.press("Shift+Tab")
+    expect(dismiss).to_be_focused()
+    for key in ("Tab", "Shift+Tab", "Control+k"):
+        page.keyboard.press(key)
+        expect(dismiss).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(popup).to_have_count(0)
+    expect(bring).to_be_focused()
+    assert before == bring.bounding_box() and len(server.changes) == count
 
     # A file is compared with the titles it could be, alone or with others.
     open_page(page, "Review")
@@ -1022,12 +1093,27 @@ def everywhere(page, server, pictures, engine):
     open_page(page, "Libraries")
     page.get_by_role("tab", name="Folders and scanning").click()
     field = page.get_by_label("Time between checks", exact=True)
+    apply = page.get_by_role("button", name="Apply", exact=True)
+    discard = page.get_by_role("button", name="Discard", exact=True)
+    expect(apply).to_be_disabled()
+    expect(discard).to_be_disabled()
+    top = apply.bounding_box()["y"]
+    field.fill("soon")
+    expect(field).to_be_focused()
+    expect(apply).to_be_disabled()
+    expect(discard).to_be_enabled()
+    assert top == apply.bounding_box()["y"]
     field.fill("5")
     expect(page.get_by_text("1 change not applied yet")).to_be_visible()
+    expect(apply).to_be_enabled()
+    assert top == apply.bounding_box()["y"]
     expect(page.get_by_text("Keep it in your flake")).to_be_visible()
     keep_all("change")
     page.get_by_role("button", name="Apply").click()
     expect(page.get_by_text("Applied", exact=True)).to_be_visible()
+    expect(apply).to_be_disabled()
+    expect(discard).to_be_disabled()
+    assert top == apply.bounding_box()["y"]
     method, path, body = server.changes[-1]
     assert (method, path) == ("PUT", "/api/v1/admin/settings"), path
     assert body["changes"] == [{"key": "scanning.watch.every", "value": "5m"}], body
@@ -1190,7 +1276,8 @@ def by_keyboard(page, server, pictures, engine):
     expect(page.get_by_role("tab", name="Folders and scanning")).to_be_visible()
     choose(page, "Folders and scanning")
     write(page, "Time between checks", "soon")
-    expect(page.locator(".problem")).to_be_visible()
+    expect(page.locator(".problem:not(:empty)").first).to_be_visible()
+    expect(page.get_by_label("Time between checks", exact=True)).to_be_focused()
     album.keep("wrong-value")
     # With a plain number the unit is back that stood beside the field.
     write(page, "Time between checks", "5")
@@ -1212,7 +1299,7 @@ def by_keyboard(page, server, pictures, engine):
     expect(details).to_have_count(0)
     expect(page.locator("main :focus")).to_have_count(1)
     assert is_seen(held), "nobody sees where the keyboard is"
-    # So does the bar for changes, once they are applied.
+    # The footer stays in place and keeps the keyboard after Apply.
     choose(page, "Apply")
     expect(page.get_by_text("Applied", exact=True)).to_be_visible()
     expect(page.locator("main :focus")).to_have_count(1)
@@ -1441,6 +1528,19 @@ def account_security(page, server, pictures, engine):
     page.get_by_role("button", name="Verify and turn on").click()
     expect(page.get_by_text("ONE-TIME-CODE")).to_be_visible()
     expect(page.get_by_text("EXAMPLE", exact=True)).to_have_count(0)
+    # A copy result must never move the button that discards the only copy.
+    finished = page.get_by_role("button", name="I’ve saved my codes")
+    copy = page.get_by_role("button", name="Copy all codes")
+    copy.focus()
+    before = finished.bounding_box()
+    copy.press("Enter")
+    receipt = page.locator(".toast")
+    expect(receipt).to_be_visible()
+    expect(copy).to_be_focused()
+    assert finished.bounding_box() == before
+    receipt.get_by_role("button", name="Dismiss").click()
+    expect(receipt).to_have_count(0)
+    assert finished.bounding_box() == before
     # An inadvertent change of page must not destroy the only copy.
     page.evaluate("location.hash = 'people'")
     page.wait_for_function("location.hash === '#security'")
@@ -1458,7 +1558,8 @@ def account_security(page, server, pictures, engine):
     expect(page.get_by_label("Password")).to_have_count(0)
     factor.fill("999999")
     factor.press("Enter")
-    expect(page.get_by_role("alert")).to_contain_text("fresh code")
+    expect(page.locator(".form-guidance").filter(has_text="fresh code")).to_be_visible()
+    expect(factor).to_be_focused()
     expect(factor).to_have_value("")
     factor.fill("ONE-TIME-CODE")
     factor.press("Enter")

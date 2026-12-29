@@ -1,5 +1,5 @@
 import SwiftUI
-import UIKit
+import FerrexDesign
 import FerrexFoundation
 import FerrexPresentationCore
 
@@ -78,14 +78,8 @@ struct SessionConnectView: View {
             }
             .padding(.top, SessionPalette.gapXLarge)
             .onChange(of: model.serverDraft) { model.serverDraftEdited() }
-            if let problem = model.connectionProblem {
-                SessionProblemLine(message: problem.message)
-                    .padding(.top, SessionPalette.gapSmall)
-                if let suggestion = model.suggestedAddress {
-                    SessionRow(symbol: "lock", title: "Use \(suggestion)", detail: nil, tint: SessionPalette.accent,
-                               enabled: !model.isBusy) { model.acceptSuggestion() }
-                }
-            }
+            FerrexFieldGuidance(model.connectionProblem?.message)
+                .padding(.top, SessionPalette.gapSmall)
             if let back = model.returnAction {
                 SessionActionList(actions: [back], enabled: !model.isBusy) { action in
                     SessionActionRunner.run(action, model: model, openURL: openURL)
@@ -105,18 +99,17 @@ struct SessionConnectView: View {
                 .padding(.top, SessionPalette.gapXLarge)
             }
         }
+        .ferrexFeedback(model.suggestedAddress.map { address in
+            FerrexFeedback("Use \(address)?", kind: .warningToast, action: FerrexStatusAction("Use address") {
+                if !model.isBusy, model.suggestedAddress == address { model.acceptSuggestion() }
+            })
+        })
         .onAppear { if model.serverDraft.isEmpty { focused = true } }
     }
 
     private func connect() {
         focused = false
-        Task {
-            await model.connect()
-            // Announced after every attempt, also when the same problem comes back.
-            if let problem = model.connectionProblem {
-                UIAccessibility.post(notification: .announcement, argument: problem.message)
-            }
-        }
+        Task { await model.connect() }
     }
 }
 
@@ -144,10 +137,6 @@ struct SessionSignInView: View {
                           detail: pinSelected ? "Use your PIN on this phone." : provider ? "Use your provider in a browser." : "Use your Ferrex username and password.")
             SessionServerLine(server: server)
                 .padding(.top, SessionPalette.gap)
-            if let notice = model.signInNotice {
-                SessionNoticeLine(message: notice)
-                    .padding(.top, SessionPalette.gap)
-            }
             if let profile = model.pinProfile {
                 Picker("Sign in with", selection: $usePIN) {
                     Text("Password").tag(false)
@@ -164,7 +153,7 @@ struct SessionSignInView: View {
                     field = selected ? .pin : .username
                 }
                 if usePIN {
-                    SessionNoticeLine(message: "Sign in as \(profile.username) for viewing only.")
+                    Text("Sign in as \(profile.username) for viewing only.").font(.subheadline)
                         .privacySensitive()
                     Button("Forget PIN sign-in on this phone") { model.forgetPIN(profile) }
                         .disabled(model.isBusy)
@@ -186,11 +175,11 @@ struct SessionSignInView: View {
             }
             .disabled(model.isSigningIn || model.isSigningOut)
             .padding(.top, SessionPalette.gapLarge)
-            if let problem = model.signInProblem {
-                SessionProblemLine(message: problem == .refused(status: 401) && (provider || challenged)
-                    ? "Sign-in failed. Try a new code." : problem.message)
-                    .padding(.top, SessionPalette.gapSmall)
-            }
+            FerrexFieldGuidance(model.signInProblem.map { problem in
+                problem == .refused(status: 401) && (provider || challenged)
+                    ? "Sign-in failed. Try a new code." : problem.message
+            })
+            .padding(.top, SessionPalette.gapSmall)
             if !pinSelected, model.playerSignInURL != nil {
                 Button(provider ? "Use password" : "Use provider") {
                     clearFields()
@@ -225,12 +214,12 @@ struct SessionSignInView: View {
             }
             .padding(.top, SessionPalette.gapXLarge)
         }
+        .ferrexFeedback(model.signInNotice.map { FerrexFeedback($0, kind: .toast) })
         .onChange(of: model.signInProblem) { _, problem in
             if problem == .refused(status: 428), !provider {
                 challenged = true
                 field = password.isEmpty ? .password : .code
             }
-            if let problem { UIAccessibility.post(notification: .announcement, argument: problem.message) }
         }
         .onAppear { if field == nil { field = model.usernameDraft.isEmpty ? .username : .password } }
         .onChange(of: model.usernameDraft) { _, _ in

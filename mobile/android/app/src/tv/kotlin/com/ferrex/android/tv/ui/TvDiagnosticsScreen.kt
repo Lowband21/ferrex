@@ -1,5 +1,9 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
+import com.ferrex.android.ui.components.FerrexActionRole
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -27,7 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -47,7 +50,6 @@ import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvScaffold
-import com.ferrex.android.tv.ui.foundation.TvTitle
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
@@ -117,7 +119,6 @@ fun TvDiagnosticsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusRestorer = rememberTvFocusRestorer("diagnostics")
-    val exportStatusFocus = remember { FocusRequester() }
     var panelState by remember { mutableStateOf(DiagnosticsPanelState()) }
     var exportState by rememberSaveable(stateSaver = TvDiagnosticsExportSaver) { mutableStateOf(TvDiagnosticsExportState()) }
     var snapshot by remember { mutableStateOf<DiagnosticsSnapshot?>(null) }
@@ -235,51 +236,41 @@ fun TvDiagnosticsScreen(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
-        DiagnosticsActionStatusRow(exportState.status, focusRequester = exportStatusFocus)
-        DiagnosticsActionStatusRow(panelState.clearStatus)
+        DiagnosticsFeedback(exportState.status)
+        DiagnosticsFeedback(panelState.clearStatus)
         if (panelState.clearConfirmationVisible) {
-            TvActionPanel(
-                title = "Clear diagnostics/logs?",
-                supportingText = "This clears only local diagnostic logs, retained crash files, and previous diagnostic exports. Sign-in, server, library cache, image cache, and playback state are preserved.",
-                actions = listOf(
-                    TvActionPanelAction("confirm-clear", "Clear diagnostics", TvActionRole.Destructive, onSelect = { clearDiagnostics() }),
-                    TvActionPanelAction("cancel-clear", "Cancel", TvActionRole.Back, onSelect = { dispatch(DiagnosticsPanelEvent.ClearCancelled) }),
-                    TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = onBack),
-                ),
-                focusRestorer = focusRestorer,
-                surfaceKey = "clear-confirmation",
-                autoFocus = true,
-                buttonMaxWidth = FerrexDesignTokens.Tv.DiagnosticsActionMaxWidth,
-            )
-        } else {
-            val exportRunning = exportState.phase == TvDiagnosticsExportPhase.Preparing
-            val busy = exportRunning || panelState.clearStatus is DiagnosticsActionStatus.Running
-            TvActionPanel(
-                actions = listOf(
-                    TvActionPanelAction(
-                        key = "export",
-                        label = if (exportRunning) "Preparing export…" else "Export / Share diagnostics",
-                        role = TvActionRole.Primary,
-                        enabled = !busy,
-                        busy = exportRunning,
-                        onSelect = { exportDiagnostics() },
-                    ),
-                    TvActionPanelAction(
-                        key = "clear",
-                        label = if (panelState.clearStatus is DiagnosticsActionStatus.Running) "Clearing diagnostics…" else "Clear diagnostics/logs",
-                        role = TvActionRole.Destructive,
-                        enabled = !busy,
-                        busy = panelState.clearStatus is DiagnosticsActionStatus.Running,
-                        onSelect = { dispatch(DiagnosticsPanelEvent.ClearRequested) },
-                    ),
-                    TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = onBack),
-                ),
-                focusRestorer = focusRestorer,
-                surfaceKey = "diagnostics-actions",
-                autoFocus = true,
-                buttonMaxWidth = FerrexDesignTokens.Tv.DiagnosticsActionMaxWidth,
-            )
+            FerrexFeedback("Clear diagnostics and logs?",
+                "This clears local diagnostic logs, retained crash files and previous exports. Sign-in, server, cached media and playback state are preserved.",
+                action = FerrexStatusAction("Clear diagnostics", role = FerrexActionRole.DestructiveReset) { clearDiagnostics() },
+                onDismiss = { dispatch(DiagnosticsPanelEvent.ClearCancelled) })
         }
+        val exportRunning = exportState.phase == TvDiagnosticsExportPhase.Preparing
+        val busy = exportRunning || panelState.clearStatus is DiagnosticsActionStatus.Running
+        TvActionPanel(
+            actions = listOf(
+                TvActionPanelAction(
+                    key = "export",
+                    label = if (exportRunning) "Preparing export…" else "Export / Share diagnostics",
+                    role = TvActionRole.Primary,
+                    enabled = !busy,
+                    busy = exportRunning,
+                    onSelect = { exportDiagnostics() },
+                ),
+                TvActionPanelAction(
+                    key = "clear",
+                    label = if (panelState.clearStatus is DiagnosticsActionStatus.Running) "Clearing diagnostics…" else "Clear diagnostics/logs",
+                    role = TvActionRole.Destructive,
+                    enabled = !busy,
+                    busy = panelState.clearStatus is DiagnosticsActionStatus.Running,
+                    onSelect = { dispatch(DiagnosticsPanelEvent.ClearRequested) },
+                ),
+                TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = onBack),
+            ),
+            focusRestorer = focusRestorer,
+            surfaceKey = "diagnostics-actions",
+            autoFocus = true,
+            buttonMaxWidth = FerrexDesignTokens.Tv.DiagnosticsActionMaxWidth,
+        )
         if (diagnostics == null) {
             DiagnosticsStatusRow(
                 DiagnosticsSummaryRow(
@@ -305,57 +296,29 @@ fun TvDiagnosticsScreen(
 
     }
 
-    LaunchedEffect(exportState) {
-        if (exportState.phase != TvDiagnosticsExportPhase.Idle) {
-            // The busy action panel falls back to Back; reveal feedback after its row attaches.
-            withFrameNanos { }
-            exportStatusFocus.requestFocus()
-        }
-    }
 }
 
 @Composable
-private fun DiagnosticsActionStatusRow(
-    status: DiagnosticsActionStatus,
-    focusRequester: FocusRequester? = null,
-) {
+private fun DiagnosticsFeedback(status: DiagnosticsActionStatus) {
     when (status) {
         DiagnosticsActionStatus.Idle -> Unit
-        DiagnosticsActionStatus.Running -> DiagnosticsStatusRow(
-            DiagnosticsSummaryRow(
-                label = "Diagnostics action in progress",
-                value = "Please wait. Back remains available if you need to leave this screen.",
-            ),
-            focusRequester = focusRequester,
-        )
-        is DiagnosticsActionStatus.Success -> DiagnosticsStatusRow(
-            DiagnosticsSummaryRow(label = "Diagnostics updated", value = status.message),
-            focusRequester = focusRequester,
-        )
-        is DiagnosticsActionStatus.Failure -> DiagnosticsStatusRow(
-            DiagnosticsSummaryRow(label = "Diagnostics action failed", value = status.message),
-            error = true,
-            focusRequester = focusRequester,
-        )
+        DiagnosticsActionStatus.Running -> FerrexFeedback("Updating diagnostics…", kind = FeedbackKind.Progress)
+        is DiagnosticsActionStatus.Success -> FerrexFeedback("Diagnostics updated", status.message, FeedbackKind.Toast)
+        is DiagnosticsActionStatus.Failure -> FerrexFeedback("Diagnostics action failed", status.message)
     }
 }
 
 @Composable
-private fun DiagnosticsStatusRow(
-    row: DiagnosticsSummaryRow,
-    error: Boolean = false,
-    focusRequester: FocusRequester? = null,
-) {
+private fun DiagnosticsStatusRow(row: DiagnosticsSummaryRow) {
     var focused by remember { mutableStateOf(false) }
 
     FerrexStageSurface(
         variant = FerrexStageSurfaceVariant.StatusSlab,
         density = FerrexStageDensityFamily.TenFoot,
-        tone = if (error) FerrexStageSurfaceTone.Error else FerrexStageSurfaceTone.StaleOffline,
+        tone = FerrexStageSurfaceTone.StaleOffline,
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = FerrexDesignTokens.Space.Md)
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { focused = it.isFocused }
             .border(
                 width = FerrexDesignTokens.Focus.TvFocusedBorder,

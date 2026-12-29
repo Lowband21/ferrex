@@ -8,7 +8,7 @@ use crate::focus::{
 use crate::label::{icon, prose};
 use crate::modal_scope::optional_modal_scope;
 use crate::notice::working;
-use crate::paint::{self, Edges, Mark, Paint, Side};
+use crate::paint::{self, Edges, Paint, Side};
 use crate::scroll::scroll;
 use crate::surface::surface;
 use crate::tokens::{Ink, Kit, Type, space, tone};
@@ -58,10 +58,12 @@ pub fn alone<'a, Message: 'a>(
         above: None,
         body: Vec::new(),
         problem: None,
+        validates: false,
         actions: Vec::new(),
         on_cancel: None,
         beside: false,
         veil: false,
+        centered: false,
         first: None,
         scrolls: None,
         flush: false,
@@ -80,10 +82,12 @@ pub struct Dialog<'a, Message> {
     above: Option<Element<'a, Message>>,
     body: Vec<Part<'a, Message>>,
     problem: Option<Cow<'a, str>>,
+    validates: bool,
     actions: Vec<Action<'a, Message>>,
     on_cancel: Option<Message>,
     beside: bool,
     veil: bool,
+    centered: bool,
     first: Option<Id>,
     scrolls: Option<Id>,
     flush: bool,
@@ -113,6 +117,23 @@ impl<'a, Message: 'a> Dialog<'a, Message> {
     pub fn waits(self, words: impl IntoFragment<'a>) -> Self {
         let sign = working(&self.kit);
         self.tell(sign, words, Ink::Soft)
+    }
+
+    /// A warning in the scrollable body. Even a long explanation leaves
+    /// the actions reachable.
+    #[must_use]
+    pub fn warning(self, words: impl IntoFragment<'a>) -> Self {
+        let sign = icon(&self.kit, Icon::TriangleAlert).ink(Ink::Attention);
+        self.tell(sign.into(), words, Ink::Text)
+    }
+
+    /// Centers a short notice on the window, including its actions.
+    #[must_use]
+    pub fn centered(self) -> Self {
+        Self {
+            centered: true,
+            ..self
+        }
     }
 
     /// Says that something worked, beside a check.
@@ -214,6 +235,7 @@ impl<'a, Message: 'a> Dialog<'a, Message> {
     pub fn problem(self, words: Option<impl IntoFragment<'a>>) -> Self {
         Self {
             problem: words.map(IntoFragment::into_fragment),
+            validates: true,
             ..self
         }
     }
@@ -330,7 +352,13 @@ impl<'a, Message: Clone + 'static> From<Dialog<'a, Message>>
             Some(id) => body.id(id),
             None => body,
         };
-        let problem = dialog.problem.map(|words| wrong(&kit, words));
+        let problem = dialog.validates.then(|| {
+            let guidance = crate::field::guidance(&kit, dialog.problem);
+            surface(Paint::none(), guidance)
+                .padding(kit.pad(space::TINY, space::EDGE))
+                .width(Length::Fill)
+                .into()
+        });
         let actions = (!dialog.actions.is_empty())
             .then(|| arrows(Walk::Across, footer(&kit, dialog.actions)).into());
         let or_nothing = |part: Option<Element<'a, Message>>| {
@@ -348,6 +376,7 @@ impl<'a, Message: Clone + 'static> From<Dialog<'a, Message>>
             ],
             beside: dialog.on_cancel.filter(|_| dialog.beside),
             veil: dialog.veil,
+            centered: dialog.centered,
             first: dialog.first,
             width: dialog.width,
             least: dialog.least,
@@ -390,28 +419,6 @@ fn blocks<'a, Message: 'a>(
     body
 }
 
-/// Why the last action did not work.
-fn wrong<'a, Message: 'a>(
-    kit: &Kit,
-    words: Cow<'a, str>,
-) -> Element<'a, Message> {
-    let sign = icon(kit, Icon::TriangleAlert).ink(Ink::Attention);
-    let line = Row::new()
-        // In the middle of the first line.
-        .push(
-            surface(Paint::none(), sign)
-                .padding(Padding::ZERO.top(kit.px(1.5))),
-        )
-        .push(prose(kit, words, Type::Small, Ink::Text).width(Length::Fill))
-        .spacing(kit.px(space::GAP));
-    let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(Ink::Attention));
-    surface(Paint::fill(tone::warm()).mark(Some(mark)), line)
-        .padding(kit.pad(10.0, space::EDGE))
-        .width(Length::Fill)
-        .edge(Side::Top, tone::warm_seam())
-        .into()
-}
-
 /// The frame of a dialog in the middle of the window, perhaps with a veil
 /// behind it.
 struct Window<'a, Message> {
@@ -423,6 +430,7 @@ struct Window<'a, Message> {
     /// What a press beside it sends.
     beside: Option<Message>,
     veil: bool,
+    centered: bool,
     first: Option<Id>,
     width: f32,
     least: f32,
@@ -574,7 +582,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         let tall = taken + body.size().height;
         // A little above the middle looks like the middle.
         let x = ((size.width - beside - width) / 2.0).round();
-        let y = ((size.height - tall) * 0.44)
+        let position = if self.centered { 0.5 } else { 0.44 };
+        let y = ((size.height - tall) * position)
             .max(margin.min(((size.height - tall) / 2.0).max(0.0)))
             .round();
         let aside = if beside > 0.0 {

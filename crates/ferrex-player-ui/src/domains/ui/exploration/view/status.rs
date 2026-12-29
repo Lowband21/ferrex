@@ -2,21 +2,15 @@
 //! is, what stopped it and how it goes on, and what was saved.
 use super::{
     Command, FAILED_INPUT, Message, discovery_label, input, is_showing,
-    message, progress, said, shelf, slot, step,
+    message, progress, shelf, slot, step,
 };
-use crate::{
-    common::messages::DomainMessage, domains::ui::shell_ui::UiShellMessage,
-    state::State,
-};
+use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::api::types::semantic_discovery::{
     DiscoveryFailure, DiscoveryFailureStage, DiscoveryPipelineProfile,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action,
-    action::Action,
-    attention, done, icon, label,
-    paint::{Mark, Paint, Side},
-    prose, space, surface, tone,
+    Icon, Ink, Kit, Type, action, action::Action, paint::Paint, prose, space,
+    surface, tone,
 };
 use iced::{
     Element, Length, Padding,
@@ -34,13 +28,11 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     let rests = opened && e.pending().is_none();
     // The desktop asks in the bar below the picks.
     let asks = opened && state.interface_mode.is_tenfoot();
-    let next = || stopped(state, kit).or_else(|| left(state, kit));
+    let next = || left(state, kit);
     let parts = [
-        problem(state, kit),
         rests.then(next).flatten(),
         asks.then(|| shelf::preview(state, kit)).flatten(),
         opened.then(|| progress::view(state, kit)).flatten(),
-        saved(state, kit),
     ];
     if parts.iter().all(Option::is_none) {
         return None;
@@ -56,43 +48,8 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     Some(lines.into())
 }
 
-/// What did not work, and what can be done about it.
-fn problem<'a>(
-    state: &'a State,
-    kit: &Kit,
-) -> Option<Element<'a, DomainMessage>> {
-    let e = &state.domains.ui.state.exploration;
-    if e.quarantined.is_some() || e.blocked {
-        let error = e.error.as_deref();
-        let (title, detail) = said(error.unwrap_or("This draft did not open"));
-        let again = if e.quarantined.is_some() {
-            ("Check saved request status", Message::CheckStatus)
-        } else {
-            ("Try restoring again", Message::RetryRestore)
-        };
-        let again = step(kit, again.0, again.1, true).bare().busy(e.loading);
-        return Some(attention(kit, title, detail).action(again).into());
-    }
-    let Some(pending) = e.pending().filter(|_| !e.busy) else {
-        let (title, detail) = said(e.error.as_deref()?);
-        return Some(attention(kit, title, detail).into());
-    };
-    // Nobody knows what became of the request. The error says that its
-    // status can be checked, so that comes first.
-    let detail = e.error.as_deref().unwrap_or_default();
-    let way = |word: &'static str, sends| step(kit, word, sends, true).bare();
-    let check = way("Check status", Message::CheckStatus);
-    let again = way("Retry request", Message::Retry);
-    let stop = way("Cancel", Message::Cancel);
-    let row = attention(kit, "Request needs attention", detail)
-        .action(check)
-        .action((!pending.cancel_requested).then_some(again))
-        .action(progress::can_stop(pending).then_some(stop));
-    Some(row.into())
-}
-
 /// A build that ended without a draft: why, and the ways to go on.
-fn stopped<'a>(
+pub(crate) fn stopped<'a>(
     state: &'a State,
     kit: &Kit,
 ) -> Option<Element<'a, DomainMessage>> {
@@ -104,12 +61,6 @@ fn stopped<'a>(
         Command::Discover(request) => Some(request),
         _ => None,
     };
-    let title = if request.is_some() {
-        "Build stopped"
-    } else {
-        "Update stopped"
-    };
-    let title = label(kit, title).size(Type::Heading).strong().fill();
     let reason = failure
         .map_or("The server did not provide a detailed reason.", |failure| {
             failure.message.as_str()
@@ -122,10 +73,7 @@ fn stopped<'a>(
     });
     let asked =
         request.map(|request| small(format!("Request: {}", request.prompt)));
-    let words = column![title, reason]
-        .push(safe)
-        .push(asked)
-        .spacing(kit.px(6.0));
+    let words = column![reason].push(safe).push(asked).spacing(kit.px(6.0));
     let details = operation.filter(|_| e.failure_details_open);
     let details = details.map(|operation| {
         let cause = failure.map(|failure| {
@@ -144,24 +92,7 @@ fn stopped<'a>(
         .push(details)
         .width(Length::Fill)
         .spacing(kit.px(space::GAP));
-    let sign = icon(kit, Icon::TriangleAlert).ink(Ink::Attention);
-    // In the middle of the title.
-    let sign = container(sign).padding(Padding::ZERO.top(kit.px(3.0)));
-    let line = row![sign, body].spacing(kit.px(14.0));
-    let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(Ink::Attention));
-    let paint = Paint::fill(tone::warm()).mark(Some(mark));
-    let card = surface(paint, line)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: kit.px(14.0),
-            right: kit.px(space::EDGE),
-            bottom: kit.px(16.0),
-            left: kit.px(22.0),
-        })
-        .edge(Side::Top, tone::warm_seam())
-        .edge(Side::Right, tone::warm_seam())
-        .edge(Side::Bottom, tone::warm_seam());
-    Some(card.into())
+    Some(body.into())
 }
 
 /// The ways to go on after a build that stopped. The first one leads, until
@@ -295,24 +226,6 @@ fn left<'a>(state: &'a State, kit: &Kit) -> Option<Element<'a, DomainMessage>> {
         "Resume draft"
     };
     Some(step(kit, word, Message::Resume, true).into())
-}
-
-/// What came of a draft, and the way to it.
-fn saved<'a>(
-    state: &'a State,
-    kit: &Kit,
-) -> Option<Element<'a, DomainMessage>> {
-    let receipt = state.domains.ui.state.exploration.receipt.as_ref()?;
-    if !receipt.collection_available {
-        let words = "Collection was saved and is no longer available";
-        return Some(prose(kit, words, Type::Body, Ink::Soft).into());
-    }
-    let id = receipt.collection_id;
-    let opens = UiShellMessage::ViewCollection(id);
-    let open = action(kit, "Open collection")
-        .id(format!("exploration-open-collection:{id}"))
-        .on_press(DomainMessage::Ui(opens.into()));
-    Some(done(kit, "Live collection saved").action(open).into())
 }
 
 fn failure_phase(stage: DiscoveryFailureStage) -> &'static str {

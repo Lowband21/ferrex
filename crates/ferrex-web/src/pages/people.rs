@@ -4,8 +4,8 @@ use super::{Parts, device};
 use crate::{
     bench::Bench,
     controls::{
-        Field, action, attention, bar, entry, facts, footer, segments, sign,
-        statement, switch,
+        Field, action, bar, entry, facts, footer, segments, sign, statement,
+        switch,
     },
     seam::{Seam, details as details_seam},
 };
@@ -291,14 +291,15 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
             edit(Edit::Active(on));
         })
     });
-    let wrong = draft.wrong.as_deref().map(|wrong| {
-        attention("It is not saved yet", &format!("{wrong}."), None)
-    });
+    let wrong = crate::controls::guidance(
+        draft
+            .wrong
+            .as_ref()
+            .map(|why| format!("Not saved yet. {why}.")),
+    );
     // What else happens has to be there before somebody saves it.
     let besides = |words: Option<&'static str>| {
-        words.map(|words| {
-            rsx! { p { class: "besides", role: "status", "{words}" } }
-        })
+        rsx! { p { class: "besides", role: "status", {words.unwrap_or_default()} } }
     };
     let actions = [
         action("Cancel").on_press(Message::Close),
@@ -323,7 +324,7 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
             if let Some(password) = password {
                 label { r#for: PASSWORD, "Password" }
                 {password}
-                {besides(draft.after_password())}
+                if !new { {besides(draft.after_password())} }
             }
             if decides {
                 h3 { "They are" }
@@ -337,7 +338,7 @@ fn form(bench: Bench, all: &People, draft: &Draft) -> Element {
             if decides || active.is_some() {
                 h3 { "They may" }
                 {active}
-                {besides(draft.after_switching_off())}
+                if !new { {besides(draft.after_switching_off())} }
             }
             if decides { {rights} }
         }

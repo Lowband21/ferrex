@@ -451,17 +451,6 @@ fn panel<'a>(c: Context<'a>, e: &'a Editor) -> Element<'a, DomainMessage> {
     .width(Length::Fill);
 
     let mut settings = column![c.label(&e.title, 28.)].spacing(gap);
-    if let Some(error) = &e.error {
-        settings = settings.push(c.label(error, 22.));
-    }
-    if e.pending_upload.is_some() && !e.busy {
-        settings = settings.push(action(
-            "Retry upload",
-            Message::RetryUpload,
-            true,
-            true,
-        ));
-    }
     if active {
         let mut tabs = row![].spacing(c.scale(10.));
         for variant in [Variant::Backdrop, Variant::Poster, Variant::Thumbnail]

@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.companion
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -58,13 +61,13 @@ import com.ferrex.android.ui.components.FerrexDialogSystemBars
                 }
             }
         }
-        if (preparing) Text("Checking devices…", color = T.Muted)
+        if (preparing) FerrexFeedback("Checking devices…", kind = FeedbackKind.Progress)
         pending?.let {
             val transfer = it.operation.command as CompanionCommand.Transfer
-            Text("Moving to ${transfer.destination.target.label}", color = T.Teal)
-            CompanionOperationNotice(it.status, it.operation.id, onCheckStatus, it.failure)
+            CompanionOperationNotice(it.status, it.operation.id, onCheckStatus, it.failure,
+                explanation = "Moving to " + transfer.destination.target.label)
         }
-        problem?.let { Text(it, color = T.Muted) }
+        problem?.let { FerrexFeedback("Devices", it, FeedbackKind.WarningToast) }
         TextButton(onRefresh, enabled = !refreshing && !preparing) { Text(if (refreshing) "Checking devices" else "Check devices") }
     }
 }
@@ -84,7 +87,7 @@ import com.ferrex.android.ui.components.FerrexDialogSystemBars
             } }
             if (tracks.isEmpty() && !subtitles) Text("No audio tracks reported", color = T.Muted)
         }
-        if (presentation.status == "Last observed") Text("Last observed", color = T.Muted, fontSize = 12.sp)
+        if (presentation.status == "Last observed") FerrexFeedback("Showing the last observed tracks.", kind = FeedbackKind.WarningToast)
         CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus, presentation.failure, onChooseDevice)
     }
 }
@@ -113,7 +116,7 @@ import com.ferrex.android.ui.components.FerrexDialogSystemBars
             }
         }
         presentation.continuation?.let { Text(it.phoneLabel(), color = T.Teal, fontSize = 15.sp) }
-        if (presentation.queueBoundaryPending) Text("Waiting for destination", color = T.Muted)
+        if (presentation.queueBoundaryPending) FerrexFeedback("Waiting for destination", kind = FeedbackKind.Progress)
         CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus, presentation.failure, onChooseDevice)
     }
 }
@@ -170,17 +173,19 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = T.Drawer, contentColor = T.Text) {
             FerrexDialogSystemBars()
-            // Constrain the content, not the sheet's anchor viewport: the latter makes
-            // Material's expanded anchor end above the bottom of the actual window.
-            Column(Modifier.semantics { testTagsAsResourceId = com.ferrex.android.BuildConfig.DEBUG }.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .92f).dp)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f), fontSize = 21.sp)
-                    CompanionIconButton("close", "Close $title", onClick = onDismiss)
+            FerrexFeedbackHost {
+                // Constrain the content, not the sheet's anchor viewport: the latter makes
+                // Material's expanded anchor end above the bottom of the actual window.
+                Column(Modifier.semantics { testTagsAsResourceId = com.ferrex.android.BuildConfig.DEBUG }.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .92f).dp)
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, Modifier.weight(1f), fontSize = 21.sp)
+                        CompanionIconButton("close", "Close $title", onClick = onDismiss)
+                    }
+                    content()
+                    Spacer(Modifier.height(16.dp))
                 }
-                content()
-                Spacer(Modifier.height(16.dp))
             }
         }
     }

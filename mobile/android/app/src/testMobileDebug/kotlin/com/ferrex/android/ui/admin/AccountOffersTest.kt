@@ -165,7 +165,12 @@ class AccountOffersTest {
     @Test fun whoeverSeesTheSettingsStopsNobody() = household("server:read_settings") { screen ->
         assertEquals(listOf("Server", "Security"), screen.pages())
         screen.visit("Server")
-        for (words in listOf("Open setting", "One person is watching", "14 jobs failed")) screen.until(words)
+        screen.until("Server issues (2)")
+        screen.tap("server.issues")
+        screen.revealIssue("Open setting")
+        assertFalse(screen.displays("Check again"))
+        screen.tap("server.issues.close")
+        for (words in listOf("One person is watching", "14 jobs failed")) screen.until(words)
         assertEquals(emptyList<String>(), screen.offers("Stop Arrival for Anna", "Check again", "Try again"))
         screen.capture("offers-server-seen")
         screen.back()
@@ -178,7 +183,12 @@ class AccountOffersTest {
     @Test fun whoeverRunsTheJobsDoesNotSeeWhoWatches() = household("server:manage_tasks") { screen ->
         assertEquals(listOf("Server"), screen.pages())
         screen.visit("Server")
-        for (words in listOf("Check again", "Try again", "What else this account may do is there. " +
+        screen.until("Server issues (2)")
+        screen.tap("server.issues")
+        screen.revealIssue("Check again")
+        assertFalse(screen.displays("Open setting"))
+        screen.tap("server.issues.close")
+        for (words in listOf("Try again", "What else this account may do is there. " +
             "It opens in the browser at $address/")) screen.until(words)
         assertEquals("settings are not theirs", emptyList<String>(), screen.offers("Open setting", "Watching now"))
         screen.capture("offers-server-run")

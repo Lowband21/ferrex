@@ -2,6 +2,63 @@ import XCTest
 @testable import FerrexDesign
 
 final class DesignToastTests: XCTestCase {
+    @MainActor
+    func testFeedbackQueuesAlertsAndKeepsRecoveryWithoutRepeatingDismissedReports() {
+        var retries = 0
+        let retry = FerrexStatusAction("Retry") { retries += 1 }
+        let save = FerrexFeedback("Save failed", subject: "one", action: retry)
+        let other = FerrexFeedback("Save failed", subject: "two")
+        let toast = FerrexFeedback("Check the connection", kind: .warningToast)
+        let reports = [toast, save, other]
+        var history = FeedbackHistory()
+        XCTAssertEqual(history.next(in: reports)?.key, save.key)
+        history.dismiss(save.key)
+        history.reconcile(reports.map(\.key))
+        XCTAssertEqual(history.next(in: reports)?.key, other.key)
+        history.dismiss(other.key)
+        XCTAssertNil(history.next(in: reports))
+        XCTAssertEqual(history.recoverable(in: reports).map(\.key), [save.key])
+        XCTAssertEqual(retries, 0)
+        history.review(save.key)
+        history.next(in: reports)?.action?.perform()
+        XCTAssertEqual(retries, 1)
+        history.dismiss(save.key)
+        history.reconcile([toast.key])
+        XCTAssertEqual(history.next(in: reports)?.key, save.key)
+    }
+
+    @MainActor
+    func testReviewingAWarnedActionKeepsTheLiveChoiceAvailable() {
+        var attempts = 0
+        let report = FerrexFeedback("Can’t refresh", kind: .warningToast,
+                                    action: FerrexStatusAction("Retry") { attempts += 1 })
+        var history = FeedbackHistory()
+        history.dismiss(report.key)
+        XCTAssertNil(history.next(in: [report]))
+        history.review(report.key)
+        XCTAssertEqual(history.next(in: [report])?.key, report.key)
+        history.dismiss(report.key)
+        XCTAssertEqual(attempts, 0)
+        XCTAssertNil(history.next(in: [report]))
+        history.reconcile([])
+        XCTAssertTrue(history.recoverable(in: [report]).isEmpty)
+    }
+
+    @MainActor
+    func testToastUsesTheCurrentActionAndAnOldDismissalCannotHideTheNextOne() {
+        var selected = ""
+        let center = FerrexToastCenter(sleep: { _ in })
+        let first = center.enqueue("A title", tone: .retry, actionLabel: "Retry", duration: .seconds(8))
+        let second = center.show("Newer")
+        let current = FerrexFeedback("A title", kind: .warningToast,
+                                     action: FerrexStatusAction("Retry") { selected = "current" },
+                                     onDismiss: { selected = "closed" })
+        center.respond(to: first, report: current, perform: true)
+        center.respond(to: first, report: current, perform: false)
+        XCTAssertEqual(selected, "current")
+        XCTAssertEqual(center.current?.id, second)
+    }
+
     /// Toasts show one at a time in arrival order; an identical toast already
     /// showing or waiting is not queued twice.
     @MainActor

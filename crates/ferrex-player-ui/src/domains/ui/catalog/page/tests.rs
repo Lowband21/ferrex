@@ -248,8 +248,8 @@ async fn a_search_for_new_videos_keeps_its_page_until_it_is_done() {
     let session = surface_of(&state).session().expect("a session");
     let scan = session.scan(&FAMILY.to_string()).expect("a scan");
     answer(&mut state, Some(scan), found);
-    let notice = surface_of(&state).notice.as_deref();
-    assert_eq!(notice, Some("3 videos are new or changed."));
+    let toast = state.domains.ui.state.toast_manager.toasts.last().unwrap();
+    assert_eq!(toast.message, "3 videos are new or changed.");
     open(&mut state, "Concerts");
 }
 

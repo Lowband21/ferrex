@@ -60,7 +60,7 @@ pub struct Builder {
     pending: Option<ChannelBuildRequest>,
     question: Option<Question>,
     plan: Option<Box<Plan>>,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Debug)]

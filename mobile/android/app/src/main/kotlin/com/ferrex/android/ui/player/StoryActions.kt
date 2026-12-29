@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.player
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,7 +17,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -127,13 +128,14 @@ internal fun StoryActions(story: StorySession, tv: Boolean) {
                 Text(if (story.busy) "Cancel" else "Back to video")
             }
         }
-        Surface(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
-            .testTag("story:status"), shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.secondaryContainer) {
-            Text(story.message ?: status, Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodyMedium)
+        if (story.message == null) {
+            val kind = when {
+                story.busy || checking -> FeedbackKind.Progress
+                token?.failed == true -> FeedbackKind.WarningToast
+                else -> FeedbackKind.Toast
+            }
+            FerrexFeedback(status, kind = kind, testTag = "story:status")
         }
-        if (story.busy || checking) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             StoryLine(token, includeTitle = false)

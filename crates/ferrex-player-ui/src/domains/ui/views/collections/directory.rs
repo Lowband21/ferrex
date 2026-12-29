@@ -17,7 +17,7 @@ use ferrex_core::api::types::collections::{
     CollectionKind, CollectionMaterializationState, CollectionSummary,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, attention, empty, failed, label,
+    Icon, Ink, Kit, Type, action, empty, failed, label,
     paint::{Edges, Paint},
     press, scroll, space, statement, tone,
 };
@@ -69,16 +69,6 @@ pub(super) fn view(state: &State) -> Element<'_, UiMessage> {
             .id("collection-retry")
             .on_press(CollectionsMessage::Retry.into())
     };
-    let problem = match load {
-        Load::Error(why) if !all.is_empty() => {
-            let words = "The collections did not load again";
-            let problem = attention(kit, words, why.as_str());
-            let problem = problem.action(again().bare());
-            let gap = Padding::ZERO.bottom(kit.px(space::GAP));
-            Some(container(problem).padding(gap))
-        }
-        _ => None,
-    };
     let below: Element<'_, UiMessage> = match (tab, load) {
         (Some(tab), _) if !all.is_empty() => {
             list(state, kit, all, tab.scrollable_id.clone())
@@ -100,14 +90,9 @@ pub(super) fn view(state: &State) -> Element<'_, UiMessage> {
         )
         .into(),
     };
-    // The list keeps its place when a problem comes or goes.
-    column![
-        head(state, kit, load, all.len()),
-        Column::new().push(problem),
-        below,
-    ]
-    .height(Length::Fill)
-    .into()
+    column![head(state, kit, load, all.len()), below,]
+        .height(Length::Fill)
+        .into()
 }
 
 /// How many there are, and the ways to another one.

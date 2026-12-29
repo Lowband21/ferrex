@@ -30,65 +30,18 @@ use crate::{
     infra::runtime_config::RuntimeConfig,
 };
 use ferrex_player_kit::{
-    Icon, Kit, Source, action, attention, done, empty, label, loading, panel,
-    setting,
+    Icon, Kit, Source, empty, label, loading, panel, setting,
     setting::Setting,
     slider::{Slider, slider},
     space,
 };
-use iced::{
-    Alignment, Element, Length,
-    widget::{Column, Row},
-};
+use iced::{Alignment, Element, Length, widget::Row};
 
 fn account(message: workspace::Message) -> UiMessage {
     SettingsUiMessage::Workspace(message).into()
 }
 
-/// What the server said to the last change.
-fn said<'a>(
-    kit: &Kit,
-    workspace: &'a workspace::Workspace,
-) -> Option<Element<'a, UiMessage>> {
-    if let Some(error) = &workspace.error {
-        let missing = workspace.loaded.data.is_null();
-        let again = if missing { "Try again" } else { "Refresh" };
-        let again = action(kit, again)
-            .bare()
-            .id("settings-refresh")
-            .on_press(account(workspace::Message::Refresh));
-        let title = "That did not work";
-        return Some(
-            attention(kit, title, error.as_str()).action(again).into(),
-        );
-    }
-    let notice = workspace.notice.as_deref();
-    notice.map(|notice| done(kit, notice).into())
-}
-
-/// A page with what the server said above it.
-fn below_what_was_said<'a>(
-    kit: &Kit,
-    workspace: &'a workspace::Workspace,
-    page: impl Into<Element<'a, UiMessage>>,
-) -> Element<'a, UiMessage> {
-    below(said(kit, workspace), page)
-}
-
-/// A page with a notice above it. The notice has its place when there is none
-/// too, so that the page keeps the keyboard and how far it was scrolled.
-fn below<'a>(
-    notice: Option<Element<'a, UiMessage>>,
-    page: impl Into<Element<'a, UiMessage>>,
-) -> Element<'a, UiMessage> {
-    Column::new()
-        .push(Column::new().push(notice))
-        .push(page.into())
-        .into()
-}
-
-/// Stands where a page will be once the server has sent it. When it did not,
-/// the notice above says why and asks again.
+/// The placeholder for a page that depends on a reply.
 fn awaited<'a>(
     kit: &Kit,
     workspace: &workspace::Workspace,

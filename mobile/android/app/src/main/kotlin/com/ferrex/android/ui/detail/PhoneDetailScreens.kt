@@ -1,15 +1,17 @@
 package com.ferrex.android.ui.detail
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import com.ferrex.android.core.detail.storyCatchUp
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -54,13 +56,7 @@ import com.ferrex.android.core.watch.ManualWatchPhase
 import kotlinx.coroutines.Deferred
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
-import com.ferrex.android.ui.components.TheaterPlateText
-import com.ferrex.android.ui.components.TheaterPlateTypographyRole
 import com.ferrex.android.ui.qa.FerrexQaTags
-import com.ferrex.android.ui.theaterplate.FerrexStageSurface
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTreatment
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -238,6 +234,22 @@ internal fun PhoneDetailScreen(
                 // One mobile composition retains expanded sections and scroll through window reflow.
                 val compactPhone = page.kind in setOf(DetailPageKind.Movie, DetailPageKind.Series, DetailPageKind.Season, DetailPageKind.Episode)
                 val recap = page.storyCatchUp(detailResult)
+                if (connectionStatus.visible) {
+                    FerrexFeedback(connectionStatus.title, connectionStatus.message, FeedbackKind.WarningToast,
+                        action = if (connectionStatus.retryEnabled) FerrexStatusAction(connectionStatus.retryLabel, onClick = onRetryConnection) else null,
+                        testTag = FerrexQaTags.namespaced("phone", "detail", "notice", "connection"))
+                }
+                episodeUnavailable?.let { unavailable ->
+                    FerrexFeedback("Episodes unavailable", unavailable.message, FeedbackKind.WarningToast,
+                        action = FerrexStatusAction(unavailable.retryLabel, enabled = connectionStatus.networkActionsEnabled, onClick = onRetryEpisodes),
+                        testTag = FerrexQaTags.namespaced("phone", "detail", "notice", "episodes-unavailable"))
+                }
+                if (!compactPhone) {
+                    manualRecovery?.let { PhoneDetailRecoveryNotice(it) }
+                    seriesFollow?.recovery?.let { PhoneDetailRecoveryNotice(it) }
+                    actionNotice?.let { FerrexFeedback("Action unavailable", it) }
+                    preparedPlaybackContract?.let { FerrexFeedback("Playback ready", it.toDisplayString(), FeedbackKind.Toast) }
+                }
                 val phoneComposition = if (compactPhone) PhoneDetailComposition(
                     onCatchUp = if (recap != null && onCatchUp != null && pageRevision != null) ({
                         if (pageSession.activate(pageRevision, recap)) recap.playbackContract?.let(onCatchUp)
@@ -253,17 +265,12 @@ internal fun PhoneDetailScreen(
                         else -> emptyList()
                     },
                     onBack = onBack, onSave = onSave, saveEnabled = connectionStatus.networkActionsEnabled,
-                    recovery = buildList {
-                        if (connectionStatus.visible) add(PhoneDetailRecovery(connectionStatus.title, "Retry", connectionStatus.retryEnabled, onRetryConnection))
-                        if (episodeUnavailable != null) add(PhoneDetailRecovery("Episodes unavailable", "Retry", connectionStatus.networkActionsEnabled, onRetryEpisodes))
-                        manualRecovery?.let(::add)
-                        seriesFollow?.recovery?.let(::add)
-                    },
+                    recovery = listOfNotNull(manualRecovery, seriesFollow?.recovery),
                     secondaryActions = secondaryActions,
                     actionNotice = actionNotice?.let { PhoneDetailRecovery(it,
                         actionLabel = onOpenNowPlaying?.let { "Now Playing" }, onAction = onOpenNowPlaying) },
                     technicalDetails = {
-                        PhoneDetailChrome(preparedPlaybackContract, connectionStatus, actionNotice, episodeUnavailable, interactionMode, onRetryConnection, onRetryEpisodes)
+                        preparedPlaybackContract?.let { Text(it.toDisplayString()) }
                     },
                 ) else null
 
@@ -305,17 +312,6 @@ internal fun PhoneDetailScreen(
                                     enabled = connectionStatus.networkActionsEnabled, onClick = save,
                                     testTag = "detail-save", modifier = Modifier.padding(horizontal = 12.dp))
                             }
-                            manualRecovery?.let { PhoneDetailRecoveryNotice(it) }
-                            seriesFollow?.recovery?.let { PhoneDetailRecoveryNotice(it) }
-                            PhoneDetailChrome(
-                                preparedPlaybackContract = preparedPlaybackContract,
-                                connectionStatus = connectionStatus,
-                                actionNotice = actionNotice,
-                                episodeUnavailable = episodeUnavailable,
-                                interactionMode = interactionMode,
-                                onRetryConnection = onRetryConnection,
-                                onRetryEpisodes = onRetryEpisodes,
-                            )
                         },
                     )
                 }
@@ -362,107 +358,6 @@ private fun DetailPageModel.phoneDetailRootTag(): String = when (kind) {
     DetailPageKind.Season,
     DetailPageKind.Episode -> FerrexQaTags.Phone.SeasonEpisode
     DetailPageKind.MissingDetail -> FerrexQaTags.namespaced("phone", "detail", "missing")
-}
-
-@Composable
-private fun PhoneDetailChrome(
-    preparedPlaybackContract: PlaybackRouteContract?,
-    connectionStatus: AuthenticatedConnectionUi,
-    actionNotice: String?,
-    episodeUnavailable: EpisodeUnavailableNotice?,
-    interactionMode: DetailSurfaceInteractionMode,
-    onRetryConnection: () -> Unit,
-    onRetryEpisodes: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-        if (connectionStatus.visible) {
-            PhoneDetailNotice(
-                title = connectionStatus.title,
-                body = connectionStatus.message,
-                tone = FerrexStageSurfaceTone.StaleOffline,
-                actionLabel = connectionStatus.retryLabel,
-                actionEnabled = connectionStatus.retryEnabled,
-                onAction = onRetryConnection,
-                interactionMode = interactionMode,
-                tagKey = "connection",
-            )
-        }
-        episodeUnavailable?.let { notice ->
-            PhoneDetailNotice(
-                title = "Episodes unavailable",
-                body = notice.message,
-                tone = FerrexStageSurfaceTone.Warning,
-                actionLabel = notice.retryLabel,
-                actionEnabled = true,
-                onAction = onRetryEpisodes,
-                interactionMode = interactionMode,
-                tagKey = "episodes-unavailable",
-            )
-        }
-        actionNotice?.let { notice ->
-            PhoneDetailNotice(
-                title = "Action unavailable",
-                body = notice,
-                tone = FerrexStageSurfaceTone.Warning,
-                interactionMode = interactionMode,
-                tagKey = "action-unavailable",
-            )
-        }
-        preparedPlaybackContract?.let { contract ->
-            PhoneDetailNotice(
-                title = "Prepared playback contract",
-                body = contract.toDisplayString(),
-                tone = FerrexStageSurfaceTone.Cache,
-                interactionMode = interactionMode,
-                tagKey = "prepared-playback",
-            )
-        }
-    }
-}
-
-@Composable
-private fun PhoneDetailNotice(
-    title: String,
-    body: String,
-    tone: FerrexStageSurfaceTone,
-    interactionMode: DetailSurfaceInteractionMode,
-    tagKey: String,
-    actionLabel: String? = null,
-    actionEnabled: Boolean = true,
-    onAction: (() -> Unit)? = null,
-) {
-    FerrexStageSurface(
-        variant = FerrexStageSurfaceVariant.StatusSlab,
-        density = interactionMode.density,
-        tone = tone,
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = "$title. $body",
-        testTag = FerrexQaTags.namespaced("phone", "detail", "notice", tagKey),
-        treatment = FerrexStageSurfaceTreatment.DividerOnly,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-            TheaterPlateText(
-                text = title,
-                role = TheaterPlateTypographyRole.StatusTitle,
-                densityRole = interactionMode.phoneTypographyDensity(),
-            )
-            TheaterPlateText(
-                text = body,
-                role = TheaterPlateTypographyRole.StatusCopy,
-                densityRole = interactionMode.phoneTypographyDensity(),
-            )
-            if (actionLabel != null && onAction != null) {
-                FerrexActionButton(
-                    label = actionLabel,
-                    role = FerrexActionRole.Retry,
-                    enabled = actionEnabled,
-                    onClick = onAction,
-                    modifier = Modifier.fillMaxWidth(),
-                    contentDescription = actionLabel,
-                )
-            }
-        }
-    }
 }
 
 private fun DetailPageAction.dispatchPhoneDetailAction(
@@ -544,10 +439,4 @@ private fun DetailLoadResult.episodeUnavailableNotice(): EpisodeUnavailableNotic
     is DetailLoadResult.Movie,
     is DetailLoadResult.Episode,
     is DetailLoadResult.Missing -> null
-}
-
-private fun DetailSurfaceInteractionMode.phoneTypographyDensity(): com.ferrex.android.ui.components.TheaterPlateDensityRole = when (this) {
-    DetailSurfaceInteractionMode.PhoneTouch -> com.ferrex.android.ui.components.TheaterPlateDensityRole.PhonePortrait
-    DetailSurfaceInteractionMode.PhoneLandscapeTouch -> com.ferrex.android.ui.components.TheaterPlateDensityRole.PhoneLandscape
-    DetailSurfaceInteractionMode.TvDpad -> com.ferrex.android.ui.components.TheaterPlateDensityRole.Tv1080p
 }

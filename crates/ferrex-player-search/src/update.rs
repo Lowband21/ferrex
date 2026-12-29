@@ -84,7 +84,7 @@ where
             if state.query.trim().is_empty() {
                 return DomainUpdateResult::task(DomainTask::none());
             }
-            execute_page(context, false)
+            execute_page(context, false, false)
         }
         SearchMessage::ToggleExplanation(id) => {
             let exists = context.explanation_target_exists(&id);
@@ -417,7 +417,7 @@ where
             {
                 return DomainUpdateResult::task(DomainTask::none());
             }
-            execute_page(context, true)
+            execute_page(context, true, false)
         }
         SearchMessage::ToggleMode => {
             let new_mode = match context.search_state().mode {
@@ -604,7 +604,7 @@ fn prefetch_page<C: SearchUpdateContext + 'static>(
     {
         return DomainUpdateResult::task(DomainTask::none());
     }
-    execute_page(context, true)
+    execute_page(context, true, true)
 }
 
 fn cancel_discovery_task<C: SearchUpdateContext + 'static>(
@@ -710,11 +710,12 @@ fn execute_search<C: SearchUpdateContext + 'static>(
         context.search_state_mut().set_mode(SearchMode::FullScreen);
     }
     context.search_state_mut().tab_pages = [None, None];
-    execute_page(context, false)
+    execute_page(context, false, !switch_to_fullscreen)
 }
 fn execute_page<C: SearchUpdateContext + 'static>(
     context: &mut C,
     append: bool,
+    background: bool,
 ) -> DomainUpdateResult<DomainTask<C::AppMessage>, ()> {
     let cursor = if append {
         context.search_state().next_cursor.clone()
@@ -730,6 +731,7 @@ fn execute_page<C: SearchUpdateContext + 'static>(
     state.discovery_started = None;
     state.generation = state.generation.wrapping_add(1);
     state.current_strategy = Some(SearchStrategy::Server);
+    state.background_request = background;
     state.is_searching = true;
     state.error = None;
     state.last_search_time = Some(Instant::now());

@@ -344,16 +344,6 @@ pub(crate) fn view(state: &State) -> Element<'_, UiMessage> {
         };
         let enabled = idle(s);
         let mut body = column![].spacing(c.scale(14.)).width(Length::Fill);
-        for message in [
-            s.error.as_ref(),
-            s.preview_notice.as_ref(),
-            s.runtime_notice.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            body = body.push(c.label(message, 17.));
-        }
         if s.busy {
             body = body.push(c.muted(
                 if s.preview_request.is_some() {

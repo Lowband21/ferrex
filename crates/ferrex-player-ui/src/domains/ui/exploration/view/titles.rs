@@ -1,9 +1,7 @@
 //! What can be done with one title of a draft, and the titles that it
 //! considered and did not pick.
 use super::super::presentation::why;
-use super::{
-    Message, choice_title, helper, is_showing, message, slot, step, turn,
-};
+use super::{Message, choice_title, helper, is_showing, message, step, turn};
 use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::api::types::semantic_discovery::{
     DiscoveryConsideredSort, DiscoveryRefinementScope,
@@ -132,19 +130,7 @@ pub fn considered_navigation(
         let following = following.id("exploration:considered-next");
         row![previous, following]
     });
-    // The page tells why. Here it only says what the press came to.
-    let failed = e.displayed_considered_failed().then(|| {
-        label(kit, "The titles did not load")
-            .size(Type::Small)
-            .ink(Ink::Attention)
-            .into()
-    });
-    let gap = Padding::ZERO.right(kit.px(space::GAP));
-    let pages = Row::new()
-        .push(slot(failed, gap))
-        .push(pages)
-        .align_y(Alignment::Center)
-        .wrap();
+    let pages = Row::new().push(pages).align_y(Alignment::Center);
     let line = ends(add, pages)
         .gap(kit.px(space::SMALL))
         .keep(kit.px(190.0))

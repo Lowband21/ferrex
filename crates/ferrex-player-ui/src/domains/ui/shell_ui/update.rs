@@ -43,8 +43,17 @@ pub fn update_shell_ui(
     {
         let destination = super::destinations::browse_destination(state)
             .unwrap_or_else(|| {
-                state.domains.ui.state.tenfoot_shell.notice =
-                    Some("No libraries are available for this account.".into());
+                // Returning to a retired destination is automatic. Reserve
+                // the dialog for an explicit attempt to browse below.
+                let ui = &mut state.domains.ui.state;
+                if ui.tenfoot_shell.notice.is_none() {
+                    let warning =
+                        super::super::feedback_ui::ToastNotification::warning(
+                            "No libraries are available for this account.",
+                        );
+                    ui.toast_manager
+                        .push(warning, std::time::Duration::from_secs(6));
+                }
                 super::Destination::Home
             });
         let normalized = update_shell_ui_inner(

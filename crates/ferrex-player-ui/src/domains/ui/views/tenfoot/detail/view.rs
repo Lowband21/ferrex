@@ -8,8 +8,7 @@ use super::{
     super::content_width,
     Drawn, Options, Panel, TenFootDetailMessage as Message, couch,
     data::{
-        Art, Bar, Cards, Control, EpisodeCard, Notice, Page, PersonCard, Rail,
-        Seasons,
+        Art, Bar, Cards, Control, EpisodeCard, Page, PersonCard, Rail, Seasons,
     },
     presentation_active,
 };
@@ -267,8 +266,12 @@ impl Draw<'_> {
     }
 }
 
-pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
+pub(crate) fn view_with_reports<'a>(
+    state: &'a State,
+    reports: &mut Option<Vec<super::Alert>>,
+) -> Element<'a, UiMessage> {
     let page = Page::read(state);
+    *reports = Some(super::reports(state, &page));
     let detail = &state.domains.ui.state.tenfoot_detail;
     let at = couch(state, &page).view().focus;
     let draw = Draw {
@@ -282,9 +285,6 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
     };
     let m = &draw.m;
     let mut rows = Column::new().spacing(m.px(18.0)).width(Length::Fill);
-    if !page.notices.is_empty() {
-        rows = rows.push(notices(&draw, &page));
-    }
     if let Some(seasons) = &page.seasons {
         rows = rows.push(season_tabs(&draw, seasons));
     }
@@ -356,9 +356,8 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
         || "detail:inactive".to_owned(),
         |(focus, witness)| {
             format!(
-                "detail:{:?}:{focus:?}:{shape}:{}:{}",
+                "detail:{:?}:{focus:?}:{shape}:{}",
                 page.media,
-                page.notices.len(),
                 witness.key()
             )
         },
@@ -624,79 +623,6 @@ fn line<'a>(
     ]
     .width(Length::Fill)
     .into()
-}
-
-fn notices<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
-    let m = &draw.m;
-    let mut list = Column::new().spacing(m.px(8.0));
-    let mut index = 0;
-    for notice in &page.notices {
-        let focus = notice.retry.as_ref().map(|_| {
-            index += 1;
-            CouchFocus {
-                row: CouchRow::Notices,
-                index: index - 1,
-            }
-        });
-        list = list.push(notice_row(draw, notice, focus));
-    }
-    container(list)
-        .id(row_id(CouchRow::Notices))
-        .width(m.width)
-        .into()
-}
-
-fn notice_row<'a>(
-    draw: &Draw<'a>,
-    notice: &Notice,
-    focus: Option<CouchFocus>,
-) -> Element<'a, UiMessage> {
-    let m = &draw.m;
-    let mut copy = column![label(notice.title.clone(), m.px(12.0))];
-    if let Some(message) = &notice.message {
-        copy =
-            copy.push(label(message.clone(), m.px(10.0)).color(word::soft()));
-    }
-    let mut content = row![
-        icon_text_with_size(Icon::CircleAlert, m.px(15.0)).color(word::text()),
-        copy.width(Length::Fill)
-    ]
-    .spacing(m.px(12.0))
-    .align_y(Alignment::Center);
-    if let Some((focus, retry)) = focus.zip(notice.retry.as_ref()) {
-        let ring = draw.ring(draw.focused(focus));
-        let tint = control_tint(retry, false);
-        content = content.push(
-            container(
-                button(
-                    row![
-                        icon_text_with_size(Icon::RefreshCw, m.px(12.0))
-                            .color(tint),
-                        label(retry.label.clone(), m.px(12.0))
-                            .font(font(Weight::Medium))
-                            .color(tint),
-                    ]
-                    .spacing(m.px(6.0))
-                    .align_y(Alignment::Center),
-                )
-                .padding([m.px(7.0), m.px(12.0)])
-                .on_press(draw.press(focus))
-                .style(move |_, status| button::Style {
-                    background: matches!(status, button::Status::Hovered)
-                        .then(|| tone::selected().into()),
-                    text_color: word::text(),
-                    border: ring,
-                    ..Default::default()
-                }),
-            )
-            .id(focus_id(focus)),
-        );
-    }
-    container(content)
-        .width(Length::Fill)
-        .padding([m.px(8.0), m.px(12.0)])
-        .style(panel)
-        .into()
 }
 
 /// Seasons as tabs. Focus on one shows its episodes; OK opens the season's own
@@ -1465,10 +1391,6 @@ fn options_panel<'a>(
         }))
         .on_press(Message::CloseOptions.into()),
     )
-}
-
-fn panel(_: &iced::Theme) -> container::Style {
-    container::background(tone::panel().scale_alpha(0.75))
 }
 
 fn lighter(color: Color) -> Color {

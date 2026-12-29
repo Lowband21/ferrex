@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.search
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -25,6 +28,11 @@ internal fun PhoneDiscoveryConsideredPanel(presentation: PhoneSearchPresentation
     val record = review.record ?: return
     val page = review.considered
     val actions = presentation.actions
+    if (page.loading) FerrexFeedback("Loading stored titles…", kind = FeedbackKind.Progress)
+    else page.error?.let {
+        FerrexFeedback(it, action = FerrexStatusAction("Retry this page", enabled = review.editable, onClick = actions.onRetryConsidered),
+            testTag = "phone-considered-retry")
+    }
     BackHandler(enabled = !presentation.proposalSave.busy) { actions.onCloseConsidered() }
     ModernBrowseTypography {
         PhonePageColumn(state = presentation.listState, modifier = modifier.fillMaxSize(), listModifier = Modifier.testTag("phone-discovery-considered"),
@@ -47,11 +55,6 @@ internal fun PhoneDiscoveryConsideredPanel(presentation: PhoneSearchPresentation
                         enabled = review.editable && !page.loading && !presentation.proposalSave.busy && page.page?.items?.any {
                             it.addable && it.mediaId.type.routeSegment == presentation.state.resultTab.mediaType && it.mediaId !in review.workingIds && it.mediaId !in record.excluded
                         } == true, role = FerrexActionRole.Secondary, testTag = "phone-considered-add-page")
-                    if (page.loading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Text("Loading stored titles…")
-                    }
-                    page.error?.let { Text(it); FerrexActionButton("Retry this page", actions.onRetryConsidered, enabled = review.editable,
-                        role = FerrexActionRole.Retry, testTag = "phone-considered-retry") }
                     if (!page.loading && page.error == null && presentation.state.rows.isEmpty()) Text("No other ${presentation.state.resultTab.label.lowercase()} on this page. Switch tabs or use Next.")
                 }
             }

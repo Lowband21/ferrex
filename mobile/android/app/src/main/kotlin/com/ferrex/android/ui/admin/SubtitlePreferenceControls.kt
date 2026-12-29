@@ -1,5 +1,8 @@
 package com.ferrex.android.ui.admin
 
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexStatusAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,7 +27,9 @@ internal fun SubtitlePreferenceControls(transport: AdminTransport, identity: Adm
     var mode by remember(identity) { mutableStateOf<String?>(null) }
     var pending by remember(identity) { mutableStateOf(false) }
     var error by remember(identity) { mutableStateOf<String?>(null) }
+    var writing by remember(identity) { mutableStateOf(false) }
     suspend fun load() {
+        writing = false
         pending = true; error = null
         try {
             val response = transport.request(identity, "/users/me/preferences").jsonObject
@@ -41,6 +46,7 @@ internal fun SubtitlePreferenceControls(transport: AdminTransport, identity: Adm
         for ((value, label) in listOf("auto" to "Auto", "on" to "On", "off" to "Off")) {
             action(label, !pending && mode != null, mode == value) {
                 scope.launch {
+                    writing = true
                     pending = true; error = null
                     try {
                         val reply = transport.request(identity, "/users/me/preferences", "PUT", buildJsonObject { put("subtitle_mode", value) }).jsonObject
@@ -54,7 +60,11 @@ internal fun SubtitlePreferenceControls(transport: AdminTransport, identity: Adm
                 }
             }
         }
-        if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error); action("Refresh subtitle preference", !pending, false) { scope.launch { load() } } }
+        if (pending) FerrexFeedback("Checking subtitle preference…", kind = FeedbackKind.Progress)
+        error?.let {
+            FerrexFeedback("Subtitle preference", it, if (writing) FeedbackKind.Alert else FeedbackKind.WarningToast, action = FerrexStatusAction("Refresh subtitle preference", enabled = !pending) {
+                scope.launch { load() }
+            })
+        }
     }
 }

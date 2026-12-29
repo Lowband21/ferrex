@@ -117,6 +117,7 @@ pub fn update(
     let local_start = if let DomainMessage::Player(input @ crate::domains::player::messages::PlayerMessage::PlaybackEnded { .. }) = &message {
         crate::remote::party::terminal(state,input)
     } else if matches!(&message, DomainMessage::Player(crate::domains::player::messages::PlayerMessage::Stop | crate::domains::player::messages::PlayerMessage::StopForNavigation | crate::domains::player::messages::PlayerMessage::NavigateBack | crate::domains::player::messages::PlayerMessage::NavigateHome)) { crate::remote::local_start(state) } else { Task::none() };
+    let applied = state.domains.ui.state.channels.upcoming_applied;
     let collection_before = match &state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::CollectionDetail {
             collection_id,
@@ -573,6 +574,10 @@ pub fn update(
     crate::domains::ui::shell_ui::tenfoot::synchronize(state);
     input_focus::synchronize(state);
     crate::domains::ui::shell_ui::search_keyboard::synchronize(state);
+    if !applied && state.domains.ui.state.channels.upcoming_applied {
+        state.domains.ui.state.toast_manager.success("Upcoming changes applied to this session. The saved channel program is unchanged.");
+    }
+    crate::domains::ui::feedback_ui::alerts::reconcile(state);
     crate::domains::ui::shell_ui::tenfoot::synchronize_controller(state);
     let generation = state.focus.input_generation();
     let main = state

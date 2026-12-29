@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui.channels
 
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedback
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -49,6 +51,9 @@ internal fun TvProgrammeInfo(
 internal fun TvUpdatedLineup(choice: UpdatedChannelLineup, p: TvChannelPresentation, panels: TvChannelPanels) {
     val current = (p.board as? ChannelBoardReadModel.Finite)?.updated == choice
     val preview = choice.definition.preview
+    if (current && preview.warnings.isNotEmpty()) {
+        FerrexFeedback("Check the updated lineup", preview.warnings.distinct().joinToString("\n\n"), FeedbackKind.WarningToast)
+    }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val earlier by remember { derivedStateOf { list.canScrollBackward } }
@@ -72,7 +77,6 @@ internal fun TvUpdatedLineup(choice: UpdatedChannelLineup, p: TvChannelPresentat
             }
         }, focusRestorer = null, surfaceKey = "channel-updated", autoFocus = true, compact = true)
         if (current) LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(preview.warnings.distinct()) { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 3) }
             itemsIndexed(preview.entries) { index, item ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TvCompactText((index + 1).toString().padStart(2, '0'), TvCompactTextRole.Control)

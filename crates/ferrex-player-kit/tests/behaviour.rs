@@ -1107,6 +1107,8 @@ fn a_notice_can_be_followed_and_closed() {
     let mut stage = Stage::new(400.0, 80.0);
     let view = |leads: bool| -> Element<'static, Said> {
         toast(&kit(), News::Good, "Your videos are added.")
+            .id("videos")
+            .close_id("videos-close")
             .on_press_maybe(leads.then_some(Said::Row))
             .on_close(Said::Close)
             .into()
@@ -1119,6 +1121,68 @@ fn a_notice_can_be_followed_and_closed() {
     assert_eq!(press(true, 100.0), [Said::Row]);
     assert!(press(false, 100.0).is_empty());
     assert_eq!(press(true, 342.0), [Said::Close]);
+    let link = stage.find(view(true), Id::new("videos")).unwrap();
+    let close = stage.find(view(true), Id::new("videos-close")).unwrap();
+    assert!(close.x >= link.x + link.width);
+    stage.operate(view(true), focus::on::<()>("videos-close"));
+    assert_eq!(stage.key(view(true), Named::Enter, NONE), [Said::Close]);
+}
+
+#[test]
+fn neither_a_toast_nor_field_guidance_moves_a_form_or_takes_its_keyboard() {
+    let mut stage = Stage::new(780., 440.);
+    let page = |wrong: Option<&'static str>, show: bool| {
+        let kit = kit();
+        let input = field::text(&kit, "")
+            .id("draft")
+            .on_input(Said::Text)
+            .problem(wrong);
+        let save = action(&kit, "Save").on_press(Said::Close);
+        let page = Column::new().push(input).push(save).height(Length::Fill);
+        let news = show
+            .then(|| toast(&kit, News::Good, "Copied").on_close(Said::Cancel));
+        ferrex_player_kit::with_toasts(&kit, page, Column::new().push(news))
+    };
+    let save = stage.find(page(None, false), "Save").unwrap();
+    stage.operate(page(None, false), focus::on::<()>("draft"));
+    for (why, toast) in [
+        (None, true),
+        (Some("Choose a name"), true),
+        (Some("Try another name"), false),
+        (None, false),
+    ] {
+        assert_eq!(stage.find(page(why, toast), "Save"), Some(save));
+        assert_eq!(
+            stage.letter(page(why, toast), "a"),
+            [Said::Text("a".into())]
+        );
+    }
+}
+
+#[test]
+fn a_long_centered_alert_keeps_its_actions_inside_a_small_window() {
+    let mut stage = Stage::new(390., 260.);
+    let page = || {
+        let kit = kit();
+        let alert = dialog(&kit, "Update failed", Said::Cancel)
+            .centered()
+            .warning("Long explanation. ".repeat(250))
+            .action(
+                action(&kit, "Dismiss").id("dismiss").on_press(Said::Cancel),
+            )
+            .action(action(&kit, "Retry").on_press(Said::Row))
+            .starts_on("dismiss");
+        over(
+            Space::new().width(Length::Fill).height(Length::Fill),
+            Some(alert),
+        )
+    };
+    stage.wait(page(), 16);
+    for words in ["Dismiss", "Retry"] {
+        let rect = stage.find(page(), words).unwrap();
+        assert!(rect.height > 0.0 && rect.y + rect.height <= stage.size.height);
+    }
+    assert_eq!(stage.key(page(), Named::Escape, NONE), [Said::Cancel]);
 }
 
 /// A form with nothing behind it.
@@ -1163,7 +1227,7 @@ fn a_dialog_keeps_what_is_being_edited_in_view() {
         let input = stage.find(signing_in(None), Id::new(other));
         assert!(input.is_none_or(|input| input.height < 34.0), "{other}");
     }
-    // What went wrong takes its room from the inputs, not from the actions.
+    // The guidance has a reserved place even before validation.
     let wrong = "The name or the password is not right.";
     edited(&mut stage, Some(wrong));
     assert!(stage.find(signing_in(Some(wrong)), wrong).is_some());

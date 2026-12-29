@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import UIKit
 import enum FerrexRemoteCoreFfi.PartyHealth
 import enum FerrexRemoteCoreFfi.PartyProblem
@@ -67,9 +68,6 @@ private struct WatchPartySheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if let detail = party.notice ?? party.state.problem?.label {
-                    Section { Text(detail).accessibilityIdentifier("party-notice") }
-                }
                 if party.devicesOpen {
                     PlaybackDevices(party: party)
                 } else if party.checking && (!party.state.reconnecting || party.room == nil) {
@@ -153,6 +151,9 @@ private struct WatchPartySheet: View {
                     .background(.bar)
                 }
             }
+            .ferrexFeedback((party.notice ?? party.state.problem?.label).map { detail in
+                FerrexFeedback("Watch party", detail, kind: party.playingHere || editing ? .warningToast : .alert)
+            })
             .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
                 get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                 titleVisibility: .visible, presenting: confirmation) { decision in

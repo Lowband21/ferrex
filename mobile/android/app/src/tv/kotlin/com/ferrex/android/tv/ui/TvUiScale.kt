@@ -1,5 +1,6 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -67,7 +68,9 @@ internal fun TvScaledDialog(
     content: @Composable () -> Unit,
 ) {
     val carry = rememberTvScaleCarry()
-    Dialog(onDismissRequest = onDismissRequest, properties = properties) { carry(content) }
+    Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        carry { FerrexFeedbackHost(tv = true, content = content) }
+    }
 }
 
 /** A popup at the app's scale; see [TvScaledDialog]. */

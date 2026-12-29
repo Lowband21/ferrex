@@ -161,7 +161,9 @@ class AdminWorkspaceTest {
             } }; server.start()
             val model = model(server); model.edit("retained", "draft"); model.open("roles"); idle(model)
             assertTrue(model.error); assertFalse(model.mustSignIn); assertNotNull(model.permissions)
+            assertTrue(model.refreshFailed)
             assertTrue(model.back()); idle(model)
+            assertFalse(model.refreshFailed)
             assertEquals("account", model.route); assertEquals("draft", model.draft().text("retained"))
         }
     }
@@ -194,6 +196,7 @@ class AdminWorkspaceTest {
             } }; server.start()
             val model = model(server, saved); model.open("profile"); idle(model); model.edit("display_name", "Retained QA")
             model.saveProfile("wrong-secret", "intended-secret"); idle(model)
+            assertFalse(model.refreshFailed)
             assertFalse(model.mustSignIn); assertTrue(model.error); assertEquals("Retained QA", model.draft().text("display_name"))
             assertEquals(1, writes.get())
             val serialized = saved.get<String>("drafts").orEmpty()

@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.components.FerrexIssueAccess
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTheme
@@ -187,6 +188,35 @@ internal fun TvNavigationShell(
                                 restoreConnectionFocus = true
                                 onConnections()
                             })
+                    }
+                    // The warning button follows all permanent destinations. A
+                    // failed background read cannot add a stop among the cast.
+                    FerrexIssueAccess { count, review ->
+                        val focus = remember { FocusRequester() }
+                        var held by remember { mutableStateOf(false) }
+                        LaunchedEffect(count) {
+                            if (count == 0 && held) {
+                                held = false
+                                requesters.getValue("more").requestFocus()
+                            }
+                        }
+                        if (count > 0) {
+                            TvFocusableSurface(
+                                review, "Review issues ($count)",
+                                Modifier.fillMaxWidth().onFocusChanged { held = it.hasFocus },
+                                enabled = allowed, focusRequester = focus,
+                                testTag = "tv-sidebar:issues",
+                                presentation = TvControlPresentation.Compact.copy(minHeight = SidebarItemHeight,
+                                    contentPadding = PaddingValues(0.dp)),
+                                containerColor = Color.Transparent, contentColor = ModernBrowseTheme.Text,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    BrowseIcon("warning", size = 16.dp, tint = ModernBrowseTheme.Text)
+                                    androidx.compose.material3.Text(count.toString(),
+                                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
                 val recordPaneFocus: ((FocusRequester) -> Unit)? =

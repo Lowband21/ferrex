@@ -228,12 +228,6 @@ fn surface<'a>(
     .spacing(gap)
     .wrap();
     body = body.push(title);
-    if let Some(error) = &s.error {
-        body = body.push(c.label(error.as_str(), 22.));
-    }
-    if let Some(note) = &s.runtime_notice {
-        body = body.push(c.muted(note.as_str(), 21.));
-    }
     if frozen {
         body=body.push(c.label(if s.busy {"Checking the saved order…"}
             else if s.commands.pending.is_some() {"The last action is unconfirmed. Retry uses the original request."}

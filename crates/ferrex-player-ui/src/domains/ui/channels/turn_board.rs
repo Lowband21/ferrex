@@ -80,7 +80,6 @@ pub(super) fn view<'a>(
                     22.
                 ),
                 c.action("Refresh channel", Message::Refresh, !checking, true),
-                visual::errors(state, c),
             ]
             .spacing(c.scale(16.)),
         )
@@ -148,7 +147,6 @@ pub(super) fn view<'a>(
     } else {
         content = content.push(heading.push(edit));
     }
-    content = content.push(visual::errors(state, c));
     match section {
         Section::Programme => {
             content = content.push(spotlight(state, c, board));
@@ -702,26 +700,6 @@ fn spotlight<'a>(
             15.,
         ));
     }
-    if busy {
-        body=body.push(c.muted(if state.playback_error.is_some(){
-            "The playback action isn’t confirmed. Retry the original request before continuing."
-        }else{"Waiting for playback confirmation…"},15.));
-    }
-    if let Some(error) = state.playback_error_for(id)
-        && !takeover
-    {
-        body = body.push(c.label(error.to_string(), 15.)).push(if busy {
-            c.action(
-                "Retry original action",
-                Message::RetryPlayback,
-                true,
-                true,
-            )
-        } else {
-            let word = "Refresh channel";
-            c.helper(Icon::RefreshCw, word, Message::Refresh, true)
-        });
-    }
     let mut lead = row![].align_y(Alignment::Center).spacing(c.scale(22.));
     if let Some(poster) = poster {
         lead = lead.push(poster);
@@ -738,6 +716,38 @@ fn spotlight<'a>(
             ..p.panel(p.panel)
         })
         .into()
+}
+
+/// Restrict schedule warnings to the preview that is actually on screen.
+pub(crate) fn visible_forecast(
+    state: &PersonalState,
+) -> Option<(Uuid, &ForecastView)> {
+    if state.forecast_error.is_some() {
+        return None;
+    }
+    match state.presentation.route {
+        Route::Board(id)
+            if selected_section(state) == Section::Programme
+                && !state.guide.shared(id) =>
+        {
+            let forecast = &state.current_board()?.future;
+            (!forecast.stale && !forecast.is_stale()).then_some((id, forecast))
+        }
+        Route::Sources(_) if state.episodes.is_none() => {
+            let draft = state.draft.as_ref()?;
+            let preview = state.preview.as_ref()?;
+            (state.discard.is_none()
+                && state
+                    .definition_review
+                    .as_ref()
+                    .is_none_or(|review| review.draft_id != draft.id)
+                && preview.draft_id == draft.id
+                && preview.generation == draft.generation
+                && !preview.forecast.stale)
+                .then_some((preview.id, &preview.forecast))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn forecast<'a>(
@@ -763,11 +773,8 @@ pub(super) fn forecast<'a>(
             .align_y(Alignment::Center),
         );
     }
-    if board && let Some(error) = &state.forecast_error {
-        return content
-            .push(c.label("Couldn’t update upcoming turns.", 15.))
-            .push(c.muted(error, 14.))
-            .into();
+    if board && state.forecast_error.is_some() {
+        return content.into();
     }
     // A draft preview has its own save deadline.
     if forecast.stale || (board && forecast.is_stale()) {
@@ -784,7 +791,7 @@ pub(super) fn forecast<'a>(
             },
             15.,
         ));
-    } else if forecast.notices.is_empty() {
+    } else {
         content = content.push(c.muted("No upcoming turns to show.", 15.));
     }
     let show = state.forecast_groups.max(3);
@@ -850,12 +857,6 @@ pub(super) fn forecast<'a>(
             Message::ShowMoreForecast,
             true,
         ));
-    }
-    let mut seen = std::collections::HashSet::new();
-    for notice in &forecast.notices {
-        if seen.insert(&notice.message) {
-            content = content.push(c.muted(&notice.message, 15.));
-        }
     }
     if forecast.has_more {
         content = content.push(c.muted("More turns follow as you watch.", 14.));

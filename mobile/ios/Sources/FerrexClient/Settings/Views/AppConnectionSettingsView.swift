@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import UIKit
 import FerrexConnectFfi
 import FerrexPresentationCore
@@ -34,6 +35,12 @@ struct AppConnectionSettingsView: View {
         }
         .settingsList()
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.subtitles)
+        .ferrexFeedback(model.subtitles.message.map { message in
+            FerrexFeedback("Subtitle preference", message,
+                           action: FerrexStatusAction("Refresh subtitle preference") {
+                               if !model.subtitles.pending { Task { await model.loadSubtitleMode() } }
+                           })
+        })
         .task(id: model.accountScope) { await model.loadSubtitleMode() }
         .task(id: model.storyLogin) {
             let next = StoryPreference(model: model)
@@ -64,23 +71,14 @@ struct AppConnectionSettingsView: View {
                     }
                     .settingsRow()
                 }
-                if model.subtitles.pending {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Updating subtitle preference")
-                        .settingsRow()
-                }
-                if let message = model.subtitles.message {
-                    SettingsNote(message, color: SettingsPalette.error).settingsRow()
-                    Button { Task { await model.loadSubtitleMode() } } label: {
-                        SettingsRowLabel(title: "Refresh subtitle preference", symbol: "arrow.clockwise")
-                    }
-                    .disabled(model.subtitles.pending)
-                    .settingsRow()
-                }
             }
         } header: {
-            SettingsSectionHeader("Subtitles")
+            HStack {
+                SettingsSectionHeader("Subtitles")
+                if model.subtitles.pending {
+                    ProgressView().accessibilityLabel("Updating subtitle preference")
+                }
+            }
         }
     }
 

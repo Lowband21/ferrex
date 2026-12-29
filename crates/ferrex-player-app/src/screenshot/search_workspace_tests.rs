@@ -813,9 +813,18 @@ fn terminal_failure_fixture() -> State {
 #[test]
 #[ignore = "native terminal discovery failure recovery composition"]
 fn native_discovery_terminal_failure_recovery() {
-    use ferrex_player_ui::domains::ui::exploration::{
-        self, Message as Explore,
-    };
+    use ferrex_player_ui::domains::ui::exploration::Message as Explore;
+
+    // Recovery lives in the centered dialog hosted by the window. Include
+    // the whole view to exercise its focus scope, clipping and scrolling.
+    fn window(state: &State) -> iced::Element<'_, DomainMessage> {
+        use ferrex_player_ui::domains::ui::windows::WindowKind;
+        let id = state
+            .windows
+            .get(WindowKind::Main)
+            .unwrap_or_else(iced::window::Id::unique);
+        ferrex_player_ui::view::view(state, id)
+    }
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let evidence =
@@ -838,10 +847,7 @@ fn native_discovery_terminal_failure_recovery() {
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 size,
-                ferrex_player_ui::domains::ui::views::components::view_search_overlay(
-                    &state,
-                )
-                .unwrap(),
+                window(&state),
             );
             assert!(
                 ui.find(iced_test::selector::id("search-empty-results"))
@@ -863,8 +869,8 @@ fn native_discovery_terminal_failure_recovery() {
                 .is_some_and(|bounds| bounds.height > 20.)
             {
                 ui.point_at(iced::Point::new(
-                    size.width - 26.,
-                    size.height * 0.7,
+                    size.width * 0.5,
+                    size.height * 0.5,
                 ));
                 ui.simulate([iced::Event::Mouse(
                     iced::mouse::Event::WheelScrolled {
@@ -897,10 +903,9 @@ fn native_discovery_terminal_failure_recovery() {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
-            ferrex_player_ui::domains::ui::views::components::view_search_overlay(&state)
-                .unwrap(),
+            window(&state),
         );
-        ui.point_at(iced::Point::new(size.width - 26., size.height * 0.7));
+        ui.point_at(iced::Point::new(size.width * 0.5, size.height * 0.5));
         ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
             delta: iced::mouse::ScrollDelta::Pixels { x: 0., y: -1000. },
         })]);
@@ -941,10 +946,7 @@ fn native_discovery_terminal_failure_recovery() {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(646., 369.),
-        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
-            &filtered,
-        )
-        .unwrap(),
+        window(&filtered),
     );
     assert!(
         ui.find(iced_test::selector::id("exploration-retry-failed"))
@@ -979,22 +981,19 @@ fn native_discovery_terminal_failure_recovery() {
     let mut empty_ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(924., 538.),
-        ferrex_player_ui::domains::ui::views::components::view_search_overlay(
-            &empty,
-        )
-        .unwrap(),
+        window(&empty),
     );
     assert!(
         empty_ui
             .find(iced_test::selector::id("search-empty-results"))
             .is_ok()
     );
-    // A narrow production-status reading surface must wrap the same fixed
+    // A narrow dialog must wrap the same fixed
     // allowlisted reason, rather than clip it or invent longer provider text.
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(260., 600.),
-        exploration::view::status(&state, 1.).unwrap(),
+        window(&state),
     );
     let reason = ui
         .find(iced_test::selector::id("exploration-failure-reason"))

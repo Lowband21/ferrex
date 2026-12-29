@@ -1,5 +1,6 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.ui.components.FerrexFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -29,6 +30,7 @@ internal fun PhoneHomeChannelSelectionScreen(
 ) {
     val choices = binding.choices.associateBy { it.channelId }
     val selected = binding.selectedChannelIds.toSet()
+    binding.message?.let { FerrexFeedback(it, kind = binding.messageKind) }
     // Preserve the COMPLETE selected order, including IDs absent from the authorized directory.
     // Directory/display/summary membership never replaces or prunes the saved configuration.
     val rows = binding.selectedChannelIds + binding.choices.map { it.channelId }.filterNot(selected::contains)
@@ -74,9 +76,6 @@ internal fun PhoneHomeChannelSelectionScreen(
                     }
                     HorizontalDivider(color = ModernBrowseTheme.Muted.copy(alpha = .15f))
                 }
-                binding.message?.let { message -> item("message") {
-                    Text(message, Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                } }
             }
             Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {

@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexFoundation
 
 struct PINSetupView: View {
@@ -10,6 +11,12 @@ struct PINSetupView: View {
     @State private var provider = false
     @State private var pin = ""
     @State private var confirmation = ""
+
+    private var feedback: FerrexFeedback? {
+        if let problem = model.problem { return FerrexFeedback("PIN & device trust", problem) }
+        guard case .status(let status) = model.step, let result = status.outcome else { return nil }
+        return FerrexFeedback(result.message, kind: result == .succeeded || result == .pending ? .toast : .alert)
+    }
 
     var body: some View {
         Form {
@@ -26,9 +33,6 @@ struct PINSetupView: View {
                 } footer: {
                     Text("Removes this sign-in option from this phone. Your account PIN stays on the server.")
                 }
-            }
-            if let message = model.problem {
-                Section { Text(message).foregroundStyle(.orange) }
             }
             switch model.step {
             case .checking:
@@ -61,17 +65,20 @@ struct PINSetupView: View {
             case .status(let status):
                 enrollment(status)
                     .disabled(model.busy)
-                if model.busy { ProgressView("Checking with the server…") }
             case .recovery(let missingReceipt):
                 Button(missingReceipt ? "Check current phone" : "Check status") {
                     model.check(currentPhoneOnly: missingReceipt)
                 }
             }
         }
+        .ferrexFeedback(feedback)
         .privacySensitive()
         .navigationTitle("PIN & device trust")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if model.busy { ProgressView().accessibilityLabel("Checking with the server") }
+            }
             ToolbarItem(placement: .cancellationAction) {
                 Button(model.busy ? "Cancel" : "Close") {
                     clear()
@@ -86,7 +93,6 @@ struct PINSetupView: View {
     }
 
     @ViewBuilder private func enrollment(_ status: NativeEnrollmentStatus) -> some View {
-        if let result = status.outcome { Text(result.message) }
         if status.locked {
             Section("PIN attempts are locked") {
                 if let until = status.lockedUntil { Text("Try again after \(until.formatted()).") }

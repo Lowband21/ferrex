@@ -25,6 +25,7 @@ pub fn cell<'a, Message: 'a>(
     Cell {
         kit: *kit,
         name: name.into_fragment(),
+        width: Length::Shrink,
         note: None,
         icon: None,
         ink: None,
@@ -40,6 +41,7 @@ pub fn cell<'a, Message: 'a>(
 pub struct Cell<'a, Message> {
     kit: Kit,
     name: Cow<'a, str>,
+    width: Length,
     note: Option<(Cow<'a, str>, Ink)>,
     icon: Option<Icon>,
     ink: Option<Ink>,
@@ -53,6 +55,15 @@ pub struct Cell<'a, Message> {
 crate::opaque_debug!(Cell);
 
 impl<'a, Message> Cell<'a, Message> {
+    /// Reserve the same space across updates to this cell, for example a count.
+    #[must_use]
+    pub fn width(self, width: impl Into<Length>) -> Self {
+        Self {
+            width: width.into(),
+            ..self
+        }
+    }
+
     /// Adds a smaller remark, such as a version or a count.
     #[must_use]
     pub fn note(self, note: impl IntoFragment<'a>, ink: Ink) -> Self {
@@ -174,6 +185,7 @@ impl<'a, Message: Clone + 'static> Cell<'a, Message> {
         let padding = kit.pad(0.0, space::EDGE);
         let Some(message) = self.on_press else {
             return surface(paint(false, false), content)
+                .width(self.width)
                 .padding(padding)
                 .height(Length::Fill)
                 .align_y(Alignment::Center)
@@ -184,6 +196,7 @@ impl<'a, Message: Clone + 'static> Cell<'a, Message> {
         })
         .padding(padding)
         .height(Length::Fill)
+        .width(self.width)
         .named(self.name)
         .on_press(message);
         match self.id {

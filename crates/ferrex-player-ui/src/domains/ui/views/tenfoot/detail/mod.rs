@@ -11,7 +11,12 @@ mod data;
 pub(crate) mod tests;
 mod view;
 
-pub use view::view_tenfoot_detail;
+pub(crate) use view::view_with_reports;
+
+pub fn view_tenfoot_detail(state: &State) -> iced::Element<'_, UiMessage> {
+    view_with_reports(state, &mut None)
+}
+use crate::domains::ui::feedback_ui::alerts::Alert;
 #[cfg(test)]
 pub(crate) use view::{focus_id, option_id};
 
@@ -149,6 +154,11 @@ pub enum TenFootDetailMessage {
     /// Menu: the row's own options, or Play on an episode.
     Menu,
     Back,
+    /// A dialog retry still checks the title and original action gate.
+    Retry {
+        index: usize,
+        drawn: Drawn,
+    },
     /// A pointer press, on the view it was drawn in.
     Press {
         focus: CouchFocus,
@@ -219,6 +229,47 @@ fn presentation_active(state: &State) -> bool {
         && !crate::domains::ui::shell_ui::tenfoot::editor_active(state)
         && state.windows.player_overlay_state()
             == crate::domains::ui::windows::PlayerOverlayWindowState::Closed
+}
+
+pub(crate) fn alerts(state: &State) -> Vec<Alert> {
+    if !presentation_active(state)
+        || state.domains.ui.state.tenfoot_detail.options.is_some()
+    {
+        return Vec::new();
+    }
+    reports(state, &Page::read(state))
+}
+
+fn reports(state: &State, page: &Page) -> Vec<Alert> {
+    if !presentation_active(state)
+        || state.domains.ui.state.tenfoot_detail.options.is_some()
+    {
+        return Vec::new();
+    }
+    let mut retry = 0;
+    page.notices
+        .iter()
+        .map(|notice| {
+            let mut alert = Alert::new(
+                notice.title,
+                notice.message.as_deref().unwrap_or_default(),
+            )
+            .about((page.media, retry));
+            if notice.retry.is_some() {
+                let message = TenFootDetailMessage::Retry {
+                    index: retry,
+                    drawn: Drawn::current(state),
+                };
+                alert = alert.ui("Try again", "detail-retry", message);
+                retry += 1;
+            }
+            if notice.failed_action {
+                alert
+            } else {
+                alert.quietly()
+            }
+        })
+        .collect()
 }
 
 /// The controller reads no clock for this page.
@@ -641,6 +692,17 @@ pub fn update_tenfoot_detail(
             settle(state, &page, couch);
             focus
                 .map_or_else(none, |focus| activate(state, &page, focus, drawn))
+        }
+        M::Retry { index, drawn } => {
+            if !presentation_active(state)
+                || state.domains.ui.state.tenfoot_detail.options.is_some()
+            {
+                return none();
+            }
+            let page = Page::read(state);
+            page.retries().nth(index).map_or_else(none, |control| {
+                perform(state, &page, control, drawn)
+            })
         }
         M::Press { focus, drawn } => {
             let page = Page::read(state);

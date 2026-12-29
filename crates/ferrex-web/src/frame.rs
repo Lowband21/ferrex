@@ -9,11 +9,42 @@ use crate::{
     web,
 };
 use dioxus::prelude::*;
-use ferrex_console::{clock::Clock, desk::Message, log::LOG, page::Page};
+use ferrex_console::{
+    clock::Clock,
+    desk::{Desk, Message},
+    log::LOG,
+};
 
 /// The button that says no to a question. The keyboard starts there, because
 /// whoever presses Enter twice has not said yes.
 pub const CANCEL: &str = "cancel";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Popup {
+    Question,
+    Error(u32),
+    Issues,
+}
+
+impl Popup {
+    fn active(desk: &Desk) -> Option<Self> {
+        if desk.question.is_some() {
+            Some(Self::Question)
+        } else if let Some(notice) = desk.console.alert() {
+            Some(Self::Error(notice.id))
+        } else {
+            desk.reviewing_issues.then_some(Self::Issues)
+        }
+    }
+
+    fn close(self) -> Message {
+        match self {
+            Self::Question => Message::No,
+            Self::Error(id) => Message::Dismiss(id),
+            Self::Issues => Message::Issues(false),
+        }
+    }
+}
 
 /// The whole console.
 #[component]
@@ -33,14 +64,23 @@ pub fn Frame() -> Element {
     let panes = bench.panes.read();
     let logs = bench.desk.read().console.access.reads(LOG);
     let open = *bench.log.read();
-    let asks = bench.desk.read().question.is_some();
+    // Include the id so that the next queued error gets focus even when
+    // there was no intervening frame without a dialog. A direct browser
+    // callback (copy, sign out) can also report a failure.
+    let active = use_memo(move || Popup::active(&bench.desk.read()));
+    use_effect(move || {
+        if active().is_some() {
+            spawn(web::focus_soon(CANCEL));
+        }
+    });
+    let asks = active().is_some();
     let rail = panes.length(RAIL);
     let strip = panes.length(STRIP);
     rsx! {
         div {
             class: "frame",
             // Nothing else can be reached until it is answered.
-            "inert": asks.then_some(""),
+            "inert": asks.then_some("true"),
             // Details that lie over the work close, but not with a form that
             // somebody fills in.
             onkeydown: move |event| {
@@ -49,8 +89,6 @@ pub fn Frame() -> Element {
                 }
             },
             Top {}
-            {lost(bench)}
-            {notices(bench)}
             div { class: "bench",
                 nav { class: "rail", width: "{rail}", "aria-label": "Pages",
                     {sections(bench)}
@@ -76,7 +114,14 @@ pub fn Frame() -> Element {
                 section { class: "strip", height: "{strip}", {pages::log::strip(bench)} }
             }
         }
-        {question(bench)}
+        if !asks {
+            div { class: "toast-region", role: "status", "aria-live": "polite", "aria-relevant": "additions",
+                for notice in bench.desk.read().console.toasts() {
+                    Toast { key: "{notice.id}", id: notice.id, words: notice.text.clone() }
+                }
+            }
+        }
+        if let Some(popup) = active() { {question(bench, popup)} }
     }
 }
 
@@ -86,6 +131,10 @@ fn Top() -> Element {
     let desk = bench.desk.read();
     let health = desk.console.health.as_ref();
     let version = health.map_or("", |health| health.version.as_str());
+    let lost = desk.console.lost_since().map(|since| {
+        let since = desk.console.clock().since(&Clock::new(since, 0).written());
+        format!("Offline · Last update {since}")
+    });
     let alarms = desk.alarms();
     let text = desk.search.clone();
     let leaving = bench.leaving;
@@ -93,8 +142,12 @@ fn Top() -> Element {
         header { class: "top",
             div { class: "cell server",
                 b { "Ferrex" }
-                span { "{desk.place.server}" }
-                span { class: "dim", "{version}" }
+                span { title: "{desk.place.server}", "{desk.place.server}" }
+                if let Some(words) = lost {
+                    span { class: "warn", role: "status", title: "{words}", "Offline" }
+                } else {
+                    span { class: "dim", "{version}" }
+                }
             }
             label { class: "cell search",
                 {sign("search")}
@@ -112,15 +165,16 @@ fn Top() -> Element {
                 }
                 kbd { "Ctrl K" }
             }
-            if alarms > 0 {
-                button {
-                    class: "cell warn",
-                    r#type: "button",
-                    "aria-label": "{alarms} things need you",
-                    onclick: move |_| bench.act(Message::Open(Page::Overview)),
-                    {sign("triangle-alert")}
-                    b { "{alarms}" }
-                }
+            button {
+                class: "cell issues",
+                class: if alarms > 0 { "warn" },
+                r#type: "button",
+                title: "Server issues",
+                "aria-label": "Server issues ({alarms})",
+                "aria-haspopup": "dialog",
+                onclick: move |_| bench.act(Message::Issues(true)),
+                {sign("triangle-alert")}
+                b { "{alarms}" }
             }
             div { class: "cell person",
                 span { "{desk.place.person}" }
@@ -147,46 +201,15 @@ fn Top() -> Element {
     }
 }
 
-/// What was known stays on the page, so it has to say how old that is.
-fn lost(bench: Bench) -> Element {
-    let desk = bench.desk.read();
-    let Some(since) = desk.console.lost_since() else {
-        return rsx! {};
-    };
-    let since = desk.console.clock().since(&Clock::new(since, 0).written());
-    rsx! {
-        div { class: "notice wrong", role: "alert",
-            {sign("triangle-alert")}
-            p { "The server does not answer {since}. This is how it was then." }
-        }
-    }
-}
-
-fn notices(bench: Bench) -> Element {
-    let desk = bench.desk.read();
-    let notices = desk.console.notices().iter().map(|notice| {
-        let id = notice.id;
-        let close = notice.wrong.then(|| {
-            let close = action("Close").quiet().only_sign("x");
-            close.on_press(Message::Dismiss(id)).view(bench)
-        });
-        let name = if notice.wrong {
-            "triangle-alert"
-        } else {
-            "check"
-        };
-        rsx! {
-            div {
-                key: "{id}",
-                class: if notice.wrong { "notice wrong" } else { "notice" },
-                role: "status",
-                {sign(name)}
-                p { "{notice.text}" }
-                {close}
-            }
-        }
-    });
-    rsx! { {notices} }
+/// A short confirmation. Its lifetime belongs to the shared console clock.
+#[component]
+fn Toast(id: u32, words: String) -> Element {
+    let bench = use_context::<Bench>();
+    let close = action("Dismiss")
+        .quiet()
+        .only_sign("x")
+        .on_press(Message::Dismiss(id));
+    crate::controls::toast(words, false, close.view(bench))
 }
 
 fn sections(bench: Bench) -> Element {
@@ -233,23 +256,42 @@ fn latest(bench: Bench) -> Element {
     }
 }
 
-/// Something that waits for a yes lies over everything else.
-fn question(bench: Bench) -> Element {
+/// One decision at a time, with a safe initial focus and the work inert.
+fn question(bench: Bench, popup: Popup) -> Element {
     let desk = bench.desk.read();
-    let Some(question) = &desk.question else {
-        return rsx! {};
+    let (title, words, cancel, yes) = match popup {
+        Popup::Question => {
+            let Some(question) = &desk.question else {
+                return rsx! {};
+            };
+            let yes = action(question.yes()).danger().on_press(Message::Yes);
+            (
+                question.title(),
+                question.consequence(),
+                "Cancel",
+                Some(yes.view(bench)),
+            )
+        }
+        Popup::Error(_) => {
+            let Some(notice) = desk.console.alert() else {
+                return rsx! {};
+            };
+            ("Action failed".into(), notice.text.clone(), "Dismiss", None)
+        }
+        Popup::Issues => ("Server issues".into(), String::new(), "Close", None),
     };
-    let cancel = action("Cancel").id(CANCEL).on_press(Message::No);
-    let cancel = cancel.view(bench);
-    let yes = action(question.yes()).danger().on_press(Message::Yes);
-    let yes = yes.view(bench);
+    let issues = (popup == Popup::Issues).then(|| desk.issues());
+    let cancel = action(cancel)
+        .id(CANCEL)
+        .on_press(popup.close())
+        .view(bench);
     rsx! {
         div {
             class: "over",
-            onclick: move |_| bench.act(Message::No),
+            onclick: move |_| bench.act(popup.close()),
             onkeydown: move |event| {
-                if event.key() == Key::Escape {
-                    bench.act(Message::No);
+                if event.key() == Key::Escape && !event.is_auto_repeating() {
+                    bench.act(popup.close());
                 }
                 // Whoever still holds the key that led here has not answered.
                 if event.key() == Key::Enter && event.is_auto_repeating() {
@@ -258,14 +300,32 @@ fn question(bench: Bench) -> Element {
             },
             div {
                 class: "dialog",
-                role: "alertdialog",
+                role: if popup == Popup::Issues { "dialog" } else { "alertdialog" },
                 // Whoever presses on its words can still close it with Escape.
                 tabindex: "-1",
                 "aria-modal": "true",
                 "aria-labelledby": "question",
+                "aria-describedby": "question-body",
                 onclick: move |event| event.stop_propagation(),
-                h1 { id: "question", "{question.title()}" }
-                p { "{question.consequence()}" }
+                h1 { id: "question", "{title}" }
+                if let Some(issues) = issues {
+                    div { id: "question-body", class: "issue-list",
+                        if issues.is_empty() {
+                            p { "All issues have been resolved." }
+                        }
+                        for issue in issues {
+                            section {
+                                h2 { "{issue.title}" }
+                                p { "{issue.detail}" }
+                                if let Some((label, go, busy)) = issue.remedy {
+                                    {action(label).busy(busy).on_press(go).view(bench)}
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    p { id: "question-body", "{words}" }
+                }
                 div { class: "footer", {cancel} {yes} }
             }
         }

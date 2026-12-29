@@ -1,5 +1,9 @@
 package com.ferrex.android.ui.collections
 
+import com.ferrex.android.ui.components.FerrexFeedbackHost
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFieldGuidance
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -39,18 +43,21 @@ internal fun PhoneCollectionNameSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canCancel }),
         containerColor = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {
         FerrexDialogSystemBars()
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("phone-collection-name-sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(heading, style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(input.value, input.change, enabled = canEdit, label = { Text("Collection name") }, singleLine = true,
-                    isError = error != null, modifier = Modifier.fillMaxWidth(), supportingText = { error?.let { Text(it) } })
-                message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                recoveryContent?.invoke()
-            }
-            FlowRow(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onCancel, enabled = canCancel) { Text("Cancel") }
-                Button(enabled = canConfirm, onClick = onConfirm) { Text(confirmLabel) }
+        FerrexFeedbackHost {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("phone-collection-name-sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(heading, style = MaterialTheme.typography.titleLarge)
+                    OutlinedTextField(input.value, input.change, enabled = canEdit, label = { Text("Collection name") }, singleLine = true,
+                        isError = error != null, modifier = Modifier.fillMaxWidth())
+                    FerrexFieldGuidance(error)
+                    message?.let { FerrexFeedback(it, kind = if (canEdit) FeedbackKind.WarningToast else FeedbackKind.Toast) }
+                    recoveryContent?.invoke()
+                }
+                FlowRow(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onCancel, enabled = canCancel) { Text("Cancel") }
+                    Button(enabled = canConfirm, onClick = onConfirm) { Text(confirmLabel) }
+                }
             }
         }
     }

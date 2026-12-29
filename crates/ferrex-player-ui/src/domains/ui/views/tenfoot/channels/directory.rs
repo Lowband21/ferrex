@@ -111,18 +111,6 @@ fn contents<'a>(
         ));
     }
     let mut content = column![top.wrap()].spacing(c.scale(18.));
-    if finite.guide_save_checks().next().is_some() {
-        content = content.push(c.muted("A lineup save needs checking. Open it to review the order before retrying.", 22.));
-    }
-    for save in finite.guide_save_checks() {
-        content = content.push(controls::action(
-            c,
-            format!("Check save · {}", save.preview.request.title),
-            Message::Guide(Action::CheckLineupSave(save.id)),
-            !finite.busy && finite.commands.pending.is_none(),
-            false,
-        ));
-    }
     if !choosing && (finite.upcoming.is_some() || finite.save_attempt.is_some())
     {
         content = content.push(controls::action(
@@ -146,9 +134,6 @@ fn contents<'a>(
         content = content.push(
             c.muted("Only fixed lineups are available on this server.", 22.0),
         );
-    }
-    if let Some(feedback) = &guide.feedback {
-        content = content.push(c.muted(feedback, 22.));
     }
     if !choosing && !state.channels.is_empty() {
         let mut filters = row![].spacing(c.scale(12.));
@@ -204,7 +189,6 @@ fn contents<'a>(
             content = content.push(channel_card(state, c, channel, narrow));
         }
     }
-    content = content.push(controls::errors(state, c));
     let content = container(content)
         .padding([c.scale(24.0), c.scale(if narrow { 16.0 } else { 32.0 })]);
     container(scrollable(content).id("tenfoot-channels-directory"))

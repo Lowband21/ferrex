@@ -25,11 +25,106 @@ function select(options, value) { const node = el('select', {}, options.map(([v,
 function heading(kicker, title, subtitle, control) { return el('div', { class: 'page-heading' }, el('div', {}, el('p', { class: 'eyebrow' }, kicker), el('h1', {}, title), el('p', { class: 'subtitle' }, subtitle)), control); }
 function panel(title, ...children) { return el('section', { class: 'panel' }, title ? el('h2', {}, title) : null, children); }
 function empty(title, text) { return el('div', { class: 'empty' }, el('strong', {}, title), text); }
-function notify(message, error = false) { $('notice').textContent = message; $('notice').className = `notice${error ? ' error' : ''}`; $('notice').hidden = false; }
-function clearNotice() { $('notice').hidden = true; }
+// The workbench can display two independent editors. Only reports owned by
+// the current page or a mounted review contribute to the count.
+const reports = new WeakMap();
+const modal = $('feedback');
+const failures = [];
+let activeFailure = null;
+let toastTimer;
+const toasts = [];
+
+function report(owner, title, messages) {
+  reports.set(owner, [...new Set(messages.filter(Boolean))].map(message => ({ title, message })));
+  if (owner.isConnected) updateIssues();
+}
+
+function updateIssues() {
+  const issues = [...document.querySelectorAll('#view,.channel-review')].flatMap(node => reports.get(node) || []);
+  $('issue-count').textContent = issues.length;
+  $('issues').classList.toggle('attention', issues.length > 0);
+  $('issues').setAttribute('aria-label', `Channel issues (${issues.length})`);
+  if (modal.open && !activeFailure) {
+    $('feedback-body').replaceChildren(...issues.map(issue =>
+      el('section', {}, el('strong', {}, issue.title), el('p', {}, issue.message))));
+    if (!issues.length) $('feedback-body').textContent = 'No current issues.';
+  }
+}
+
+function present() {
+  if (modal.open) return;
+  activeFailure = failures.shift() || null;
+  modal.setAttribute('role', activeFailure ? 'alertdialog' : 'dialog');
+  $('feedback-title').textContent = activeFailure ? 'Action failed' : 'Channel issues';
+  $('feedback-body').textContent = activeFailure?.message || '';
+  modal.showModal();
+  if (!activeFailure) updateIssues();
+  $('feedback-body').scrollTop = 0;
+  modal.querySelector('button').focus({ preventScroll: true });
+}
+
+function failed(message, control) {
+  if (activeFailure?.message === message || failures.some(item => item.message === message)) return;
+  const active = document.activeElement;
+  const restore = !modal.open && active.matches('input,textarea,select,button,a[href]') ? active : control;
+  failures.push({ message, restore });
+  if (!modal.open) present();
+}
+
+$('issues').addEventListener('click', present);
+modal.addEventListener('close', () => {
+  const restore = activeFailure?.restore;
+  activeFailure = null;
+  if (restore?.isConnected && !restore.disabled) restore.focus({ preventScroll: true });
+  if (failures.length) present();
+});
+
+function showToast() {
+  clearTimeout(toastTimer);
+  const host = $('toasts');
+  host.replaceChildren();
+  const next = toasts[0];
+  if (!next) return;
+  function dismiss() {
+    if (toasts[0] !== next) return;
+    toasts.shift();
+    showToast();
+  }
+  const toast = el('div', { class: next.warning ? 'toast attention' : 'toast' },
+    el('span', {}, next.message),
+    el('button', { class: 'quiet', type: 'button', 'aria-label': 'Dismiss notification', onclick: dismiss }, '×'));
+  const pause = () => clearTimeout(toastTimer);
+  const resume = () => {
+    if (toasts[0] !== next) return;
+    pause();
+    if (!toast.matches(':hover,:focus-within')) toastTimer = setTimeout(dismiss, next.warning ? 8000 : 4000);
+  };
+  toast.addEventListener('pointerenter', pause);
+  toast.addEventListener('pointerleave', resume);
+  toast.addEventListener('focusin', pause);
+  toast.addEventListener('focusout', () => queueMicrotask(resume));
+  host.append(toast);
+  resume();
+}
+
+function notify(message, warning = false) {
+  if (toasts.some(item => item.message === message)) return;
+  toasts.push({ message, warning });
+  if (toasts.length === 1) showToast();
+}
+
+function resetFeedback() {
+  failures.length = toasts.length = 0;
+  activeFailure = null;
+  modal.close();
+  $('feedback-body').replaceChildren();
+  showToast();
+}
+
 async function perform(control, handler) {
   control.disabled = true;
-  try { await handler(); } catch (error) { notify(error.message, true); }
+  try { await handler(); }
+  catch (error) { if (control.isConnected) failed(error.message, control); }
   finally { if (control.isConnected) control.disabled = false; }
 }
 async function api(path, method = 'GET', body) {
@@ -43,11 +138,18 @@ async function api(path, method = 'GET', body) {
 }
 function list(data) { return Array.isArray(data) ? data : data?.items || []; }
 function signOut() {
+  resetFeedback();
   stopPolling(); state.token = null; state.user = null; state.recipe = null; state.candidate = null;
   state.recipes = []; state.snapshots = []; state.proposals = []; state.compare = []; state.edits.clear(); state.previews.clear();
-  $('account').replaceChildren(document.createTextNode('Private authoring workspace')); render();
+  $('account').replaceChildren(el('span', {}, 'Private authoring workspace')); render();
 }
-function stopPolling() { if (state.poll) { clearTimeout(state.poll.timer); state.poll.stopped = true; state.poll = null; } }
+function stopPolling() {
+  if (!state.poll) return;
+  clearTimeout(state.poll.timer);
+  state.poll.stopped = true;
+  state.poll = null;
+  for (const status of document.querySelectorAll('.run-card output')) status.textContent = 'Automatic updates paused';
+}
 function navigate(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 function signInView() {
   const username = input('', 'text', { required: true, autocomplete: 'username' });
@@ -59,7 +161,7 @@ function signInView() {
       const token = await api('/auth/login', 'POST', credentials); state.token = token.access_token;
       try { state.user = await api('/users/me'); } catch (error) { state.token = null; throw error; }
       $('account').replaceChildren(el('span', {}, state.user.display_name || state.user.username || 'Signed in'), button('Sign out', signOut, 'quiet'));
-      clearNotice(); await render();
+      resetFeedback(); await render();
     });
   } }, field('Username', username), field('Password', password), submit, muted('Use your Ferrex administrator account. Your session is kept only in this tab; reloading requires sign-in.'));
   return el('div', { class: 'signin' }, el('p', { class: 'eyebrow' }, 'A space to shape what’s next'), el('h1', {}, 'Build a channel worth watching.'), muted('Start with a library snapshot. Explore a grounded selection, refine it, and save a stopped channel for desktop.'), form);
@@ -77,8 +179,10 @@ async function render() {
   const route = location.hash.slice(1) || '/recipes';
   const page = route.startsWith('/compare') ? 'compare' : route === '/workbench' || route.startsWith('/recipes/') ? 'workbench' : 'recipes';
   for (const link of document.querySelectorAll('[data-nav]')) { const active = link.dataset.nav === page; link.classList.toggle('active', active); if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); }
-  if (!state.token) { $('view').replaceChildren(signInView()); return; }
+  reports.delete($('view'));
+  if (!state.token) { $('view').replaceChildren(signInView()); updateIssues(); return; }
   $('view').replaceChildren(empty('Loading workspace', 'Reading saved authoring state…'));
+  updateIssues();
   try {
     await loadIndex(); if (generation !== state.generation || !state.token) return;
     let view;
@@ -90,12 +194,16 @@ async function render() {
     } else {
       const ids = route.split('/').slice(2).filter(Boolean).slice(0, 2);
       if (ids.length) state.compare = await Promise.all(ids.map(id => api(`/channel-proposals/${encodeURIComponent(id)}`)));
-      view = await compareView();
+      view = await compareView(generation);
     }
     if (generation !== state.generation || !state.token) return;
     $('view').replaceChildren(view);
-    if (page === 'compare') startPolling();
-  } catch (error) { if (generation === state.generation && state.token) { $('view').replaceChildren(empty('Workspace unavailable', 'Your saved work is still on the server. Retry when the connection or service is ready.'), button('Retry', render)); notify(error.message, true); } }
+    updateIssues();
+  } catch (error) {
+    if (generation !== state.generation || !state.token) return;
+    $('view').replaceChildren(empty('Workspace unavailable', 'Your saved work is still on the server. Retry when the connection or service is ready.'), button('Retry', render));
+    report($('view'), 'Workspace unavailable', [error.message]);
+  }
 }
 function snapshotInfo(snapshot) {
   if (!snapshot) return muted('Select a prepared snapshot to inspect its coverage.');
@@ -190,10 +298,10 @@ function editFor(proposal) {
   if (!state.edits.has(proposal.id)) state.edits.set(proposal.id, { items: proposal.items.map(item => item.reference), locked: new Set(proposal.locked_refs), excluded: new Set(proposal.excluded_refs), dirty: false });
   return state.edits.get(proposal.id);
 }
-async function compareView() {
+async function compareView(generation) {
   const proposals = state.compare;
   if (!proposals.length) return el('div', {}, heading('03 / Compare & refine', 'Let the selection earn its place.', 'Open a proposal from Recipes or run one in the workbench.'), panel(null, empty('No proposal selected', 'A baseline and a model proposal can be compared on the same frozen candidates.'), button('Browse recipes', () => navigate('#/recipes'), 'primary')));
-  const active = proposals[0];
+  let active = proposals[0];
   const recipe = state.recipes.find(recipe => recipe.id === active.recipe_id) || await api(`/channel-recipes/${active.recipe_id}`);
   const checkpoint = await api(`/lab/candidates/${active.candidate_id}`);
   const freshProposals = state.proposals.map(p => proposals.find(current => current.id === p.id) || p);
@@ -201,28 +309,78 @@ async function compareView() {
   const comparison = select([['', 'Choose another proposal'], ...others.map(p => [p.id, `${modeLabel(p.mode)} · ${p.status} · ${p.id.slice(-8)}`])], proposals[1]?.id);
   comparison.addEventListener('change', () => navigate(`#/compare/${active.id}${comparison.value ? `/${comparison.value}` : ''}`));
   const runOther = mode => async () => { const proposal = await api(`/channel-proposals/${active.id}/fork`, 'POST', { expected_parent_hash: active.selection_hash, mode, locked_refs: active.locked_refs, excluded_refs: active.excluded_refs, items: null }); navigate(`#/compare/${active.id}/${proposal.id}`); };
-  const controls = panel(null, el('div', { class: 'field-row' }, field('Compare the same candidate checkpoint', comparison), el('div', { class: 'actions' }, button('New baseline', runOther('deterministic'), 'quiet', active.status !== 'succeeded'), button('New model choice', runOther('model_choice'), 'quiet', active.status !== 'succeeded' || state.capabilities?.model_choice === false))));
-  const content = el('div', {}, heading('03 / Compare & refine', recipe.title, 'Check the selection, adjust the order or make a channel. Saving a refinement keeps the original proposal.', button('Back to workbench', () => navigate(`#/recipes/${recipe.id}`), 'quiet')), controls, el('div', { class: proposals.length > 1 ? 'compare-grid' : '' }, ...proposals.map(proposal => proposalPanel(proposal, checkpoint, recipe))), el('div', { id: 'poll-status', class: 'inline-note', role: 'status' }));
-  if (proposals.length === 2 && proposals.every(p => p.status === 'succeeded')) {
+  const baseline = button('New baseline', runOther('deterministic'), 'quiet', active.status !== 'succeeded');
+  const model = button('New model choice', runOther('model_choice'), 'quiet', active.status !== 'succeeded' || state.capabilities?.model_choice === false);
+  const controls = panel(null, el('div', { class: 'field-row' }, field('Compare the same candidate checkpoint', comparison), actions(baseline, model)));
+  const check = () => startPolling(update, true);
+  const build = proposal => proposalPanel(proposal, checkpoint, recipe, check);
+  const grid = el('div', { class: proposals.length > 1 ? 'compare-grid' : '' }, proposals.map(build));
+  const changes = el('div');
+  const content = el('div', {}, heading('03 / Compare & refine', recipe.title, 'Check the selection, adjust the order or make a channel. Saving a refinement keeps the original proposal.', button('Back to workbench', () => navigate(`#/recipes/${recipe.id}`), 'quiet')), controls, grid, changes);
+  // A completed run must not replace the other proposal's form, selection
+  // or in-flight preview while somebody is writing a note.
+  function update(updated, count) {
+    updated.forEach((proposal, index) => {
+      if (terminal.has(state.compare[index].status)) return;
+      const previous = grid.children[index];
+      if (terminal.has(proposal.status)) {
+        const reading = previous.contains(document.activeElement);
+        const next = build(proposal);
+        previous.replaceWith(next);
+        if (reading) {
+          next.tabIndex = -1;
+          next.focus({ preventScroll: true });
+        }
+      } else {
+        previous.querySelector('.badge').textContent = proposal.status.toUpperCase();
+        previous.querySelector('output').textContent = `Checked ${count} of 60 times`;
+      }
+      const option = [...comparison.options].find(option => option.value === proposal.id);
+      if (option) option.textContent = `${modeLabel(proposal.mode)} · ${proposal.status} · ${proposal.id.slice(-8)}`;
+    });
+    if (active.status !== 'succeeded' && updated[0].status === 'succeeded') {
+      active = updated[0];
+      baseline.disabled = false;
+      model.disabled = state.capabilities?.model_choice === false;
+    }
+    state.compare = updated;
+    differences(updated);
+    report($('view'), '', []);
+  }
+  function differences(proposals) {
+    if (proposals.length !== 2 || !proposals.every(p => p.status === 'succeeded')) return;
     const [left, right] = proposals.map(p => p.items.map(item => item.reference));
     const kept = right.filter(ref => left.includes(ref));
     const added = proposals[1].items.filter(item => !left.includes(item.reference));
     const removed = proposals[0].items.filter(item => !right.includes(item.reference));
     const moved = kept.filter(ref => left.indexOf(ref) !== right.indexOf(ref));
-    content.append(panel('Selection changes', muted('Right proposal compared with the left, using the same frozen candidates.'), actions(badge(`${kept.length} kept`), badge(`${added.length} added`), badge(`${removed.length} removed`), badge(`${moved.length} changed position`)), added.length ? muted(`Added: ${added.map(item => item.media.title).join(', ')}`) : null, removed.length ? muted(`Removed: ${removed.map(item => item.media.title).join(', ')}`) : null));
+    changes.replaceChildren(panel('Selection changes', muted('Right proposal compared with the left, using the same frozen candidates.'), actions(badge(`${kept.length} kept`), badge(`${added.length} added`), badge(`${removed.length} removed`), badge(`${moved.length} changed position`)), added.length ? muted(`Added: ${added.map(item => item.media.title).join(', ')}`) : null, removed.length ? muted(`Removed: ${removed.map(item => item.media.title).join(', ')}`) : null));
   }
+  differences(proposals);
   const feedback = await Promise.all(proposals.map(p => api(`/channel-feedback?proposal_id=${encodeURIComponent(p.id)}&limit=100`)));
   const saved = feedback.flatMap(list);
   if (saved.length) content.append(panel('Recorded feedback', el('div', { class: 'feedback-list' }, ...saved.map(item => el('p', {}, `${item.request.preference || 'Unranked'} · relevance ${item.request.relevance ?? '—'}/5 · cohesion ${item.request.cohesion ?? '—'}/5 · ${item.request.note || 'No note'}`)))));
+  if (generation === state.generation && state.token) startPolling(update);
   return content;
 }
-function proposalPanel(proposal, checkpoint, recipe) {
+function proposalPanel(proposal, checkpoint, recipe, check) {
   const box = panel(null);
   box.classList.add('proposal');
   const title = el('div', { class: 'panel-heading' }, el('h2', {}, modeLabel(proposal.mode)), badge(proposal.status.toUpperCase(), proposal.status !== 'succeeded'));
   box.append(title, muted(`Proposal ${proposal.id.slice(-8)} · recipe revision ${proposal.recipe_revision}`));
   if (proposal.parent_id) box.append(muted(`Forked from ${proposal.parent_id.slice(-8)}. Candidate checkpoint reused; no new retrieval.`));
-  if (!terminal.has(proposal.status)) { box.append(el('div', { class: 'run-card' }, 'This proposal is running. Updates stop automatically after two minutes; you can check again without starting another run.'), actions(button('Check now', render, 'quiet'), button('Stop updates', () => { stopPolling(); notify('Automatic updates stopped. The proposal may still be running on the server.'); }, 'quiet'), button('Cancel proposal', async () => { await api(`/channel-proposals/${proposal.id}/cancel`, 'POST', {}); await render(); }, 'danger'))); return box; }
+  if (!terminal.has(proposal.status)) {
+    const progress = el('output', { class: 'inline-note' }, 'Checking every two seconds');
+    box.append(el('div', { class: 'run-card' }, 'Updates stop after two minutes. Check again without starting another run.', progress),
+      actions(button('Check now', check, 'quiet'), button('Stop updates', () => {
+        stopPolling();
+        notify('Automatic updates stopped. The proposal may still be running on the server.');
+      }, 'quiet'), button('Cancel proposal', async () => {
+        await api(`/channel-proposals/${proposal.id}/cancel`, 'POST', {});
+        if (box.isConnected) await check();
+      }, 'danger')));
+    return box;
+  }
   if (proposal.status !== 'succeeded') { box.append(empty(proposal.status === 'failed' ? 'Proposal failed' : 'Proposal cancelled', proposal.error || 'No accepted selection was produced. Saved channels were not changed.')); return box; }
   const draft = editFor(proposal);
   const rows = el('div', { class: 'media-list' });
@@ -434,7 +592,6 @@ function reviewOrder(proposal, preview) {
   return el('div', { class: 'channel-lineup' },
     el('h4', {}, preview.request.title), muted(summary.filter(Boolean).join(' · ')),
     required ? muted('Required titles can move but must stay in the lineup.') : null,
-    ...(preview.warnings || []).map(message => el('p', { class: 'channel-hint' }, message)),
     entries.length ? order : empty('No playable titles', 'You can save this lineup and edit the channel before watching.'),
     more, el('details', {}, el('summary', {}, 'Preview details'), el('code', {}, preview.content_hash)));
 }
@@ -450,19 +607,44 @@ function channelReview(proposal, checkpoint, recipe, draft) {
   let name = draft.channelName ?? state.previews.get(id)?.title ?? recipe.title;
   function show(...nodes) {
     const focused = area.contains(document.activeElement);
+    area.removeAttribute('aria-busy');
     clearTimeout(expiry);
     reviewTimers.delete(expiry);
     area.replaceChildren(...nodes);
     if (focused) area.focus({ preventScroll: true });
   }
+  function refreshIssues(record, expired = false) {
+    const warnings = [];
+    if (record?.error) warnings.push(record.error);
+    if (record?.preview && !record.sent) {
+      warnings.push(...(record.preview.warnings || []));
+      if (!record.command) warnings.push('Preview only. To save and verify this lineup, open Channel Lab over HTTPS in a current browser.');
+      else if (expired) warnings.push('Preview expired. Check the play order again before saving.');
+    }
+    report(area, record?.title || 'Channel lineup', warnings);
+  }
   function loading(record, initiated = false) {
-    show(el('p', { role: 'status' }, record.savedDefinition ? 'Checking the saved channel…' : record.sent ? 'Saving and checking the channel…' : 'Checking the play order…'));
-    if (initiated) area.focus({ preventScroll: true });
+    const progress = el('p', { role: 'status' }, record.savedDefinition ? 'Checking the saved channel…' : record.sent ? 'Saving and checking the channel…' : 'Checking the play order…');
+    if (initiated) {
+      // Keep the form and its dimensions until a result can replace it.
+      area.focus({ preventScroll: true });
+      for (const child of area.children) child.inert = true;
+      progress.className = 'channel-progress';
+      area.setAttribute('aria-busy', 'true');
+      area.append(progress);
+    } else show(progress);
     record.pending.then(() => {
       if (!visible() || !current(record)) return;
       const reading = area.contains(document.activeElement);
-      draw();
-      if (reading) area.scrollIntoView({ block: 'start' });
+      area.removeAttribute('aria-busy');
+      progress.remove();
+      for (const child of area.children) child.inert = false;
+      // On a refused preview the name and its selection still belong to this form.
+      if (record.error && !record.sent && area.querySelector('input')) refreshIssues(record);
+      else draw();
+      if (reading && !record.error) area.scrollIntoView({ block: 'start' });
+      if (record.error) failed(record.error, area.querySelector('input,button') || area);
+      else if (!record.sent && reports.get(area)?.length) notify('Check Channel issues before saving this lineup.', true);
     });
   }
   function request() {
@@ -516,6 +698,7 @@ function channelReview(proposal, checkpoint, recipe, draft) {
   function draw() {
     const record = state.previews.get(id);
     if (record?.pending) return loading(record);
+    refreshIssues(record);
     if (record?.verified) {
       const saved = record.verified;
       const count = saved.preview.entries.length;
@@ -530,7 +713,7 @@ function channelReview(proposal, checkpoint, recipe, draft) {
     }
     if (record?.sent) {
       const saved = record.savedDefinition;
-      return show(el('div', { role: 'alert', class: 'channel-warning' },
+      return show(el('div', { class: 'channel-recovery' },
         el('h3', {}, saved ? 'Check the saved channel' : 'Save not confirmed'),
         el('strong', {}, record.title),
         muted(saved ? 'Ferrex received the save. Retry verification to check the order without creating another channel.'
@@ -559,32 +742,36 @@ function channelReview(proposal, checkpoint, recipe, draft) {
       validate();
       return show(el('h3', {}, 'Make a channel'),
         muted('Check which titles are available and how the series expand into episodes. You’ll review the order before saving.'),
-        record?.error ? el('p', { class: 'channel-warning', role: 'alert' }, record.error) : null,
         el('form', { onsubmit: event => { event.preventDefault(); validate(); if (!review.disabled) request(); } },
           field('Channel name', fieldName), hint, review));
     }
     const preview = record.preview;
     const time = new Date(preview.expires_at * 1000);
     const left = time.getTime() - Date.now();
-    const expired = left <= 0;
     if (!record.command) {
-      return show(el('h3', {}, 'Review lineup'),
-        el('p', { class: 'channel-warning', role: 'status' },
-          'Preview only. To save and verify this lineup, open Channel Lab over HTTPS in a current browser.'),
-        reviewOrder(proposal, preview),
+      return show(el('h3', {}, 'Review lineup · Preview only'), reviewOrder(proposal, preview),
         actions(button('Refresh preview', request, 'quiet'), button('Edit name', () => editName(record), 'quiet')));
     }
-    show(el('h3', {}, 'Review lineup'), reviewOrder(proposal, preview),
-      el('p', { class: 'channel-hint', role: 'status' }, expired ? 'Preview expired. Check the play order again before saving.'
-        : 'Save to Channels without starting playback. Review by ',
-        expired ? null : el('time', { dateTime: time.toISOString() }, time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))),
-      actions(expired ? button('Refresh preview', request, 'primary') : button('Save channel', () => save(record), 'primary'),
-        button('Edit name', () => editName(record), 'quiet'),
-        expired ? null : button('Refresh preview', request, 'quiet')));
-    if (!expired) expiry = setTimeout(() => {
-      if (visible() && current(record) && !record.sent && !record.pending) draw();
-    }, Math.min(left + 1, 2_147_483_647));
-    if (!expired) reviewTimers.add(expiry);
+    const saveButton = button('Save channel', () => save(record), 'primary');
+    const refresh = button('Refresh preview', request, 'quiet');
+    const until = el('time', { dateTime: time.toISOString() }, time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+    const status = el('p', { class: 'channel-hint' }, 'Save to Channels without starting playback. Review by ', until);
+    show(el('h3', {}, 'Review lineup'), reviewOrder(proposal, preview), status,
+      actions(saveButton, button('Edit name', () => editName(record), 'quiet'), refresh));
+    function expire() {
+      if (state.previews.get(id) !== record || record.sent || record.pending) return;
+      if (saveButton === document.activeElement) refresh.focus({ preventScroll: true });
+      saveButton.disabled = true;
+      refresh.className = 'primary';
+      status.replaceChildren('Save to Channels without starting playback. Expired at ', until);
+      refreshIssues(record, true);
+      if (visible()) notify('This lineup preview expired. Refresh it to save.', true);
+    }
+    if (left <= 0) expire();
+    else {
+      expiry = setTimeout(expire, Math.min(left + 1, 2_147_483_647));
+      reviewTimers.add(expiry);
+    }
   }
   draw();
   return {
@@ -602,23 +789,37 @@ function channelReview(proposal, checkpoint, recipe, draft) {
   };
 }
 
-function startPolling() {
+function startPolling(update, immediate = false) {
+  stopPolling();
   if (!state.compare.some(proposal => !terminal.has(proposal.status))) return;
   const poll = { count: 0, stopped: false, timer: null, deadline: Date.now() + 120000 }; state.poll = poll;
-  const tick = async () => {
+  const tick = async (manual = false) => {
     if (poll.stopped || !state.token) return;
     try {
       const updated = await Promise.all(state.compare.map(proposal => terminal.has(proposal.status) ? proposal : api(`/channel-proposals/${proposal.id}`)));
       if (poll.stopped) return;
-      state.compare = updated; poll.count += 1;
-      if (updated.every(proposal => terminal.has(proposal.status))) { await render(); return; }
-      if ($('poll-status')) $('poll-status').textContent = `Checking proposals · ${updated.map(p => p.status).join(' / ')} · update ${poll.count} of 60`;
-      if (poll.count >= 60 || Date.now() >= poll.deadline) { stopPolling(); notify('Automatic updates paused after two minutes. Use Check now to read the latest server status.'); return; }
+      update(updated, ++poll.count);
+      if (updated.every(proposal => terminal.has(proposal.status))) {
+        stopPolling();
+        return;
+      }
+      if (poll.count >= 60 || Date.now() >= poll.deadline) {
+        stopPolling();
+        notify('Automatic updates paused after two minutes. Use Check now to read the latest server status.');
+        return;
+      }
       poll.timer = setTimeout(tick, 2000);
-    } catch (error) { stopPolling(); notify(`Updates paused: ${error.message}`, true); }
+    } catch (error) {
+      if (poll.stopped || !state.token) return;
+      stopPolling();
+      report($('view'), 'Automatic updates paused', [error.message]);
+      if (manual) throw error;
+      notify('Automatic updates paused. Use Check now to try again.', true);
+    }
   };
+  if (immediate) return tick(true);
   poll.timer = setTimeout(tick, 2000);
 }
-window.addEventListener('hashchange', () => { clearNotice(); render(); });
+window.addEventListener('hashchange', render);
 window.addEventListener('pagehide', stopPolling);
 render();

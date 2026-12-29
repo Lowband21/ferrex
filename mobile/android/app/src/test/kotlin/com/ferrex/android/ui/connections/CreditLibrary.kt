@@ -120,7 +120,7 @@ internal class CreditLibrary : MediaSearchTransport {
         val width = if (tv) 1920 else if (landscape) 2160 else if (narrow) 960 else 1080
         val height = if (tv || landscape) 1080 else if (narrow) 1920 else 2280
         return RenderedScreen(width, height, television = tv) {
-            FerrexTheme {
+            FerrexTheme(tv = tv) {
                 val route = at
                 val entry = remember(route) {
                     ConnectionEntry(scope, ConnectionReader(this@CreditLibrary), if (route == hotel.route) 1uL else 2uL,

@@ -60,5 +60,6 @@ features = [
 ]
 
 [dev-dependencies]
+ferrex-design.workspace = true
 ferrex-console = { path = "../ferrex-console", features = ["sample"] }
 dioxus-ssr = { version = "0.7.9", default-features = false }
