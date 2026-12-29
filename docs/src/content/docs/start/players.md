@@ -35,3 +35,9 @@ If browsing works but the renderer cannot start, check the package and graphics 
 - **iPhone** requires iOS 17 or later and a signed build. The [Apple client guide](https://github.com/Lowband21/ferrex/blob/main/mobile/ios/README.md) covers building and testing from source.
 
 For Android build instructions see the [Android client guide](https://github.com/Lowband21/ferrex/blob/main/mobile/android/README.md). Once installed, [connect to your server](/start/).
+
+## Colors and background
+
+In the desktop app, open **Settings → Appearance**. Pick one color and what goes with it, and the surfaces, buttons and lines follow. Choose the background there as well.
+
+The choice belongs to your account on this server. Ferrex on your phone and TV takes it over within seconds, and the [server console](/operator/console/) in a browser within a minute. Other accounts keep their own.
