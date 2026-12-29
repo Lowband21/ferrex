@@ -426,6 +426,11 @@ fn resolve(program: &OsStr) -> PathBuf {
         .unwrap_or_else(|| path.to_owned())
 }
 
+/// Container demuxers accepted for verified video handles. In particular a
+/// playlist or concat manifest cannot name an unrelated file.
+pub(crate) const VIDEO_CONTAINERS: &str =
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg";
+
 /// Names a local file so that FFmpeg cannot read a scheme or an option into
 /// its path.
 pub(crate) fn local_file(path: &Path) -> OsString {

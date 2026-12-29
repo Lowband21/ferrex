@@ -139,7 +139,7 @@ fn opens(may: May, method: &Method, route: &str) -> bool {
         May::Look => looks,
         May::Scan => looks || scans,
         May::Everything => administers(method, route),
-        May::Unknown => false,
+        May::Music(_) | May::Unknown => false,
     }
 }
 
@@ -195,6 +195,7 @@ fn refusal(may: May) -> &'static str {
             "This key may only look at the state of the server and have \
              libraries scanned"
         }
+        May::Music(_) => "This key may only be used with OpenSubsonic",
         May::Everything | May::Unknown => {
             "No key may do this. Sign in with an account"
         }

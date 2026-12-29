@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH pick AS (\n                   SELECT d.session_id\n                   FROM ferrex.catalog_listen_deliveries d JOIN ferrex.catalog_listening_links l\n                     ON d.library_id=l.library_id AND d.account_id=l.account_id\n                   WHERE d.account_id=$1 AND d.library_id=$2 AND l.destination=$3 AND d.state='ready'\n                     AND (d.next_try IS NULL OR d.next_try <= clock_timestamp())\n                     AND NOT EXISTS (SELECT 1 FROM ferrex.catalog_listen_deliveries p\n                         WHERE p.account_id=d.account_id AND p.state='ready' AND p.next_try>clock_timestamp())\n                   ORDER BY d.changed_at, d.session_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED\n                 ), claim AS (\n                   UPDATE ferrex.catalog_listen_deliveries d SET state='sending',changed_at=clock_timestamp()\n                   FROM pick p WHERE d.account_id=$1 AND d.library_id=$2 AND d.session_id=p.session_id\n                   RETURNING d.session_id\n                 )\n                 SELECT h.session_id AS \"session_id!\",floor(extract(epoch FROM h.first_play))::bigint AS \"at!\",\n                    i.title AS \"title!\", n.notes #>> '{music,artists,0}' AS artist,\n                    n.notes #>> '{music,album}' AS album,\n                    n.notes #>> '{music,recording_id}' AS recording, n.notes #>> '{music,release_id}' AS release\n                 FROM claim c JOIN ferrex.catalog_history h ON h.account_id=$1 AND h.session_id=c.session_id\n                 JOIN ferrex.catalog_items i ON i.id=h.item_id AND i.library_id=h.library_id\n                 LEFT JOIN ferrex.catalog_media_notes n ON n.item_id=h.item_id AND n.library_id=h.library_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "at!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "artist",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "album",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "recording",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "release",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "4af0d56fde27ae87832678868f3811af8abd5ac1cad4ee3bc0b989eba4de87c0"
+}

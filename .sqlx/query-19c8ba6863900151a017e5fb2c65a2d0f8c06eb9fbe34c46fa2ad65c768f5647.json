@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH requested AS (\n                 SELECT DISTINCT * FROM unnest($2::uuid[], $3::uuid[]) AS k(lib,item)\n               )\n               SELECT r.lib AS \"lib!\", r.item AS \"item!\", p.title AS \"series!\",\n                      n.notes#>>'{anime,season}' AS \"season?\",\n                      n.notes#>>'{anime,episode}' AS \"episode?\",\n                      n.notes#>>'{anime,absolute}' AS \"absolute?\"\n                 FROM requested r\n                 JOIN LATERAL (\n                   SELECT s.title\n                     FROM ferrex.catalog_viewers pref\n                     JOIN ferrex.catalog_items s ON s.library_id=pref.library_id AND s.id=pref.item_id\n                      AND s.kind='tv.series' AND s.family='mixed_video'\n                    WHERE pref.account_id=$1 AND pref.library_id=r.lib AND pref.hide_episode_titles\n                      AND EXISTS (\n                        SELECT FROM ferrex.catalog_placements direct\n                         WHERE direct.library_id=r.lib AND direct.child_id=r.item\n                          AND (direct.parent_id=pref.item_id OR EXISTS (\n                             SELECT FROM ferrex.catalog_placements season\n                              WHERE season.library_id=r.lib AND season.child_id=direct.parent_id\n                                AND season.scheme='season' AND season.parent_id=pref.item_id)))\n                    ORDER BY s.id LIMIT 1\n                 ) p ON true\n                 LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=r.lib AND n.item_id=r.item\n                WHERE NOT EXISTS (\n                   SELECT FROM ferrex.catalog_viewers v\n                    WHERE v.account_id=$1 AND v.library_id=r.lib AND (v.finished OR v.plays>0)\n                    AND (v.item_id=r.item OR v.item_id IN (\n                       SELECT peer.item_id FROM ferrex.catalog_media_notes peer\n                        WHERE peer.library_id=r.lib\n                          AND peer.notes#>>'{anime,episode_key}'=n.notes#>>'{anime,episode_key}'))\n                )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lib!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "series!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "season?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "episode?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "absolute?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "19c8ba6863900151a017e5fb2c65a2d0f8c06eb9fbe34c46fa2ad65c768f5647"
+}

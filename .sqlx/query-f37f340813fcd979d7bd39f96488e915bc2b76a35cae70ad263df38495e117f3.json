@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH seed AS MATERIALIZED (\n                  SELECT i.id,i.kind FROM ferrex.catalog_items i JOIN ferrex.libraries l ON l.id=i.library_id\n                   WHERE i.library_id=$1 AND i.id=$2 AND i.family='music' AND l.enabled\n                     AND i.kind IN ('music.recording','music.artist','music.genre','music.release')\n                     AND l.private_owner_id IS NULL\n                ), neighbors AS MATERIALIZED (\n                  SELECT p.parent_id AS id FROM seed s JOIN ferrex.catalog_placements p\n                    ON p.library_id=$1 AND p.child_id=s.id\n                   WHERE p.scheme IN ('albums','songs','album','music_videos')\n                  UNION SELECT id FROM seed\n                ), roots AS MATERIALIZED (\n                  SELECT p.child_id AS id,max(CASE WHEN p.parent_id=$2 THEN 2 ELSE 1 END) AS weight\n                    FROM neighbors n JOIN ferrex.catalog_placements p ON p.library_id=$1 AND p.parent_id=n.id\n                   WHERE p.scheme IN ('songs','album') GROUP BY p.child_id\n                ), candidates AS MATERIALIZED (\n                  SELECT i.id,i.title,i.revision,art.revision AS cover,\n                         CASE WHEN i.id=$2 THEN 100.0 ELSE\n                             random()*3 + coalesce(r.weight,0)*1.8 +\n                             CASE WHEN v.favorite OR v.rating>=4 THEN 0.5 ELSE 0 END -\n                             CASE WHEN v.last_play>now()-interval '24 hours' THEN 1.5 ELSE 0 END END AS rank\n                    FROM ferrex.catalog_items i\n                    LEFT JOIN roots r ON r.id=i.id\n                    LEFT JOIN ferrex.catalog_viewers v ON v.account_id=$3 AND v.library_id=$1 AND v.item_id=i.id\n                    LEFT JOIN ferrex.catalog_artwork art ON art.library_id=$1 AND art.item_id=i.id AND art.slot='cover'\n                   WHERE i.library_id=$1 AND i.kind='music.recording' AND EXISTS (SELECT FROM seed)\n                     AND EXISTS (SELECT FROM ferrex.catalog_music_audio a WHERE a.library_id=$1 AND a.id=i.id)\n                )\n                SELECT id AS \"id!\",title AS \"title!\",revision AS \"revision!\",cover AS \"cover?\"\n                  FROM candidates ORDER BY rank DESC,id LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "cover?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f37f340813fcd979d7bd39f96488e915bc2b76a35cae70ad263df38495e117f3"
+}

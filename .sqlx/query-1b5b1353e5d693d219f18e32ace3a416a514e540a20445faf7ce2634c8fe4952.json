@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.destination,\n                      count(*) FILTER (WHERE d.state='sent') AS \"sent!\",\n                      count(*) FILTER (WHERE d.state='ready' OR\n                        d.state='sending' AND d.changed_at > now() - interval '1 minute') AS \"waiting!\",\n                      count(*) FILTER (WHERE d.state='unknown' OR\n                        d.state='sending' AND d.changed_at <= now() - interval '1 minute') AS \"uncertain!\",\n                      count(*) FILTER (WHERE d.state='rejected') AS \"rejected!\",\n                      count(*) FILTER (WHERE d.state='missing') AS \"incomplete!\"\n               FROM ferrex.catalog_listening_links l LEFT JOIN ferrex.catalog_listen_deliveries d\n                 ON d.account_id=l.account_id AND d.library_id=l.library_id\n               WHERE l.account_id=$1 AND l.library_id=$2 GROUP BY l.destination",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "destination",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 1,
+        "name": "sent!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "waiting!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "uncertain!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "rejected!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "incomplete!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "1b5b1353e5d693d219f18e32ace3a416a514e540a20445faf7ce2634c8fe4952"
+}

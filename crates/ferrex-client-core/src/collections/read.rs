@@ -177,6 +177,8 @@ pub fn decode_collection_detail(
 /// A host also resolves available IDs under its current grant before display.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectionItem {
+    /// Optional mixed video. Verify its library under the active grant before display.
+    pub catalog: Option<crate::catalog::CatalogTarget>,
     /// Stable key, matched against the typed media ID.
     pub key: String,
     /// The member identity.
@@ -418,7 +420,13 @@ impl CollectionItems {
             }
             let available = member.availability.status
                 == CollectionMemberAvailabilityStatus::Available;
+            if member.catalog.is_some_and(|t| {
+                !available || t.library.0.is_nil() || t.item.0.is_nil()
+            }) {
+                return Err(ResponseError::Malformed);
+            }
             items.push(CollectionItem {
+                catalog: member.catalog.map(Into::into),
                 key: member.item_key.into_string(),
                 item: member.media_id.into(),
                 position: member.position,

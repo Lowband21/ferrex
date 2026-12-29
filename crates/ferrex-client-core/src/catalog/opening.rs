@@ -187,9 +187,51 @@ pub struct CatalogResource {
 pub struct OpenedCatalogItem {
     pub(super) authority: Arc<Authority>,
     pub(super) plan: OpenPlan,
+    pub(super) audio_kbps: Option<u16>,
 }
 
 impl OpenedCatalogItem {
+    /// Pin a byte representation for the whole plan. Checks on the
+    /// original account, lease and source still apply to every range.
+    pub fn listening_at(
+        &self,
+        current: &FeatureGrant,
+        kbps: u16,
+    ) -> Result<Self, Refusal> {
+        self.authority.check(current)?;
+        if !matches!(kbps, 128 | 256)
+            || self.plan.manifest.kind != ItemKind::Recording
+            || self.playback(current)?.video
+        {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(Self {
+            audio_kbps: Some(kbps),
+            ..self.clone()
+        })
+    }
+
+    /// Build a non-authorizing watch party identifier from the guest's own
+    /// open plan. Compare again after every round trip and before playback.
+    pub fn video_selection(
+        &self,
+        current: &FeatureGrant,
+    ) -> Result<CatalogVideoSelection, Refusal> {
+        self.authority.check(current)?;
+        if self.plan.delivery != Delivery::CatalogResource
+            || self.plan.presentation != Presentation::Video
+        {
+            return Err(Refusal::Unsupported);
+        }
+        let selection = VideoSelection::from_manifest(&self.plan.manifest)
+            .ok_or(Refusal::Unsupported)?;
+        Ok(CatalogVideoSelection {
+            item: selection.item.to_string(),
+            file: selection.file.to_string(),
+            episode: selection.episode,
+        })
+    }
+
     /// Resolve a saved position only if it matches this edition and revision.
     pub fn summary(
         &self,
@@ -265,7 +307,10 @@ impl OpenedCatalogItem {
             asset_revision: p.asset_revision,
         };
         Ok(CatalogResource {
-            path: request.path(),
+            path: match self.audio_kbps {
+                None => request.path(),
+                Some(kbps) => format!("{}/audio/{kbps}", request.path()),
+            },
             lease_header: LEASE_HEADER.into(),
             lease_value: lease.id.to_string(),
             expires_ms,
@@ -304,7 +349,7 @@ impl OpenedCatalogItem {
         Ok(CatalogCall {
             authority: self.authority.clone(),
             family: Some(m.kind.family()),
-            subject: Subject::Position(command),
+            subject: Subject::Position(command, None),
         })
     }
 }
@@ -404,20 +449,26 @@ impl OpenedCatalogItem {
     }
 }
 
-/// Checked parameters for the simple players. These hosts can play exactly
-/// one whole resource per session. They have no segment scheduler.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A single playable resource or a verified video interval. Local transport,
+/// progress, marks and offline activity always use the episode clock.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CatalogPlayback {
     /// The selected part, required for both lease and progress.
     pub part: String,
     /// True for a video presentation, independent of any cover attachment.
     pub video: bool,
+    /// The absolute media time of episode zero, including zero for a
+    /// bounded first episode. None means play the entire file.
+    #[serde(default)]
+    pub clip_start_ms: Option<u64>,
     /// Duration from inventory when known, never inferred from file size.
     pub duration_ms: Option<u64>,
-    /// Source seek point resolved by the manifest.
+    /// Episode-relative seek point resolved by the manifest.
     pub resume_ms: Option<u64>,
     /// Even a stale, unresolvable bookmark participates in write ordering.
     pub revision: i64,
+    /// Absent for original quality.
+    pub audio_kbps: Option<u16>,
 }
 
 impl CatalogSession {
@@ -433,6 +484,8 @@ impl CatalogSession {
         let target = title.target.reference()?;
         let kind =
             ItemKind::from_code(&title.kind).ok_or(Refusal::Unsupported)?;
+        // Only the movie and TV projections own specialist media IDs.
+        // Local anime uses the same kinds but always requires a scoped plan.
         if self.call(target.library, Subject::Detail(target))?.family
             != Some(kind.family())
         {
@@ -466,6 +519,17 @@ impl CatalogSession {
             | ItemKind::PersonalVideo
             | ItemKind::Upload => Presentation::Video,
             ItemKind::Recording
+                if detail.media.as_ref().is_some_and(|m| m.video)
+                    || rendition.is_some_and(|id| {
+                        detail.choices.iter().any(|r| {
+                            r.rendition == id
+                                && r.content == Content::AudioVideo.code()
+                        })
+                    }) =>
+            {
+                Presentation::Video
+            }
+            ItemKind::Recording
             | ItemKind::PodcastEpisode
             | ItemKind::Audiobook => Presentation::Audio,
             _ => return Err(Refusal::Unsupported),
@@ -484,6 +548,10 @@ impl CatalogSession {
                 rendition.is_none_or(|id| candidate.rendition == id)
                     && candidate.available
                     && candidate.playable
+                    // An album's default Listen action must never select a
+                    // video in place of a missing audio representation.
+                    && (kind!=ItemKind::Recording || presentation!=Presentation::Audio
+                        || candidate.content==Content::Audio.code())
                     && Content::from_code(&candidate.content).is_some_and(|c| {
                         outputs.select(kind, c, presentation).is_some()
                     })
@@ -514,12 +582,16 @@ impl OpenedCatalogItem {
             return Err(Refusal::Unsupported);
         };
         if self.plan.delivery != Delivery::CatalogResource
-            || part.extent != Extent::Whole
+            || !(part.extent == Extent::Whole
+                || (matches!(part.extent, Extent::Segment { .. })
+                    && self.plan.presentation == Presentation::Video))
             || !matches!(
                 self.plan.presentation,
-                Presentation::Video | Presentation::Audio
+                Presentation::Video
+                    | Presentation::Audio
+                    | Presentation::Visualize
             )
-            || (self.plan.presentation == Presentation::Audio
+            || (self.plan.presentation != Presentation::Video
                 && m.content.video())
         {
             return Err(Refusal::Unsupported);
@@ -529,10 +601,52 @@ impl OpenedCatalogItem {
         Ok(CatalogPlayback {
             part: id,
             video: timeline.video_surface,
-            duration_ms: timeline.source_end_ms,
-            resume_ms: timeline.resume_source_ms,
+            clip_start_ms: matches!(part.extent, Extent::Segment { .. })
+                .then_some(timeline.source_start_ms),
+            duration_ms: timeline
+                .source_end_ms
+                .and_then(|end| end.checked_sub(timeline.source_start_ms)),
+            resume_ms: timeline
+                .resume_source_ms
+                .and_then(|time| time.checked_sub(timeline.source_start_ms)),
             revision: self.plan.position.as_ref().map_or(0, |p| p.revision),
+            audio_kbps: self.audio_kbps,
         })
+    }
+
+    /// Associate a confirmed decoder checkpoint with a single playback.
+    pub fn checkpoint(
+        &self,
+        current: &FeatureGrant,
+        operation_id: &str,
+        expected_revision: i64,
+        source_ms: u64,
+        finished: bool,
+        played_ms: u64,
+    ) -> Result<CatalogCall, Refusal> {
+        let mut call = self.save_time(
+            current,
+            operation_id,
+            expected_revision,
+            source_ms,
+        )?;
+        if matches!(
+            self.plan.manifest.kind,
+            ItemKind::Recording | ItemKind::Movie | ItemKind::Episode
+        ) {
+            if finished && source_ms != 0 {
+                return Err(Refusal::Invalid);
+            }
+            let lease = self.plan.lease.as_ref().ok_or(Refusal::Invalid)?.id;
+            if let Subject::Position(_, event) = &mut call.subject {
+                *event = Some(PlaybackEvidence {
+                    lease,
+                    finished,
+                    played_ms: Some(played_ms),
+                });
+            }
+        }
+        Ok(call)
     }
 
     /// Bind a sample to the very same resource used to load the decoder.
@@ -544,8 +658,10 @@ impl OpenedCatalogItem {
         source_ms: u64,
     ) -> Result<CatalogCall, Refusal> {
         let playback = self.playback(current)?;
-        let location =
-            self.time_location(current, &playback.part, source_ms)?;
+        let absolute = source_ms
+            .checked_add(playback.clip_start_ms.unwrap_or_default())
+            .ok_or(Refusal::Invalid)?;
+        let location = self.time_location(current, &playback.part, absolute)?;
         self.position(operation_id, expected_revision, location)
     }
 }
@@ -578,4 +694,15 @@ pub fn catalog_range(
         return Err(Refusal::Invalid);
     }
     Ok(total)
+}
+
+/// Public programme identity. A resource request always uses a separate lease.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogVideoSelection {
+    /// The logical film or episode.
+    pub item: String,
+    /// The precise revision of the rendered cut.
+    pub file: String,
+    /// Distinguish episodes from films.
+    pub episode: bool,
 }

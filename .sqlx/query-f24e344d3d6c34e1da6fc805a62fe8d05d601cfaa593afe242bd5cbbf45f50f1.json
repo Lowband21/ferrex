@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_artwork(library_id,item_id,slot,revision,provenance,fingerprint,jpeg,width,height,picture)\n             SELECT a.library_id,i.id,a.slot,i.revision,a.provenance,a.fingerprint,a.jpeg,a.width,a.height,a.picture\n               FROM ferrex.catalog_artwork a JOIN ferrex.catalog_items i ON i.library_id=a.library_id AND i.id=$3\n              WHERE a.library_id=$1 AND a.item_id=$2 ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f24e344d3d6c34e1da6fc805a62fe8d05d601cfaa593afe242bd5cbbf45f50f1"
+}

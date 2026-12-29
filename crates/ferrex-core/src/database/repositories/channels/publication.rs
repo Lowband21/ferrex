@@ -184,6 +184,29 @@ pub(super) async fn check_receipt(
     account: Uuid,
     response: &Value,
 ) -> Result<()> {
+    // A receipt can outlive an operator switch, a changed lineup, or the
+    // account's access to a title. Check what is about to be returned, even
+    // for the owner of a private channel and even on an idempotent retry.
+    for entries in [
+        response.pointer("/session/lineup/entries"),
+        response.pointer("/preview/entries"),
+        response.pointer("/definition/preview/entries"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !entries.is_array()
+            || !sqlx::query_scalar!(
+                r#"SELECT content_account_can_read_entries($1,$2) AS "allowed!""#,
+                account,
+                entries
+            )
+            .fetch_one(&mut *connection)
+            .await?
+        {
+            return Err(conflict("channel_receipt_reconcile_required"));
+        }
+    }
     let id = response["session"]["channel_id"]
         .as_str()
         .or_else(|| response["mode"]["active_channel_id"].as_str());

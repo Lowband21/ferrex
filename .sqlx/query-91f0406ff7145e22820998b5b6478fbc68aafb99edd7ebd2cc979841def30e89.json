@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,library_type,paths,watch_for_changes FROM ferrex.libraries l\n             WHERE l.enabled AND l.auto_scan AND l.library_type IN ('music','mixed_video')\n               AND NOT EXISTS (SELECT FROM ferrex.catalog_walks w\n                 WHERE w.library_id=l.id AND w.finished >\n                   now()-make_interval(mins => greatest(1,l.scan_interval_minutes)))\n             ORDER BY last_scan NULLS FIRST, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_type",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "paths",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 3,
+        "name": "watch_for_changes",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "91f0406ff7145e22820998b5b6478fbc68aafb99edd7ebd2cc979841def30e89"
+}

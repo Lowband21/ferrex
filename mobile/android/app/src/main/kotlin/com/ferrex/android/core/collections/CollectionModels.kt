@@ -108,11 +108,14 @@ class CollectionCredentials(val authority: CollectionAuthority, val accessToken:
     val collection: CollectionCreatedDetail,
 )
 @Serializable data class CollectionAvailability(val status: String = "available")
+@Serializable data class CollectionVideoTarget(val library: String, val item: String)
+
 @Serializable data class CollectionMember(
     @SerialName("item_key") val itemKey: String,
     @SerialName("media_id") val mediaId: CollectionMediaId,
     val title: String, val subtitle: String? = null,
     val position: Int, val availability: CollectionAvailability = CollectionAvailability(),
+    val catalog: CollectionVideoTarget? = null,
 )
 @Serializable data class CollectionPage(@SerialName("next_cursor") val nextCursor: String? = null, val total: Int, val limit: Int)
 @Serializable data class CollectionsPage(val collections: List<CollectionSummary>, val page: CollectionPage)

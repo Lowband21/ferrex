@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE libraries SET anime_profile = $2\n                 WHERE id = $1 AND anime_profile = $3\n                    AND library_type IN ('movies', 'tvshows')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "709459d8fbf9db46626cde91ccee515f6a338cd2b2f88f736079bd9a53f25208"
+}

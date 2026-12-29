@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_aliases WHERE library_id=$1 AND item_id=$2\n             AND provenance='tags' AND provider='musicbrainz' AND NOT EXISTS\n               (SELECT FROM jsonb_to_recordset($3) AS t(entity text,identifier text)\n                WHERE t.entity=catalog_aliases.entity AND t.identifier=catalog_aliases.external_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "208b317b4ccf5f27e33594edf08565c180601a1dd89f1f30057d46722fef3185"
+}

@@ -167,6 +167,8 @@ pub(super) struct Library {
     pub id: Uuid,
     pub name: String,
     pub library_type: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anime_profile: bool,
     pub paths: Vec<String>,
     pub enabled: bool,
     pub auto_scan: bool,
@@ -316,6 +318,8 @@ pub(super) struct Matches {
     version: u32,
     server_id: Uuid,
     pub matches: Vec<Match>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local: Vec<LocalMatch>,
 }
 
 impl Matches {
@@ -324,8 +328,25 @@ impl Matches {
             version: VERSION,
             server_id,
             matches,
+            local: Vec::new(),
         }
     }
+}
+
+/// A local decision has no network dependencies. A rescan may consume
+/// it only when the ordinary scanner recognizes the exact same source.
+#[derive(PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LocalMatch {
+    pub library: Uuid,
+    pub source: Uuid,
+    pub root: String,
+    pub relative: String,
+    pub byte_len: i64,
+    pub modified_ns: i64,
+    pub file_key: Option<String>,
+    pub input_kind: String,
+    pub correction: serde_json::Value,
 }
 
 impl Document for Matches {
@@ -334,7 +355,7 @@ impl Document for Matches {
         self.server_id
     }
     fn entries(&self) -> usize {
-        self.matches.len()
+        self.matches.len() + self.local.len()
     }
 }
 

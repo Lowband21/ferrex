@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_artwork c\n              WHERE c.library_id=$1 AND c.item_id=$2 AND c.slot='cover'\n                AND NOT c.pinned AND c.provenance='local:member'\n                AND NOT EXISTS (\n                    SELECT FROM ferrex.catalog_placements p JOIN ferrex.catalog_artwork a\n                      ON a.library_id=p.library_id AND a.item_id=p.child_id AND a.slot='cover'\n                     WHERE p.library_id=c.library_id AND p.parent_id=c.item_id AND p.local_sort IS NOT NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab9ef7eff7436d5828b6b575a4c9aec06d67ac14892e330fa91f44dcc4d479c1"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_viewers AS v SET\n           plays=v.plays-x.added,\n           favorite=CASE WHEN x.preferences AND v.edit_revision=x.revision+1\n                         THEN x.old_favorite ELSE v.favorite END,\n           rating=CASE WHEN x.preferences AND v.edit_revision=x.revision+1\n                       THEN x.old_rating ELSE v.rating END,\n           edit_revision=v.edit_revision+\n             CASE WHEN x.preferences AND v.edit_revision=x.revision+1 THEN 1 ELSE 0 END\n           FROM jsonb_to_recordset($3) AS x(\n             id uuid,preferences boolean,old_favorite boolean,old_rating smallint,\n             added bigint,revision bigint)\n         WHERE v.account_id=$1 AND v.library_id=$2 AND v.item_id=x.id AND v.plays>=x.added",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "df9417441f45b58f525de6111526f79bc5e04edfa576d04d2eaa6461a67d374a"
+}

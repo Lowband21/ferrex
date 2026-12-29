@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_local_bindings SET metadata_key=$3,album=$4\n                          WHERE library_id=$1 AND item_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bd0b6cfb40a1545bc6e6b550fdfcf835405b5a76f4b39cf858b68cb8ddff67d1"
+}

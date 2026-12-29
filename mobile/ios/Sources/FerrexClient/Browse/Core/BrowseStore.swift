@@ -1,4 +1,5 @@
 import Observation
+import struct FerrexConnectFfi.CatalogTarget
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
@@ -22,6 +23,25 @@ public final class BrowseStore {
     public let search: MediaSearchModel?
     var features: LiveFeatureData?
     @ObservationIgnored weak var catalogPlayer: PlayerController?
+    /// One audio output for this verified session, independent of the visible tab.
+    private(set) var listening: CatalogBrowser?
+    var showingMusic = false
+    /// One-shot jump from Home or Search. Never part of a saved viewport.
+    var selectedCatalogTitle: CatalogTarget?
+
+    func listen(_ browser: CatalogBrowser) {
+        if listening !== browser { listening?.close() }
+        listening = browser
+        showingMusic = true
+    }
+
+    func stopListening(_ expected: CatalogBrowser? = nil) {
+        if let expected, listening !== expected { return }
+        let old = listening
+        listening = nil
+        showingMusic = false
+        old?.close()
+    }
     /// The bound authority; nil while signed out or while the session is not ready.
     public private(set) var authority: Authority?
     /// The account and server Browse's state belongs to; kept through a
@@ -57,6 +77,8 @@ public final class BrowseStore {
     /// again with its selections. A sign-out forgets everything (`signOut()`).
     public func bind(_ authority: Authority?) {
         guard authority != self.authority else { return }
+        stopListening()
+        selectedCatalogTitle = nil
         self.authority = authority
         if let authority {
             let next = BrowseOwner(authority)
@@ -73,6 +95,8 @@ public final class BrowseStore {
 
     /// The account signed out (or the session ended): nothing of it stays.
     public func signOut() {
+        stopListening()
+        selectedCatalogTitle = nil
         authority = nil
         owner = nil
         viewports.removeAll()

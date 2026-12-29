@@ -49,6 +49,7 @@ internal fun TvSearchPanel(
     onDiagnostics: () -> Unit,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     showHeader: Boolean = true,
+    suggestions: com.ferrex.android.ui.home.CatalogSuggestions? = null,
 ) {
     val p = presentation
     val input = remember { FocusRequester() }
@@ -136,6 +137,9 @@ internal fun TvSearchPanel(
                 ), modifier = Modifier.width(104.dp),
                     focusRestorer = focus, surfaceKey = TvSearchFocusPolicy.SURFACE_ACTIONS,
                     autoFocus = preferred == TvSearchFocusPolicy.SURFACE_ACTIONS, compact = true)
+            }
+            if (suggestions != null) com.ferrex.android.ui.home.SuggestedMedia(suggestions) { item ->
+                focus.record("catalog-suggestions", item)
             }
             when (val state = p.uiState) {
                 TvSearchUiState.Idle -> TvCompactText(when (p.typedTab) {

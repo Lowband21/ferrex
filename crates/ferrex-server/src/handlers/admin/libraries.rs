@@ -36,6 +36,8 @@ use ferrex_core::{
 };
 use serde::Deserialize;
 use std::path::PathBuf;
+
+mod local;
 use tracing::info;
 use uuid::Uuid;
 
@@ -71,6 +73,16 @@ pub async fn add(
     if demo_mode::is_demo_mode(&state) {
         return Err(AppError::conflict("The demo has its own libraries"));
     }
+    if let Some(family) = local::family(wanted.kind) {
+        local::add(&state, &author, &corpus, family, &wanted, scan).await?;
+        state.needs().soon();
+        return read(State(state), Extension(user)).await;
+    }
+    if wanted.anime.is_some() {
+        return Err(AppError::bad_request(
+            "Choose Anime matching after adding the library",
+        ));
+    }
     let paths = checked(&state, &corpus, &wanted, None).await?;
     let now = Utc::now();
     let library = Library {
@@ -79,6 +91,9 @@ pub async fn add(
         library_type: match wanted.kind {
             Kind::Films => LibraryType::Movies,
             Kind::Series => LibraryType::Series,
+            Kind::Music | Kind::Anime => {
+                return Err(AppError::bad_request("Unknown library type"));
+            }
         },
         paths,
         scan_interval_minutes: wanted.every_minutes,
@@ -112,6 +127,11 @@ pub async fn change(
     Path(id): Path<Uuid>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
+    if let Some(family) = local::family(wanted.kind) {
+        local::change(&state, &author, &corpus, id, family, &wanted).await?;
+        state.needs().soon();
+        return read(State(state), Extension(user)).await;
+    }
     let mut was = known(&state, &corpus, id).await?;
     if let Some(seen) = &wanted.seen {
         // It is only changed if it is still like that.
@@ -137,7 +157,20 @@ pub async fn change(
         by = user.display_name,
         "changing a library"
     );
-    change_library(&state, &author, &was, library).await?;
+    let anime = if let Some(next) = wanted.anime {
+        if !crate::infra::config::catalog_features(state.config()).anime
+            || crate::infra::demo_mode::is_demo_mode(&state)
+        {
+            return Err(AppError::not_found("Anime matching is unavailable"));
+        }
+        let seen = wanted.seen.as_ref().and_then(|was| was.anime).ok_or_else(
+            || AppError::conflict("Read the library again before saving"),
+        )?;
+        Some((seen, next))
+    } else {
+        None
+    };
+    change_library(&state, &author, &was, library, anime).await?;
     state.needs().soon();
     read(State(state), Extension(user)).await
 }
@@ -150,6 +183,11 @@ pub async fn remove(
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
 ) -> Answer {
+    if let Some(setup) = local::lookup(&state, &corpus, id).await? {
+        local::remove(&state, &author, setup).await?;
+        state.needs().soon();
+        return read(State(state), Extension(user)).await;
+    }
     let library = known(&state, &corpus, id).await?;
     info!(
         name = library.name,
@@ -173,6 +211,10 @@ pub async fn reset(
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
 ) -> Answer {
+    if let Some(setup) = local::lookup(&state, &corpus, id).await? {
+        local::order(&state, &author, &setup, Order::Start, true).await?;
+        return read(State(state), Extension(user)).await;
+    }
     let library = known(&state, &corpus, id).await?;
     let by = user.display_name.as_str();
     info!(name = library.name, by, "scanning a library from the start");
@@ -194,6 +236,10 @@ pub async fn scan(
     Path(id): Path<Uuid>,
     Json(wanted): Json<Order>,
 ) -> Answer {
+    if let Some(setup) = local::lookup(&state, &corpus, id).await? {
+        local::order(&state, &author, &setup, wanted, false).await?;
+        return read(State(state), Extension(user)).await;
+    }
     let library = known(&state, &corpus, id).await?;
     let by = user.display_name.as_str();
     info!(name = library.name, by, order = ?wanted, "scanning on request");
@@ -268,16 +314,34 @@ fn refused(error: ScanControlError) -> AppError {
 pub struct Where {
     #[serde(rename = "in")]
     folder: Option<PathBuf>,
+    kind: Option<Kind>,
 }
 
 /// The folders in a folder of the server, to choose one for a library.
 pub async fn folders(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
-    Query(Where { folder }): Query<Where>,
+    Query(Where { folder, kind }): Query<Where>,
 ) -> AppResult<Json<ApiResponse<Place>>> {
     // Whoever named a folder for media meant that all of it is in there.
-    let root = state.config().media.root.clone();
+    let root = if kind == Some(Kind::Music) {
+        if demo_mode::is_demo_mode(&state)
+            || !crate::infra::config::catalog_features(state.config()).music
+        {
+            return Err(AppError::not_found("Music is unavailable"));
+        }
+        state
+            .config()
+            .settings
+            .get(&ferrex_settings::catalog::folders::MUSIC)
+            .or_else(|| state.config().media.root.clone())
+            .ok_or_else(|| {
+                AppError::not_found("No Music folder is configured")
+            })?
+            .into()
+    } else {
+        state.config().media.root.clone()
+    };
     let usual = PathBuf::from("/media");
     let folder = folder.or_else(|| root.clone()).unwrap_or_else(|| {
         if usual.is_dir() {

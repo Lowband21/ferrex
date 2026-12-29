@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT FROM ferrex.catalog_collection_media\n              WHERE enabled AND id=$1 AND kind=$2 AND library_id=ANY($3)) AS \"allowed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allowed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1cfa7f8cb66173ca9ca4af92bcc7863e0dac371b534ff74b417ab64c9d5c1993"
+}

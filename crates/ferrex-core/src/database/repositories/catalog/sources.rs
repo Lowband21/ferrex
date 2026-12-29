@@ -30,7 +30,7 @@ impl std::fmt::Debug for CatalogSource {
     }
 }
 
-async fn registration_paths(
+pub(super) async fn registration_paths(
     media_root: &Path,
     paths: &[String],
 ) -> Result<Vec<String>> {
@@ -60,7 +60,7 @@ async fn registration_paths(
 }
 
 impl PostgresCatalogRepository {
-    async fn reserved_roots(&self) -> Result<Vec<PathBuf>> {
+    pub(super) async fn reserved_roots(&self) -> Result<Vec<PathBuf>> {
         let mut roots = Vec::new();
         let old = sqlx::query_scalar!(
             r#"SELECT DISTINCT unnest(paths) AS "path!" FROM ferrex.libraries"#
@@ -87,6 +87,25 @@ impl PostgresCatalogRepository {
         media_root: &Path,
         request: &RegisterLibrary,
     ) -> Result<CatalogLibrary> {
+        self.register_with_schedule(
+            corpus,
+            media_root,
+            request,
+            CatalogSchedule::default(),
+        )
+        .await
+    }
+
+    /// Both admin clients and the library picker use this transaction.
+    pub async fn register_with_schedule(
+        &self,
+        corpus: &AuthorizedCorpus,
+        media_root: &Path,
+        request: &RegisterLibrary,
+        schedule: CatalogSchedule,
+    ) -> Result<CatalogLibrary> {
+        self.require_family(request.family)?;
+        let interval = schedule.interval()?;
         let name = request.name.trim();
         if name.is_empty()
             || name.len() > 255
@@ -106,6 +125,20 @@ impl PostgresCatalogRepository {
                 return Err(conflict());
             }
         }
+        let id = if matches!(
+            request.family,
+            LibraryFamily::Music | LibraryFamily::MixedVideo
+        ) {
+            crate::database::repositories::known_titles::library_id(
+                &self.pool,
+                request.family.code(),
+                &roots,
+            )
+            .await?
+            .unwrap_or_else(LibraryId::new)
+        } else {
+            LibraryId::new()
+        };
         let mut tx = self.pool.begin().await?;
         let account = corpus.account_id();
         let all=sqlx::query_scalar!(
@@ -115,13 +148,13 @@ impl PostgresCatalogRepository {
               FOR UPDATE OF p,s",
             account,corpus.policy_revision(),corpus.server_id(),corpus.corpus_revision()
         ).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
-        let id = LibraryId::new();
         let private = request.family.private_by_default();
         sqlx::query!(
             "INSERT INTO ferrex.libraries(id,name,library_type,paths,watch_for_changes,
-                auto_scan,analyze_on_scan,private_owner_id)
-             VALUES($1,$2,$3,$4,$5,false,false,$6)",
-            id.0,name,request.family.code(),&roots,request.watch_for_changes,private.then_some(account)
+                auto_scan,analyze_on_scan,private_owner_id,enabled,scan_interval_minutes)
+             VALUES($1,$2,$3,$4,$5,$6,false,$7,$8,$9)",
+            id.0,name,request.family.code(),&roots,request.watch_for_changes,
+            schedule.regular,private.then_some(account),schedule.enabled,interval
         ).execute(&mut *tx).await.map_err(|e| match e.as_database_error().and_then(|d|d.constraint()) {
             Some("catalog_library_roots"|"libraries_name_key")=>conflict(),
             _=>MediaError::Database(e),
@@ -143,6 +176,9 @@ impl PostgresCatalogRepository {
             "paths": roots,
             "watch_for_changes": request.watch_for_changes,
             "private": private,
+            "auto_scan": schedule.regular,
+            "enabled": schedule.enabled,
+            "scan_interval_minutes": interval,
         }));
         self.author
             .with_account(Some(account))
@@ -154,7 +190,7 @@ impl PostgresCatalogRepository {
             name: name.into(),
             family: request.family,
             private,
-            enabled: true,
+            enabled: schedule.enabled,
         })
     }
 
@@ -358,6 +394,44 @@ impl PostgresCatalogRepository {
             library,
             entries,
             more,
+        })
+    }
+
+    /// Present a dedicated operator-specified root without enumerating
+    /// the contents of its parent or allowing access to sibling shares.
+    pub async fn source_mount(
+        &self,
+        base: &Path,
+        name: &str,
+        after: Option<&str>,
+    ) -> Result<LibraryResult> {
+        let root =
+            tokio::fs::canonicalize(base).await.map_err(|_| missing())?;
+        let path = root.join(name);
+        if !safe_relative(Path::new(name))
+            || name.contains('/')
+            || !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir())
+            || tokio::fs::canonicalize(&path)
+                .await
+                .map_err(|_| missing())?
+                != path
+        {
+            return Err(missing());
+        }
+        let reserved = self.reserved_roots().await?;
+        let mut entries = Vec::new();
+        if after.is_none_or(|s| s < name)
+            && !reserved.iter().any(|r| path.starts_with(r))
+        {
+            entries.push(SourceFolder {
+                name: name.to_owned(),
+                selectable: !reserved.iter().any(|r| r.starts_with(&path)),
+            });
+        }
+        Ok(LibraryResult::Folders {
+            parent: String::new(),
+            entries,
+            more: false,
         })
     }
 

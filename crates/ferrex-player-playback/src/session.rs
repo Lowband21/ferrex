@@ -397,6 +397,27 @@ impl PlaybackSession {
         self.backend.apply_command(command)
     }
 
+    /// Arm one authenticated local song behind the playing recording.
+    pub fn stage_recording(
+        &mut self,
+        ticket: uuid::Uuid,
+        source: &crate::contract::PlaybackSource,
+    ) -> bool {
+        self.story_parent.is_none()
+            && self.backend.stage_recording(ticket, source)
+    }
+
+    /// A false result means the track already changed. Stop this decoder
+    /// before presenting a different order.
+    pub fn clear_recording(&mut self) -> bool {
+        self.backend.clear_recording()
+    }
+
+    /// Exactly one occurrence, after the preceding EOF and its own start.
+    pub fn take_recording(&mut self) -> Option<uuid::Uuid> {
+        self.backend.take_recording()
+    }
+
     /// Request a new native position observation, including stationary paused playback.
     pub fn request_position_sample(&mut self) {
         self.backend.request_position_sample()

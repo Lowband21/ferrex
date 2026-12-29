@@ -225,6 +225,8 @@ class PhoneServerScreenTest {
         PhoneScreen(server).use { screen ->
             screen.tap("Server")
             screen.until(noConsole(server))
+            // The console probe and the health request finish independently.
+            screen.until("Server issues (2)")
             screen.tap("server.issues")
             screen.revealIssue("Check again")
             screen.revealIssue("The last backup could not be made")

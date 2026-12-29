@@ -9,6 +9,11 @@ public struct NativePlaybackTrack: Sendable {
     public let selected: Bool
     public let language: String?
     public let channels: UInt32?
+
+    /// A yet-to-be-selected external track has no native decoder id.
+    public static func file(id: String, name: String, language: String?, selected: Bool) -> Self {
+        Self(id: id, title: name, name: name, selected: selected, language: language, channels: nil)
+    }
 }
 
 /// Even an action without a track ID (Subtitles Off) must name the exact

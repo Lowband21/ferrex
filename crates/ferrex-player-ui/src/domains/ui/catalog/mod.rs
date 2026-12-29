@@ -1,8 +1,17 @@
-//! Personal libraries share the shell's picker and grid. Their owners look
-//! after them on a page of the settings. Title, artwork and player state stay
+//! The shared picker and grid can host libraries outside the film index.
+//! Title, artwork and player state stay
 //! with the selected library's current grant.
+mod dock;
+pub(crate) mod downloads;
+mod feed;
+pub(crate) mod member;
+pub(crate) use dock::{bar, minimized};
+pub(crate) use feed::with_shelves;
+mod exchange;
 mod page;
 pub(crate) mod playback;
+mod playlists;
+mod sequence;
 mod view;
 mod viewing;
 use super::{messages::UiMessage, types::ViewState};
@@ -28,6 +37,9 @@ use ferrex_presentation::catalog::{
 use iced::{Subscription, Task, widget::image};
 pub(crate) use page::{details, has_page, new_library, page};
 pub(crate) use playback::remote_item;
+pub use playlists::ListInput;
+pub use sequence::Transport;
+pub(crate) use sequence::overlay;
 use std::{
     collections::HashMap,
     fmt,
@@ -42,8 +54,12 @@ const CHECK_EVERY: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
 pub(crate) struct Controller {
+    downloads: downloads::Device,
     surface: Option<Surface>,
     pending: Option<playback::Session>,
+    listening: Option<Surface>,
+    docked: bool,
+    feed: feed::Feed,
     /// A library that was just added, until the server names it as one of
     /// this account. Then the first search for its videos begins.
     added: Option<String>,
@@ -80,6 +96,10 @@ struct Surface {
     sources: Vec<CatalogSource>,
     roots: Vec<String>,
     query: String,
+    shelf: &'static str,
+    search: String,
+    submitted: String,
+    refining: bool,
     /// The user name somebody looked for, or nothing for all who may watch,
     /// and whether the server has answered.
     asked: String,
@@ -91,6 +111,13 @@ struct Surface {
     changing: bool,
     replay: bool,
     play_on_open: bool,
+    sequence: sequence::Program,
+    audio_kbps: Option<u16>,
+    room_key: Option<String>,
+    room_controls: bool,
+    room_replacement: Option<(MusicRoom, Option<MusicRoom>)>,
+    lists: playlists::Panel,
+    transfer: exchange::Panel,
     last_check: Instant,
 }
 
@@ -125,12 +152,23 @@ impl Surface {
             sources: vec![],
             roots: vec![],
             query: String::new(),
+            shelf: "library",
+            search: String::new(),
+            submitted: String::new(),
+            refining: false,
             asked: String::new(),
             answered: false,
             people: vec![],
             notice: None,
             replay: false,
             play_on_open: false,
+            sequence: Default::default(),
+            audio_kbps: None,
+            room_key: None,
+            room_controls: false,
+            room_replacement: None,
+            lists: Default::default(),
+            transfer: Default::default(),
             busy: false,
             changing: false,
             last_check: Instant::now(),
@@ -183,6 +221,82 @@ impl Surface {
         };
         self.folders.iter().find(|s| s.id == id)
     }
+    fn is_collection(&self) -> bool {
+        self.selected().is_some_and(|f| {
+            matches!(f.family.as_str(), "music" | "mixed_video")
+        })
+    }
+
+    fn local_video(&self) -> bool {
+        self.selected().is_some_and(|f| f.family == "mixed_video")
+    }
+
+    fn refinements(&self) -> &'static [(&'static str, &'static str)] {
+        match self.selected().map(|f| f.family.as_str()) {
+            Some("music") => &[
+                ("composers", "Composers"),
+                ("works", "Works"),
+                ("conductors", "Conductors"),
+                ("performers", "Performers"),
+                ("labels", "Labels"),
+                ("years", "Years"),
+                ("codecs", "Codecs"),
+            ],
+            Some("mixed_video") => &[
+                ("genres", "Genres"),
+                ("studios", "Studios"),
+                ("premieres", "Premieres"),
+                ("formats", "Formats"),
+                ("staff", "Staff"),
+                ("cast", "Cast"),
+                ("years", "Years"),
+                ("languages", "Languages"),
+                ("subtitles", "Subtitles"),
+            ],
+            _ => &[],
+        }
+    }
+
+    fn refinement(&self) -> Option<&'static str> {
+        self.refinements()
+            .iter()
+            .find(|(key, _)| *key == self.shelf)
+            .map(|(_, label)| *label)
+    }
+
+    fn shelves(&self) -> &'static [(&'static str, &'static str)] {
+        match self.selected().map(|f| f.family.as_str()) {
+            Some("music") => &[
+                ("library", "Library"),
+                ("albums", "Albums"),
+                ("artists", "Artists"),
+                ("songs", "Songs"),
+                ("genres", "Genres"),
+                ("folders", "Folders"),
+                ("videos", "Videos"),
+                ("favorites", "Favorites"),
+                ("resume", "Resume"),
+                ("recent", "Recent"),
+                ("top", "Most played"),
+                ("rated", "Rated"),
+                ("unplayed", "Unplayed"),
+            ],
+            Some("mixed_video") => &[
+                ("library", "Library"),
+                ("series", "Series"),
+                ("franchises", "Franchises"),
+                ("films", "Films"),
+                ("episodes", "Episodes"),
+                ("resume", "Resume"),
+                ("favorites", "Favorites"),
+                ("recent", "Recent"),
+                ("unplayed", "Unwatched"),
+                ("rated", "Rated"),
+            ],
+            _ => &[],
+        }
+    }
+
     /// Whether somebody is about to add a library.
     fn creating(&self) -> bool {
         matches!(self.nav.visit().route, CatalogRoute::Create)
@@ -196,6 +310,11 @@ impl Surface {
         self.session.as_ref()
     }
     fn clear_page(&mut self) {
+        self.refining = false;
+        self.room_controls = false;
+        self.room_replacement = None;
+        self.lists = Default::default();
+        self.transfer = Default::default();
         self.page = None;
         self.play_on_open = false;
         self.covers.clear();
@@ -214,6 +333,10 @@ impl Surface {
         self.name.clear();
         self.parent.clear();
         self.roots.clear();
+        self.sequence = Default::default();
+        self.shelf = "library";
+        self.search.clear();
+        self.submitted.clear();
         self.query.clear();
         self.notice = None;
         self.busy = false;
@@ -262,7 +385,20 @@ impl Surface {
                 )
                 .ok()?,
             CatalogRoute::Titles { library } => {
-                self.session()?.page(&library, WINDOW).ok()?
+                if self.is_collection() {
+                    let view = if self.shelf == "library"
+                        && !self.submitted.is_empty()
+                    {
+                        "all"
+                    } else {
+                        self.shelf
+                    };
+                    self.session()?
+                        .browse(&library, view, &self.submitted)
+                        .ok()?
+                } else {
+                    self.session()?.page(&library, WINDOW).ok()?
+                }
             }
             CatalogRoute::Sharing { library } => {
                 self.asked = self.query.trim().to_owned();
@@ -296,7 +432,7 @@ impl Surface {
     fn action(&mut self, command: Action) -> Option<Task<DomainMessage>> {
         use Action::*;
         let free = match command {
-            Name(_) | Username(_) | Back => true,
+            Name(_) | Username(_) | Back | Search(_) => true,
             // Whoever goes on need not wait for what is only being read.
             New | People(_) | Find => !self.occupied(),
             _ => !self.busy,
@@ -307,6 +443,46 @@ impl Surface {
         let share_editor = matches!(command, People(_));
         let play_on_open = matches!(command, PlayTitle(_));
         let call = match command {
+            Theme(_) | SaveCollection => return None,
+            Transfer(input) => return exchange::act(self, input),
+            Back if self.transfer.visible => {
+                if self.busy {
+                    return Some(Task::none());
+                }
+                self.transfer = Default::default();
+                return self.on_route();
+            }
+            Lists(input) if self.is_collection() => {
+                return playlists::act(self, input);
+            }
+            Refine
+                if self.is_collection()
+                    && matches!(
+                        self.nav.visit().route,
+                        CatalogRoute::Titles { .. }
+                    ) =>
+            {
+                self.refining = true;
+                return Some(Task::none());
+            }
+            ChooseTerm(index) if self.refining => {
+                self.search = self.page.as_ref()?.terms.get(index)?.clone();
+                self.refining = false;
+                return self.action(Shelf(self.shelf));
+            }
+            Back if self.room_controls => {
+                if self.room_replacement.take().is_none() {
+                    self.room_controls = false;
+                }
+                return Some(Task::none());
+            }
+            Back if self.refining => {
+                self.refining = false;
+                return Some(Task::none());
+            }
+            Back if self.lists.visible => {
+                return playlists::act(self, ListInput::Back);
+            }
             Back => {
                 if self.managing || self.creating() {
                     self.reset();
@@ -322,6 +498,37 @@ impl Surface {
                     self.previous = std::mem::take(&mut self.grid_pages);
                     return Some(self.request(self.previous.last()?.clone()));
                 }
+                return self.on_route();
+            }
+            Search(value) if self.is_collection() => {
+                if value.len() <= 256 {
+                    self.search = value;
+                }
+                return Some(Task::none());
+            }
+            Shelf(view)
+                if matches!(
+                    self.nav.visit().route,
+                    CatalogRoute::Titles { .. }
+                ) =>
+            {
+                let topic =
+                    self.refinements().iter().any(|(key, _)| *key == view);
+                if !topic && !self.shelves().iter().any(|(key, _)| key == &view)
+                {
+                    return None;
+                }
+                if self.shelf != view && (topic || self.refinement().is_some())
+                {
+                    self.search.clear();
+                }
+                let choosing = self.refining && topic;
+                self.shelf = view;
+                self.submitted = self.search.trim().to_owned();
+                self.clear_page();
+                self.refining = choosing;
+                self.nav.refresh();
+                self.grid = view::fresh_grid();
                 return self.on_route();
             }
             Refresh => {
@@ -392,6 +599,111 @@ impl Surface {
                     .share(&self.selected()?.id, &recipient, !recipient.shared)
                     .ok()?
             }
+            OpenRoom if self.selected_room().is_some() => {
+                self.room_controls = true;
+                self.room_replacement = None;
+                return Some(Task::none());
+            }
+            ChooseDestination if self.room_controls => {
+                let selected = self.selected_room()?.clone();
+                let rooms = &self.detail.as_ref()?.media.as_ref()?.rooms;
+                let choices = rooms
+                    .iter()
+                    .filter(|other| **other != selected)
+                    .collect::<Vec<_>>();
+                if choices.is_empty() {
+                    return None;
+                }
+                let current = self
+                    .room_replacement
+                    .as_ref()
+                    .and_then(|(_, v)| v.as_ref());
+                let index = choices
+                    .iter()
+                    .position(|room| Some(*room) == current)
+                    .map_or(0, |n| (n + 1) % choices.len());
+                self.room_replacement =
+                    Some((selected, Some(choices[index].clone())));
+                return Some(Task::none());
+            }
+            ConfirmRoom if self.room_controls => {
+                let (from, destination) = self.room_replacement.take()?;
+                if self.selected_room() != Some(&from) {
+                    return None;
+                }
+                let detail = self.detail.as_ref()?;
+                let session = self.session()?;
+                if let Some(to) = destination {
+                    if !detail.media.as_ref()?.rooms.contains(&to) {
+                        return None;
+                    }
+                    session
+                        .transfer_room(&detail.summary.target, from, to)
+                        .ok()?
+                } else {
+                    session
+                        .room(&detail.summary.target, from, RoomAction::Replace)
+                        .ok()?
+                }
+            }
+            SelectRoom => {
+                self.room_replacement = None;
+                let selected = self.selected_room()?;
+                let rooms = &self.detail.as_ref()?.media.as_ref()?.rooms;
+                let index = rooms.iter().position(|room| room == selected)?;
+                self.room_key =
+                    Some(rooms[(index + 1) % rooms.len()].key.clone());
+                return Some(Task::none());
+            }
+            Room(room, action)
+                if self.room_controls
+                    && self.selected_room() == Some(&room) =>
+            {
+                if action == RoomAction::Replace {
+                    self.room_replacement = Some((room, None));
+                    return Some(Task::none());
+                }
+                let target = &self.detail.as_ref()?.summary.target;
+                self.session()?.room(target, room, action).ok()?
+            }
+            MoveQueue if self.controls.resume_queue && self.is_collection() => {
+                self.session()?.move_queue(&self.selected()?.id).ok()?
+            }
+            ResumeQueue
+                if self.controls.resume_queue && self.is_collection() =>
+            {
+                self.session()?.resume_queue(&self.selected()?.id).ok()?
+            }
+            PlayOrder(scheme) if self.is_collection() => {
+                return sequence::begin(self, scheme);
+            }
+            Related(item) => {
+                self.sequence.reset_order();
+                let detail = self.detail.as_ref()?;
+                if !detail
+                    .media
+                    .as_ref()?
+                    .related
+                    .iter()
+                    .any(|r| r.item == item)
+                {
+                    return None;
+                }
+                let library = detail.summary.target.library.clone();
+                return self.visit(CatalogRoute::Detail { library, item });
+            }
+            Ordered(scheme) => {
+                let detail = self.detail.as_ref()?;
+                if !detail.orderings.iter().any(|order| order == scheme) {
+                    return None;
+                }
+                let target = detail.summary.target.clone();
+                return self.visit(CatalogRoute::Children {
+                    library: target.library,
+                    parent: target.item,
+                    scheme: scheme.to_owned(),
+                });
+            }
             Children => {
                 let detail = self.detail.as_ref()?;
                 let scheme = match detail.summary.kind.as_str() {
@@ -410,6 +722,16 @@ impl Surface {
                 });
             }
             Detail(item) | PlayTitle(item) => {
+                self.sequence.reset_order();
+                if self.is_collection()
+                    && let Some(page) = &self.page
+                {
+                    self.sequence.start_at(
+                        page,
+                        &item,
+                        &self.nav.visit().route,
+                    );
+                }
                 let library = self.selected()?.id.clone();
                 self.page
                     .as_ref()?
@@ -432,14 +754,159 @@ impl Surface {
                 self.previous.pop();
                 self.previous.last()?.clone()
             }
+            EpisodeTitles if self.local_video() => {
+                let d = self
+                    .detail
+                    .as_ref()
+                    .filter(|d| d.summary.kind == "tv.series")?;
+                let viewer = d.media.as_ref()?.viewer.as_ref()?;
+                self.session()?
+                    .episode_titles(
+                        &d.summary.target,
+                        viewer,
+                        !viewer.hide_episode_titles,
+                    )
+                    .ok()?
+            }
+            WatchOrder if self.local_video() => {
+                let d = self.detail.as_ref()?;
+                let viewer = d.media.as_ref()?.viewer.as_ref()?;
+                let (scheme, _) = sequence::preferred(d)?;
+                let choices: Vec<_> = d
+                    .orderings
+                    .iter()
+                    .filter(|o| {
+                        matches!(
+                            o.as_str(),
+                            "story"
+                                | "broadcast"
+                                | "absolute"
+                                | "disc"
+                                | "chronological"
+                                | "release"
+                        )
+                    })
+                    .collect();
+                let i = choices.iter().position(|o| o.as_str() == scheme)?;
+                self.session()?
+                    .choose_order(
+                        &d.summary.target,
+                        viewer,
+                        choices[(i + 1) % choices.len()].clone(),
+                    )
+                    .ok()?
+            }
+            Favorite | Rate(_) | Dialogue if self.is_collection() => {
+                let d = self.detail.as_ref()?;
+                let v = d.media.as_ref()?.viewer.as_ref()?;
+                let favorite = if matches!(command, Favorite) {
+                    !v.favorite
+                } else {
+                    v.favorite
+                };
+                let rating = if let Rate(value) = command {
+                    value
+                } else {
+                    v.rating
+                };
+                let dialogue = if matches!(command, Dialogue)
+                    && self.local_video()
+                {
+                    let tags = d.media.as_ref()?;
+                    let options = ferrex_presentation::dialogue::choices(
+                        &tags.languages,
+                        &tags.subtitles,
+                        v.dialogue.as_deref(),
+                    );
+                    let i =
+                        options.iter().position(|o| o.code == v.dialogue)?;
+                    options[(i + 1) % options.len()].code.clone()
+                } else {
+                    v.dialogue.clone()
+                };
+                self.session()?
+                    .edit_viewer(
+                        &d.summary.target,
+                        v.revision,
+                        favorite,
+                        rating,
+                        v.lyric_offset_ms,
+                        dialogue,
+                    )
+                    .ok()?
+            }
+            Enqueue(_) => return None,
+            Bitrate => {
+                self.audio_kbps = match self.audio_kbps {
+                    None => Some(256),
+                    Some(256) => Some(128),
+                    _ => None,
+                };
+                return Some(Task::none());
+            }
+            Spectrum => {
+                self.sequence.spectrum = !self.sequence.spectrum;
+                return Some(Task::none());
+            }
+            Gain => {
+                self.sequence.gain = self.sequence.gain.next_mode();
+                return Some(Task::none());
+            }
             Play(_) => {
                 let detail = self.detail.as_ref()?;
-                self.session()?.play(detail, None).ok()?
+                Self::play_call(
+                    self.session()?,
+                    detail,
+                    self.sequence.spectrum,
+                )?
             }
             _ => return None,
         };
         self.notice = None;
         Some(self.request(call))
+    }
+
+    fn selected_room(&self) -> Option<&MusicRoom> {
+        let rooms = &self.detail.as_ref()?.media.as_ref()?.rooms;
+        self.room_key
+            .as_ref()
+            .and_then(|key| rooms.iter().find(|room| room.key == *key))
+            .or_else(|| rooms.first())
+    }
+
+    fn play_call(
+        session: &CatalogSession,
+        detail: &CatalogDetail,
+        spectrum: bool,
+    ) -> Option<CatalogCall> {
+        Some(
+            if spectrum
+                && detail.summary.kind == "music.recording"
+                && detail.media.as_ref().is_some_and(|n| !n.video)
+            {
+                let choice = detail
+                    .choices
+                    .iter()
+                    .find(|c| c.playable && c.content == "audio")?;
+                session
+                    .open(
+                        &detail.summary,
+                        CatalogOptions {
+                            presentation: Presentation::Visualize,
+                            outputs: Outputs {
+                                audio: true,
+                                visualization: true,
+                                ..Default::default()
+                            },
+                            edition: Some(choice.edition.clone()),
+                            rendition: Some(choice.rendition.clone()),
+                        },
+                    )
+                    .ok()?
+            } else {
+                session.play(detail, None).ok()?
+            },
+        )
     }
 
     fn path(&self, name: &str) -> String {
@@ -491,6 +958,7 @@ pub struct Visit(Uuid, u64);
 
 #[derive(Clone)]
 pub enum Action {
+    Transfer(exchange::Input),
     Back,
     Refresh,
     Layout(ViewMode),
@@ -505,6 +973,34 @@ pub enum Action {
     Find,
     Share(CatalogRecipient),
     Detail(String),
+    Search(String),
+    Shelf(&'static str),
+    Refine,
+    ChooseTerm(usize),
+    Lists(ListInput),
+    Ordered(&'static str),
+    PlayOrder(&'static str),
+    ResumeQueue,
+    MoveQueue,
+    SelectRoom,
+    OpenRoom,
+    ChooseDestination,
+    ConfirmRoom,
+    Room(MusicRoom, RoomAction),
+    Enqueue(bool),
+    Spectrum,
+    Bitrate,
+    Downloads,
+    Download,
+    Gain,
+    Favorite,
+    Rate(u8),
+    Dialogue,
+    WatchOrder,
+    EpisodeTitles,
+    Related(String),
+    Theme(usize),
+    SaveCollection,
     PlayTitle(String),
     Children,
     Next,
@@ -518,13 +1014,24 @@ pub enum Action {
 #[derive(Clone)]
 pub enum Message {
     Tick,
+    Device(Uuid, downloads::Event),
+    Transfer(Visit, Arc<exchange::Event>),
+    Feed(Uuid, feed::Event),
+    Member(Box<member::Lookup>),
     Scrolled(Visit, iced::widget::scrollable::Viewport),
     Click(Visit, Action),
+    Ordered(Visit, Option<Arc<CatalogLineup>>),
+    Insert(Visit, Visit, bool, Option<Arc<CatalogLineup>>),
+    Transport(Visit, Transport),
     Reply(Visit, Box<Result<CatalogAnswer, HistoryError>>),
     Cover(Visit, String, Result<image::Handle, HistoryError>),
     Viewing(Visit, Box<viewing::Answer>),
     Ready(Visit, Option<Arc<playback::Prepared>>),
+    Continue(Visit, Option<Arc<dock::Continuation>>),
+    Preloaded(Uuid, u64, Option<Arc<dock::Continuation>>),
     Guard(Uuid, bool),
+    TextFiles(Uuid, Arc<playback::SubtitleFiles>),
+    Remembered(Uuid, bool),
     Reviewed(Visit, bool),
     Review(Visit, Box<Result<CatalogAnswer, HistoryError>>),
     Saved(Uuid, String, Result<CatalogReceipt, HistoryError>),
@@ -579,6 +1086,7 @@ fn stale(epoch: u64) -> Task<DomainMessage> {
 
 pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
     if state.catalog.pending.is_some()
+        || state.catalog.downloads.ticking()
         || state.catalog.surface.as_ref().is_some_and(|s| {
             s.session.is_some()
                 && (on_page(state)
@@ -627,7 +1135,7 @@ fn discover(state: &mut State) -> Task<DomainMessage> {
 
 /// Whether something of a personal library plays.
 pub(crate) fn plays(state: &State) -> bool {
-    state.domains.player.state.untitled == Some(Untitled::Personal)
+    state.domains.player.state.untitled == Some(Untitled::Catalog)
 }
 
 pub(crate) fn alerts(
@@ -638,8 +1146,14 @@ pub(crate) fn alerts(
     if !s.creating()
         && let Some(words) = &s.notice
     {
-        let mut alert =
-            super::feedback_ui::alerts::Alert::new("Personal videos", words);
+        let mut alert = super::feedback_ui::alerts::Alert::new(
+            if s.is_collection() {
+                "Library"
+            } else {
+                "Personal videos"
+            },
+            words,
+        );
         if !s.occupied() {
             alert = alert.ui(
                 "Refresh",
@@ -666,10 +1180,7 @@ pub(crate) fn libraries(
         .into_iter()
         .flat_map(|s| &s.folders)
         .filter_map(|folder| {
-            if !folder.enabled
-                || !folder.is_private
-                || folder.family != "personal_videos"
-            {
+            if !folder.browsable() {
                 return None;
             }
             let id = LibraryId(Uuid::parse_str(&folder.id).ok()?);
@@ -728,8 +1239,12 @@ pub(crate) fn choose(
     state: &mut State,
     id: LibraryId,
 ) -> Option<Task<DomainMessage>> {
-    let library = libraries(state).find(|(key, _)| *key == id)?.1.id.clone();
-    if plays(state) || state.catalog.surface.as_ref()?.registering {
+    let (_, folder) = libraries(state).find(|(key, _)| *key == id)?;
+    let library = folder.id.clone();
+    let remember = !folder.is_private;
+    if (plays(state) && !minimized(state))
+        || state.catalog.surface.as_ref()?.registering
+    {
         return Some(Task::none());
     }
     if visible(state) && state.domains.ui.state.scope == Scope::Library(id) {
@@ -738,6 +1253,9 @@ pub(crate) fn choose(
     super::library_ui::query_state::capture(state);
     let ui = &mut state.domains.ui.state;
     ui.scope = Scope::Library(id);
+    if remember {
+        ui.library_surfaces.browse_library = Some(id);
+    }
     ui.current_library_id = Some(id);
     ui.view = ViewState::Library;
     ui.show_filter_panel = false;
@@ -770,7 +1288,7 @@ pub(crate) fn loading(state: &State) -> bool {
 
 pub(crate) fn visible(state: &State) -> bool {
     matches!(state.domains.ui.state.view, ViewState::Library)
-        && !plays(state)
+        && (!plays(state) || minimized(state))
         && active(state).is_some_and(|s| {
             !s.managing
                 && s.selected().is_some_and(|folder| {
@@ -823,6 +1341,10 @@ pub(crate) fn handles_back(state: &State) -> bool {
 }
 
 pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
+    Task::batch([downloads::synchronize(state), synchronize_online(state)])
+}
+
+fn synchronize_online(state: &mut State) -> Task<DomainMessage> {
     if state.catalog.surface.as_ref().is_some_and(|s| {
         !s.attached(state) || (s.session.is_some() && !s.current(state))
     }) {
@@ -832,11 +1354,12 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     if state.catalog.surface.is_none() {
         return discover(state);
     }
-    let play = playback::synchronize(state);
+    let status = playback::synchronize(state);
+    let play = Task::batch([status, dock::advance(state), feed::sync(state)]);
     // ResetAfterStop clears the player before NavigateAfterPlayback restores
     // the caller. Keep its detail and viewport until that layer actually exits.
     let ui = &state.domains.ui.state;
-    if plays(state)
+    if (plays(state) && !minimized(state))
         || (matches!(
             ui.view,
             ViewState::Player
@@ -858,6 +1381,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     {
         return play;
     }
+    let ready = playback::can_start(state);
     let on_page = on_page(state);
     let selected =
         state.domains.ui.state.scope.lib_id().filter(|_| {
@@ -874,6 +1398,12 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
             && s.selected()
                 .is_some_and(|folder| folder.id == id.0.to_string())
         {
+            if ready
+                && !s.busy
+                && let Some(next) = sequence::resume(s)
+            {
+                return Task::batch([play, next]);
+            }
             return play;
         }
         if let Some(task) = choose(state, id) {
@@ -899,7 +1429,7 @@ fn clear_selection(state: &mut State) {
     };
     let ui = &mut state.domains.ui.state;
     for folder in &surface.folders {
-        if !folder.is_private || folder.family != "personal_videos" {
+        if !folder.browsable() {
             continue;
         }
         let Ok(id) = Uuid::parse_str(&folder.id) else {
@@ -1002,6 +1532,15 @@ pub(crate) fn update(
     state: &mut State,
     message: Message,
 ) -> DomainUpdateResult {
+    if let Message::Device(stamp, event) = message {
+        return downloads::handle(state, stamp, event);
+    }
+    if matches!(message, Message::Tick)
+        && state.catalog.downloads.reader.is_some()
+    {
+        downloads::observe(state,&crate::domains::player::messages::PlayerMessage::PlaybackEventsReady);
+        return none();
+    }
     if let Message::Saved(id, operation, ack) = message {
         return done(playback::saved(state, id, operation, ack));
     }
@@ -1011,7 +1550,59 @@ pub(crate) fn update(
     if !s.current(state) {
         return done(playback::revoke(state));
     }
+    if let Message::Cover(visit, path, result) = &message
+        && let Some(output) = state.catalog.listening.as_ref()
+        && output.token() == *visit
+    {
+        if !output.current(state) {
+            return done(playback::revoke(state));
+        }
+        match result {
+            Ok(handle)
+                if output
+                    .detail
+                    .as_ref()
+                    .and_then(|d| d.summary.cover_path.as_ref())
+                    == Some(path) =>
+            {
+                if let Some(output) = state.catalog.listening.as_mut() {
+                    output.covers.insert(path.clone(), handle.clone());
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.failure,
+                    HistoryFailure::AccessDenied
+                        | HistoryFailure::IdentityChanged
+                        | HistoryFailure::Reauthentication
+                ) =>
+            {
+                return done(playback::revoke(state));
+            }
+            _ => {}
+        }
+        return none();
+    }
+    if let Message::Member(answer) = message {
+        return member::complete(state, *answer);
+    }
+    if let Message::Feed(id, event) = message {
+        return feed::update(state, id, event);
+    }
     let token = s.token();
+    if let Message::Remembered(id, ok) = message {
+        if !ok
+            && state.catalog.pending.as_ref().is_some_and(|p| p.id == id)
+            && let Some(output) = state.catalog.output_mut()
+        {
+            output.notice=Some("Queue sync unavailable. Playback will continue on this device.".into());
+        }
+        return none();
+    }
+    if let Message::TextFiles(id, files) = message {
+        playback::attach(state, id, files);
+        return none();
+    }
     if let Message::Guard(id, ok) = message {
         return done(playback::guard(state, id, ok));
     }
@@ -1022,11 +1613,46 @@ pub(crate) fn update(
             .as_ref()
             .is_some_and(|p| p.active.is_some())
     {
-        return done(playback::tick(state));
+        let guard = playback::tick(state);
+        return done(Task::batch([guard, dock::preload(state)]));
     }
-    let playing = plays(state);
+    if let Message::Preloaded(id, slot, next) = message {
+        dock::preloaded(state, id, slot, next);
+        return none();
+    }
+    if let Message::Continue(visit, next) = message {
+        return dock::continue_with(state, visit, next);
+    }
+    if let Message::Transport(visit, control) = message {
+        return if state
+            .catalog
+            .output()
+            .is_some_and(|s| s.token() == visit && s.current(state))
+            && plays(state)
+        {
+            sequence::transport(state, control)
+        } else {
+            none()
+        };
+    }
+    let playing = plays(state) && !minimized(state);
     let s = state.catalog.surface.as_mut().expect("checked controller");
     match message {
+        Message::Insert(visit, output, next, rows) if visit == token => {
+            s.busy = false;
+            dock::insert(state, output, next, rows);
+            none()
+        }
+        Message::Transfer(visit, event)
+            if visit == token && s.transfer.visible =>
+        {
+            exchange::received(s, &event);
+            none()
+        }
+        Message::Ordered(visit, rows) if visit == token && !playing => {
+            s.busy = false;
+            done(sequence::loaded(s, rows).unwrap_or_default())
+        }
         Message::Scrolled(visit, viewport)
             if visit == token && s.page.is_some() =>
         {
@@ -1035,6 +1661,15 @@ pub(crate) fn update(
         }
         Message::Click(visit, command) if visit == token && !playing => {
             let s = state.catalog.surface.as_ref().expect("checked controller");
+            if matches!(command, Action::Downloads) {
+                return done(downloads::toggle(state));
+            }
+            if matches!(command, Action::Download)
+                && s.controls.offline_days > 0
+                && !s.busy
+            {
+                return done(downloads::download(state));
+            }
             if matches!(command, Action::Retry) {
                 return done(playback::retry(state));
             }
@@ -1083,11 +1718,38 @@ pub(crate) fn update(
             if matches!(command, Action::Viewing) && !s.busy {
                 return viewing::start(state, None);
             }
+            if matches!(command, Action::SaveCollection) && !s.busy {
+                return member::save(state);
+            }
+            if let Action::Theme(index) = command {
+                let Some(link) =
+                    s.detail.as_ref().and_then(|d| d.themes.get(index))
+                else {
+                    return none();
+                };
+                if s.busy
+                    || !s.local_video()
+                    || !s.folders.iter().any(|f| {
+                        f.enabled
+                            && f.family == "music"
+                            && f.id == link.song.target.library
+                    })
+                {
+                    return none();
+                }
+                return feed::open_title(state, link.song.target.clone());
+            }
+            if let Action::Enqueue(next) = command {
+                return done(
+                    dock::request_insert(state, next).unwrap_or_default(),
+                );
+            }
             if let Action::Play(replay) = command {
                 if s.busy
                     || !playback::can_start(state)
                     || !playback::supported(state)
-                    || (!viewing::ready(state)
+                    || (!s.local_video()
+                        && !viewing::ready(state)
                         && s.detail.as_ref().is_some_and(|d| {
                             matches!(
                                 catalog_action(
@@ -1190,19 +1852,48 @@ pub(crate) fn update(
                     }
                     let start = std::mem::take(&mut s.play_on_open)
                         && detail.summary.available
-                        && detail.summary.kind == "personal.video"
+                        && (matches!(
+                            detail.summary.kind.as_str(),
+                            "personal.video" | "music.recording"
+                        ) || (s.local_video()
+                            && matches!(
+                                detail.summary.kind.as_str(),
+                                "film.movie" | "tv.episode"
+                            )))
                         && detail.choices.iter().any(|choice| choice.playable);
+                    let audio = detail.summary.kind == "music.recording"
+                        && detail.media.as_ref().is_some_and(|m| !m.video);
                     s.detail = Some(detail);
                     let art = s.art();
                     if start {
                         let visit = s.token();
                         let play = update(
                             state,
-                            Message::Click(visit, Action::Play(false)),
+                            Message::Click(visit, Action::Play(audio)),
                         );
                         return done(Task::batch([art, play.task]));
                     }
                     return done(art);
+                }
+                CatalogData::Shelves(_) => return none(),
+                CatalogData::Queue {
+                    lineup,
+                    position_ms,
+                } => {
+                    if let Some(next) = answer.next {
+                        return done(s.request(next));
+                    }
+                    if let Some(rows) = lineup {
+                        let task = sequence::loaded(s, Some(Arc::new(rows)));
+                        s.sequence.seek = Some(position_ms.unwrap_or(0));
+                        return done(task.unwrap_or_default());
+                    }
+                    s.notice =
+                        Some("No unfinished queue in this library.".into());
+                    return none();
+                }
+                CatalogData::Playlists(page) => {
+                    return done(playlists::received(s, page, answer.next));
                 }
                 CatalogData::Managed(result) => {
                     s.next = answer.next;
@@ -1272,10 +1963,36 @@ pub(crate) fn update(
                     {
                         return none();
                     }
+                    let plan = if let Some(kbps) = s.audio_kbps
+                        && s.detail.as_ref().is_some_and(|d| {
+                            d.summary.kind == "music.recording"
+                        })
+                        && plan.playback(&s.grant).is_ok_and(|p| !p.video)
+                    {
+                        let Ok(capped) = plan.listening_at(&s.grant, kbps)
+                        else {
+                            s.notice = Some("That audio quality is unavailable. Select Original to retry.".into());
+                            s.busy = false;
+                            return none();
+                        };
+                        capped
+                    } else {
+                        plan
+                    };
                     s.busy = true;
                     let connection = s.connection.clone();
+                    let Ok(claim) =
+                        s.sequence.lineup.claim_move(&s.grant, &plan)
+                    else {
+                        s.busy = false;
+                        s.notice = Some(
+                            "The queue changed. Try moving playback again."
+                                .into(),
+                        );
+                        return none();
+                    };
                     return done(Task::perform(
-                        playback::prepare(connection, plan),
+                        playback::prepare_destination(connection, plan, claim),
                         move |result| msg(Message::Ready(token, result)),
                     ));
                 }
@@ -1302,6 +2019,13 @@ pub(crate) fn update(
             viewing::finish(state, *answer)
         }
         Message::Ready(visit, prepared) if visit == token && s.busy => {
+            if state.catalog.listening.is_some() {
+                let s = state.catalog.surface.as_mut().unwrap();
+                s.busy = false;
+                s.notice =
+                    Some("Stop listening before starting another item.".into());
+                return none();
+            }
             playback::start(state, prepared)
         }
         Message::Reviewed(visit, ok) if token == visit => {
@@ -1314,6 +2038,8 @@ pub(crate) fn update(
         }
         Message::Tick
             if !s.busy
+                && !s.lists.visible
+                && !s.transfer.visible
                 && !s.reviewing
                 && s.last_check.elapsed() >= CHECK_EVERY =>
         {

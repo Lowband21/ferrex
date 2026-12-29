@@ -493,6 +493,46 @@ pub(super) fn deliver(state: &mut State) -> Task<DomainMessage> {
         .into(),
     ))
 }
+pub(super) fn current_delivery(
+    state: &State,
+    ticket: &ChannelPlaybackTicket,
+) -> bool {
+    personal::retained_ticket(state).is_none()
+        && accepts_channel_delivery(&state.domains.ui.state.channels)
+        && active_ticket(state).as_ref() == Some(ticket)
+        && !state
+            .domains
+            .player
+            .state
+            .accepted_channel_directives
+            .contains(&ticket.directive_id)
+}
+
+pub(super) fn play_library(
+    state: &mut State,
+    ticket: ChannelPlaybackTicket,
+    programme: Option<&super::super::catalog::playback::Programme>,
+) -> DomainUpdateResult {
+    if !current_delivery(state, &ticket) {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if let Some(programme) = programme
+        && let Some(work) = super::super::catalog::playback::start_programme(
+            state,
+            programme,
+            engine_ticket(ticket.clone()),
+        )
+    {
+        return DomainUpdateResult::task(work);
+    }
+    state.domains.ui.state.channels.error =
+        Some("Unable to open this programme. Retry or skip the title.".into());
+    DomainUpdateResult::task(send_command(
+        state,
+        ChannelCommand::LoadFailed { ticket },
+    ))
+}
+
 pub(super) fn play_acknowledged(
     state: &mut State,
     ticket: ChannelPlaybackTicket,

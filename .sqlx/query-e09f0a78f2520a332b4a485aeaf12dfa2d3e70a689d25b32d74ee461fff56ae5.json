@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT v.dialogue AS \"dialogue!\" FROM ferrex.catalog_placements child\n               LEFT JOIN ferrex.catalog_placements parent\n                 ON parent.library_id=child.library_id AND parent.child_id=child.parent_id AND parent.scheme='season'\n               JOIN ferrex.catalog_viewers v ON v.account_id=$1 AND v.library_id=$2\n                 AND v.item_id IN (child.parent_id,parent.parent_id)\n               JOIN ferrex.catalog_items src ON src.library_id=v.library_id AND src.id=v.item_id\n               WHERE child.library_id=$2 AND child.child_id=$3 AND v.dialogue IS NOT NULL\n                 AND child.scheme IN ('story','absolute','season','episode','release','broadcast','disc','chronological')\n               ORDER BY (child.scheme='episode' AND child.parent_id=v.item_id) DESC, (src.kind='tv.franchise'), v.item_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "dialogue!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e09f0a78f2520a332b4a485aeaf12dfa2d3e70a689d25b32d74ee461fff56ae5"
+}

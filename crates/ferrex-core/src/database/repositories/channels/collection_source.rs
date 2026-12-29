@@ -219,7 +219,22 @@ impl PostgresChannelRepository {
         if expansion.len() > MAX_SOURCE_EXPANSION {
             return Err(conflict("channel_source_too_large"));
         }
-        let concrete_ids = expansion.iter().map(|e| e.id).collect::<Vec<_>>();
+        let local = super::mixed_video::expand(
+            connection,
+            corpus.account_id(),
+            &series,
+            &authorized,
+            MAX_SOURCE_EXPANSION + 1 - expansion.len(),
+        )
+        .await?;
+        if expansion.len() + local.len() > MAX_SOURCE_EXPANSION {
+            return Err(conflict("channel_source_too_large"));
+        }
+        let concrete_ids = expansion
+            .iter()
+            .map(|e| e.id)
+            .chain(local.iter().map(|(_, id)| *id.as_uuid()))
+            .collect::<Vec<_>>();
         let concrete_media =
             media_on(connection, corpus, &concrete_ids).await?;
         let lookup = logical_media
@@ -228,6 +243,9 @@ impl PostgresChannelRepository {
             .map(|m| (m.media_id, m))
             .collect::<HashMap<_, _>>();
         let mut by_series: HashMap<Uuid, Vec<MediaID>> = HashMap::new();
+        for (parent, id) in local {
+            by_series.entry(parent).or_default().push(id);
+        }
         for row in expansion {
             by_series
                 .entry(row.series_id)

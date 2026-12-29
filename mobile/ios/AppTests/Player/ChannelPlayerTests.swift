@@ -35,6 +35,7 @@ private final class ChannelPortDouble: ChannelPlaybackPort {
     var finished: [Bool] = []
     var resolutions = 0
     var invalidRoute = false
+    var finite = false
     var checkpointLost = false
     var starts = 0
 
@@ -63,7 +64,7 @@ private final class ChannelPortDouble: ChannelPlaybackPort {
     private func value(load: Bool, paused: Bool = false) -> ChannelPlaybackView {
         let item = ContentId(kind: .episode, mediaId: PlayerHarness.item)
         let view = ChannelSessionView(revision: UInt64(2 + writes.count), definitionRevision: 1, channelId: LibraryFixtures.id(73),
-                                      kind: .personal, phase: paused ? .paused : .playing, item: item, currentTitle: nil,
+                                      kind: finite ? .finite : .personal, phase: paused ? .paused : .playing, item: item, currentTitle: nil,
                                       positionMs: 65_875, durationMs: 3_300_000)
         return ChannelPlaybackView(session: view, load: load ? item : nil, startMs: 65_875,
                                    canNext: true, canPrevious: false, canSkipTurn: true, canExit: true)
@@ -389,6 +390,29 @@ final class ChannelPlayerTests: XCTestCase {
         h.controller.close()
     }
 
+    func testClosingDuringLibraryLookupReleasesOnlyTheActiveDirective() async throws {
+        let port = ChannelPortDouble()
+        port.invalidRoute = true
+        port.finite = true
+        let engine = DelayedLibraryEngine()
+        let session = ChannelPlayerSession(title: "One slot", caller: PlayerHarness.caller, port: port, player: engine)
+        session.begin(.resume)
+        try await playerEventually { engine.waiting != nil }
+        let launch = try XCTUnwrap(session.launch)
+        XCTAssertTrue(session.acceptsLibrary(launch))
+        XCTAssertFalse(session.acceptsLibrary(UUID()))
+        XCTAssertEqual(engine.item?.mediaId, PlayerHarness.item)
+        XCTAssertEqual(engine.position, 65_875)
+        session.close(nil)
+        XCTAssertFalse(session.acceptsLibrary(launch))
+        engine.waiting?.resume()
+        engine.waiting = nil
+        try await playerEventually { session.done }
+        XCTAssertEqual(port.writes.map(\.0), [.exit])
+        XCTAssertNil(port.writes.first?.1)
+        XCTAssertNil(session.library)
+    }
+
     func testMissingFileReportsLoadFailureWithoutAnInventedObservation() async throws {
         let port = ChannelPortDouble()
         port.invalidRoute = true
@@ -427,5 +451,21 @@ final class ChannelPlayerTests: XCTestCase {
         XCTAssertFalse(h.controller.canRetry)
         XCTAssertEqual(h.owner.stops, 1)
         h.controller.close()
+    }
+}
+
+@MainActor
+private final class DelayedLibraryEngine: ChannelEngine {
+    var item: ContentId?
+    var position: UInt64?
+    var waiting: CheckedContinuation<Void, Never>?
+    func playConfirmed(_ session: ChannelPlayerSession, request: DetailPlayRequest) { XCTFail("Unexpected regular play") }
+    func resumeConfirmed(_ session: ChannelPlayerSession) { XCTFail("Unexpected resume") }
+    func channelFinished(_ session: ChannelPlayerSession, failure: String?) { XCTAssertNil(failure) }
+    func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64, launch: UUID) async throws -> CatalogBrowser {
+        self.item = item
+        self.position = position
+        await withCheckedContinuation { waiting = $0 }
+        throw ChannelDeliveryError.changed
     }
 }

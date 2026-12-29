@@ -3,13 +3,24 @@
 //! No response here can create authority or prolong a login.
 
 mod decode;
+mod portable;
+pub use portable::{CatalogDownload, CatalogOfflineEvent, CatalogSync};
+mod cues;
+mod lineup;
 mod opening;
+mod playlists;
+mod queues;
+pub use cues::*;
+pub use lineup::*;
 pub use management::*;
+pub use playlists::*;
 #[cfg(test)]
 mod tests;
 mod view;
 pub use ferrex_api_types::api::types::catalog::{
-    Credit, Outputs, Presentation, ScanReport, UploadInfo,
+    Credit, CueTrack, LyricLine, LyricWord, Lyrics, Marker, MarkerKind,
+    MusicRoom, Outputs, Presentation, RoomAction, ScanReport, UploadInfo,
+    ViewerFacts,
 };
 pub use opening::*;
 pub use view::*;
@@ -76,12 +87,21 @@ pub struct CatalogSession {
 enum Subject {
     Directory,
     Manage(LibraryAction),
+    Discover(CatalogDiscoveryRequest, Vec<(LibraryId, LibraryFamily)>),
     Page(PageRequest),
     Changes(ChangesRequest),
     Children(ChildrenRequest),
     Detail(ItemRef),
+    Selection(VideoSelection, Vec<LibraryId>),
+    CollectionVideo(CollectionVideoId, Vec<LibraryId>),
     Open(OpenRequest, ItemKind),
-    Position(SavePosition),
+    Position(SavePosition, Option<PlaybackEvidence>),
+    Viewer(ViewerEdit),
+    Room(RoomRequest),
+    Download(Box<portable::Intent>),
+    Sync(OfflineReport),
+    Playlists(LibraryId, PlaylistAction),
+    Queue(Box<queues::Intent>),
 }
 
 /// Retain the original request so the decoder can check its exact subject,
@@ -145,6 +165,7 @@ impl CatalogCall {
                 request.read_only = matches!(
                     action,
                     LibraryAction::Folders { .. }
+                        | LibraryAction::Sources { .. }
                         | LibraryAction::People { .. }
                 );
                 request.with_body(&ManageRequest {
@@ -152,10 +173,17 @@ impl CatalogCall {
                     action: action.clone(),
                 })
             }
+            Subject::Discover(p, _) => read(route::DISCOVERY).with_body(p),
             Subject::Page(p) => read(route::PAGE).with_body(p),
             Subject::Changes(p) => read(route::CHANGES).with_body(p),
             Subject::Children(p) => read(route::CHILDREN).with_body(p),
             Subject::Detail(target) => read(route::DETAIL).with_body(target),
+            Subject::CollectionVideo(target, _) => {
+                read(route::COLLECTION_VIDEO).with_body(target)
+            }
+            Subject::Selection(target, _) => {
+                read(route::VIDEO_SELECTION).with_body(target)
+            }
             // Opening allocates a stream lease. Automatic replay is unsafe.
             Subject::Open(p, _) => FeatureRequest::new(
                 FeatureMethod::Post,
@@ -163,12 +191,57 @@ impl CatalogCall {
                 self.limit(),
             )
             .with_body(p),
-            Subject::Position(command) => FeatureRequest::new(
+            Subject::Queue(intent) => {
+                let mut request = read(route::PLAY_QUEUE);
+                request.read_only = matches!(
+                    &intent.request.action,
+                    QueueAction::Latest | QueueAction::More { .. }
+                );
+                request.with_body(&intent.request)
+            }
+            Subject::Playlists(library, action) => {
+                let mut request = read(route::PLAYLISTS);
+                request.read_only = action.read_only();
+                request.with_body(&PlaylistRequest {
+                    expected: self.authority.scope.clone(),
+                    library: *library,
+                    action: action.clone(),
+                })
+            }
+            Subject::Download(p) => FeatureRequest::new(
+                FeatureMethod::Post,
+                route::OFFLINE,
+                self.limit(),
+            )
+            .with_body(&p.request),
+            Subject::Sync(report) => FeatureRequest::new(
+                FeatureMethod::Post,
+                route::OFFLINE_EVENT,
+                self.limit(),
+            )
+            .with_body(report),
+            Subject::Room(p) => FeatureRequest::new(
+                FeatureMethod::Post,
+                route::ROOM,
+                self.limit(),
+            )
+            .with_body(p),
+            Subject::Viewer(edit) => FeatureRequest::new(
+                FeatureMethod::Post,
+                route::VIEWER,
+                self.limit(),
+            )
+            .with_body(&ViewerRequest {
+                expected: self.authority.scope.clone(),
+                edit: edit.clone(),
+            }),
+            Subject::Position(command, evidence) => FeatureRequest::new(
                 FeatureMethod::Post,
                 route::POSITION,
                 self.limit(),
             )
             .with_body(&ScopedPosition {
+                evidence: evidence.clone(),
                 expected: self.authority.scope.clone(),
                 command: command.clone(),
             }),
@@ -202,6 +275,40 @@ impl CatalogSession {
             subject,
         })
     }
+    /// One Home read, or a submitted search. Restricted personal libraries
+    /// can never enter this request, even when this login can open them.
+    pub fn discover(
+        &self,
+        query: Option<&str>,
+    ) -> Result<CatalogCall, Refusal> {
+        let families = self
+            .libraries
+            .iter()
+            .filter(|l| {
+                l.enabled
+                    && !l.private
+                    && matches!(
+                        l.family,
+                        LibraryFamily::Music | LibraryFamily::MixedVideo
+                    )
+            })
+            .map(|l| (l.id, l.family))
+            .collect::<Vec<_>>();
+        let request = CatalogDiscoveryRequest {
+            expected: self.authority.scope.clone(),
+            libraries: families.iter().map(|(id, _)| *id).collect(),
+            query: query.map(|q| q.trim().to_owned()),
+        };
+        if !request.valid() {
+            return Err(Refusal::Invalid);
+        }
+        Ok(CatalogCall {
+            authority: self.authority.clone(),
+            family: None,
+            subject: Subject::Discover(request, families),
+        })
+    }
+
     /// Begin a title snapshot. Follow its returned continuation to advance.
     pub fn page(
         &self,
@@ -211,6 +318,7 @@ impl CatalogSession {
         let library = LibraryId(id(library)?);
         let p = PageRequest {
             library,
+            filter: None,
             limit,
             cursor: None,
         };
@@ -219,6 +327,29 @@ impl CatalogSession {
         }
         self.call(library, Subject::Page(p))
     }
+    /// Start a projected view, such as the album shelf or translated-title search.
+    pub fn browse(
+        &self,
+        library: &str,
+        view: &str,
+        query: &str,
+    ) -> Result<CatalogCall, Refusal> {
+        let library = LibraryId(id(library)?);
+        let p = PageRequest {
+            library,
+            filter: Some(CatalogFilter {
+                view: view.into(),
+                query: query.trim().into(),
+            }),
+            limit: PAGE_LIMIT,
+            cursor: None,
+        };
+        if !p.valid() {
+            return Err(Refusal::Invalid);
+        }
+        self.call(library, Subject::Page(p))
+    }
+
     /// Request invalidations since a committed publication revision.
     pub fn changes(
         &self,
@@ -261,6 +392,57 @@ impl CatalogSession {
         }
         self.call(parent.library, Subject::Children(p))
     }
+    fn video_libraries(&self) -> Result<Vec<LibraryId>, Refusal> {
+        let libraries = self
+            .libraries
+            .iter()
+            .filter(|l| {
+                l.enabled
+                    && l.family == LibraryFamily::MixedVideo
+                    && self.authority.libraries.contains(&l.id)
+            })
+            .map(|l| l.id)
+            .collect::<Vec<_>>();
+        if libraries.is_empty() {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(libraries)
+    }
+    /// Follow the exact member through this account's enabled directory.
+    pub fn collection_video(
+        &self,
+        kind: &str,
+        member: &str,
+    ) -> Result<CatalogCall, Refusal> {
+        let member =
+            collection_video_id(kind, id(member)?).ok_or(Refusal::Invalid)?;
+        Ok(CatalogCall {
+            authority: self.authority.clone(),
+            family: Some(LibraryFamily::MixedVideo),
+            subject: Subject::CollectionVideo(member, self.video_libraries()?),
+        })
+    }
+    /// Resolve the selected cut through the guest's own grants and directory.
+    /// The answer is an ordinary detail with only the identified rendition.
+    pub fn selected_video(
+        &self,
+        item: &str,
+        file: &str,
+        episode: bool,
+    ) -> Result<CatalogCall, Refusal> {
+        let selection = VideoSelection {
+            item: id(item)?,
+            file: id(file)?,
+            episode,
+        };
+        let libraries = self.video_libraries()?;
+        Ok(CatalogCall {
+            authority: self.authority.clone(),
+            family: Some(LibraryFamily::MixedVideo),
+            subject: Subject::Selection(selection, libraries),
+        })
+    }
+
     /// Read artwork, credits and available choices for a target.
     pub fn detail(
         &self,
@@ -268,6 +450,153 @@ impl CatalogSession {
     ) -> Result<CatalogCall, Refusal> {
         let target = target.reference()?;
         self.call(target.library, Subject::Detail(target))
+    }
+    /// Change only this viewer's spoiler preference for the selected series.
+    pub fn episode_titles(
+        &self,
+        target: &CatalogTarget,
+        viewer: &ViewerFacts,
+        hide: bool,
+    ) -> Result<CatalogCall, Refusal> {
+        let mut call = self.edit_viewer(
+            target,
+            viewer.revision,
+            viewer.favorite,
+            viewer.rating,
+            viewer.lyric_offset_ms,
+            viewer.dialogue.clone(),
+        )?;
+        if call.family != Some(LibraryFamily::MixedVideo) {
+            return Err(Refusal::Unsupported);
+        }
+        if let Subject::Viewer(edit) = &mut call.subject {
+            edit.hide_episode_titles = Some(hide);
+        }
+        Ok(call)
+    }
+
+    /// Choose which placement sequence drives Play and Home for this series.
+    pub fn choose_order(
+        &self,
+        target: &CatalogTarget,
+        viewer: &ViewerFacts,
+        scheme: String,
+    ) -> Result<CatalogCall, Refusal> {
+        if !anime_order(&scheme) {
+            return Err(Refusal::Invalid);
+        }
+        let mut call = self.edit_viewer(
+            target,
+            viewer.revision,
+            viewer.favorite,
+            viewer.rating,
+            viewer.lyric_offset_ms,
+            viewer.dialogue.clone(),
+        )?;
+        if call.family != Some(LibraryFamily::MixedVideo) {
+            return Err(Refusal::Unsupported);
+        }
+        if let Subject::Viewer(edit) = &mut call.subject {
+            edit.watch_order = Some(scheme);
+        }
+        Ok(call)
+    }
+
+    /// A deliberate, non-replayable action on an explicitly granted room.
+    pub fn room(
+        &self,
+        target: &CatalogTarget,
+        room: MusicRoom,
+        action: RoomAction,
+    ) -> Result<CatalogCall, Refusal> {
+        self.room_command(target, room, action, None)
+    }
+
+    /// Move between two granted queues using the remote queue owner's
+    /// operation. The client cannot submit queue IDs or remote URIs.
+    pub fn transfer_room(
+        &self,
+        target: &CatalogTarget,
+        from: MusicRoom,
+        destination: MusicRoom,
+    ) -> Result<CatalogCall, Refusal> {
+        self.room_command(target, from, RoomAction::Transfer, Some(destination))
+    }
+    fn room_command(
+        &self,
+        target: &CatalogTarget,
+        room: MusicRoom,
+        action: RoomAction,
+        destination: Option<MusicRoom>,
+    ) -> Result<CatalogCall, Refusal> {
+        let target = target.reference()?;
+        if !room.valid()
+            || (action == RoomAction::Transfer) != destination.is_some()
+            || destination
+                .as_ref()
+                .is_some_and(|to| !to.valid() || to.key == room.key)
+            || matches!(action, RoomAction::Louder | RoomAction::Quieter)
+                && !room.volume
+        {
+            return Err(Refusal::Invalid);
+        }
+        let call = self.call(
+            target.library,
+            Subject::Room(RoomRequest {
+                expected: self.authority.scope.clone(),
+                target,
+                room,
+                destination,
+                action,
+            }),
+        )?;
+        if call.family != Some(LibraryFamily::Music) {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(call)
+    }
+
+    /// Save only user-controlled fields, using the last received edit revision.
+    pub fn edit_viewer(
+        &self,
+        target: &CatalogTarget,
+        revision: i64,
+        favorite: bool,
+        rating: u8,
+        lyric_offset_ms: i32,
+        dialogue: Option<String>,
+    ) -> Result<CatalogCall, Refusal> {
+        if !(0..i64::MAX).contains(&revision)
+            || rating > 5
+            || lyric_offset_ms.unsigned_abs() > 30_000
+        {
+            return Err(Refusal::Invalid);
+        }
+        let target = target.reference()?;
+        if dialogue
+            .as_deref()
+            .is_some_and(|code| !valid_dialogue(code))
+        {
+            return Err(Refusal::Invalid);
+        }
+        let edit = ViewerEdit {
+            target,
+            revision,
+            favorite,
+            rating,
+            lyric_offset_ms,
+            dialogue,
+            watch_order: None,
+            hide_episode_titles: None,
+        };
+        let call = self.call(target.library, Subject::Viewer(edit))?;
+        if !matches!(
+            call.family,
+            Some(LibraryFamily::Music | LibraryFamily::MixedVideo)
+        ) {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(call)
     }
     /// Request a supported experience for a known, available item.
     pub fn open(
@@ -313,7 +642,7 @@ impl CatalogSession {
                 kind,
             ),
         )?;
-        if call.family != Some(kind.family()) {
+        if !call.family.is_some_and(|f| f.accepts_kind(kind)) {
             return Err(Refusal::Invalid);
         }
         Ok(call)
@@ -336,6 +665,17 @@ pub enum CatalogData {
     Directory(CatalogSession),
     /// A scoped management response.
     Managed(CatalogManaged),
+    /// An account playlist page or edit result.
+    Playlists(CatalogPlaylists),
+    /// A save acknowledgement, an empty queue, or a complete restart point.
+    Queue {
+        /// Present only on the final, fully verified read.
+        lineup: Option<CatalogLineup>,
+        /// Position for this occurrence and verified source revision.
+        position_ms: Option<u64>,
+    },
+    /// Current locally hosted rows on Home or Search.
+    Shelves(Vec<CatalogShelf>),
     /// A title window.
     Page(CatalogPage),
     /// An invalidation window.
@@ -348,4 +688,8 @@ pub enum CatalogData {
     Opened(OpenedCatalogItem),
     /// A position acknowledgement.
     Receipt(CatalogReceipt),
+    /// Permission to keep the selected representation temporarily.
+    Download(Box<CatalogDownload>),
+    /// Receipt of an offline playback.
+    Sync(CatalogSync),
 }

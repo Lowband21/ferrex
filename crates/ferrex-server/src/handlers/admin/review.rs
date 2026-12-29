@@ -1,6 +1,8 @@
 //! Looking at files without a title or with a doubtful one, and deciding
 //! about them.
 
+mod metadata;
+
 use crate::infra::{
     app_state::AppState,
     author::unrecorded,
@@ -139,4 +141,31 @@ pub async fn picture(
         ),
     ];
     Ok((headers, picture).into_response())
+}
+
+/// Review overlays are authorized like the existing Decide action. The
+/// library is checked again inside the transaction, including on preview.
+pub async fn local(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Extension(author): Extension<Author>,
+    Json(request): Json<ferrex_core::api::types::catalog::ReviewLocalRequest>,
+) -> Answer<ferrex_core::api::types::catalog::LocalReviewPage> {
+    use ferrex_core::error::MediaError;
+    if crate::infra::demo_mode::is_demo_mode(&state) {
+        return Err(AppError::conflict(
+            "Changes are unavailable on the demo server.",
+        ));
+    }
+    let store = crate::handlers::catalog::repository(&state).by(author);
+    let result = metadata::review(&state,&store,&corpus,request).await.map_err(|e| match e {
+            MediaError::NotFound(_) => gone(),
+            MediaError::Conflict(_) | MediaError::RetryableTransaction(_) =>
+                AppError::conflict("The selection changed. Reload the files and preview again."),
+            MediaError::InvalidMedia(_) => AppError::bad_request("Check the entered fields and selection."),
+            _ => unrecorded(e),
+        })?;
+    Ok(Json(ApiResponse::success(result)))
 }

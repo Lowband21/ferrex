@@ -1,6 +1,7 @@
 CollectionItemsPage {
     items: [
         CollectionItem {
+            catalog: None,
             key: "movie:00000000-0000-4000-8000-000000000101",
             item: ContentId {
                 kind: Movie,
@@ -15,6 +16,7 @@ CollectionItemsPage {
             position: 0,
         },
         CollectionItem {
+            catalog: None,
             key: "series:00000000-0000-4000-8000-000000000201",
             item: ContentId {
                 kind: Series,
@@ -27,6 +29,7 @@ CollectionItemsPage {
             position: 1,
         },
         CollectionItem {
+            catalog: None,
             key: "season:00000000-0000-4000-8000-000000000301",
             item: ContentId {
                 kind: Season,
@@ -39,6 +42,7 @@ CollectionItemsPage {
             position: 2,
         },
         CollectionItem {
+            catalog: None,
             key: "episode:00000000-0000-4000-8000-000000000401",
             item: ContentId {
                 kind: Episode,

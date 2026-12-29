@@ -47,6 +47,9 @@ pub struct Connections {
     pub file: String,
     /// Keys that other programs use here, by their names.
     pub keys: Vec<Key>,
+    /// Music libraries an administrator can expose through a separate read-only key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub music_sources: Vec<(uuid::Uuid, String)>,
     /// Where messages go, by their names.
     pub targets: Vec<Target>,
     /// Programs that bring films and series, by their names.
@@ -74,7 +77,7 @@ pub struct Key {
 
 /// What a key opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "String", into = "String")]
 pub enum May {
     /// How the server is and what it does.
     Look,
@@ -82,12 +85,51 @@ pub enum May {
     Scan,
     /// What an administrator may do, except about people.
     Everything,
+    /// Read music from one ordinary library via the OpenSubsonic routes only.
+    Music(uuid::Uuid),
     /// Something a newer server knows.
-    #[serde(other)]
     Unknown,
 }
 
+impl From<String> for May {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "look" => Self::Look,
+            "scan" => Self::Scan,
+            "everything" => Self::Everything,
+            text => text
+                .strip_prefix("music:")
+                .and_then(|s| s.parse::<uuid::Uuid>().ok())
+                .filter(|id| !id.is_nil())
+                .map_or(Self::Unknown, Self::Music),
+        }
+    }
+}
+
+impl From<May> for String {
+    fn from(value: May) -> Self {
+        match value {
+            May::Look => "look".into(),
+            May::Scan => "scan".into(),
+            May::Everything => "everything".into(),
+            May::Music(id) => format!("music:{id}"),
+            May::Unknown => "unknown".into(),
+        }
+    }
+}
+
 impl May {
+    /// Scope controls appear only when there are enabled, visible libraries.
+    pub fn levels(music: &[(uuid::Uuid, String)]) -> Vec<(Self, String)> {
+        Self::ALL
+            .into_iter()
+            .map(|may| (may, may.title().to_owned()))
+            .chain(music.iter().map(|(id, name)| {
+                (Self::Music(*id), format!("Music · {name}"))
+            }))
+            .collect()
+    }
+
     /// Those to choose from, the least first.
     pub const ALL: [Self; 3] = [Self::Look, Self::Scan, Self::Everything];
 
@@ -97,6 +139,7 @@ impl May {
             Self::Look => "Look",
             Self::Scan => "Look and scan",
             Self::Everything => "Everything",
+            Self::Music(_) => "OpenSubsonic · read music",
             Self::Unknown => "Unknown",
         }
     }
@@ -113,6 +156,9 @@ impl May {
                 "Does what an administrator may do, except change accounts \
                  and how people sign in, make keys, restore backups and \
                  erase the server"
+            }
+            Self::Music(_) => {
+                "Lets Music Assistant browse and stream one Music library. Use this as its API token over HTTPS. Keep query strings out of proxy logs."
             }
             Self::Unknown => "Update this app to see what it does",
         }

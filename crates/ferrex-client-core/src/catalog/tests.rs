@@ -231,6 +231,23 @@ fn video_recording_visualization_and_audio_use_the_same_segment_clock() {
         let plan = opened(&call, value.clone());
         let clock = plan.timeline(&grant(), &uid(7)).unwrap();
         assert_eq!(clock.resume_source_ms, Some(15_375));
+        if mode == Presentation::Video {
+            let clip = plan.playback(&grant()).unwrap();
+            assert_eq!(
+                (clip.clip_start_ms, clip.duration_ms, clip.resume_ms),
+                (Some(15_000), Some(4_000), Some(375))
+            );
+            assert!(plan.save_time(&grant(), &uid(30), 2, 4_000).is_err());
+            let write = plan.save_time(&grant(), &uid(30), 2, 1_005).unwrap();
+            let body: Value = serde_json::from_slice(
+                &write.request(&grant()).unwrap().body.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                body["command"]["bookmark"]["location"]["offset_ms"],
+                1_005
+            );
+        }
         assert!(clock.audio);
         assert_eq!(clock.video_surface, mode == Presentation::Video);
         assert_eq!(clock.visualize, mode == Presentation::Visualize);
@@ -308,6 +325,23 @@ fn generic_playback_cannot_reinterpret_a_film_or_cross_the_end_of_a_part() {
     let playback = plan.playback(&grant()).unwrap();
     assert!(!playback.video);
     assert_eq!(playback.duration_ms, Some(25_000));
+    assert_eq!(playback.audio_kbps, None);
+    assert!(plan.listening_at(&grant(), 64).is_err());
+    let mobile = plan.listening_at(&grant(), 128).unwrap();
+    let source = plan.resource(&grant(), &playback.part, 0).unwrap();
+    let limited = mobile.resource(&grant(), &playback.part, 0).unwrap();
+    assert_eq!(source.lease_value, limited.lease_value);
+    assert_eq!(limited.path, format!("{}/audio/128", source.path));
+    assert_eq!(mobile.playback(&grant()).unwrap().audio_kbps, Some(128));
+    assert_eq!(
+        mobile.playback(&grant()).unwrap().duration_ms,
+        playback.duration_ms
+    );
+    assert!(
+        mobile
+            .resource(&grant(), &playback.part, limited.expires_ms)
+            .is_err()
+    );
     assert!(plan.save_time(&grant(), &uid(30), 0, 25_000).is_err());
     let call = plan.save_time(&grant(), &uid(30), 0, 15_000).unwrap();
     let body: Value =
@@ -546,14 +580,320 @@ fn direct_play_needs_a_whole_asset_and_an_implemented_output() {
         panic!()
     };
     assert!(detail.choices.iter().all(|c| c.available));
-    for c in &detail.choices[0..3] {
+    for c in &detail.choices[0..2] {
         assert!(!c.playable);
         assert!(catalog.play(&detail, Some(&c.rendition)).is_err());
     }
+    // A whole music video is now an explicit supported choice. The
+    // ordinary album action still opens the actual audio-only track.
+    let video = &detail.choices[2];
+    assert!(video.playable);
+    let watch = catalog.play(&detail, Some(&video.rendition)).unwrap();
+    let bytes = watch.request(&grant()).unwrap().body.unwrap();
+    let command = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert_eq!(command["rendition"], uid(8));
+    assert_eq!(command["presentation"], "video");
     let play = catalog.play(&detail, None).unwrap();
     let bytes = play.request(&grant()).unwrap().body.unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap()["rendition"],
-        uid(10)
+    let command = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert_eq!(command["rendition"], uid(10));
+    assert_eq!(command["presentation"], "audio");
+    let mut no_audio = detail.clone();
+    no_audio.choices.pop();
+    assert!(catalog.play(&no_audio, None).is_err());
+}
+
+#[test]
+fn playlists_bind_the_library_revision_and_occurrence_without_deduplicating_titles()
+ {
+    let s = session("music");
+    let list = CatalogPlaylist {
+        library: uid(3),
+        id: uid(8),
+        revision: 7,
+        name: "Test".into(),
+        rule: None,
+        imported: false,
+    };
+    let read = s
+        .playlists(&uid(3), CatalogListAction::Read { list: list.clone() })
+        .unwrap();
+    let mut body = json!({
+        "library":uid(3), "next": null,
+        "lists":[{"key":{"id":uid(8),"revision":7},"name":"Test","rule":null,"imported":false}],
+        "entries":[
+            {"id":uid(11),"title":title("music.recording")},
+            {"id":uid(12),"title":title("music.recording")}
+        ]
+    });
+    let decode = |body: &Value| {
+        read.decode(&grant(), 1, 200, None, &answer(body.clone()))
+    };
+    let CatalogData::Playlists(page) = decode(&body).unwrap().data else {
+        panic!()
+    };
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[0].title, page.entries[1].title);
+    assert_ne!(page.entries[0].id, page.entries[1].id);
+    body["entries"][1]["id"] = json!(uid(11));
+    assert!(decode(&body).is_err());
+    body["entries"][1]["id"] = json!(uid(12));
+    body["entries"][1]["title"]["target"]["library"] = json!(uid(9));
+    assert!(decode(&body).is_err());
+    body["entries"] = json!([]);
+    body["lists"][0]["key"]["revision"] = json!(8);
+    assert!(decode(&body).is_err());
+    let append = CatalogListAction::Append {
+        list,
+        items: vec![CatalogTarget {
+            library: uid(9),
+            item: uid(4),
+        }],
+    };
+    assert!(s.playlists(&uid(3), append).is_err());
+}
+
+#[test]
+fn discovery_rejects_stale_accounts_wrong_families_and_duplicate_suggestions() {
+    let music = session("music");
+    let call = music.discover(None).unwrap();
+    let query = music.discover(Some("Sample")).unwrap();
+    let mut data =
+        json!([{"section":"listening","entry":title("music.recording")}]);
+    let raw = answer(data.clone());
+    let CatalogData::Shelves(rows) =
+        call.decode(&grant(), 1, 200, None, &raw).unwrap().data
+    else {
+        panic!()
+    };
+    assert_eq!(rows[0].key, "listening");
+    assert_eq!(rows[0].titles[0].target.library, uid(3));
+    assert!(query.decode(&grant(), 1, 200, None, &raw).is_err());
+    data[0]["section"] = json!("music_matches");
+    let matches = answer(data.clone());
+    query.decode(&grant(), 1, 200, None, &matches).unwrap();
+    let mut stale = grant();
+    stale.corpus_revision += 1;
+    assert!(query.decode(&stale, 1, 200, None, &matches).is_err());
+    assert!(
+        session("mixed_video")
+            .discover(Some("Sample"))
+            .unwrap()
+            .decode(&grant(), 1, 200, None, &matches)
+            .is_err()
     );
+    assert!(session("movies").discover(None).is_err());
+    assert!(music.discover(Some("  ")).is_err());
+    let dup = answer(json!([data[0], data[0]]));
+    assert!(query.decode(&grant(), 1, 200, None, &dup).is_err());
+    data[0]["entry"]["target"]["library"] = json!(uid(33));
+    assert!(query.decode(&grant(), 1, 200, None, &answer(data)).is_err());
+}
+
+#[test]
+fn local_anime_never_reinterprets_a_catalog_id_as_a_film_ticket() {
+    let title = CatalogTitle::from(
+        serde_json::from_value::<Summary>(title("film.movie")).unwrap(),
+    );
+    let catalog = session("mixed_video");
+    assert!(catalog.reference(&grant(), &title).is_err());
+    assert!(session("movies").reference(&grant(), &title).is_ok());
+
+    let call = review("mixed_video", "film.movie", Presentation::Video);
+    let mut value = manifest("film.movie", "audio_video", "video");
+    assert!(
+        !opened(&call, value.clone())
+            .summary(&grant())
+            .unwrap()
+            .film_ticket
+    );
+    value["delivery"] = json!("film_ticket");
+    value["lease"] = Value::Null;
+    assert!(call.decode(&grant(), 1, 200, None, &answer(value)).is_err());
+}
+
+#[test]
+fn room_actions_have_no_automatic_replay_and_require_music() {
+    let target = CatalogTarget {
+        library: uid(3),
+        item: uid(4),
+    };
+    let room = MusicRoom {
+        key: "a".repeat(64),
+        name: "Study".into(),
+        volume: false,
+    };
+    assert!(
+        session("music")
+            .transfer_room(&target, room.clone(), room.clone())
+            .is_err()
+    );
+    let other = MusicRoom {
+        key: "b".repeat(64),
+        name: "Kitchen".into(),
+        volume: true,
+    };
+    assert!(
+        !session("music")
+            .transfer_room(&target, room.clone(), other)
+            .unwrap()
+            .request(&grant())
+            .unwrap()
+            .read_only
+    );
+    let call = session("music")
+        .room(&target, room.clone(), RoomAction::Append)
+        .unwrap();
+    assert!(!call.request(&grant()).unwrap().read_only);
+    assert!(
+        session("mixed_video")
+            .room(&target, room, RoomAction::Stop)
+            .is_err()
+    );
+}
+
+#[test]
+fn offline_copy_requires_a_separate_bounded_grant_and_never_contains_the_stream_token()
+ {
+    let mut s = session("music");
+    let source = review("music", "music.recording", Presentation::Audio);
+    let plan = opened(&source, manifest("music.recording", "audio", "audio"));
+    let call = s
+        .detail(&CatalogTarget {
+            library: uid(3),
+            item: uid(4),
+        })
+        .unwrap();
+    let body = answer(json!({
+        "summary":title("music.recording"),"orderings":[],"credits":[],"more_credits":false,
+        "artwork":[],"renditions":[{"edition":uid(5),"rendition":uid(6),"content":"audio","available":true}]
+    }));
+    let CatalogData::Detail(detail) =
+        call.decode(&grant(), 1, 200, None, &body).unwrap().data
+    else {
+        panic!()
+    };
+    assert!(s.download(&grant(), &plan, &detail, &uid(13), 10).is_err());
+    s.controls = Some(LibraryControls {
+        offline_days: 1,
+        ..Default::default()
+    });
+    let request = s.download(&grant(), &plan, &detail, &uid(13), 10).unwrap();
+    assert!(!request.request(&grant()).unwrap().read_only);
+    let mut p = json!({"id":uid(17),"installation":uid(13),"target":target(),
+        "issued_ms":10,"expires_ms":86_400_010,"byte_len":16000,"media_type":"audio/flac"});
+    let CatalogData::Download(copy) = request
+        .decode(&grant(), 10, 200, None, &answer(p.clone()))
+        .unwrap()
+        .data
+    else {
+        panic!()
+    };
+    assert_eq!(copy.permit, uid(17));
+    assert!(!serde_json::to_string(&copy).unwrap().contains(&uid(9)));
+    assert!(
+        request
+            .decode(&grant(), 86_400_010, 200, None, &answer(p.clone()))
+            .is_err()
+    );
+    for (key, value) in [
+        ("installation", json!(uid(2))),
+        ("expires_ms", json!(86_400_011)),
+        ("id", json!(uid(9))),
+        ("media_type", json!("video/mp4")),
+    ] {
+        let old = p[key].take();
+        p[key] = value;
+        assert!(
+            request
+                .decode(&grant(), 10, 200, None, &answer(p.clone()))
+                .is_err()
+        );
+        p[key] = old;
+    }
+}
+
+#[test]
+fn catalog_queue_preserves_duplicate_positions_and_rejects_an_invalid_permutation()
+ {
+    let mut catalog = session("music");
+    assert!(catalog.resume_queue(&uid(3)).is_err());
+    catalog.controls = Some(LibraryControls {
+        resume_queue: true,
+        ..Default::default()
+    });
+    let read = catalog.resume_queue(&uid(3)).unwrap();
+    let row = title("music.recording");
+    let mut reply = json!({"window":{
+        "library":uid(3),"id":uid(16),"revision":9,"sequence":14,"start":0,"total":3,"at":1,
+        "position_ms":3100,"finished":false,"repeat":"all","original":[2,0,1],
+        "titles":[row.clone(),row.clone(),row]
+    }});
+    let decode =
+        |r: &Value| read.decode(&grant(), 1, 200, None, &answer(r.clone()));
+    let CatalogData::Queue {
+        lineup: Some(mut queue),
+        position_ms,
+    } = decode(&reply).unwrap().data
+    else {
+        panic!()
+    };
+    assert_eq!(position_ms, Some(3100));
+    let plan = opened(
+        &review("music", "music.recording", Presentation::Audio),
+        manifest("music.recording", "audio", "audio"),
+    );
+    assert!(queue.claim_move(&grant(), &plan).unwrap().is_none());
+    let moving = catalog
+        .move_queue(&uid(3))
+        .unwrap()
+        .decode(&grant(), 1, 200, None, &answer(reply.clone()))
+        .unwrap();
+    let CatalogData::Queue {
+        lineup: Some(active),
+        ..
+    } = moving.data
+    else {
+        panic!()
+    };
+    let claim = active.claim_move(&grant(), &plan).unwrap().unwrap();
+    assert!(!claim.request(&grant()).unwrap().read_only);
+    assert!(active.claim_move(&grant(), &plan).unwrap().is_none());
+    let Subject::Queue(intent) = &claim.subject else {
+        panic!()
+    };
+    let QueueAction::Move {
+        lease, successor, ..
+    } = &intent.request.action
+    else {
+        panic!()
+    };
+    let approved = json!({"moved":{"id":uid(16),"sequence":14,"lease":lease,"successor":successor,"position_ms":4300}});
+    let result = claim
+        .decode(&grant(), 1, 200, None, &answer(approved.clone()))
+        .unwrap();
+    assert!(matches!(
+        result.data,
+        CatalogData::Queue {
+            lineup: None,
+            position_ms: Some(4300)
+        }
+    ));
+    let mut wrong = approved;
+    wrong["moved"]["sequence"] = json!(13);
+    assert!(
+        claim
+            .decode(&grant(), 1, 200, None, &answer(wrong))
+            .is_err()
+    );
+    assert_eq!(queue.current().unwrap().number, 2);
+    assert_eq!(queue.window(0, 2).repeat, CatalogRepeat::All);
+    queue.shuffle(0);
+    assert_eq!(queue.window(0, 3).index, 2);
+    assert_eq!(queue.current().unwrap().number, 2);
+    reply["window"]["original"] = json!([2, 2, 1]);
+    assert!(decode(&reply).is_err());
+    reply["window"]["original"] = json!([]);
+    reply["window"]["titles"][0]["target"]["library"] = json!(uid(8));
+    assert!(decode(&reply).is_err());
 }

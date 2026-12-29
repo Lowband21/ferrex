@@ -29,6 +29,8 @@ struct HomeScreen: View {
         ScrollViewReader { proxy in
             PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 20) {
+                    CatalogDiscoveries(store: store, navigator: navigator, term: nil)
+                        .id(store.features?.session?.generation)
                     if presentation.rows.isEmpty {
                         BrowseEmptyState(
                             title: presentation.title, message: presentation.message,

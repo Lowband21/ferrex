@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_listening_links WHERE account_id=$1 AND library_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "27c62d013c2efcb920c053773c087ca40556bb9d578d792b6f197bc3dac0b248"
+}

@@ -104,6 +104,7 @@ impl CollectionItemIdentity {
 /// Current catalog/availability state for one logical collection item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionResolvedItem {
+    pub catalog: Option<ferrex_model::catalog::ItemRef>,
     pub item_key: CollectionMemberKey,
     pub media_id: MediaID,
     pub title: Option<String>,
@@ -472,6 +473,7 @@ pub mod test_support {
                 state.resolved.insert(
                     item.item_key.clone(),
                     CollectionResolvedItem {
+                        catalog: None,
                         item_key: item.item_key.clone(),
                         media_id: item.media_id,
                         title: Some(item.title.clone()),
@@ -1036,6 +1038,7 @@ pub mod test_support {
                 .map(|item| {
                     state.resolved.get(&item.item_key).cloned().unwrap_or_else(
                         || CollectionResolvedItem {
+                            catalog: None,
                             item_key: item.item_key.clone(),
                             media_id: item.media_id,
                             title: None,

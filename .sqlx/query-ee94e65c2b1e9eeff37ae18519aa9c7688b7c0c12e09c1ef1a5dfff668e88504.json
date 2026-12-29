@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_listening_transfers SET undo=NULL\n         WHERE account_id=$1 AND library_id=$2 AND undo IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ee94e65c2b1e9eeff37ae18519aa9c7688b7c0c12e09c1ef1a5dfff668e88504"
+}

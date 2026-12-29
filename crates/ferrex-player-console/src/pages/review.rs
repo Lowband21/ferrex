@@ -43,6 +43,11 @@ pub(super) fn view<'a>(
     room: Room,
 ) -> Parts<'a, Message> {
     let review = &desk.console.review;
+    if review.local.visible() {
+        let (list, main) = local_review(desk, kit);
+        return Parts::new(main.map(Message::Desk))
+            .list(LIST, list.map(Message::Desk));
+    }
     let Some(known) = review.known() else {
         let Some(why) = review.trouble() else {
             return Parts::waiting(desk, kit).map(Message::Desk);
@@ -124,7 +129,15 @@ fn files<'a>(
 /// Shows one library alone, if there are several.
 fn libraries<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
     let all = &desk.console.libraries.as_ref()?.all;
-    if all.len() < 2 {
+    if all.len() < 2
+        && !all.iter().any(|library| {
+            matches!(
+                library.kind,
+                ferrex_console::libraries::Kind::Music
+                    | ferrex_console::libraries::Kind::Anime
+            )
+        })
+    {
         return None;
     }
     let every = (None, "All libraries");
@@ -690,4 +703,179 @@ fn part<'a>(
         .padding(kit.pad(space::GAP, space::EDGE))
         .edge(Side::Top, tone::seam())
         .into()
+}
+
+fn local_review<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+) -> (Element<'a, Do>, Element<'a, Do>) {
+    use ferrex_console::review::local::Action;
+    let form = &desk.console.review.local;
+    let edit = Do::LocalReview;
+    let find = field::text(kit, &form.query)
+        .id("review:local:query")
+        .placeholder("File, title or credit")
+        .on_input(|value| Do::LocalReview(Action::Query(value)))
+        .on_submit(edit(Action::Find));
+    let filters = row![
+        action(kit, "Find")
+            .busy(form.busy())
+            .on_press(edit(Action::Find)),
+        action(
+            kit,
+            if form.edited {
+                "All files"
+            } else {
+                "Edited only"
+            }
+        )
+        .on_press(edit(Action::Edited)),
+        action(
+            kit,
+            if form.count() == form.rows().len() {
+                "Clear"
+            } else {
+                "Select page"
+            }
+        )
+        .on_press(edit(Action::All)),
+    ]
+    .spacing(kit.px(6.0))
+    .wrap();
+    let files = form.rows().iter().map(|item| {
+        let id = item.target.id;
+        let mark = match item.retain_audio {
+            Some(true) => "Confirmed · ",
+            Some(false) => "Changed file · ",
+            None if item.corrected => "Edited · ",
+            None => "",
+        };
+        let label = column![
+            label(kit, item.current.as_str()).strong().fill(),
+            label(kit, format!("{mark}{}", item.filename))
+                .size(Type::Small)
+                .ink(Ink::Dim)
+                .fill(),
+        ];
+        ruled(kit, label)
+            .height(60.0)
+            .selected(form.picked(id))
+            .id(format!("review:local:{id}"))
+            .on_press(edit(Action::Select(id)))
+            .into()
+    });
+    let more = form
+        .more()
+        .then(|| action(kit, "Next page").on_press(edit(Action::Next)));
+    let left = Column::new()
+        .push(libraries(desk, kit))
+        .push(find)
+        .push(filters)
+        .push(scroll(kit, Column::new().extend(files).push(more)))
+        .spacing(kit.px(8.0));
+    let mut body = Column::new().spacing(kit.px(10.0)).padding(kit.px(14.0));
+    body = body.push(
+        label(kit, format!("Review · {} selected", form.count())).strong(),
+    );
+    if let Some(message) = &form.notice {
+        body = body.push(prose(kit, message, Type::Small, Ink::Attention));
+    }
+    if form.count() == 0 {
+        body = body.push(label(kit,"Select a file or several files to review their tags and placement."));
+    } else if let Some(rows) = form.comparison() {
+        for row in rows {
+            body = body
+                .push(label(kit, row.filename.as_str()).strong())
+                .push(prose(kit, &row.current, Type::Small, Ink::Dim))
+                .push(prose(
+                    kit,
+                    row.proposed.as_deref().unwrap_or_default(),
+                    Type::Small,
+                    Ink::Soft,
+                ));
+        }
+        body = body.push(
+            row![
+                action(kit, "Back to editing").on_press(edit(Action::Cancel)),
+                action(kit, "Apply corrections")
+                    .lead()
+                    .busy(form.busy())
+                    .on_press(edit(Action::Apply)),
+            ]
+            .spacing(kit.px(8.0)),
+        );
+    } else {
+        for row in form
+            .rows()
+            .iter()
+            .filter(|r| form.picked(r.target.id))
+            .take(3)
+        {
+            body = body
+                .push(label(kit, row.filename.as_str()).strong())
+                .push(prose(kit, &row.scanned, Type::Small, Ink::Dim));
+            if row.corrected {
+                body =
+                    body.push(prose(kit, &row.current, Type::Small, Ink::Soft));
+            }
+        }
+        body = body.push(
+            label(
+                kit,
+                "Blank fields keep their current values. Files stay unchanged.",
+            )
+            .ink(Ink::Dim),
+        );
+        for (key, value) in form.form() {
+            let name = key.label(form.music);
+            let input = field::text(kit, value)
+                .placeholder("Keep current")
+                .id(format!("review:local:{key:?}"))
+                .on_input(move |text| Do::LocalReview(Action::Edit(key, text)));
+            body =
+                body.push(column![label(kit, name).size(Type::Small), input]);
+        }
+        let undo = form
+            .rows()
+            .iter()
+            .filter(|r| form.picked(r.target.id))
+            .all(|r| r.undo);
+        if !form.music && (3..=6).contains(&form.count()) {
+            body = body.push(
+                action(kit, "Find openings and endings")
+                    .busy(form.busy())
+                    .on_press(edit(Action::DetectScenes)),
+            );
+        }
+        if let Some(name) = form.retag_label() {
+            body = body.push(
+                action(kit, name)
+                    .busy(form.busy())
+                    .on_press(edit(Action::Retag)),
+            );
+        }
+        if let Some(name) = form.lookup() {
+            body = body.push(
+                action(kit, name)
+                    .busy(form.busy())
+                    .on_press(edit(Action::Lookup)),
+            );
+        }
+        body = body.push(
+            row![
+                action(kit, "Preview")
+                    .lead()
+                    .busy(form.busy())
+                    .on_press(edit(Action::Preview)),
+                action(kit, "Preview undo")
+                    .disabled(!undo)
+                    .on_press(edit(Action::Undo)),
+                action(kit, "Restore scanned tags")
+                    .on_press(edit(Action::Reset)),
+            ]
+            .spacing(kit.px(6.0))
+            .wrap(),
+        );
+    }
+    (panel(left).into(), panel(scroll(kit, body)).into())
 }

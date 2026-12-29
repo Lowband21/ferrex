@@ -37,6 +37,12 @@ The full path of a folder. Counts after a restart. Variable: `FERREX__FOLDERS__M
 
 The full path of a folder. Counts after a restart. Variable: `FERREX__FOLDERS__CACHE` or `CACHE_DIR`.
 
+### `folders.music`
+
+**Music folder.** Optional dedicated folder for Music libraries. When set, Music can use this folder or its subfolders. Other library types use the media folder.
+
+The full path of a folder. Counts after a restart. Variable: `FERREX__FOLDERS__MUSIC`.
+
 ### `folders.images`
 
 **Artwork folder.** Posters and backgrounds. Leave it empty to keep them in the cache folder.
@@ -809,11 +815,47 @@ A number from 1 to 16 questions. Default: `1`. Counts after a restart. Variable:
 
 Features still being tested. Each one stays off until you turn it on.
 
+### `experimental.music`
+
+**Music libraries (Experimental).** Offer Music in Add Library. Music uses normal library permissions and can include videos. Turning this off hides these libraries and stops their scans on restart. Files and listening history are retained.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__MUSIC`.
+
+### `experimental.music_bridge`
+
+**Music Assistant and OpenSubsonic (Experimental).** With Music enabled, allow read-only program keys for individual Music libraries. Use TLS and hide query strings in proxy logs. Each key can be revoked in Connections.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__MUSIC_BRIDGE`.
+
+### `experimental.anime`
+
+**Anime libraries (Experimental).** Offer Anime in Add Library for films and series in one library. Turning this off hides these libraries and stops their scans on restart. Files and viewing history are retained.
+
+On or off. Default: `off`. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__ANIME`.
+
 ### `experimental.story`
 
 **Story (Experimental).** Offers captioned replay and Find my place. Viewers can opt into personal history for reminders, recovery points and saved edits. Turning this off blocks access and recording without deleting their data.
 
 On or off. Default: `off`. Variable: `FERREX__EXPERIMENTAL__STORY`.
+
+### `experimental.music_rooms`
+
+**Music Assistant room access.** Optional secret JSON profile for connected speakers. Requires Music and the OpenSubsonic bridge. Grant specific accounts and queues only. A blank profile disables room control.
+
+A secret. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__MUSIC_ROOMS`.
+
+### `experimental.review_sources`
+
+**Metadata sources for Review.** Optional secret JSON profile. Enable Shoko or MusicBrainz by library ID for manual lookups in Review. A blank value disables provider requests.
+
+A secret. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__REVIEW_SOURCES`.
+
+### `experimental.offline_days`
+
+**Offline copies of music and anime.** How long an authorized device can play downloaded items without reconnecting. Zero disables new downloads and renewals. Expiry still applies on disconnected devices. Requires permission to stream and download.
+
+A number from 0 to 30 days. Default: `0`. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__OFFLINE_DAYS`.
 
 ## Backups
 

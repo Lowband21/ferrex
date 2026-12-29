@@ -61,6 +61,9 @@ class FerrexPlaybackService : MediaLibraryService() {
     private var resumeToken: Any? = null
     private var resumeItem: MediaItem? = null
     private var resumeArmed = false
+    private data class CarChoice(val library: CarLibrary, val item: MediaItem)
+    private var offered: CarChoice? = null
+    private var armed: CarChoice? = null
     private var pausedRelease: Job? = null
     private var idle: ExoPlayer? = null
     private var delegated: Player? = null
@@ -113,8 +116,9 @@ class FerrexPlaybackService : MediaLibraryService() {
         val empty = ExoPlayer.Builder(this).build().also { idle = it }
         session = MediaLibrarySession.Builder(this, decorated(empty), libraryCallback)
             .apply { contentIntent?.let(::setSessionActivity) }
-            .setBitmapLoader(ArtworkSessionBitmapLoader { artwork.value })
+            .setBitmapLoader(ArtworkSessionBitmapLoader { activeArtwork() })
             .build().also(::addSession)
+        MusicOutput.changed = { selectSessionPlayer() }
         owner.onLocalPlayerChanged = { selectSessionPlayer() }
         owner.onPlaybackChanged = { updateNotification() }
         selectSessionPlayer()
@@ -126,6 +130,17 @@ class FerrexPlaybackService : MediaLibraryService() {
 
     private fun trustedResume(session: MediaSession, info: MediaSession.ControllerInfo): Boolean =
         info.packageName == packageName || systemBrowser(info) || session.isMediaNotificationController(info)
+
+    private fun carLibrary(): CarLibrary? {
+        val audio = MusicOutput.selected() as? MusicSession ?: return null
+        if (BuildConfig.FLAVOR == "tv" || delegated !== audio.player || host?.activeRoute != null) return null
+        return audio.carLibrary()
+    }
+
+    private fun carBrowser(info: MediaSession.ControllerInfo): CarLibrary? {
+        if (!info.isTrusted || session?.isAutoCompanionController(info) != true) return null
+        return carLibrary()
+    }
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
         @Suppress("DEPRECATION")
@@ -152,7 +167,8 @@ class FerrexPlaybackService : MediaLibraryService() {
             if (delegated === idle && playerCommand == Player.COMMAND_PLAY_PAUSE && !trustedResume(session, controller)) {
                 return SessionError.ERROR_PERMISSION_DENIED
             }
-            if (playerCommand == Player.COMMAND_SET_MEDIA_ITEM) return SessionError.ERROR_PERMISSION_DENIED
+            if (playerCommand == Player.COMMAND_SET_MEDIA_ITEM && carBrowser(controller) == null)
+                return SessionError.ERROR_PERMISSION_DENIED
             return if (session.player.isCommandAvailable(playerCommand)) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
         }
 
@@ -168,6 +184,9 @@ class FerrexPlaybackService : MediaLibraryService() {
         override fun onGetLibraryRoot(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
+            carBrowser(browser)?.let { library ->
+                return Futures.immediateFuture(LibraryResult.ofItem(library.root(), params))
+            }
             if (params?.isRecent != true || !systemBrowser(browser)) {
                 return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
             }
@@ -180,6 +199,19 @@ class FerrexPlaybackService : MediaLibraryService() {
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
             page: Int, pageSize: Int, params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            carBrowser(browser)?.let { library ->
+                val result = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+                val job = serviceScope.launch {
+                    try {
+                        val items = library.children(parentId, page, pageSize)
+                        if (library === carBrowser(browser)) result.set(LibraryResult.ofItemList(items, params))
+                        else result.set(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { result.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)) }
+                }
+                job.invokeOnCompletion { if (it != null) result.cancel(false) }
+                return result
+            }
             if (parentId != RECENT_ROOT || !systemBrowser(browser)) {
                 return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
             }
@@ -217,6 +249,32 @@ class FerrexPlaybackService : MediaLibraryService() {
             return result
         }
 
+        override fun onSetMediaItems(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val car = carBrowser(controller)
+            val id = mediaItems.singleOrNull()?.mediaId
+            if (car == null || id == null)
+                return Futures.immediateFailedFuture(SecurityException("Music unavailable"))
+            val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val job = serviceScope.launch {
+                try {
+                    val item = car.resolve(id)
+                    if (item == null || car !== carBrowser(controller) || result.isCancelled) {
+                        result.setException(IllegalStateException("Selection expired"))
+                    } else {
+                        // Never accept controller-provided URLs, metadata, offsets or playlists.
+                        offered = CarChoice(car, item)
+                        result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0))
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { result.setException(IllegalStateException("Selection expired")) }
+            }
+            job.invokeOnCompletion { if (it != null) result.cancel(false) }
+            return result
+        }
+
         override fun onPlaybackResumption(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
@@ -234,7 +292,7 @@ class FerrexPlaybackService : MediaLibraryService() {
 
     private fun canResume(): Boolean {
         val owner = host ?: return false
-        return root != null && delegated === idle && !owner.remoteControlSelected &&
+        return root != null && MusicOutput.selected() == null && delegated === idle && !owner.remoteControlSelected &&
             (owner.activeRoute == null || owner.hasRetainedPlace)
     }
 
@@ -244,20 +302,36 @@ class FerrexPlaybackService : MediaLibraryService() {
         SessionCommand("com.ferrex.android.playback.${action.name}.$notificationNonce", Bundle.EMPTY)
 
     private fun sessionCommands(commands: Player.Commands, controller: MediaSession.ControllerInfo): SessionCommands = SessionCommands.Builder().apply {
-        if (systemBrowser(controller)) {
+        if (systemBrowser(controller) || carBrowser(controller) != null) {
             add(SessionCommand.COMMAND_CODE_LIBRARY_GET_LIBRARY_ROOT)
             add(SessionCommand.COMMAND_CODE_LIBRARY_GET_CHILDREN)
         }
         timeSkips.filter { commands.contains(it.command) }.forEach { add(sessionCommand(it)) }
     }.build()
 
-    private fun canPause(player: Player) = host?.let { it.notificationPlayer === player && it.notificationPauseCurrent } == true
+    private fun music(player: Player) = MusicOutput.selected()?.takeIf {
+        it.player === player && host?.activeRoute == null && it.current()
+    }
+
+    private fun canPause(player: Player) = music(player)?.controlAllowed() == true ||
+        host?.let { it.notificationPlayer === player && it.notificationPauseCurrent } == true
 
     private fun commands(player: Player): Player.Commands {
         val owner = host
         val current = owner != null && owner.notificationPlayer === player && owner.notificationControlsCurrent
         val builder = Player.Commands.Builder()
         readCommands.filter(player::isCommandAvailable).forEach { builder.add(it) }
+        music(player)?.let { output ->
+            if (output.controlAllowed()) {
+                writeCommands.filter(player::isCommandAvailable).forEach { builder.add(it) }
+                if (carLibrary() != null) builder.add(Player.COMMAND_SET_MEDIA_ITEM)
+                if (output.canStep(true)) builder.add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                if (output.canStep(false)) builder.add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            }
+            return builder.build()
+        }
         if (player === idle && canResume()) {
             builder.add(Player.COMMAND_SET_MEDIA_ITEM).add(Player.COMMAND_PREPARE).add(Player.COMMAND_PLAY_PAUSE)
         }
@@ -278,6 +352,11 @@ class FerrexPlaybackService : MediaLibraryService() {
 
     private fun dispatch(expected: Player, control: PlaybackControl, displayedNext: CompanionDisplayedCommand? = nextAction): Boolean {
         val owner = host ?: return false
+        music(expected)?.let { output ->
+            if (control == PlaybackControl.SetPlaying(true) && !foreground &&
+                !promoteForeground(postedNotification) && !owner.uiVisible) return false
+            return output.command(control)
+        }
         val generation = owner.controlGeneration
         val launch = owner.launchId
         fun current() = (if (control is PlaybackControl.SetPlaying) owner.notificationPauseCurrent else owner.notificationControlsCurrent) &&
@@ -299,11 +378,17 @@ class FerrexPlaybackService : MediaLibraryService() {
         return owner.dispatchControl(control, stillCurrent = ::current)
     }
 
+    private fun activeArtwork(): PlaybackArtwork? {
+        val owner = MusicOutput.selected() ?: return artwork.value
+        return if (owner.current() && owner.player === delegated) owner.art.image.value else null
+    }
+
     private fun decorated(player: Player): ArtworkSessionPlayer {
         require(player.applicationLooper == Looper.getMainLooper()) { "All session delegates must use the main looper" }
         val guarded = object : FencedPlaybackPlayer(
             player,
-            canControl = { host?.notificationPlayer === player && host?.notificationControlsCurrent == true },
+            canControl = { music(player)?.controlAllowed() == true ||
+                host?.notificationPlayer === player && host?.notificationControlsCurrent == true },
             canPause = { canPause(player) },
             dispatch = { dispatch(player, it) },
             replay = { host?.takeIf { it.player === player && it.notificationPlayer === player }
@@ -317,10 +402,19 @@ class FerrexPlaybackService : MediaLibraryService() {
 
             override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
                 if (player === idle && canResume() && mediaItem === resumeItem) resumeArmed = true
+                armed = offered?.takeIf {
+                    it.item === mediaItem && it.library === carLibrary() && delegated === player
+                }
+                offered = null
             }
 
             override fun play() {
-                if (player !== idle) {
+                val choice = armed
+                armed = null
+                if (choice != null && delegated === player &&
+                    choice.library === session?.controllerForCurrentRequest?.let(::carBrowser)) {
+                    choice.library.play(choice.item.mediaId)
+                } else if (player !== idle) {
                     super.play()
                 } else if (resumeArmed && canResume()) {
                     resumeArmed = false
@@ -330,14 +424,21 @@ class FerrexPlaybackService : MediaLibraryService() {
             }
         }
         controls = guarded
-        return ArtworkSessionPlayer(guarded, { artwork.value?.encoded }, {
+        return ArtworkSessionPlayer(guarded, { activeArtwork()?.encoded }, {
             host?.takeIf { it.notificationPlayer === player && !it.remoteControlSelected }?.notificationDisplay?.invoke()
         }).also { sessionPlayer = it }
     }
 
     private fun selectSessionPlayer() {
+        if (offered?.library !== carLibrary()) offered = null
+        if (armed?.library !== carLibrary()) armed = null
         val owner = host ?: return
-        val selected = owner.notificationPlayer ?: idle ?: return
+        val listening = MusicOutput.selected()
+        if (listening != null && owner.activeRoute != null) {
+            MusicOutput.stop(listening)
+            return
+        }
+        val selected = listening?.player ?: owner.notificationPlayer ?: idle ?: return
         if (delegated !== selected) {
             delegated?.removeListener(notificationListener)
             val previous = sessionPlayer
@@ -503,15 +604,23 @@ class FerrexPlaybackService : MediaLibraryService() {
     private fun updateNotification() {
         val mediaSession = session ?: return
         val owner = host ?: return
-        val selected = owner.notificationPlayer
-        artwork.select(if (selected?.currentMediaItem != null) owner.notificationArtwork() else null)
+        val music = MusicOutput.selected()
+        if (music != null && owner.activeRoute != null) {
+            MusicOutput.stop(music)
+            return
+        }
+        val selected = music?.player ?: owner.notificationPlayer
+        artwork.select(if (music == null && selected?.currentMediaItem != null) owner.notificationArtwork() else null)
         sessionPlayer?.refreshMetadata()
         val metadata = sessionPlayer?.mediaMetadata
         val current = NotificationState(
-            owner.controlGeneration, owner.launchId, metadata?.title?.toString(), metadata?.subtitle?.toString(),
+            music?.let { -it.generation } ?: owner.controlGeneration, owner.launchId,
+            metadata?.title?.toString(), metadata?.subtitle?.toString(),
             selected?.playWhenReady == true, selected?.currentMediaItem != null, ongoing(owner.player) || ongoing(selected),
-            owner.activeRoute != null || owner.presentationVisit != null, delegated?.let(::commands) ?: Player.Commands.EMPTY,
-            owner.remoteControlSelected, owner.captureRemoteNext(owner.controlGeneration), artwork.value,
+            music != null || owner.activeRoute != null || owner.presentationVisit != null,
+            delegated?.let(::commands) ?: Player.Commands.EMPTY,
+            music == null && owner.remoteControlSelected,
+            if (music == null) owner.captureRemoteNext(owner.controlGeneration) else null, activeArtwork(),
         )
         schedulePausedRelease(owner, current)
         val previous = lastNotification
@@ -531,7 +640,7 @@ class FerrexPlaybackService : MediaLibraryService() {
         // An active foreground session also spans a pause or an authorized episode handoff.
         // A prepared paused item alone never starts a foreground service.
         val keepForeground = current.playing || foreground &&
-            (current.localVisit && !owner.hasRetainedPlace || resumeToken != null)
+            (music != null || current.localVisit && !owner.hasRetainedPlace || resumeToken != null)
         val manager = getSystemService(NotificationManager::class.java)
         if (!current.hasItem && !keepForeground) {
             if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
@@ -586,7 +695,9 @@ class FerrexPlaybackService : MediaLibraryService() {
         pausedRelease = serviceScope.launch {
             delay(PAUSED_GRACE_MS)
             pausedRelease = null
-            if (ongoing(owner.player) || ongoing(owner.notificationPlayer) || resumeToken != null) return@launch
+            if (ongoing(owner.player) || ongoing(owner.notificationPlayer) ||
+                ongoing(MusicOutput.selected()?.player) || resumeToken != null) return@launch
+            if (!owner.uiVisible) MusicOutput.stop()
             owner.checkpointBackground()
             stopForeground(if (owner.uiVisible) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
             foreground = false
@@ -618,13 +729,15 @@ class FerrexPlaybackService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val owner = host
         owner?.checkpointBackground()
-        if (resumeToken == null && !ongoing(owner?.player) && !ongoing(owner?.notificationPlayer)) {
+        if (resumeToken == null && !ongoing(owner?.player) && !ongoing(owner?.notificationPlayer) && !ongoing(MusicOutput.selected()?.player)) {
+            MusicOutput.stop()
             owner?.releasePausedResources()
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        MusicOutput.changed = null
         foreground = false
         artwork.close()
         serviceScope.cancel()
@@ -639,6 +752,7 @@ class FerrexPlaybackService : MediaLibraryService() {
         sessionPlayer = null
         controls = null
         session = null
+        MusicOutput.stop()
         host?.serviceDetached()
         host = null
         idle?.release()

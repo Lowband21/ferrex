@@ -13,6 +13,22 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
     private let length: Int64
     private let type: String
     private let identifier: String
+    var requiresLocalVideo: Bool {
+        ["video/x-matroska", "video/webm", "video/x-msvideo", "video/x-flv", "video/mp2t"].contains(type.lowercased())
+    }
+
+    func localInput() -> CatalogVideoInput {
+        CatalogVideoInput(length: length) { [weak self] first, last in
+            guard let self, !self.retired else { throw NativeRequestError.stale }
+            try self.requireCurrent()
+            let block = try await self.read(first, last)
+            try self.requireCurrent()
+            guard !self.retired, block.type == self.type, block.length == self.length else {
+                throw NativeRequestError.stale
+            }
+            return block.bytes
+        }
+    }
     private var retired = false
     private var loads = [ObjectIdentifier: Task<Void, Never>]()
     let asset: AVURLAsset
@@ -24,8 +40,10 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
 
     init(probe: CatalogChunk, requireCurrent: @escaping @MainActor () throws -> Void,
          read: @escaping @MainActor (Int64, Int64) async throws -> CatalogChunk) throws {
-        guard probe.length > 0, let type = UTType(mimeType: probe.type),
-              type.conforms(to: .movie) || type.conforms(to: .audio),
+        let type = UTType(mimeType: probe.type)
+        guard probe.length > 0,
+              type?.conforms(to: .movie) == true || type?.conforms(to: .audio) == true
+                || probe.type.hasPrefix("video/"),
               let url = URL(string: "ferrex-catalog://current/\(UUID().uuidString)") else {
             throw FeatureRequestError.Unsupported
         }
@@ -33,7 +51,7 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
         self.read = read
         self.length = probe.length
         self.type = probe.type
-        self.identifier = type.identifier
+        self.identifier = type?.identifier ?? UTType.movie.identifier
         let restrictions: AVAssetReferenceRestrictions = [
             .forbidCrossSiteReference, .forbidRemoteReferenceToLocal,
             .forbidLocalReferenceToRemote, .forbidLocalReferenceToLocal

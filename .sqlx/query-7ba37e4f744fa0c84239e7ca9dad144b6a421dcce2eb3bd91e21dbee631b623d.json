@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_walks WHERE id IN\n               (SELECT id FROM ferrex.catalog_walks WHERE library_id=$1\n                ORDER BY finished DESC, id OFFSET 20)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7ba37e4f744fa0c84239e7ca9dad144b6a421dcce2eb3bd91e21dbee631b623d"
+}

@@ -96,7 +96,13 @@ async fn desktop_client_catalog_trial(pool: PgPool) -> Result<()> {
     .await?;
     let (router, state, _tempdir) = app.into_parts();
     let router = router.with_state(state.clone());
-    let server = TestServer::new(router.clone())
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .clone()
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let (owner, token) =
         common::create_test_account(&server, &state, "private_owner").await?;
@@ -220,6 +226,29 @@ async fn desktop_client_catalog_trial(pool: PgPool) -> Result<()> {
             .stdin(Stdio::piped());
         command
     };
+    // Music is enabled only in this fixture's test router. The child
+    // server started with --catalog-rehearsal admits personal clips alone.
+    let audio_endpoint = server.server_address().context("music router")?;
+    let mut sound_test =
+        desktop("domains::ui::catalog::tests::standalone_recording").spawn()?;
+    writeln!(
+        sound_test.stdin.take().unwrap(),
+        "{} {owner} {token}",
+        audio_endpoint.as_str().trim_end_matches('/')
+    )?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = sound_test.try_wait()? {
+            assert!(status.success(), "desktop recording failed");
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = sound_test.kill();
+            let _ = sound_test.wait();
+            panic!("desktop recording timed out");
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
     let mut client =
         desktop("domains::ui::catalog::tests::desktop_client_catalog_trial")
             .spawn()?;

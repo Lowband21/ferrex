@@ -18,7 +18,8 @@ pub fn view(bench: Bench) -> Parts {
             .sign(match one {
                 Find::Page(page) => page.icon(),
                 Find::Library(_, _, Kind::Films) => "film",
-                Find::Library(_, _, Kind::Series) => "tv",
+                Find::Library(_, _, Kind::Series | Kind::Anime) => "tv",
+                Find::Library(_, _, Kind::Music) => "library",
                 Find::Person(..) => "user",
                 Find::Connection(..) => "plug",
                 Find::Watched(_) => "history",

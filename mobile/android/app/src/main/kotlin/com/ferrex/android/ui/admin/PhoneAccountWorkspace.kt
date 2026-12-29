@@ -486,7 +486,9 @@ internal fun PhoneAccountWorkspace(
                                         }
                                         page.startsWith("library:") -> {
                                             val adding = model.targetId == "new"
-                                            val ready = !creating || (!model.error && screen?.controls?.create == true &&
+                                            val ready = !creating || (!model.error && screen != null &&
+                                                privateDraft.choice in LibraryTypeChoice.offered(screen) &&
+                                                screen.preset == privateDraft.choice?.preset &&
                                                 screen.visit.route == CatalogRoute.Create && privateDraft.name.isNotBlank() &&
                                                 privateDraft.folders.isNotEmpty())
                                             SaveButton(if (adding) "Add library" else "Save library",
@@ -732,7 +734,7 @@ private fun LibraryForm(model: AdminWorkspace, personal: PersonalLibraries?, dra
     val screen = personal?.screen
     val personalType = creating && draft.selected
     val input = LocalAccountInputFocus.current
-    if (personalType && (model.error || !model.allowed("libraries:create") || screen?.controls?.create != true)) {
+    if (personalType && (model.error || !model.allowed("libraries:create") || draft.choice !in LibraryTypeChoice.offered(screen))) {
         Text(screen?.notice ?: "The server could not confirm access. Reopen Libraries to check the result.")
         return
     }
@@ -744,19 +746,24 @@ private fun LibraryForm(model: AdminWorkspace, personal: PersonalLibraries?, dra
         }, enabled = editable, transient = personalType)
         if (!creating) Text(d.text("library_type"))
         else if (personal != null && screen != null && !model.error && model.allowed("libraries:create") &&
-            LibraryTypeChoice.PersonalVideos in LibraryTypeChoice.offered(screen)) {
+            LibraryTypeChoice.offered(screen).size > 2) {
             val current = when {
-                personalType -> LibraryTypeChoice.PersonalVideos
+                personalType -> requireNotNull(draft.choice)
                 d.text("library_type") == "Series" -> LibraryTypeChoice.Series
                 else -> LibraryTypeChoice.Movies
             }
-            LibraryTypeField(current, editable) { next ->
-                if (next == LibraryTypeChoice.PersonalVideos) {
-                    draft.selected = true
-                    draft.name = d.text("name")
-                    input.values.remove("Library name")
-                    if (draft.name.isNotEmpty()) model.edit("name", "")
-                    personal.send(screen.visit, CatalogCommand.Go(CatalogRoute.Create))
+            LibraryTypeField(current, editable, LibraryTypeChoice.offered(screen)) { next ->
+                if (next == LibraryTypeChoice.PersonalVideos || next.preset != null) {
+                    if (draft.selected) {
+                        personal.browser.deselect()
+                        draft.folders.clear()
+                    } else {
+                        draft.name = d.text("name")
+                        input.values.remove("Library name")
+                        if (draft.name.isNotEmpty()) model.edit("name", "")
+                    }
+                    draft.choice = next
+                    personal.send(personal.browser.state.value.visit, CatalogCommand.Go(CatalogRoute.Create, next.preset))
                 } else {
                     personal.browser.deselect()
                     draft.clear()

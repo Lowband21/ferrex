@@ -83,6 +83,7 @@ internal object PlaybackServiceConnection {
 
     private fun dispose(captured: PlaybackSessionHost?) {
         if (retained !== captured) return
+        MusicOutput.stop()
         captured?.close()
         retained = null
         dependencies = null

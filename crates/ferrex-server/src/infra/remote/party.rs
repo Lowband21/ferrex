@@ -128,9 +128,43 @@ async fn exact(
     corpus: &AuthorizedCorpus,
     target: PartyTarget,
 ) -> Option<PartyMedia> {
-    resolve(state, corpus, media_id(target.item, target.episode))
+    if let Some(media) =
+        resolve(state, corpus, media_id(target.item, target.episode)).await
+    {
+        return (media.target() == target).then_some(media);
+    }
+    if !crate::infra::config::catalog_features(state.config()).anime
+        || crate::infra::demo_mode::is_demo_mode(state)
+    {
+        return None;
+    }
+    let selection = ferrex_core::api::types::catalog::VideoSelection {
+        item: target.item,
+        file: target.file,
+        episode: target.episode,
+    };
+    let manifest = crate::handlers::catalog::repository(state)
+        .selected_video(corpus, selection)
         .await
-        .filter(|m| m.target() == target)
+        .ok()?;
+    let part = manifest.parts.first()?;
+    use ferrex_core::api::types::catalog::Extent;
+    let duration = match part.extent {
+        Extent::Segment { start_ms, end_ms } => Some(end_ms - start_ms),
+        Extent::Whole => part.duration_ms,
+        Extent::Shared { .. } => return None,
+    };
+    // A host who has watched an episode must not reveal its title to a
+    // joining viewer who masks spoilers. Each device hydrates its own label.
+    Some(PartyMedia {
+        item: selection.item,
+        file: selection.file,
+        episode: selection.episode,
+        duration_us: duration.and_then(|d| d.checked_mul(1000)),
+        title: label(
+            if selection.episode { "Episode" } else { "Film" }.into(),
+        )?,
+    })
 }
 
 async fn check_viewers(

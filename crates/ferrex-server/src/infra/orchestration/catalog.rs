@@ -4,14 +4,20 @@ use super::{
     LibraryActorCommand, LibraryCommandExecutor, LibraryRootsId,
     ScanOrchestrator, ScannerFileFilterPolicy,
 };
+use chrono::{DateTime, Utc};
+use ferrex_console::libraries::{Order, Scan, State};
 use ferrex_core::{
     api::types::catalog::{LibraryId, ScanReport},
     database::repositories::catalog::{
-        CatalogSource, PostgresCatalogRepository,
+        CatalogFeatures, CatalogSource, CompletedWalk,
+        PostgresCatalogRepository,
     },
     domain::scan::{
         catalog::MediaTools,
-        orchestration::{FileSystemEventKind, catalog::CatalogScanner},
+        orchestration::{
+            FileSystemEventKind,
+            catalog::{CatalogScanner, ScanState, WalkControl},
+        },
     },
     error::{MediaError, Result},
 };
@@ -22,10 +28,17 @@ use std::{
 };
 use tokio::sync::RwLock;
 
+#[derive(Clone)]
+struct Walk {
+    began: DateTime<Utc>,
+    control: WalkControl,
+}
+
 pub(super) struct CatalogCommands {
     fallback: Arc<dyn LibraryCommandExecutor>,
     sources: RwLock<HashMap<LibraryId, CatalogSource>>,
     scanner: OnceLock<CatalogScanner>,
+    walks: RwLock<HashMap<LibraryId, Walk>>,
     repository: PostgresCatalogRepository,
     filters: ScannerFileFilterPolicy,
     grace: Duration,
@@ -44,6 +57,7 @@ impl CatalogCommands {
             filters,
             grace,
             sources: Default::default(),
+            walks: Default::default(),
             scanner: OnceLock::new(),
         }
     }
@@ -59,6 +73,9 @@ impl CatalogCommands {
     }
     pub(super) async fn remove(&self, id: LibraryId) {
         self.sources.write().await.remove(&id);
+        if let Some(walk) = self.walks.read().await.get(&id) {
+            walk.control.change(ScanState::Stopped);
+        }
     }
 }
 
@@ -112,10 +129,18 @@ impl LibraryCommandExecutor for CatalogCommands {
 impl ScanOrchestrator {
     pub async fn restore_catalog_watches(
         &self,
+        features: CatalogFeatures,
         tools: MediaTools,
     ) -> Result<()> {
         for source in self.catalog.repository.watched_sources().await? {
-            self.watch_catalog(source, tools.clone()).await?;
+            if !features.permits(source.family) {
+                continue;
+            }
+            let id = source.id;
+            // An optional share can be absent while other libraries work.
+            if self.watch_catalog(source, tools.clone()).await.is_err() {
+                tracing::warn!(library_id=%id, "Could not restore library watch");
+            }
         }
         Ok(())
     }
@@ -149,6 +174,169 @@ impl ScanOrchestrator {
         source: &CatalogSource,
         tools: MediaTools,
     ) -> Result<ScanReport> {
-        self.catalog.configure(tools).full(source).await
+        // The connection can disappear before a long scan finishes.
+        // Let the job save its outcome and release its slot in that case.
+        let walk = self.catalog.begin(source.id).await?;
+        let catalog = self.catalog.clone();
+        let source = source.clone();
+        tokio::spawn(
+            async move { catalog.finish(&source, walk, tools, true).await },
+        )
+        .await
+        .map_err(|_| MediaError::Internal("catalog_scan_failed".into()))?
+    }
+}
+
+impl CatalogCommands {
+    async fn begin(&self, id: LibraryId) -> Result<Walk> {
+        let mut walks = self.walks.write().await;
+        if walks.contains_key(&id) {
+            return Err(MediaError::Conflict(
+                "This library is being scanned".into(),
+            ));
+        }
+        let walk = Walk {
+            began: Utc::now(),
+            control: WalkControl::default(),
+        };
+        walks.insert(id, walk.clone());
+        Ok(walk)
+    }
+
+    async fn finish(
+        &self,
+        source: &CatalogSource,
+        walk: Walk,
+        tools: MediaTools,
+        asked: bool,
+    ) -> Result<ScanReport> {
+        let result = self
+            .configure(tools)
+            .controlled(source, &walk.control)
+            .await;
+        let progress = walk.control.progress();
+        let status = if result.is_ok() {
+            "completed"
+        } else if walk.control.state() == ScanState::Stopped {
+            "canceled"
+        } else {
+            "failed"
+        };
+        let record = CompletedWalk {
+            library: source.id,
+            asked,
+            began: walk.began,
+            result: status,
+            folders: progress.folders,
+            inspected: progress.inspected,
+            problems: result.as_ref().map_or(progress.warnings, |report| {
+                report.warnings + report.quarantined + report.unavailable
+            }),
+        };
+        if let Err(error) = self.repository.record_walk(&record).await {
+            tracing::warn!(library_id=%source.id, %error, "Could not save scan history");
+        }
+        self.walks.write().await.remove(&source.id);
+        result
+    }
+}
+
+impl ScanOrchestrator {
+    pub async fn catalog_progress(&self, id: LibraryId) -> Option<Scan> {
+        let walk = self.catalog.walks.read().await.get(&id)?.clone();
+        let progress = walk.control.progress();
+        Some(Scan {
+            state: match walk.control.state() {
+                ScanState::Paused => State::Paused,
+                ScanState::Running if progress.total == 0 => State::Waiting,
+                _ => State::Running,
+            },
+            since: walk.began.to_rfc3339(),
+            done: progress.folders,
+            total: progress.total,
+            now: Some(format!("{} files inspected", progress.inspected)),
+            problems: progress.warnings,
+        })
+    }
+
+    pub async fn catalog_order(
+        &self,
+        source: CatalogSource,
+        tools: MediaTools,
+        order: Order,
+        asked: bool,
+    ) -> Result<()> {
+        let command = match order {
+            Order::Pause => ScanState::Paused,
+            Order::Resume => ScanState::Running,
+            Order::Stop => ScanState::Stopped,
+            Order::Start => {
+                let walk = self.catalog.begin(source.id).await?;
+                let catalog = self.catalog.clone();
+                tokio::spawn(async move {
+                    if let Err(error) =
+                        catalog.finish(&source, walk, tools, asked).await
+                    {
+                        tracing::warn!(library_id=%source.id, %error, "Library scan ended early");
+                    }
+                });
+                return Ok(());
+            }
+        };
+        let walks = self.catalog.walks.read().await;
+        if walks
+            .get(&source.id)
+            .is_some_and(|walk| walk.control.change(command))
+        {
+            Ok(())
+        } else {
+            Err(MediaError::Conflict("The scan has already changed".into()))
+        }
+    }
+
+    /// Keep mount availability outside the server startup dependency chain.
+    pub fn schedule_catalog(
+        self: &Arc<Self>,
+        features: CatalogFeatures,
+        tools: MediaTools,
+    ) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(Duration::from_secs(60));
+            timer.set_missed_tick_behavior(
+                tokio::time::MissedTickBehavior::Skip,
+            );
+            loop {
+                timer.tick().await;
+                let Some(orchestrator) = weak.upgrade() else {
+                    return;
+                };
+                let repo = orchestrator
+                    .catalog
+                    .repository
+                    .clone()
+                    .with_features(features);
+                let sources = match repo.due_sources().await {
+                    Ok(sources) => sources,
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not check library schedules");
+                        continue;
+                    }
+                };
+                for source in sources {
+                    if orchestrator.catalog_progress(source.id).await.is_none()
+                    {
+                        let _ = orchestrator
+                            .catalog_order(
+                                source,
+                                tools.clone(),
+                                Order::Start,
+                                false,
+                            )
+                            .await;
+                    }
+                }
+            }
+        });
     }
 }

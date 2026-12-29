@@ -153,6 +153,7 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
             .contains(&library.0.to_string())
     );
     let input = PageRequest {
+        filter: None,
         library,
         cursor: None,
         limit: 1,
@@ -344,6 +345,7 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
         },
     };
     let save = ScopedPosition {
+        evidence: None,
         expected: reply.scope,
         command: save,
     };
@@ -483,6 +485,7 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
     .assert_status_ok();
     let page = auth(server.post(routes::PAGE), &viewer)
         .json(&PageRequest {
+            filter: None,
             library,
             limit: 1,
             cursor: None,

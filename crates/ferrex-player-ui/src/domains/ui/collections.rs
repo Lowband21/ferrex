@@ -1222,6 +1222,26 @@ pub fn update_collections_ui(
             else {
                 return DomainUpdateResult::task(Task::none());
             };
+            if let Some(workspace) = collections_tab(state)
+                .and_then(|tab| tab.workspaces.get(&collection_id))
+                && workspace
+                    .library_input()
+                    .and_then(|input| input.rows.get_by_key(&item_key))
+                    .is_some_and(|member| member.catalog.is_some())
+            {
+                let visit = workspace.media_hydration.visit;
+                return DomainUpdateResult::task(
+                    super::catalog::member::lookup(
+                        state,
+                        collection_id,
+                        item_key,
+                        media,
+                        play,
+                        visit,
+                    )
+                    .unwrap_or_default(),
+                );
+            }
             if member_media::resolve(state, collection_id, media).is_none() {
                 return DomainUpdateResult::task(hydration::start_action(
                     state,

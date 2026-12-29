@@ -39,7 +39,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     };
     let add = action(kit, "Add a library").icon(Icon::Plus);
     let list: Element<'_, Message> = if all.all.is_empty() {
-        let words = "Add one with your films or series. Ferrex only reads the \
+        let words = "Choose a library type and its folders. Ferrex only reads the \
                      files and never changes them.";
         let title = "There is no library yet";
         empty(kit, Icon::Library, title, desk.without_library(words))
@@ -69,7 +69,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         .iter()
         .find(|one| desk.is_subject(&Subject::Library(one.id)));
     let details = match &desk.library {
-        Some(draft) => Some(form(kit, draft)),
+        Some(draft) => Some(form(kit, draft, all)),
         None => chosen.map(|one| explained(desk, kit, all, one)),
     };
     Parts::new(panel(list)).inspector(DETAILS, details)
@@ -78,7 +78,8 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
 fn sign(kind: Kind) -> Icon {
     match kind {
         Kind::Films => Icon::Film,
-        Kind::Series => Icon::Tv,
+        Kind::Series | Kind::Anime => Icon::Tv,
+        Kind::Music => Icon::Library,
     }
 }
 
@@ -320,7 +321,11 @@ fn place_of<'a>(
 }
 
 /// A new library, or one that somebody changes.
-fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
+fn form<'a>(
+    kit: &Kit,
+    draft: &'a Draft,
+    all: &'a Libraries,
+) -> Element<'a, Message> {
     let asked = |name: &'static str, control: Element<'a, Message>| {
         let name = label(kit, name).size(Type::Small).ink(Ink::Dim);
         column![name, control].spacing(kit.px(space::TINY))
@@ -328,7 +333,7 @@ fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
     let new = draft.id.is_none();
     // What is in a library is decided once.
     let kind = new.then(|| {
-        let kinds = Kind::ALL.map(|kind| (kind, kind.title()));
+        let kinds = all.choices().map(|kind| (kind, kind.title()));
         let choice = segments(kit, kinds, &draft.kind, |kind| {
             Message::EditLibrary(Edit::Kind(kind))
         });
@@ -420,7 +425,17 @@ fn form<'a>(kit: &Kit, draft: &'a Draft) -> Element<'a, Message> {
             .push(now)
             .spacing(kit.px(space::GAP))
     });
+    let anime = draft.anime.map(|on| {
+        turned(
+            kit,
+            "Anime matching",
+            "Read release names and absolute episode numbers on new scans. Keep existing matches and watch history.",
+            on,
+            turn(Edit::Anime),
+        )
+    });
     let rules = Column::new()
+        .push(anime)
         .push(turned(
             kit,
             "Keep it up to date",

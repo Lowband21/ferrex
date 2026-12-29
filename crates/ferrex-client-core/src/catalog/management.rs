@@ -7,7 +7,13 @@ use super::*;
 pub struct CatalogControls {
     /// May create a watched private library at the configured server root.
     pub create: bool,
-    /// May scan an owned library.
+    /// Server-approved ordinary library families.
+    pub presets: Vec<String>,
+    /// Maximum validity for a new offline copy. Zero disables the action.
+    pub offline_days: u8,
+    /// A full login may save and reopen an ordered queue.
+    pub resume_queue: bool,
+    /// May scan a visible ordinary library or an owned private library.
     pub scan: bool,
     /// Enabled private libraries this login can manage.
     pub owned: Vec<String>,
@@ -99,6 +105,13 @@ impl CatalogSession {
         let controls = self.controls.as_ref().ok_or(Refusal::Unsupported)?;
         Ok(CatalogControls {
             create: controls.create,
+            offline_days: controls.offline_days,
+            resume_queue: controls.resume_queue,
+            presets: controls
+                .presets
+                .iter()
+                .map(|f| f.code().to_owned())
+                .collect(),
             scan: controls.scan,
             owned: controls.owned.iter().map(|v| v.0.to_string()).collect(),
         })
@@ -110,8 +123,21 @@ impl CatalogSession {
             LibraryAction::Folders { .. } | LibraryAction::Create { .. } => {
                 c.create
             }
+            LibraryAction::Sources { family, .. }
+            | LibraryAction::Add { family, .. } => c.presets.contains(family),
             LibraryAction::Scan { library } => {
-                c.scan && c.owned.contains(library)
+                c.scan
+                    && (c.owned.contains(library)
+                        || self.libraries.iter().any(|l| {
+                            l.id == *library
+                                && l.enabled
+                                && !l.private
+                                && matches!(
+                                    l.family,
+                                    LibraryFamily::Music
+                                        | LibraryFamily::MixedVideo
+                                )
+                        }))
             }
             LibraryAction::People { library, .. }
             | LibraryAction::Share { library, .. } => c.owned.contains(library),
@@ -121,7 +147,16 @@ impl CatalogSession {
         }
         Ok(CatalogCall {
             authority: self.authority.clone(),
-            family: Some(LibraryFamily::PersonalVideos),
+            family: match &action {
+                LibraryAction::Sources { family, .. }
+                | LibraryAction::Add { family, .. } => Some(*family),
+                LibraryAction::Scan { library } => self
+                    .libraries
+                    .iter()
+                    .find(|l| l.id == *library)
+                    .map(|l| l.family),
+                _ => Some(LibraryFamily::PersonalVideos),
+            },
             subject: Subject::Manage(action),
         })
     }
@@ -136,12 +171,45 @@ impl CatalogSession {
             after: None,
         })
     }
+    /// Browse only the source approved for this library type.
+    pub fn sources(
+        &self,
+        family: &str,
+        parent: &str,
+    ) -> Result<CatalogCall, Refusal> {
+        if !parent.is_empty() && !relative(parent) {
+            return Err(Refusal::Invalid);
+        }
+        let family =
+            LibraryFamily::from_code(family).ok_or(Refusal::Unsupported)?;
+        if family == LibraryFamily::PersonalVideos {
+            return self.folders(parent);
+        }
+        self.manage(LibraryAction::Sources {
+            family,
+            parent: parent.to_owned(),
+            after: None,
+        })
+    }
+
     /// Private by construction. Overlapping roots cannot belong to different audiences.
     pub fn create(
         &self,
         name: &str,
         roots: Vec<String>,
     ) -> Result<CatalogCall, Refusal> {
+        self.add(LibraryFamily::PersonalVideos.code(), name, roots)
+    }
+
+    /// Submit a library using an advertised preset and its source folders.
+    pub fn add(
+        &self,
+        family: &str,
+        name: &str,
+        roots: Vec<String>,
+    ) -> Result<CatalogCall, Refusal> {
+        let family =
+            LibraryFamily::from_code(family).ok_or(Refusal::Unsupported)?;
         let name = name.trim();
         if name.is_empty()
             || name.len() > 255
@@ -159,10 +227,16 @@ impl CatalogSession {
         {
             return Err(Refusal::Invalid);
         }
-        self.manage(LibraryAction::Create {
-            name: name.to_owned(),
-            roots,
-        })
+        let name = name.to_owned();
+        if family == LibraryFamily::PersonalVideos {
+            self.manage(LibraryAction::Create { name, roots })
+        } else {
+            self.manage(LibraryAction::Add {
+                family,
+                name,
+                roots,
+            })
+        }
     }
     /// Start a manual scan for the selected library.
     pub fn scan(&self, library: &str) -> Result<CatalogCall, Refusal> {
@@ -218,7 +292,12 @@ pub(super) fn decode(
     let mut next = None;
     let value = match (request, answer) {
         (
-            LibraryAction::Folders {
+            LibraryAction::Sources {
+                parent: expected,
+                after,
+                ..
+            }
+            | LibraryAction::Folders {
                 parent: expected,
                 after,
             },
@@ -243,9 +322,17 @@ pub(super) fn decode(
                 previous = Some(&row.name);
             }
             if more {
-                next = Some(Subject::Manage(LibraryAction::Folders {
-                    parent: parent.clone(),
-                    after: previous.map(str::to_owned),
+                let parent = parent.clone();
+                let after = previous.map(str::to_owned);
+                next = Some(Subject::Manage(match request {
+                    LibraryAction::Sources { family, .. } => {
+                        LibraryAction::Sources {
+                            family: *family,
+                            parent,
+                            after,
+                        }
+                    }
+                    _ => LibraryAction::Folders { parent, after },
                 }))
             }
             CatalogManaged::Folders {
@@ -260,14 +347,19 @@ pub(super) fn decode(
             }
         }
         (
-            LibraryAction::Create { name, .. },
+            LibraryAction::Create { name, .. }
+            | LibraryAction::Add { name, .. },
             LibraryResult::Created { library },
         ) if !library.id.0.is_nil()
             && !authority.libraries.contains(&library.id)
             && &library.name == name
-            && library.family == LibraryFamily::PersonalVideos
+            && library.family
+                == match request {
+                    LibraryAction::Add { family, .. } => *family,
+                    _ => LibraryFamily::PersonalVideos,
+                }
             && library.enabled
-            && library.private =>
+            && library.private == library.family.private_by_default() =>
         {
             CatalogManaged::Created {
                 library: library.id.0.to_string(),

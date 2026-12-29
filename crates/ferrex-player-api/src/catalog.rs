@@ -1,6 +1,10 @@
 //! Login-scoped catalog transport. Dispatch and completion use the current
 //! access lease. Hosts preserve uncertain commands for reconciliation.
+mod exchange;
+mod subtitles;
+pub use subtitles::CatalogTextFile;
 pub mod story;
+pub use ferrex_offline as offline;
 
 use crate::{
     ApiClient,
@@ -237,6 +241,26 @@ impl CatalogConnection {
         first: u64,
         last: u64,
     ) -> Result<CatalogSlice, HistoryError> {
+        self.read_range(plan, part, first, last, false).await
+    }
+
+    /// Warm the derived resource before starting the short playback probe.
+    pub async fn warm_audio(
+        &self,
+        plan: &OpenedCatalogItem,
+        part: &str,
+    ) -> Result<(), HistoryError> {
+        self.read_range(plan, part, 0, 0, true).await.map(|_| ())
+    }
+
+    async fn read_range(
+        &self,
+        plan: &OpenedCatalogItem,
+        part: &str,
+        first: u64,
+        last: u64,
+        warm: bool,
+    ) -> Result<CatalogSlice, HistoryError> {
         use ferrex_core::api::types::catalog::LEASE_HEADER;
         let grant = self.grant()?;
         let invalid = || HistoryError::read(HistoryFailure::Protocol);
@@ -256,7 +280,9 @@ impl CatalogConnection {
             .header(LEASE_HEADER, resource.lease_value)
             .header("Accept-Encoding", "identity")
             .header("Range", format!("bytes={first}-{last}"))
-            .timeout(std::time::Duration::from_secs(if length == 1 {
+            .timeout(std::time::Duration::from_secs(if warm {
+                50
+            } else if length == 1 {
                 5
             } else {
                 20

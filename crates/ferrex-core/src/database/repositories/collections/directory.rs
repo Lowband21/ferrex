@@ -74,7 +74,12 @@ impl PostgresCollectionRepository {
                 WHERE m.item_key=m.media_type::text||':'||m.media_id::text
                   AND EXISTS (SELECT 1 FROM content_media_libraries a
                       WHERE a.kind=m.media_type::text AND a.id=m.media_id AND a.library_id=ANY($3))
-                  AND CASE m.media_type::text
+                  AND (EXISTS (
+                      SELECT FROM ferrex.catalog_collection_media v
+                      JOIN ferrex.catalog_entries e ON e.library_id=v.library_id AND e.id=v.item_id
+                       WHERE v.id=m.media_id AND v.kind=m.media_type::text AND v.enabled AND e.available
+                         AND v.library_id=ANY($3)
+                  ) OR CASE m.media_type::text
                     WHEN 'movie' THEN EXISTS (SELECT 1 FROM movie_references r
                         JOIN media_files f ON f.id=r.file_id WHERE r.id=m.media_id AND f.is_available)
                     WHEN 'episode' THEN EXISTS (SELECT 1 FROM episode_references e
@@ -83,7 +88,7 @@ impl PostgresCollectionRepository {
                         JOIN media_files f ON f.id=e.file_id WHERE e.series_id=m.media_id AND f.is_available)
                     WHEN 'season' THEN EXISTS (SELECT 1 FROM episode_references e
                         JOIN media_files f ON f.id=e.file_id WHERE e.season_id=m.media_id AND f.is_available)
-                    ELSE FALSE END
+                    ELSE FALSE END)
             )
             SELECT d.id AS "id!",d.revision AS "revision!",COUNT(v.media_id) AS "total!",
                 COALESCE(array_agg(v.media_id ORDER BY v.position)

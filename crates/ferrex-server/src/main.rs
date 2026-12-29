@@ -590,9 +590,20 @@ async fn wire_app_resources(
     tmdb_provider: Arc<TmdbApiProvider>,
     #[cfg(feature = "demo")] demo_coordinator: Option<Arc<DemoCoordinator>>,
 ) -> anyhow::Result<ResourceBootstrap> {
+    // Legacy collection helpers also run on background pool connections.
+    // Leave the compatibility view closed unless this process serves Anime.
+    let mut connection_settings = tuning_statements.unwrap_or_default();
+    connection_settings.push(
+        if ferrex_server::infra::config::catalog_features(&config).anime {
+            "SET ferrex.catalog_anime = 'on'"
+        } else {
+            "SET ferrex.catalog_anime = 'off'"
+        }
+        .into(),
+    );
     let db_context = match DatabaseContext::connect_postgres(
         database_url,
-        tuning_statements,
+        Some(connection_settings),
         pool_size(&config),
     )
     .await
@@ -723,14 +734,18 @@ async fn wire_app_resources(
     let watch_catalog = demo_coordinator.is_none();
     #[cfg(not(feature = "demo"))]
     let watch_catalog = true;
-    if watch_catalog && config.media.catalog_rehearsal {
+    let features = ferrex_server::infra::config::catalog_features(&config);
+    if watch_catalog && features.anime {
+        orchestrator.actors().enable_anime_profiles(&unit_of_work);
+    }
+    if watch_catalog && features.any() {
+        let tools = ferrex_core::domain::scan::catalog::MediaTools {
+            ffmpeg: config.ffmpeg.ffmpeg_path.clone().into(),
+            ffprobe: config.ffmpeg.ffprobe_path.clone().into(),
+        };
+        orchestrator.schedule_catalog(features, tools.clone());
         orchestrator
-            .restore_catalog_watches(
-                ferrex_core::domain::scan::catalog::MediaTools {
-                    ffmpeg: config.ffmpeg.ffmpeg_path.clone().into(),
-                    ffprobe: config.ffmpeg.ffprobe_path.clone().into(),
-                },
-            )
+            .restore_catalog_watches(features, tools)
             .await
             .context("failed to restore catalog watches")?;
     }

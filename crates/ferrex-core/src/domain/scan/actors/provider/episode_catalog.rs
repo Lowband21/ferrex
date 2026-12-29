@@ -24,7 +24,8 @@ impl EpisodeOrder {
         }
     }
 
-    pub(super) async fn read(series_root: &Path) -> Result<Self> {
+    /// An explicit order, including tmdb-aired, wins over every library default.
+    pub(super) async fn read(series_root: &Path) -> Result<Option<Self>> {
         for directory in [Some(series_root), series_root.parent()]
             .into_iter()
             .flatten()
@@ -34,14 +35,14 @@ impl EpisodeOrder {
             {
                 let value = contents.trim().trim_start_matches('\u{feff}');
                 if value == "tmdb-aired" {
-                    return Ok(Self::Aired);
+                    return Ok(Some(Self::Aired));
                 }
                 if let Some(group) = value.strip_prefix("tmdb-group:")
                     && !group.is_empty()
                     && group.len() <= 64
                     && group.bytes().all(|byte| byte.is_ascii_alphanumeric())
                 {
-                    return Ok(Self::TmdbGroup(group.to_owned()));
+                    return Ok(Some(Self::TmdbGroup(group.to_owned())));
                 }
                 if let Some(order) = value.strip_prefix("tvdb:") {
                     let order =
@@ -57,13 +58,13 @@ impl EpisodeOrder {
                             | "altdvd"
                             | "alttwo"
                     ) {
-                        return Ok(Self::Tvdb(order.to_owned()));
+                        return Ok(Some(Self::Tvdb(order.to_owned())));
                     }
                 }
                 return Err(MediaError::InvalidMedia("invalid .ferrex-episode-order (expected tmdb-aired, tmdb-group:<id>, or tvdb:<order>)".into()));
             }
         }
-        Ok(Self::Aired)
+        Ok(None)
     }
 }
 

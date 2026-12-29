@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT undo,reversed_at FROM ferrex.catalog_listening_transfers\n         WHERE account_id=$1 AND library_id=$2 AND snapshot=$3 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "undo",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "reversed_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "1d8ab16cb2c4b6d4934d1061e29cb32b2298a65a5bdc3e6d40df453652cb4ec6"
+}

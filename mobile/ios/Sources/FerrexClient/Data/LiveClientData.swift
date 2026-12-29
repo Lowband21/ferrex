@@ -59,6 +59,7 @@ final class LiveClientData: ClientDataSession {
     /// New requests require a verified session. A temporarily retained
     /// library cache is never authority to send a request.
     private(set) var featureSession: FeatureSession?
+    weak var downloads: DeviceDownloads?
     private(set) var verifiedIdentity: NativeSessionIdentity?
     private(set) lazy var features = LiveFeatureData(self)
     private var generation: UInt64 = 0
@@ -91,6 +92,7 @@ final class LiveClientData: ClientDataSession {
         let live = LiveClientData(transport: NativeLibrarySyncTransport(send: send), send: send,
                                   store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
         live.writeOwner = session.writeOwner
+        live.downloads = session.downloads
         live.features.collectionWriter = collectionWriter
         return live
     }
@@ -124,6 +126,7 @@ final class LiveClientData: ClientDataSession {
         case .ready(let identity):
             writeIdentity = identity
             bind(LibraryScope(identity))
+            downloads?.connected(self)
         case .signedOut(let server, _), .expired(let server):
             signOut(purging: server)
         case .noServer:

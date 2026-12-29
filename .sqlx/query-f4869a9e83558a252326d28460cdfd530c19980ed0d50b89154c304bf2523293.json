@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.item_id\n               FROM unnest($3::text[]) WITH ORDINALITY AS line(path,ord)\n               JOIN ferrex.catalog_assets a ON a.library_id=$1 AND a.root_path=$2 AND a.relative_path=line.path\n               JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id\n               JOIN ferrex.catalog_items i ON i.library_id=b.library_id AND i.id=b.item_id\n              WHERE i.kind='music.recording' ORDER BY line.ord",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f4869a9e83558a252326d28460cdfd530c19980ed0d50b89154c304bf2523293"
+}

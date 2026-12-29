@@ -26,11 +26,14 @@ struct LibraryScreen: View {
         VStack(spacing: 0) {
             LibraryHeader(model: model, browser: current, personalLayout: $personalLayout,
                           scrollGroup: scrollGroup) { sheet = $0 }
+            if let downloads = store.features?.data?.downloads, downloads.visible {
+                DownloadsButton(device: downloads)
+            }
             if let folder, let current {
                 PersonalLibraryContent(browser: current, layout: personalLayout ?? model.layout,
                                        canPlay: store.catalogPlayer?.acceptsCatalogStart == true)
                     .id(folder.id)
-            } else if model.libraries.isEmpty, current?.personalLibraries.isEmpty == false {
+            } else if model.libraries.isEmpty, current?.browseLibraries.isEmpty == false {
                 BrowseEmptyState(title: "Choose a library").padding(16)
                 Spacer(minLength: 0)
             } else {
@@ -45,11 +48,13 @@ struct LibraryScreen: View {
             label.wrappedValue = $0
         }
         .connectionsPresentation(.browse(.libraries))
-        .overlay { if folder != nil && phase != .active { Color.black.ignoresSafeArea() } }
+        .overlay { if folder?.isPrivate == true && phase != .active { Color.black.ignoresSafeArea() } }
         .task(id: store.bindingRevision) { await model.loadIfNeeded() }
         .task(id: store.features?.session?.generation) {
+            let target = store.selectedCatalogTitle
+            store.selectedCatalogTitle = nil
             if let browser, browser.current {
-                await browser.watch()
+                await browser.watch(opening: target, selectRegular: model.libraries.isEmpty)
                 return
             }
             browser?.close()
@@ -62,8 +67,9 @@ struct LibraryScreen: View {
                 store?.authority == session.scope.authority && navigator.caller == caller &&
                     store?.catalogPlayer?.presented != true
             }
+            next?.listeningStore = store
             browser = next
-            await next?.watch()
+            await next?.watch(opening: target, selectRegular: model.libraries.isEmpty)
         }
         .onDisappear {
             if browser?.screen.playback == nil { browser?.close() }
@@ -101,8 +107,8 @@ struct LibraryHeader: View {
     var body: some View {
         let folder = browser?.selected
         let name = folder?.name ?? model.selectedLibrary?.name
-        let needsSelection = folder == nil && model.libraries.isEmpty && browser?.personalLibraries.isEmpty == false
-        let subtitle = needsSelection ? "" : (folder == nil ? model.countLabel : LibraryTypeChoice.personal.rawValue)
+        let needsSelection = folder == nil && model.libraries.isEmpty && browser?.browseLibraries.isEmpty == false
+        let subtitle = needsSelection ? "" : (folder.map { LibraryTypeChoice(folder: $0).rawValue } ?? model.countLabel)
         let active = folder == nil ? model.layout : (personalLayout ?? model.layout)
         HStack(spacing: 0) {
             Button { show(.chooser) } label: {
@@ -126,7 +132,7 @@ struct LibraryHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.libraries.isEmpty && browser?.personalLibraries.isEmpty != false)
+            .disabled(model.libraries.isEmpty && browser?.browseLibraries.isEmpty != false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(name.map { "Choose library: \($0)" } ?? "Choose library")
             .accessibilityValue(subtitle)
@@ -545,7 +551,7 @@ struct LibraryStatusSheet: View {
                     if let selected = browser.selected {
                         Section {
                             LabeledContent("Library", value: selected.name).listRowBackground(Color.clear)
-                            LabeledContent("Type", value: LibraryTypeChoice.personal.rawValue).listRowBackground(Color.clear)
+                            LabeledContent("Type", value: LibraryTypeChoice(folder: selected).rawValue).listRowBackground(Color.clear)
                             actionRow("Refresh", symbol: "arrow.clockwise") {
                                 await browser.act(.refresh, shown: browser.screen.visit)
                             }

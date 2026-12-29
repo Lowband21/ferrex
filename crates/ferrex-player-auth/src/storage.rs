@@ -82,6 +82,25 @@ struct EncryptedAuthData {
     /// Salt used for key derivation (added in v2)
     #[serde(skip_serializing_if = "Option::is_none")]
     salt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    downloads: Option<bool>,
+}
+
+// An old client can still read the sign-in. It never needs the media key.
+// Keep the secret out of StoredAuth, diagnostics and UI messages.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct LoginEnvelope {
+    #[serde(flatten)]
+    pub auth: StoredAuth,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<DownloadKey>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DownloadKey {
+    pub server: Uuid,
+    pub device: Uuid,
+    pub secret: Vec<u8>,
 }
 
 /// Stored authentication data
@@ -231,6 +250,7 @@ impl AuthStorage {
             encrypted_at: Utc::now(),
             version: 2,
             salt: None,
+            downloads: None,
         };
         let json = serde_json::to_string_pretty(&encrypted)?;
         let path = self.device_key_path();
@@ -736,12 +756,20 @@ impl AuthStorage {
         auth: &StoredAuth,
         device_fingerprint: &str,
     ) -> Result<()> {
-        // Add timestamp
-        let mut auth_with_time = auth.clone();
-        auth_with_time.stored_at = Utc::now();
+        let mut stamped = auth.clone();
+        stamped.stored_at = Utc::now();
+        self.save_envelope(&stamped, device_fingerprint, None).await
+    }
 
-        // Serialize the auth data
-        let plaintext = serde_json::to_vec(&auth_with_time)
+    pub(crate) async fn save_envelope(
+        &self,
+        auth: &StoredAuth,
+        device_fingerprint: &str,
+        media: Option<DownloadKey>,
+    ) -> Result<()> {
+        let auth = auth.clone();
+        let downloads = media.is_some().then_some(true);
+        let plaintext = serde_json::to_vec(&LoginEnvelope { auth, media })
             .context("Failed to serialize auth data")?;
 
         // Generate random salt for key derivation
@@ -769,6 +797,7 @@ impl AuthStorage {
             encrypted_at: Utc::now(),
             version: 2,
             salt: Some(salt.to_string()),
+            downloads,
         };
 
         // Serialize to JSON
@@ -796,6 +825,27 @@ impl AuthStorage {
         &self,
         device_fingerprint: &str,
     ) -> Result<Option<StoredAuth>> {
+        Ok(self
+            .load_envelope(device_fingerprint)
+            .await?
+            .map(|envelope| envelope.auth))
+    }
+
+    // Cheap negative lookup. Only the authenticated envelope can supply a key.
+    pub(crate) async fn has_downloads(&self) -> bool {
+        tokio::fs::read(&self.cache_path)
+            .await
+            .ok()
+            .and_then(|bytes| {
+                serde_json::from_slice::<EncryptedAuthData>(&bytes).ok()
+            })
+            .is_some_and(|data| data.downloads == Some(true))
+    }
+
+    pub(crate) async fn load_envelope(
+        &self,
+        device_fingerprint: &str,
+    ) -> Result<Option<LoginEnvelope>> {
         // Check if file exists
         if !self.cache_path.exists() {
             log::debug!("No auth cache file found at {:?}", self.cache_path);
@@ -885,10 +935,13 @@ impl AuthStorage {
         })?;
 
         // Deserialize auth data
-        let auth: StoredAuth = serde_json::from_slice(&plaintext)
+        let auth: LoginEnvelope = serde_json::from_slice(&plaintext)
             .context("Failed to deserialize auth data")?;
 
-        log::info!("Successfully loaded auth for user: {}", auth.user.username);
+        log::info!(
+            "Successfully loaded auth for user: {}",
+            auth.auth.user.username
+        );
 
         Ok(Some(auth))
     }

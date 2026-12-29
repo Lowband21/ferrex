@@ -86,6 +86,13 @@ impl Entry for Key {
 
     fn check(&self) -> Result<(), String> {
         check_hash(&self.hash)?;
+        if matches!(self.may, May::Music(_))
+            && self.made_by.as_ref().and_then(|a| a.id).is_none()
+        {
+            return Err(
+                "A music key must name the administrator who created it".into(),
+            );
+        }
         super::check_name(&self.name)
     }
 
@@ -283,8 +290,24 @@ impl fmt::Debug for Given {
     }
 }
 
+/// More than one credential is an error for OpenSubsonic. Preserve that
+/// fact without retaining any extra credential or putting one in the URI.
+#[derive(Clone, Copy)]
+pub(crate) struct ConflictingKeys;
+
 /// Takes the key out of a request before anything else looks at it.
 pub async fn take_out(mut request: Request, next: Next) -> Response {
+    if request.uri().path().starts_with("/rest/") {
+        let keys = url::form_urlencoded::parse(
+            request.uri().query().unwrap_or_default().as_bytes(),
+        )
+        .filter(|(k, _)| k.eq_ignore_ascii_case(PARAMETER))
+        .count()
+            + request.headers().get_all(HEADER).iter().count();
+        if keys > 1 || request.headers().contains_key(AUTHORIZATION) {
+            request.extensions_mut().insert(ConflictingKeys);
+        }
+    }
     let in_address = out_of_address(request.uri_mut());
     let in_header = out_of_headers(request.headers_mut());
     if let Some(key) = in_header.or(in_address) {
@@ -300,12 +323,19 @@ fn out_of_address(address: &mut Uri) -> Option<String> {
     let rest: Vec<&str> = query
         .split('&')
         .filter(|part| {
-            let (name, value) = part.split_once('=').unwrap_or((*part, ""));
-            let ours = name.eq_ignore_ascii_case(PARAMETER);
-            if ours {
-                key = Some(value.to_owned());
+            // Use the same decoding as the endpoint. Otherwise an escaped
+            // spelling of the parameter can reach a redirect or take part
+            // in authentication without being removed here.
+            let Some((name, value)) =
+                url::form_urlencoded::parse(part.as_bytes()).next()
+            else {
+                return true;
+            };
+            if name.eq_ignore_ascii_case(PARAMETER) {
+                key = Some(value.into_owned());
+                return false;
             }
-            !ours
+            true
         })
         .collect();
     let key = key?;
@@ -353,6 +383,7 @@ mod tests {
     fn a_key_in_the_address_is_taken_out_of_it() {
         for (before, after, key) in [
             ("/a?apikey=k", "/a", Some("k")),
+            ("/rest/ping?api%4Bey=f%65&v=1", "/rest/ping?v=1", Some("fe")),
             ("/a?apiKey=k&days=3", "/a?days=3", Some("k")),
             ("/a?x=1&APIKEY=k&y=%26", "/a?x=1&y=%26", Some("k")),
             ("/a?apikey", "/a", Some("")),

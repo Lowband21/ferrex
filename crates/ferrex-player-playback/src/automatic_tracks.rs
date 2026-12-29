@@ -10,6 +10,7 @@ use ferrex_presentation::track_selection::{
 #[derive(Debug, Default)]
 pub(crate) struct AutomaticTracks {
     intent: Option<TrackPreferenceIntent>,
+    dialogue: Option<String>,
     defaults: Option<PlaybackDefaults>,
     manual_audio: Option<TrackId>,
     manual_subtitle: Option<Option<TrackId>>,
@@ -30,6 +31,11 @@ impl AutomaticTracks {
             ..Self::default()
         }
     }
+    pub fn with_dialogue(mut self, dialogue: Option<&str>) -> Self {
+        self.dialogue = dialogue.map(str::to_owned);
+        self
+    }
+
     pub fn with_target(
         mut self,
         target: crate::contract::PlaybackTarget,
@@ -156,7 +162,7 @@ impl AutomaticTracks {
                 self.manual_subtitle = Some(catalog.selected_subtitle.clone());
             }
         }
-        let decision = policy::select_tracks(TrackSelectionInput {
+        let mut decision = policy::select_tracks(TrackSelectionInput {
             preferred_subtitle_language: None,
             preferred_language: defaults.language.clone(),
             manual_audio_language: self
@@ -234,6 +240,48 @@ impl AutomaticTracks {
                 .map(ToString::to_string),
             manual_subtitles_off: self.manual_subtitle == Some(None),
         });
+        if let Some(code) = &self.dialogue {
+            use ferrex_presentation::dialogue::{DialogueTrack, select};
+            let audio: Vec<_> = catalog
+                .audio
+                .iter()
+                .filter(|t| {
+                    t.playable
+                        && !matches!(
+                            t.role,
+                            policy::AudioTrackRole::Commentary
+                                | policy::AudioTrackRole::Description
+                        )
+                })
+                .map(|t| DialogueTrack {
+                    id: t.id.to_string(),
+                    language: t.language.clone(),
+                    title: t.title.clone(),
+                    preferred: t.is_default,
+                    forced: t.is_forced,
+                })
+                .collect();
+            let subtitles: Vec<_> = catalog
+                .subtitles
+                .iter()
+                .filter(|t| t.playable)
+                .map(|t| DialogueTrack {
+                    id: t.id.to_string(),
+                    language: t.language.clone(),
+                    title: t.title.clone(),
+                    preferred: t.is_default,
+                    forced: t.is_forced,
+                })
+                .collect();
+            if let Some(selected) = select(code, &audio, &subtitles) {
+                if self.manual_audio.is_none() && selected.audio.is_some() {
+                    decision.audio_id = selected.audio;
+                }
+                if self.manual_subtitle.is_none() {
+                    decision.subtitle_id = selected.subtitle;
+                }
+            }
+        }
         let desired = (
             decision.audio_id.map(TrackId::new),
             decision.subtitle_id.map(TrackId::new),

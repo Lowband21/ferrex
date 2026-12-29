@@ -9,7 +9,20 @@ use ferrex_player_playback::contract::{
 use ferrex_presentation::catalog::{CatalogCheckpoint, CatalogProgress};
 use std::io;
 
-fn backend_request() -> BackendRequest {
+mod continuous;
+mod subtitles;
+mod watch_party;
+use ferrex_player_playback::channel_mode::{
+    ChannelPlaybackTicket, PlaybackContext,
+};
+pub use subtitles::SubtitleFiles;
+pub(super) use subtitles::attach;
+pub(crate) use watch_party::{
+    GuestVideo, Programme, guest_video, party_target, programme, start_guest,
+    start_programme,
+};
+
+pub(super) fn backend_request() -> BackendRequest {
     #[cfg(all(test, feature = "mpv"))]
     if std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref() == Ok("1") {
         return BackendRequest::NativeWindowProbe;
@@ -27,7 +40,12 @@ pub(super) fn supported(state: &State) -> bool {
 /// Recheck on the tap and after asynchronous open and range work. Never
 /// displace a newly admitted movie, channel or party with an older reply.
 pub(super) fn can_start(state: &State) -> bool {
+    state.catalog.listening.is_none() && available(state)
+}
+
+pub(super) fn available(state: &State) -> bool {
     state.catalog.pending.is_none()
+        && state.catalog.downloads.reader.is_none()
         && !crate::remote::party::active(state)
         && !state.ordinary_playback.starting()
         && state.domains.player.state.idle()
@@ -38,17 +56,36 @@ pub struct Prepared {
     pub(super) playback: CatalogPlayback,
     local: LocalResource,
     verified: Instant,
+    moved_position: Option<u64>,
+}
+
+impl Prepared {
+    pub(super) fn fresh(&self) -> bool {
+        self.verified.elapsed() < Duration::from_secs(6)
+    }
 }
 
 pub(super) async fn prepare(
     connection: CatalogConnection,
     plan: OpenedCatalogItem,
 ) -> Option<Arc<Prepared>> {
+    prepare_destination(connection, plan, None).await
+}
+
+pub(super) async fn prepare_destination(
+    connection: CatalogConnection,
+    plan: OpenedCatalogItem,
+    claim: Option<CatalogCall>,
+) -> Option<Arc<Prepared>> {
     let grant = connection.grant().ok()?;
     let playback = plan.playback(&grant).ok()?;
+    if playback.audio_kbps.is_some() {
+        connection.warm_audio(&plan, &playback.part).await.ok()?;
+    }
     let verified = Instant::now();
     let first = connection.range(&plan, &playback.part, 0, 0).await.ok()?;
     let length = first.length;
+    let confirm = connection.clone();
     let source = plan.clone();
     let part = playback.part.clone();
     let mime = first.media_type.clone();
@@ -73,7 +110,20 @@ pub(super) async fn prepare(
         })
         .await
         .ok()?;
+    let moved_position = if let Some(claim) = claim {
+        let CatalogData::Queue {
+            lineup: None,
+            position_ms: Some(ms),
+        } = confirm.exchange(&claim).await.ok()?.data
+        else {
+            return None;
+        };
+        Some(ms)
+    } else {
+        None
+    };
     Some(Arc::new(Prepared {
+        moved_position,
         plan,
         playback,
         local,
@@ -82,7 +132,7 @@ pub(super) async fn prepare(
 }
 
 pub(super) struct Session {
-    id: Uuid,
+    pub(super) id: Uuid,
     authority: ContentTaskAuthority,
     connection: CatalogConnection,
     grant: FeatureGrant,
@@ -96,9 +146,52 @@ pub(super) struct Session {
     checking: Option<Instant>,
     paused: bool,
     uncertain: bool,
+    completed: bool,
+    armed: Option<continuous::Armed>,
+    previous: Option<Box<Session>>,
+    subtitles: Option<Arc<SubtitleFiles>>,
+    attached: bool,
 }
 
 impl Session {
+    fn for_source(
+        surface: &Surface,
+        prepared: Arc<Prepared>,
+        attempt: u64,
+    ) -> Self {
+        let playback = &prepared.playback;
+        let start = Instant::now();
+        Self {
+            id: Uuid::new_v4(),
+            connection: surface.connection.clone(),
+            authority: surface.authority.clone(),
+            grant: surface.grant.clone(),
+            active: Some(prepared.clone()),
+            plan: prepared.plan.clone(),
+            attempt,
+            part: playback.part.clone(),
+            writer: CatalogProgress::new(
+                playback.revision,
+                playback.duration_ms,
+                playback.resume_ms,
+            ),
+            started: start,
+            last_ok: prepared.verified,
+            checking: None,
+            paused: false,
+            uncertain: false,
+            completed: false,
+            armed: None,
+            previous: None,
+            subtitles: None,
+            attached: false,
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.previous.is_none() && !self.writer.unsettled()
+    }
+
     fn current(&self, state: &State) -> bool {
         self.authority.is_current(state)
             && self.connection.grant().is_ok_and(|g| g == self.grant)
@@ -117,11 +210,13 @@ impl Session {
     fn dispatch(&mut self, sample: CatalogCheckpoint) -> Task<DomainMessage> {
         let id = self.id;
         let operation = sample.operation_id;
-        let Ok(call) = self.plan.save_time(
+        let Ok(call) = self.plan.checkpoint(
             &self.grant,
             &operation,
             sample.expected_revision,
             sample.source_ms,
+            sample.finished,
+            sample.played_ms,
         ) else {
             self.writer.failed(&operation);
             self.uncertain = true;
@@ -145,15 +240,26 @@ pub(super) fn start(
     state: &mut State,
     prepared: Option<Arc<Prepared>>,
 ) -> DomainUpdateResult {
-    if !can_start(state) || !supported(state) {
-        if let Some(s) = state.catalog.surface.as_mut() {
+    start_output(state, prepared, None, None)
+}
+
+fn start_output(
+    state: &mut State,
+    prepared: Option<Arc<Prepared>>,
+    party_position: Option<u64>,
+    channel: Option<ChannelPlaybackTicket>,
+) -> DomainUpdateResult {
+    if (party_position.is_none() && channel.is_none() && !available(state))
+        || !supported(state)
+    {
+        if let Some(s) = state.catalog.output_mut() {
             s.busy = false;
             s.notice =
                 Some("Playback is busy or the display is unavailable. Try again when ready.".into());
         }
         return none();
     }
-    let Some(surface) = state.catalog.surface.as_mut() else {
+    let Some(surface) = state.catalog.output_mut() else {
         return none();
     };
     surface.busy = false;
@@ -185,60 +291,116 @@ pub(super) fn start(
         );
         return none();
     }
+    surface.sequence.adjustment = surface
+        .detail
+        .as_ref()
+        .and_then(|d| d.media.as_ref())
+        .and_then(|n| n.viewer.as_ref())
+        .map_or(0, |v| v.lyric_offset_ms);
+    if surface.controls.resume_queue
+        && surface.is_collection()
+        && surface.sequence.lineup.current().is_none()
+        && let Some(detail) = &surface.detail
+    {
+        surface
+            .sequence
+            .lineup
+            .insert(vec![detail.summary.clone()], false);
+    }
     let playback = &prepared.playback;
-    let resume = playback.resume_ms.filter(|_| !surface.replay);
+    let resume = channel
+        .as_ref()
+        .map(|t| t.resume_position_ms)
+        .or(party_position)
+        .or(prepared.moved_position)
+        .or(surface.sequence.take_position())
+        .filter(|ms| playback.duration_ms.is_none_or(|d| *ms < d))
+        .or_else(|| playback.resume_ms.filter(|_| !surface.replay));
     // The playback diagnostic and operating-system title are process-wide.
     // Keep the private title on the account's detail surface only.
+    let label = if surface.is_collection() {
+        surface
+            .detail
+            .as_ref()
+            .map(|d| d.summary.title.as_str())
+            .unwrap_or(if playback.video { "Video" } else { "Music" })
+    } else if playback.video {
+        "Personal video"
+    } else {
+        "Audio"
+    };
     let source = PlaybackSource::new(prepared.local.url().clone())
         .with_header("Authorization", prepared.local.authorization())
         .with_audio_only(!playback.video)
-        .with_title(if playback.video {
-            "Personal video"
-        } else {
-            "Audio"
-        });
+        .with_video_interval(playback.clip_start_ms, playback.duration_ms)
+        .with_dialogue(
+            surface
+                .detail
+                .as_ref()
+                .and_then(|d| d.media.as_ref()?.viewer.as_ref())
+                .and_then(|v| {
+                    v.dialogue.as_ref().or(v.inherited_dialogue.as_ref())
+                })
+                .cloned(),
+        )
+        .with_listening(surface.sequence.gain, surface.sequence.spectrum)
+        .with_title(label.to_owned());
     let player = &mut state.domains.player.state;
     player.reset();
     player.queue = None;
     player.queue_items.clear();
-    player.untitled = Some(Untitled::Personal);
+    player.untitled = Some(Untitled::Catalog);
+    if let Some(ticket) = channel {
+        player.current_media_id = Some(ticket.media_id);
+        player
+            .accepted_channel_directives
+            .insert(ticket.directive_id);
+        player.playback_context = PlaybackContext::Channel(ticket);
+        player.last_valid_position = resume.unwrap_or_default() as f64 / 1000.;
+    }
+    player.start_paused = party_position.is_some();
     player.backend_request = backend_request();
     player.pending_resume_position = resume.map(|ms| ms as f32 / 1000.);
     player.last_valid_duration =
         playback.duration_ms.unwrap_or_default() as f64 / 1000.;
-    let start = Instant::now();
-    state.catalog.pending = Some(Session {
-        id: Uuid::new_v4(),
-        connection: surface.connection.clone(),
-        authority: surface.authority.clone(),
-        grant: surface.grant.clone(),
-        active: Some(prepared.clone()),
-        plan: prepared.plan.clone(),
-        attempt: player.playback_attempt,
-        part: playback.part.clone(),
-        writer: CatalogProgress::new(
-            playback.revision,
-            playback.duration_ms,
-            playback.resume_ms,
-        ),
-        started: start,
-        last_ok: prepared.verified,
-        checking: None,
-        paused: false,
-        uncertain: false,
-    });
-    let disconnect = crate::remote::local_start(state);
+    let video = playback.video;
+    let session =
+        Session::for_source(surface, prepared, player.playback_attempt);
+    let words = if video && surface.is_collection() {
+        subtitles::fetch(&session)
+    } else {
+        Task::none()
+    };
+    state.catalog.pending = Some(session);
+    if video {
+        state.catalog.docked = false;
+    }
+    let disconnect = if party_position.is_some() {
+        crate::remote::party::started(state);
+        Task::none()
+    } else {
+        crate::remote::local_start(state)
+    };
     crate::remote::catalog_output(state, true);
-    crate::domains::ui::playback_ui::origin::capture(state);
+    if !state.catalog.docked {
+        crate::domains::ui::playback_ui::origin::capture(state);
+    }
     let mut result =
         update_player(state, PlayerMessage::SetStreamSource(source));
-    result.task = Task::batch([disconnect, result.task]);
+    let art = state
+        .catalog
+        .output_mut()
+        .filter(|s| s.is_collection())
+        .map(Surface::art)
+        .unwrap_or_else(Task::none);
+    result.task = Task::batch([disconnect, result.task, art, words]);
     result
 }
 
 /// Before controls destroy the live decoder, retain the final confirmed sample.
 /// An unrelated or uncorrelated EOF must not mark a clip as finished.
 pub(crate) fn observe(state: &mut State, message: &PlayerMessage) {
+    super::downloads::observe(state, message);
     let Some(session) = state
         .catalog
         .pending
@@ -247,9 +409,26 @@ pub(crate) fn observe(state: &mut State, message: &PlayerMessage) {
     else {
         return;
     };
-    let player = &state.domains.player.state;
-    if player.untitled != Some(Untitled::Personal)
-        || player.playback_attempt != session.attempt
+    observe_decoder(
+        &state.domains.player.state,
+        message,
+        session.attempt,
+        session.started,
+        &mut session.writer,
+        &mut session.completed,
+    );
+}
+
+pub(super) fn observe_decoder(
+    player: &ferrex_player_playback::state::PlayerDomainState,
+    message: &PlayerMessage,
+    attempt_id: u64,
+    started: Instant,
+    writer: &mut CatalogProgress,
+    completed: &mut bool,
+) {
+    if player.untitled != Some(Untitled::Catalog)
+        || player.playback_attempt != attempt_id
     {
         return;
     }
@@ -268,17 +447,21 @@ pub(crate) fn observe(state: &mut State, message: &PlayerMessage) {
         && snapshot.end_reason == Some(EndReason::Eof)
         && snapshot.first_playing_position.is_some()
     {
-        session.writer.observe(0);
-    } else if !player.dragging
-        && !player.seeking
-        && snapshot.last_position_sequence.is_some()
+        *completed = true;
+        writer.finish();
+    } else if player.dragging || player.seeking {
+        writer.discontinuity();
+    } else if snapshot.last_position_sequence.is_some()
         && matches!(
             snapshot.state,
             PlaybackState::Playing | PlaybackState::Paused
         )
         && snapshot.first_playing_position.is_some()
     {
-        session.writer.observe(snapshot.position.as_millis().min(u64::MAX as u128) as u64);
+        writer.rendered(
+            snapshot.position.as_millis().min(u64::MAX as u128) as u64,
+            started.elapsed().as_micros().min(u64::MAX as u128) as u64,
+        );
     }
 }
 
@@ -292,9 +475,17 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     if p.active.is_none() {
         return Task::none();
     }
-    if crate::remote::party::active(state) {
+    if crate::remote::party::active(state)
+        && p.plan.video_selection(&p.grant).is_err()
+    {
         return revoke(state);
     }
+    if let Some(task) = continuous::synchronize(state) {
+        return task;
+    }
+    let Some(p) = state.catalog.pending.as_ref() else {
+        return Task::none();
+    };
     let player = &state.domains.player.state;
     if !plays(state) || player.playback_attempt != p.attempt {
         if plays(state) && player.current_source.is_none() {
@@ -302,13 +493,22 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         }
         crate::remote::catalog_output(state, false);
         let pending = state.catalog.pending.as_mut().unwrap();
+        let completed = pending.completed;
         pending.active = None;
+        pending.armed = None;
         let write = pending.write(true);
-        if !pending.writer.unsettled() {
+        if pending.settled() {
             state.catalog.pending = None;
         }
-        if let Some(surface) = state.catalog.surface.as_mut() {
+        let watching = crate::remote::party::active(state);
+        if let Some(surface) = state.catalog.output_mut() {
             surface.nav.back(surface.nav.visit().serial);
+            surface.sequence.probing = None;
+            if completed && !watching {
+                surface.sequence.completed();
+            } else {
+                surface.sequence.prepared = None;
+            }
             surface.last_check = Instant::now();
         }
         return write;
@@ -326,8 +526,60 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     }
 }
 
+fn remember(state: &State) -> Task<DomainMessage> {
+    let Some(surface) = state
+        .catalog
+        .output()
+        .filter(|s| s.controls.resume_queue && s.is_collection())
+    else {
+        return Task::none();
+    };
+    let Some(session) = state
+        .catalog
+        .pending
+        .as_ref()
+        .filter(|p| p.active.is_some() && !p.completed && p.current(state))
+    else {
+        return Task::none();
+    };
+    let player = &state.domains.player.state;
+    if player.playback_attempt != session.attempt
+        || !player.playback_snapshot().is_some_and(|s| {
+            s.generation == player.playback_generation
+                && matches!(
+                    s.state,
+                    PlaybackState::Playing | PlaybackState::Paused
+                )
+        })
+    {
+        return Task::none();
+    }
+    let Ok(Some(call)) = surface
+        .sequence
+        .lineup
+        .remember(&surface.grant, &session.plan)
+    else {
+        return Task::none();
+    };
+    let id = session.id;
+    let connection = session.connection.clone();
+    Task::perform(
+        async move {
+            match connection.exchange(&call).await {
+                Ok(answer) => match answer.next {
+                    None => true,
+                    Some(retry) => connection.exchange(&retry).await.is_ok(),
+                },
+                Err(_) => false,
+            }
+        },
+        move |ok| msg(Message::Remembered(id, ok)),
+    )
+}
+
 pub(super) fn tick(state: &mut State) -> Task<DomainMessage> {
     observe(state, &PlayerMessage::PlaybackEventsReady);
+    let resume = remember(state);
     let Some(session) = state
         .catalog
         .pending
@@ -340,7 +592,8 @@ pub(super) fn tick(state: &mut State) -> Task<DomainMessage> {
     if elapsed >= Duration::from_secs(7) {
         return revoke(state);
     }
-    let write = session.write(false);
+    subtitles::activate(session, &mut state.domains.player.state);
+    let write = Task::batch([session.write(false), resume]);
     if session.checking.is_some() || elapsed < Duration::from_secs(2) {
         return write;
     }
@@ -400,12 +653,15 @@ pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
     super::clear_selection(state);
     // A library that was just added comes with a new grant.
     let added = state.catalog.added.take();
+    let downloads = std::mem::take(&mut state.catalog.downloads);
+    let saved_playing = downloads.reader.is_some();
     state.catalog = Controller {
+        downloads,
         added,
         ..Default::default()
     };
     let player = &mut state.domains.player.state;
-    if player.untitled == Some(Untitled::Personal) {
+    if !saved_playing && player.untitled == Some(Untitled::Catalog) {
         player.stop_native_playback();
         player.current_source = None;
         player.current_url = None;
@@ -420,20 +676,37 @@ pub(super) fn saved(
     operation: String,
     result: Result<CatalogReceipt, HistoryError>,
 ) -> Task<DomainMessage> {
-    let Some(p) = state.catalog.pending.as_ref().filter(|s| s.id == id) else {
+    let Some(owner) = state.catalog.pending.as_ref() else {
         return Task::none();
     };
-    if !p.current(state) {
+    if !owner.current(state) {
         return revoke(state);
     }
-    let p = state.catalog.pending.as_mut().unwrap();
+    let owner = state.catalog.pending.as_mut().unwrap();
+    let previous = owner.id != id;
+    let p = if previous {
+        let Some(prior) = owner.previous.as_deref_mut().filter(|s| s.id == id)
+        else {
+            return Task::none();
+        };
+        prior
+    } else {
+        &mut *owner
+    };
     match result {
         Ok(ack)
             if ack.operation_id == operation
                 && p.writer.acknowledge(&operation, ack.revision) =>
         {
             p.uncertain = false;
-            if p.active.is_none() && !p.writer.unsettled() {
+            if previous && !p.writer.unsettled() {
+                owner.previous = None;
+                if owner.active.is_none() && owner.settled() {
+                    state.catalog.pending = None;
+                }
+                return Task::none();
+            }
+            if p.active.is_none() && p.settled() {
                 state.catalog.pending = None;
                 state
                     .domains
@@ -474,8 +747,13 @@ pub(super) fn saved(
 }
 
 pub(super) fn retry(state: &mut State) -> Task<DomainMessage> {
-    if let Some(p) = state.catalog.pending.as_mut()
-        && let Some(checkpoint) = p.writer.retry()
+    if let Some(p) = state.catalog.pending.as_mut().and_then(|s| {
+        if s.uncertain {
+            Some(s)
+        } else {
+            s.previous.as_deref_mut()
+        }
+    }) && let Some(checkpoint) = p.writer.retry()
     {
         p.uncertain = false;
         return p.dispatch(checkpoint);
@@ -483,7 +761,9 @@ pub(super) fn retry(state: &mut State) -> Task<DomainMessage> {
     Task::none()
 }
 pub(super) fn uncertain(state: &State) -> bool {
-    state.catalog.pending.as_ref().is_some_and(|p| p.uncertain)
+    state.catalog.pending.as_ref().is_some_and(|p| {
+        p.uncertain || p.previous.as_ref().is_some_and(|prev| prev.uncertain)
+    })
 }
 
 /// Remote controls get only a per-playback token. No catalog ID, artwork,

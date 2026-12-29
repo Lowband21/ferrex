@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH choices AS NOT MATERIALIZED (\n             SELECT p.id AS entry, p.item_id, p.position::bigint AS priority, '' AS name\n               FROM ferrex.catalog_playlist_entries p\n              WHERE $4::text IS NULL AND p.library_id=$1 AND p.playlist_id=$2\n             UNION ALL\n             SELECT i.id, i.id,\n                    CASE WHEN $4 IN ('recent','resume') THEN -(extract(epoch FROM v.last_play)*1000000)::bigint\n                         WHEN $4='top' THEN -v.plays WHEN $4='rated' THEN -v.rating::bigint ELSE 0 END,\n                    lower(i.title)\n               FROM ferrex.catalog_items i\n               LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=i.library_id AND n.item_id=i.id\n               LEFT JOIN ferrex.catalog_viewers v ON v.account_id=$3 AND v.library_id=i.library_id AND v.item_id=i.id\n              WHERE $4 IS NOT NULL AND i.library_id=$1 AND i.kind IN ('music.recording','film.movie','tv.episode')\n                AND coalesce(v.rating,0)>=$6::smallint AND (NOT $7 OR v.favorite)\n                AND (NOT $8 OR coalesce(v.plays,0)=0)\n                AND NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges s\n                                 WHERE s.library_id=i.library_id AND s.item_id=i.id)\n                AND CASE WHEN $11::boolean THEN i.id IN (\n                    SELECT item_id FROM ferrex.catalog_playlist_topic($1,$4,$5::text))\n                    ELSE $5='' OR i.id IN\n                    (SELECT item_id FROM ferrex.catalog_local_matches(ARRAY[$1]::uuid[],$5)) END\n                AND CASE $4\n                  WHEN 'songs' THEN i.kind='music.recording' AND coalesce(n.notes#>>'{music,video}','false')='false'\n                  WHEN 'videos' THEN i.kind='music.recording' AND n.notes#>>'{music,video}'='true'\n                  WHEN 'episodes' THEN i.kind='tv.episode'\n                  WHEN 'films' THEN i.kind='film.movie'\n                  WHEN 'top' THEN v.plays>0\n                  WHEN 'rated' THEN v.rating>0\n                  WHEN 'favorites' THEN v.favorite\n                  WHEN 'unplayed' THEN coalesce(v.plays,0)=0\n                  WHEN 'recent' THEN v.last_play IS NOT NULL\n                  WHEN 'resume' THEN v.last_play IS NOT NULL AND NOT v.finished AND v.position_ms>0\n                  ELSE $11 OR $4='all' END\n           ), selection AS (\n             SELECT c.* FROM choices c WHERE $9::uuid IS NULL OR\n               (c.priority,c.name,c.entry) > (SELECT priority,name,entry FROM choices WHERE entry=$9)\n              ORDER BY c.priority,c.name,c.entry LIMIT $10\n           )\n           SELECT s.entry AS \"entry!\", e.id AS \"id!\", e.kind AS \"kind!\", e.title AS \"title!\",\n                  e.revision AS \"revision!\", e.available AS \"available!\", a.revision AS \"cover_revision?\"\n             FROM selection s\n             JOIN ferrex.catalog_entries e ON e.library_id=$1 AND e.id=s.item_id\n             LEFT JOIN ferrex.catalog_artwork a ON a.library_id=e.library_id AND a.item_id=e.id AND a.slot='cover'\n            ORDER BY s.priority,s.name,s.entry",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "cover_revision?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int2",
+        "Bool",
+        "Bool",
+        "Uuid",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "9107e3c718f3701d1d1044168f311e163bb219fb937f6fd1267076e4cc567f78"
+}

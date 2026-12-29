@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_placements link\n                  WHERE link.library_id=$1 AND link.local_sort IS NOT NULL\n                    AND ((link.scheme='season' AND link.child_id=ANY($2)\n                          AND NOT EXISTS (\n                             SELECT FROM ferrex.catalog_placements p\n                             WHERE p.library_id=link.library_id AND p.parent_id=link.child_id))\n                      OR (link.scheme='albums'\n                          AND (link.parent_id=ANY($2) OR link.child_id=ANY($2))\n                          AND NOT EXISTS (\n                             SELECT FROM ferrex.catalog_placements p JOIN ferrex.catalog_placements c\n                               ON c.library_id=p.library_id AND c.child_id=p.child_id\n                              WHERE p.library_id=link.library_id AND p.parent_id=link.parent_id\n                                AND c.parent_id=link.child_id\n                                AND p.scheme IN ('songs','music_videos')\n                                AND c.scheme IN ('album','videos'))))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "82bb35f113fb0fc2ea23842f9a420df9ac372c3f0e135569957e2720f295b0a6"
+}

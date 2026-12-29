@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT summary FROM ferrex.catalog_listening_transfers\n                     WHERE account_id=$1 AND library_id=$2 AND undo IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "summary",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3616b40dedcc14f9314136d6f7afb1928626b1367171f738763e6d434ca45101"
+}

@@ -8,3 +8,15 @@ pub use ferrexctl::{
     models::{scanner, sources},
     store, validation,
 };
+
+/// Startup snapshot used by routes, the library console and watch recovery.
+pub fn catalog_features(
+    config: &Config,
+) -> ferrex_core::database::repositories::catalog::CatalogFeatures {
+    use ferrex_settings::catalog::experimental;
+    ferrex_core::database::repositories::catalog::CatalogFeatures {
+        rehearsal: config.media.catalog_rehearsal,
+        music: config.settings.get(&experimental::MUSIC),
+        anime: config.settings.get(&experimental::ANIME),
+    }
+}

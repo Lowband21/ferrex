@@ -3386,6 +3386,7 @@ dependencies = [
  "ferrex-client-core",
  "ferrex-connect",
  "ferrex-model",
+ "ferrex-offline",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
@@ -3514,6 +3515,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrex-offline"
+version = "0.1.2-alpha"
+dependencies = [
+ "aes-gcm",
+ "ferrex-client-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "ferrex-player"
 version = "0.1.2-alpha"
 dependencies = [
@@ -3547,6 +3562,7 @@ dependencies = [
  "ferrex-contracts",
  "ferrex-core",
  "ferrex-model",
+ "ferrex-offline",
  "ferrex-player-foundation",
  "ferrex-presentation",
  "ferrex-remote-core",

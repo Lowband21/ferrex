@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_parts(library_id,rendition_id,position,asset_id,start_ms,end_ms)\n                     VALUES ($1,$2,0,$3,$4,$5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bd6dc49fc680fd72282835dd814d22322fa72af3a3f0adf13d9bdd61c4824b8a"
+}

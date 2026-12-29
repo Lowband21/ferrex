@@ -1,0 +1,369 @@
+use super::*;
+use ferrex_client_core::catalog::{
+    CatalogNotes, CatalogPlayback, CatalogTarget,
+};
+
+fn id(n: u128) -> String {
+    Uuid::from_u128(n).to_string()
+}
+fn grant() -> FeatureGrant {
+    FeatureGrant {
+        server_id: id(1),
+        account_id: id(2),
+        policy_revision: 1,
+        corpus_revision: 3,
+        permitted_libraries: vec![id(3)],
+    }
+}
+fn copy(len: u64) -> CatalogDownload {
+    let now = wall().unwrap();
+    CatalogDownload {
+        server: id(1),
+        account: id(2),
+        installation: id(4),
+        permit: id(5),
+        policy_revision: 1,
+        corpus_revision: 3,
+        issued_ms: now - 60_000,
+        expires_ms: now + 3_600_000,
+        byte_len: len,
+        media_type: "audio/flac".into(),
+        manifest_revision: 1,
+        asset_revision: 1,
+        edition: id(6),
+        rendition: id(7),
+        title: CatalogTitle {
+            target: CatalogTarget {
+                library: id(3),
+                item: id(8),
+            },
+            title: "Example".into(),
+            available: true,
+            kind: "music.recording".into(),
+            revision: 1,
+            cover_path: None,
+            byline: None,
+            gap_from: None,
+        },
+        playback: CatalogPlayback {
+            part: id(9),
+            video: false,
+            clip_start_ms: None,
+            duration_ms: Some(90_000),
+            resume_ms: None,
+            revision: 0,
+            audio_kbps: None,
+        },
+        media: Some(CatalogNotes::default()),
+        album: None,
+    }
+}
+
+fn start(dir: &Path, key: &[u8]) -> Shelf {
+    let mut store =
+        Shelf::open(dir, key.to_vec(), id(4), id(1), id(2), 3 * BLOCK).unwrap();
+    store.reconcile(&grant(), &[id(3)], 1).unwrap();
+    store
+}
+
+#[test]
+fn catalog_offline_resumes_a_partial_block_transfer_and_checks_every_read() {
+    let root = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut shelf = start(root.path(), &secret);
+    let data = copy(BLOCK + 41);
+    let entry = shelf.begin(data.clone(), Some(b"jpeg".to_vec())).unwrap();
+    let key = &entry.key;
+    assert_eq!(shelf.open_item(key), Err(Error::Incomplete));
+    assert_eq!(
+        shelf.append(key, &id(99), 0, &vec![1; BLOCK as usize]),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        shelf.append(key, &id(5), 0, &vec![1; BLOCK as usize]),
+        Ok(BLOCK)
+    );
+    assert_eq!(
+        shelf.append(key, &id(5), BLOCK, &[2; 40]),
+        Err(Error::Invalid)
+    );
+    let file = root
+        .path()
+        .join(digest(&["account", &id(4), &id(1), &id(2)]))
+        .join(format!("{key}.data"));
+    drop(shelf);
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(b"torn")
+        .unwrap();
+    assert!(matches!(
+        Shelf::open(root.path(), random_key(), id(4), id(1), id(2), 3 * BLOCK),
+        Err(Error::Damaged)
+    ));
+    let mut shelf = start(root.path(), &secret);
+    assert_eq!(shelf.entries(0, 1).unwrap()[0].received, BLOCK);
+    let mut renewed = data.clone();
+    renewed.permit = id(11);
+    assert_eq!(
+        shelf
+            .begin(renewed.clone(), Some(b"jpeg".to_vec()))
+            .unwrap()
+            .received,
+        BLOCK
+    );
+    assert_eq!(
+        shelf.append(key, &id(5), BLOCK, &[2; 41]),
+        Err(Error::Denied)
+    );
+    shelf.append(key, &id(11), BLOCK, &[2; 41]).unwrap();
+    assert_eq!(shelf.open_item(key).unwrap(), renewed);
+    assert_eq!(shelf.cover(key).unwrap().unwrap(), b"jpeg");
+    assert_eq!(
+        shelf.read(key, &id(11), BLOCK - 2, 4).unwrap(),
+        [1, 1, 2, 2]
+    );
+    assert_eq!(shelf.read(key, &id(11), BLOCK + 40, 2), Err(Error::Invalid));
+    let mut stored = std::fs::read(&file).unwrap();
+    assert_ne!(&stored[..128], &[1; 128]);
+    stored[51] ^= 1;
+    std::fs::write(&file, stored).unwrap();
+    assert_eq!(shelf.read(key, &id(11), 0, 1), Err(Error::Damaged));
+    shelf.remove(key).unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
+fn catalog_offline_grant_loss_expiry_quota_and_login_changes_are_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut shelf = start(dir.path(), &secret);
+    assert_eq!(shelf.begin(copy(4 * BLOCK), None), Err(Error::Quota));
+    let mut data = copy(32);
+    data.account = id(9);
+    assert_eq!(shelf.begin(data, None), Err(Error::Denied));
+    let mut data = copy(32);
+    data.expires_ms = wall().unwrap() - 1;
+    assert_eq!(shelf.begin(data, None), Err(Error::Expired));
+    let key = shelf.begin(copy(32), None).unwrap().key;
+    shelf.append(&key, &id(5), 0, &[0; 32]).unwrap();
+    shelf.index.items.get_mut(&key).unwrap().summary.expires_ms =
+        wall().unwrap() - 1;
+    assert!(!shelf.valid(&key, &id(5)));
+    assert_eq!(shelf.read(&key, &id(5), 0, 1), Err(Error::Expired));
+    let mut next = grant();
+    next.permitted_libraries.clear();
+    shelf.reconcile(&next, &[id(3)], 7).unwrap();
+    assert!(shelf.entries(0, 20).unwrap().is_empty());
+    assert_eq!(shelf.begin(copy(32), None), Err(Error::Denied));
+    assert_eq!(shelf.read(&key, &id(5), 0, 1), Err(Error::Denied));
+    shelf.erase().unwrap();
+    assert_eq!(shelf.entries(0, 1), Err(Error::Denied));
+}
+
+#[test]
+fn catalog_offline_retries_exactly_once_and_does_not_overwrite_after_a_conflict()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut shelf = start(dir.path(), &secret);
+    let key = shelf.begin(copy(32), None).unwrap().key;
+    shelf.append(&key, &id(5), 0, &[1; 32]).unwrap();
+    shelf
+        .checkpoint(&key, &id(5), 100, 100, false, false)
+        .unwrap();
+    assert!(shelf.pending().unwrap().is_none());
+    shelf
+        .checkpoint(&key, &id(5), 42_000, 20_000, false, true)
+        .unwrap();
+    shelf
+        .checkpoint(&key, &id(5), 0, 49_000, true, true)
+        .unwrap();
+    let first = shelf.pending().unwrap().unwrap();
+    drop(shelf);
+    let mut shelf = start(dir.path(), &secret);
+    assert_eq!(shelf.pending().unwrap().unwrap(), first);
+    assert_eq!(
+        shelf.acknowledge(&CatalogSync {
+            operation_id: id(1),
+            revision: None
+        }),
+        Err(Error::Invalid)
+    );
+    shelf
+        .acknowledge(&CatalogSync {
+            operation_id: first.operation_id,
+            revision: None,
+        })
+        .unwrap();
+    let second = shelf.pending().unwrap().unwrap();
+    assert!(
+        !second.write_position && second.finished && second.played_ms == 49_000
+    );
+    shelf
+        .acknowledge(&CatalogSync {
+            operation_id: second.operation_id,
+            revision: None,
+        })
+        .unwrap();
+    assert!(shelf.pending().unwrap().is_none());
+    shelf.index.last_use = wall().unwrap() + 30_000;
+    assert_eq!(shelf.open_item(&key), Err(Error::Clock));
+}
+
+#[test]
+fn catalog_buffered_decoder_is_fenced_without_acquiring_the_storage_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shelf = start(root.path(), &random_key());
+    let rights = shelf.playback_rights();
+    let key = shelf.begin(copy(32), None).unwrap().key;
+    shelf.append(&key, &id(5), 0, &[0; 32]).unwrap();
+    assert!(!rights.valid(&key, &id(5)));
+    shelf.open_item(&key).unwrap();
+    assert!(rights.valid(&key, &id(5)));
+    let mut replacement = copy(32);
+    replacement.permit = id(77);
+    shelf.begin(replacement, None).unwrap();
+    assert!(!rights.valid(&key, &id(5)));
+    shelf.open_item(&key).unwrap();
+    assert!(rights.valid(&key, &id(77)));
+    shelf.reconcile(&grant(), &[], 7).unwrap();
+    assert!(!rights.valid(&key, &id(77)));
+    shelf.begin(copy(32), None).unwrap_err();
+    shelf.reconcile(&grant(), &[id(3)], 7).unwrap();
+    shelf.begin(copy(32), None).unwrap();
+    shelf.append(&key, &id(5), 0, &[0; 32]).unwrap();
+    shelf.open_item(&key).unwrap();
+    assert!(rights.valid(&key, &id(5)));
+    drop(shelf);
+    assert!(!rights.valid(&key, &id(5)));
+}
+
+#[test]
+fn catalog_downloaded_playlist_restores_duplicates_past_a_page_and_drops_on_revocation()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut shelf = start(dir.path(), &secret);
+    let key = shelf.begin(copy(32), None).unwrap().key;
+    let save = |s: &mut Shelf| {
+        s.save_list(id(3), id(41), "Queue".into(), vec![key.clone(); 81])
+    };
+    assert_eq!(save(&mut shelf), Err(Error::Incomplete));
+    shelf.append(&key, &id(5), 0, &[0; 32]).unwrap();
+    save(&mut shelf).unwrap();
+    drop(shelf);
+    let mut shelf = start(dir.path(), &secret);
+    let page = shelf.page(None, 0, 50).unwrap();
+    assert_eq!(page.rows.len(), 1);
+    let id_list = &page.lists[0].id;
+    let page = shelf.page(Some(id_list), 50, 50).unwrap();
+    assert_eq!(page.rows.len(), 31);
+    let order = shelf.order(Some(id_list), 61, &key).unwrap();
+    assert_eq!(order.index, 61);
+    assert_eq!(order.keys.len(), 81);
+    assert!(shelf.order(Some(id_list), 61, "other").is_err());
+    assert!(
+        shelf
+            .save_list(id(3), id(41), "Rejected".into(), vec!["unknown".into()])
+            .is_err()
+    );
+    assert_eq!(shelf.page(None, 0, 1).unwrap().lists, page.lists);
+    shelf.remove_list(id_list).unwrap();
+    assert_eq!(shelf.page(None, 0, 10).unwrap().rows.len(), 1);
+    assert!(shelf.order(Some(id_list), 0, &key).is_err());
+    save(&mut shelf).unwrap();
+    shelf.reconcile(&grant(), &[], 1).unwrap();
+    assert!(shelf.page(None, 0, 1).unwrap().lists.is_empty());
+}
+
+#[test]
+fn catalog_offline_text_uses_the_video_permit_and_is_replaced_on_renewal() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut shelf = start(dir.path(), &secret);
+    let mut video = copy(22);
+    video.playback.video = true;
+    video.media_type = "video/x-matroska".to_string();
+    video.title.kind = "tv.episode".to_string();
+    let file = CatalogSavedSubtitle {
+        id: "a".repeat(64),
+        format: "srt".into(),
+        language: Some("eng".into()),
+        title: Some("Signs".into()),
+        preferred: false,
+        forced: true,
+        commentary: false,
+        sdh: false,
+        contents: "1\n00:00:01,000 --> 00:00:02,000\nExample caption\n".into(),
+    };
+    assert_eq!(
+        shelf.begin_with_subtitles(copy(22), None, vec![file.clone()]),
+        Err(Error::Invalid)
+    );
+    let mut bad = file.clone();
+    bad.format = "../ass".into();
+    assert_eq!(
+        shelf.begin_with_subtitles(video.clone(), None, vec![bad]),
+        Err(Error::Invalid)
+    );
+    let mut huge = file.clone();
+    huge.contents = "x".repeat((BLOCK * 3) as usize);
+    assert_eq!(
+        shelf.begin_with_subtitles(video.clone(), None, vec![huge]),
+        Err(Error::Quota)
+    );
+    let row = shelf
+        .begin_with_subtitles(video.clone(), None, vec![file.clone()])
+        .unwrap();
+    let key = &row.key;
+    assert_eq!(shelf.subtitles(key, &video.permit), Err(Error::Denied));
+    shelf.append(key, &video.permit, 0, &[0; 22]).unwrap();
+    shelf.open_item(key).unwrap();
+    assert_eq!(
+        shelf.subtitles(key, &video.permit).unwrap(),
+        vec![file.clone()]
+    );
+    let path = shelf.disk.root_path_for_test().join(format!("{key}.words"));
+    let data = std::fs::read(&path).unwrap();
+    assert!(!data.windows(15).any(|w| w == b"Example caption"));
+    drop(shelf);
+    let mut shelf = start(dir.path(), &secret);
+    shelf.open_item(key).unwrap();
+    assert_eq!(
+        shelf.subtitles(key, &video.permit).unwrap(),
+        vec![file.clone()]
+    );
+    let mut damaged = data.clone();
+    damaged[50] ^= 1;
+    std::fs::write(&path, &damaged).unwrap();
+    assert_eq!(shelf.subtitles(key, &video.permit), Err(Error::Damaged));
+    std::fs::write(&path, &data).unwrap();
+    assert_eq!(shelf.subtitles(key, &id(44)), Err(Error::Denied));
+    let old = video.permit.clone();
+    video.permit = id(44);
+    let renewed = shelf.begin(video.clone(), None).unwrap();
+    assert_eq!(&renewed.key, key);
+    assert!(!path.exists());
+    assert_eq!(shelf.subtitles(key, &old), Err(Error::Denied));
+    shelf.open_item(key).unwrap();
+    assert!(shelf.subtitles(key, &video.permit).unwrap().is_empty());
+    video.permit = id(45);
+    shelf
+        .begin_with_subtitles(video.clone(), None, vec![file])
+        .unwrap();
+    shelf.open_item(key).unwrap();
+    assert!(path.exists());
+    let mut other = grant();
+    other.account_id = id(46);
+    assert_eq!(shelf.reconcile(&other, &[id(3)], 1), Err(Error::Denied));
+    assert_eq!(shelf.subtitles(key, &video.permit), Err(Error::Denied));
+    drop(shelf);
+    let mut shelf = start(dir.path(), &secret);
+    shelf.open_item(key).unwrap();
+    shelf.reconcile(&grant(), &[], 1).unwrap();
+    assert!(!path.exists());
+    assert_eq!(shelf.subtitles(key, &video.permit), Err(Error::Denied));
+}

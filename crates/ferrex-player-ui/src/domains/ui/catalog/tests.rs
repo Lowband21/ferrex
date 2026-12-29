@@ -361,7 +361,7 @@ async fn television(state: &mut State) {
 
 /// Drive the existing source and rendition adapters directly. Movies and
 /// series already belong to the ordinary index. A second picker would
-/// duplicate them, and the audio-only test is outside the video picker.
+/// duplicate them. Audio uses the ordinary library picker.
 async fn adapter(state: &mut State, name: &str) {
     let library = surface(state)
         .folders
@@ -668,11 +668,6 @@ async fn desktop_client_catalog_trial() {
         Some(private)
     );
     click(&mut state, "Personal Videos").await;
-    adapter(&mut state, "Sound").await;
-    click(&mut state, "Piano").await;
-    click(&mut state, "Play / resume").await;
-    advance(&mut state, false, 3300).await;
-    stop(&mut state).await;
     // Same-title movie and series share their raw UUID. Follow the
     // regular detail handoff for each kind, including the ordered TV path.
     let mut films = client(endpoint, owner, independent).await;
@@ -818,4 +813,149 @@ async fn paired_controls(state: &mut State) {
     eprintln!(
         "Paired pause, seek and play acknowledged by the decoder. Next refused."
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "driven by the matching library_console test with an isolated HTTP server"]
+async fn catalog_regular_desktop() {
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    let args: Vec<_> = input.split_whitespace().collect();
+    let &[endpoint, account, token] = args.as_slice() else {
+        panic!("test server required")
+    };
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let mut state = client(endpoint, account, token).await;
+    assert!(!has_page(&state));
+    let (audio, video) = {
+        let rows = destinations::browse_libraries(&state).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| !row.personal && !row.indexed));
+        (
+            rows.iter().find(|r| r.name == "Records").unwrap().id,
+            rows.iter().find(|r| r.name == "Animation").unwrap().id,
+        )
+    };
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll).into(),
+    )
+    .await;
+    assert!(visible(&state) && !destinations::awaiting_choice(&state));
+    for (id, shelf, title, play, is_video) in [
+        (video, "Episodes", "Tide", "Play / resume", true),
+        (audio, "Songs", "Calibration", "Listen", false),
+    ] {
+        dispatch(
+            &mut state,
+            UiShellMessage::SelectDestination(Destination::Browse(id)).into(),
+        )
+        .await;
+        assert_eq!(
+            state.domains.ui.state.library_surfaces.browse_library,
+            Some(id)
+        );
+        assert!(visible(&state));
+        click(&mut state, shelf).await;
+        let rows = &surface(&state).page.as_ref().unwrap().titles;
+        assert_eq!(rows.len(), if is_video { 1 } else { 2 });
+        assert_eq!(rows[0].title, title);
+        click(&mut state, title).await;
+        let detail = surface(&state).detail.as_ref().unwrap();
+        assert_eq!(detail.summary.title, title);
+        if !is_video {
+            assert!(detail.media.as_ref().unwrap().lyrics.is_some());
+        }
+        click(&mut state, play).await;
+        advance(&mut state, is_video, 3300).await;
+        if is_video {
+            let snapshot =
+                state.domains.player.state.playback_snapshot().unwrap();
+            assert!(
+                snapshot
+                    .tracks
+                    .subtitles
+                    .iter()
+                    .any(|track| track.is_external
+                        && matches!(
+                            track.language.as_deref(),
+                            Some("eng" | "en")
+                        )),
+                "the checked subtitle must appear in the active player"
+            );
+        } else {
+            let generation = state.domains.player.state.playback_generation;
+            let attempt = state.domains.player.state.playback_attempt;
+            let original = state.catalog.pending.as_ref().unwrap().id;
+            let until = Instant::now();
+            while state
+                .catalog
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.id == original)
+            {
+                control(&mut state, PlayerMessage::PlaybackEventsReady).await;
+                send(&mut state, Message::Tick).await;
+                assert!(
+                    until.elapsed() < Duration::from_secs(16),
+                    "transition timed out"
+                );
+                tokio::time::sleep(Duration::from_millis(75)).await;
+            }
+            assert_eq!(
+                surface(&state).detail.as_ref().unwrap().summary.title,
+                "Quiet"
+            );
+            assert_eq!(
+                state.domains.player.state.playback_generation,
+                generation
+            );
+            assert_eq!(state.domains.player.state.playback_attempt, attempt);
+            assert_ne!(state.catalog.pending.as_ref().unwrap().id, original);
+            advance(&mut state, false, 1000).await;
+            eprintln!(
+                "Two authorized recordings reached one continuous player"
+            );
+        }
+        stop(&mut state).await;
+    }
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Home).into(),
+    )
+    .await;
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll).into(),
+    )
+    .await;
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(audio));
+    assert!(visible(&state));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "driven by the server's desktop_client_catalog_trial"]
+async fn standalone_recording() {
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    let args: Vec<_> = input.split_whitespace().collect();
+    let &[endpoint, account, token] = args.as_slice() else {
+        panic!("test server required")
+    };
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let mut state = client(endpoint, account, token).await;
+    let sound = destinations::browse_libraries(&state)
+        .find(|row| !row.personal && row.name == "Sound")
+        .expect("shared music library")
+        .id;
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(sound)).into(),
+    )
+    .await;
+    click(&mut state, "Songs").await;
+    click(&mut state, "Piano").await;
+    click(&mut state, "Listen").await;
+    advance(&mut state, false, 3300).await;
+    stop(&mut state).await;
 }

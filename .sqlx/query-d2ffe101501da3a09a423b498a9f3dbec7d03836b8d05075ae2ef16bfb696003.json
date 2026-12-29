@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.id AS library, p.path AS \"path!\",\n               (SELECT COALESCE(sum(f.file_size), 0)::bigint\n                FROM media_files f\n                WHERE f.library_id = l.id AND f.is_available\n                  AND starts_with(f.file_path, rtrim(p.path, '/') || '/')\n               ) + (SELECT COALESCE(sum(a.byte_len),0)::bigint\n                   FROM ferrex.catalog_assets a WHERE a.library_id=l.id\n                     AND a.available AND a.root_path=p.path) AS \"bytes!\"\n        FROM libraries l\n        CROSS JOIN LATERAL unnest(l.paths) AS p(path)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "bytes!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "d2ffe101501da3a09a423b498a9f3dbec7d03836b8d05075ae2ef16bfb696003"
+}

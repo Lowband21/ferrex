@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_credits AS c\n                (library_id,item_id,role,position,credited_as,contributor_key,provenance)\n             SELECT $1,$2,s.role,s.position,s.name,s.identity,'local'\n             FROM jsonb_to_recordset($3) AS s(role text,position integer,name text,identity text)\n             ON CONFLICT(library_id,item_id,role,position) DO UPDATE SET\n               credited_as=excluded.credited_as,contributor_key=excluded.contributor_key\n             WHERE c.provenance='local' AND (c.credited_as,c.contributor_key)\n                   IS DISTINCT FROM (excluded.credited_as,excluded.contributor_key)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "caaeeb8d9affe3ee91614a003fcf19b7fa74900c11da6b9bd5c30f45722cf4d8"
+}

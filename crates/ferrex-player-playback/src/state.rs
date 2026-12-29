@@ -84,8 +84,8 @@ pub enum ChannelLineupAction {
 /// reported for it, and no other device can take it over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Untitled {
-    /// A video or sound of the personal library, which keeps its own place.
-    Personal,
+    /// A catalog rendition with a library-qualified position writer.
+    Catalog,
     /// A trailer, with the words that say so: "Dune (2021) · Trailer".
     Trailer(String),
 }

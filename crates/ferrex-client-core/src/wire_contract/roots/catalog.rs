@@ -28,6 +28,7 @@ fn reply<T>(value: T) -> CatalogReply<T> {
 fn directory() -> Directory {
     Directory {
         controls: None,
+        withheld: Vec::new(),
         access: ContentAccessSnapshot {
             server_id: id(0x5e),
             account_id: id(0xacc),
@@ -81,6 +82,8 @@ fn song() -> Summary {
         title: "First light".into(),
         revision: 3,
         available: true,
+        byline: None,
+        gap_from: None,
         cover_revision: Some(2),
     }
 }
@@ -90,7 +93,10 @@ fn page() -> Page {
         library: target.library,
         revision: 19,
         entries: vec![song()],
+        terms: Vec::new(),
         next: Some(Cursor {
+            viewer_revision: None,
+            filter: None,
             library: target.library,
             revision: 19,
             after: target.item,
@@ -263,10 +269,14 @@ pub(super) fn roots() -> Vec<Root> {
                 ("$.data.value.manifest.kind", "tv.series"),
                 ("$.data.value.manifest.kind", "tv.season"),
                 ("$.data.value.manifest.kind", "tv.episode"),
+                ("$.data.value.manifest.kind", "tv.franchise"),
                 ("$.data.value.manifest.kind", "personal.video"),
                 ("$.data.value.manifest.kind", "creator.channel"),
                 ("$.data.value.manifest.kind", "creator.upload"),
                 ("$.data.value.manifest.kind", "music.release"),
+                ("$.data.value.manifest.kind", "music.artist"),
+                ("$.data.value.manifest.kind", "music.genre"),
+                ("$.data.value.manifest.kind", "music.folder"),
                 ("$.data.value.manifest.kind", "audio.book"),
                 ("$.data.value.manifest.kind", "podcast.show"),
                 ("$.data.value.manifest.kind", "podcast.episode"),

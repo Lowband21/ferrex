@@ -64,7 +64,10 @@ internal class WatchParty(
     private var advancedAt = 0L
     private var stepAt = 0uL
     private var lastTick = 0L
-    private data class HostScene(val media: PartyTarget, val launch: Long, val generation: Long)
+    private data class HostScene(val media: PartyTarget, val launch: Long,
+        val generation: Long, val video: CatalogOutput?)
+    var browser: com.ferrex.android.core.browse.CatalogBrowser? = null
+    private var watchingVideo: CatalogOutput? = null
     private var readyToHost: HostScene? = null
     private var starting: HostScene? = null
     private var position = 0uL
@@ -115,18 +118,19 @@ internal class WatchParty(
     }
 
     private fun target(): PartyTarget? {
+        adapter.videoOutput?.let { return it.target }
         val route = host.activeRoute ?: return null
         if (host.context is ChannelExecutionContext || adapter.state.session?.role == Role.FOLLOWER ||
             route.mediaType !in setOf(BrowseMediaType.Movie, BrowseMediaType.Episode)) return null
         return PartyTarget(route.logicalMediaId, route.targetMediaId, route.mediaType == BrowseMediaType.Episode)
     }
 
-    private fun scene() = target()?.let { HostScene(it, host.launchId, host.nativeGeneration) }
+    private fun scene() = target()?.let { HostScene(it, host.launchId, host.nativeGeneration, adapter.videoOutput) }
     val canHostHere get() = target() != null
 
     private fun PartyMedia.target() = PartyTarget(item, file, episode)
 
-    private fun matches(room: PartySnapshot) = launch == host.launchId && room.media != null && target() == room.media?.target() &&
+    private fun matches(room: PartySnapshot) = launch == host.launchId && watchingVideo === adapter.videoOutput && room.media != null && target() == room.media?.target() &&
         (generation == null || generation == host.nativeGeneration)
 
     fun openDevices() {
@@ -209,7 +213,7 @@ internal class WatchParty(
     }
 
     fun start() {
-        if (host.activeRoute == null && mutable.value.continuous) {
+        if (host.activeRoute == null && adapter.videoOutput == null && mutable.value.continuous) {
             request(PartyRequest.Open(true))
             return
         }
@@ -401,18 +405,25 @@ internal class WatchParty(
         follower?.close()
         follower = null
         stepAt = 0uL
-        if (launch == host.launchId && (generation == null || generation == host.nativeGeneration)) {
+        if (watchingVideo != null) {
+            watchingVideo?.releaseParty(pause)
+        } else if (launch == host.launchId && (generation == null || generation == host.nativeGeneration)) {
             adapter.restorePartyOutput()
             if (pause) host.dispatchControl(PlaybackControl.SetPlaying(false), origin = PlaybackInputOrigin.Receiver)
             host.setOrdinaryRate(if (keep && !pause) 1f else speed)
         }
-        if (!keep) { launch = null; generation = null; preparing.value = false }
+        if (!keep) {
+            launch = null
+            generation = null
+            watchingVideo = null
+            preparing.value = false
+        }
     }
 
     private fun unavailable(reason: String) {
         val owned = ownsOutput()
         browse()
-        if (owned && continuous) host.finish(priorityStop = true)
+        if (owned && continuous) stopPartyOutput()
         notification.value = reason
         visible.value = true
     }
@@ -466,7 +477,7 @@ internal class WatchParty(
             if (old != null) {
                 val stop = step.effect == PartyEffect.Stop && ownsOutput()
                 release(step.effect == PartyEffect.Pause)
-                if (stop) host.finish(priorityStop = true)
+                if (stop) stopPartyOutput()
                 offered.value = null
                 clearTransition()
                 finished = false
@@ -479,7 +490,7 @@ internal class WatchParty(
             release(pause = false)
             retiring = null
             offered.value = null
-            if (owned) host.finish(priorityStop = true)
+            if (owned) stopPartyOutput()
             if (owned || finished || old == null) visible.value = true
             finished = false
             return
@@ -493,6 +504,7 @@ internal class WatchParty(
             step.effect is PartyEffect.Load || previous.reconnecting && launch == null -> {
                 val replace = ownsOutput()
                 release(pause = false)
+                if (replace) adapter.videoOutput?.finishVideo?.invoke()
                 if (replace && host.activeRoute != null) {
                     // Retire the outgoing generation before capturing the new
                     // Begin. Its late EOF receipt must not invalidate the next
@@ -520,13 +532,70 @@ internal class WatchParty(
             old.revision != room.revision -> follower?.retarget(room.timeline)
         }
         if (room.timeline.ratePpm == 0 && (old?.revision != room.revision || previous.reconnecting) && matches(room)) {
-            host.dispatchControl(PlaybackControl.SetPlaying(false), origin = PlaybackInputOrigin.Receiver)
+            val video = watchingVideo
+            if (video != null) video.follow(listOf(Act.Pause)) { matches(room) }
+            else host.dispatchControl(PlaybackControl.SetPlaying(false), origin = PlaybackInputOrigin.Receiver)
         }
+    }
+
+    private fun stopPartyOutput() {
+        val video = adapter.videoOutput
+        if (video != null) video.finishVideo()
+        else host.finish(priorityStop = true)
+    }
+
+    fun acceptCatalog(output: CatalogOutput): Boolean =
+        output.ticket != null && output.ticket === opening && output.target != null &&
+        output.target == current?.media?.target() && watching && !mutable.value.reconnecting
+
+    fun attachedCatalog(output: CatalogOutput) {
+        if (!acceptCatalog(output)) return
+        val room = current ?: return
+        opening = null
+        offered.value = null
+        bind(room)
+        preparing.value = false
+        visible.value = false
+    }
+
+    fun detachedCatalog(output: CatalogOutput) {
+        if (readyToHost?.video === output) readyToHost = null
+        if (watchingVideo === output) browse()
+    }
+
+    fun endCatalog(output: CatalogOutput) {
+        if (watchingVideo !== output) return
+        if (continuous) {
+            finished = true
+            release(pause = false)
+            reduce(PartyInput.Finished)
+        } else withdraw()
+    }
+
+    fun observeCatalog(output: CatalogOutput, facts: CatalogOutput.Facts, mapped: RemoteSampleEstimate, at: Long) {
+        if (output !== adapter.videoOutput || output.target == null) return
+        val rendered = facts.rendering == Rendering.PAUSED || facts.rendering == Rendering.PLAYING
+        val us = facts.positionMs.coerceIn(0, Long.MAX_VALUE / 1000) * 1000L
+        if (rendered) {
+            readyToHost = scene()
+            observedAt = at
+            position = us.toULong()
+        } else readyToHost = null
+        val room = current ?: return
+        if (mutable.value.reconnecting || watchingVideo !== output || at < waitingSince || !matches(room)) return
+        if (generation == null && rendered) generation = host.nativeGeneration
+        if (generation == null) return
+        val buffer = facts.bufferedMs?.takeIf { it in 1..(Long.MAX_VALUE / 1000) }?.let { (it * 1000).toULong() }
+        val sample = if (!rendered) null else Sample(mapped.requestedUs, mapped.observedUs, us.toULong(),
+            facts.rendering, (facts.speed * 1_000_000).toInt(), mapped.uncertaintyUs + 1_000uL)
+        advance(room, mapped.nowUs, sample,
+            mapped.requestedUs.takeIf { facts.rendering == Rendering.BUFFERING }, buffer)
     }
 
     private fun bind(room: PartySnapshot) {
         if (host.remoteControlSelected) host.selectLocal()
         launch = host.launchId
+        watchingVideo = adapter.videoOutput
         retiring = null
         generation = null // Only bind the installed decoder on a fresh observation.
         speed = host.partySpeed()
@@ -572,6 +641,27 @@ internal class WatchParty(
             if (route == null || route.logicalMediaId != media.item ||
                 route.targetMediaId != media.file ||
                 route.mediaType != if (media.episode) BrowseMediaType.Episode else BrowseMediaType.Movie) {
+                val library = browser
+                if (route == null && library != null &&
+                    runCatching { UUID.fromString(media.file).version() }.getOrNull() == 5) {
+                    val opened = try {
+                        withTimeoutOrNull(20_000) {
+                            // Wait for the previous coalesced position to commit before opening again.
+                            while (canInstall() && library.state.value.playback != null) delay(50)
+                            if (!canInstall() || browser !== library) return@withTimeoutOrNull false
+                            library.openForParty(media.target(), token, {
+                                val live = current
+                                if (!canInstall() || live == null) null else {
+                                    val at = clock()?.estimate(nowUs())?.serverUs
+                                    (at?.let { remoteTimelinePosition(live.timeline, it) }
+                                        ?: live.timeline.positionUs).toLongUs() / 1_000
+                                }
+                            }, { canInstall() && library === browser && host.activeRoute == null })
+                        } == true
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
+                    if (opened || !canInstall()) return@launch
+                }
                 unavailable("Couldn’t open this copy. Check your access and try again.")
                 return@launch
             }
@@ -641,7 +731,11 @@ internal class WatchParty(
         val step = if (bufferingAt != null) output.buffering(stepAt, bufferingAt) else output.advance(stepAt, sample, bufferedUs)
         // Focus loss or EOF can withdraw synchronously during a seek.
         fun installed() = follower === output && current?.revision == room.revision && matches(room)
-        if (step.actions.isNotEmpty()) adapter.applyPartyActions(step.actions, ::installed)
+        if (step.actions.isNotEmpty()) {
+            val video = watchingVideo
+            if (video != null) video.follow(step.actions, ::installed)
+            else adapter.applyPartyActions(step.actions, ::installed)
+        }
         step.report?.let { if (installed()) request(PartyRequest.Report(room.room, room.revision, it)) }
     }
 

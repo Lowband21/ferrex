@@ -58,6 +58,7 @@ internal class AndroidConnectedPlaybackRoot(
     private val queueWatch: com.ferrex.android.core.watch.WatchRepository? = null,
     private val queueImages: com.ferrex.android.core.image.ImageResolver? = null,
     private val queueImagePipeline: com.ferrex.android.core.image.FerrexImagePipeline? = null,
+    private val catalogTransport: OkHttpLibraryIndexTransport? = null,
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
     private val artworkContext = context.applicationContext
@@ -503,12 +504,14 @@ internal class AndroidConnectedPlaybackRoot(
                 latest.epoch == credential.epoch && latest.revision == credential.revision && latest.bearer == bearer
         }
     }
+    private var libraryTarget: ChannelLibraryTarget? = null
     private fun route(context: ChannelPlaybackContext): PlaybackRouteContract? {
         if (!current(context.binding)) return null
         val ticket = when (context) {
             is ChannelPlaybackContext.Finite -> context.ticket
             is ChannelPlaybackContext.Personal -> context.ticket.ticket
         }
+        libraryTarget?.takeIf { it.context == context }?.let { return it.route }
         val target = playbackTargets.find(BrowseMediaType.fromApi(ticket.media_id.kind), ticket.media_id.id) ?: return null
         return target.route.copy(startOver = false, startPositionSeconds = ticket.resume_position_ms / 1000.0)
     }
@@ -580,7 +583,12 @@ internal class AndroidConnectedPlaybackRoot(
         channelRuntime = ChannelRuntimeControllerBinding(host, channelTransport,
             ChannelPendingFileStore(directory = { context.noBackupFilesDir.toPath().resolve("ferrex/channel-commands/v1") }), scope,
             authorityCurrent = ::current, authorityChanges = changes,
-            routeResolver = ::route, streamPreparation = preparation::prepare, acknowledged = ::acknowledged,
+            routeResolver = ::route, streamPreparation = { requested, route, position ->
+                val target = libraryTarget?.takeIf { it.context == requested && it.route == route }
+                if (target != null && current(requested.binding)) target.prepare(position)
+                else if (route.sourceDetailRoute == "channel-library-video") ApiResult.HttpError(409, "The channel changed")
+                else preparation.prepare(requested, route, position)
+            }, acknowledged = ::acknowledged,
             launchRejected = { context -> if (current(context.binding)) {
                 channelLaunchRefusalMutable.value = context
                 DiagnosticLog.warn("ChannelRuntime", "stage=acknowledged_launch_refused authority_current=true")
@@ -594,9 +602,15 @@ internal class AndroidConnectedPlaybackRoot(
                     "episode" -> com.ferrex.android.core.companion.wire.MediaId.Kind.Episode
                     else -> null
                 }
-                current(requested.binding) && kind != null &&
-                    prepareOrdinaryTarget(com.ferrex.android.core.companion.wire.MediaId(kind, WireUuid(media.id))) &&
+                if (!current(requested.binding) || kind == null) false
+                else {
+                    val ordinary = prepareOrdinaryTarget(com.ferrex.android.core.companion.wire.MediaId(kind, WireUuid(media.id)))
+                    if (!ordinary && requested is ChannelPlaybackContext.Finite && current(requested.binding) && catalogTransport != null) {
+                        val resolved = ChannelLibraryTarget.resolve(requested, catalogTransport)
+                        if (resolved != null && current(requested.binding) && channels.isIssuedPlaybackCurrent(requested)) libraryTarget = resolved
+                    }
                     current(requested.binding) && route(requested) != null
+                }
             })
         channelFeature = ChannelFeatureAdapter(channels,
             ReadOnlyChannelSources(collections, { library.state.value }, ::current, prepareSeries = ::prepareChannelSourceSeries),
@@ -754,7 +768,9 @@ internal class AndroidConnectedPlaybackRoot(
 
 
         scope.launch { changes.collect {
-            channels.bind(channelBinding(), deferDirectory = true)
+            val selected = channelBinding()
+            if (libraryTarget?.context?.binding != selected) libraryTarget = null
+            channels.bind(selected, deferDirectory = true)
             ordinaryPlayback.publicationChanged()
             host.authorityChanged()
             host.onPlaybackChanged()

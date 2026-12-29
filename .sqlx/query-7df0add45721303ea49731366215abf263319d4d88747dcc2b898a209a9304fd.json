@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_viewers AS v\n          (account_id, library_id, item_id, edit_revision, favorite, rating, plays)\n         SELECT $1,$2,x.id,x.preferences::integer,x.favorite,x.rating,x.added\n          FROM jsonb_to_recordset($3) AS x(\n            id uuid, preferences boolean, favorite boolean, rating smallint, added bigint)\n         ORDER BY x.id\n         ON CONFLICT(account_id,library_id,item_id) DO UPDATE SET\n             edit_revision=v.edit_revision+excluded.edit_revision,\n             favorite=excluded.favorite, rating=excluded.rating, plays=v.plays+excluded.plays",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7df0add45721303ea49731366215abf263319d4d88747dcc2b898a209a9304fd"
+}

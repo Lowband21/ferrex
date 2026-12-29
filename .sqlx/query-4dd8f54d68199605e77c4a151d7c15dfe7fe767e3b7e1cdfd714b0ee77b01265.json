@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_playlists SET name=$3,revision=revision+1,changed_at=clock_timestamp()\n                 WHERE library_id=$1 AND id=$2 AND owner_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4dd8f54d68199605e77c4a151d7c15dfe7fe767e3b7e1cdfd714b0ee77b01265"
+}

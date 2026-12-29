@@ -21,22 +21,23 @@ import com.ferrex.presentation.core.CatalogRoute
 /** The selected server paths are only meaningful in the current verified
  * session. Unlike ordinary drafts, they never enter SavedStateHandle. */
 internal class PersonalLibraryDraft {
-    var selected by mutableStateOf(false)
+    var choice by mutableStateOf<LibraryTypeChoice?>(null)
+    val selected get() = choice != null
     var name by mutableStateOf("")
     val folders = mutableStateListOf<String>()
 
     fun clear() {
-        selected = false
+        choice = null
         name = ""
         folders.clear()
     }
 }
 
 @Composable
-internal fun LibraryTypeField(selected: LibraryTypeChoice, enabled: Boolean, choose: (LibraryTypeChoice) -> Unit) {
+internal fun LibraryTypeField(selected: LibraryTypeChoice, enabled: Boolean, options: List<LibraryTypeChoice>, choose: (LibraryTypeChoice) -> Unit) {
     Text("Library type", style = MaterialTheme.typography.titleMedium)
     Column(Modifier.fillMaxWidth().selectableGroup()) {
-        LibraryTypeChoice.entries.forEach { type ->
+        options.forEach { type ->
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
                     selected = selected == type, enabled = enabled, role = Role.RadioButton,
@@ -58,7 +59,9 @@ internal fun PersonalFolderFields(libraries: PersonalLibraries, draft: PersonalL
     val folders = draft.folders
     val ready = !state.busy
     val send: (CatalogCommand) -> Unit = { libraries.send(state.visit, it) }
-    Text("Only you can see this library until you grant access. Ferrex reads the original files in place.")
+    Text(if (draft.choice == LibraryTypeChoice.PersonalVideos)
+        "Only you can see this library until you grant access. Ferrex reads the original files in place."
+        else "Uses the standard library access rules. Ferrex reads the original files in place.")
     if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
     folders.toList().forEach { path ->
         TextButton(onClick = { folders.remove(path) }) { Text("Remove $path") }

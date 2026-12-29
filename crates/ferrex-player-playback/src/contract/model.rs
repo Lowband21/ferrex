@@ -139,6 +139,33 @@ pub struct TrackPreferenceIntent {
     pub subtitle_language: Option<String>,
 }
 
+/// File-local listening preferences. The backend reads ReplayGain tags
+/// directly and leaves untagged audio at unity gain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MusicGain {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+impl MusicGain {
+    pub fn next_mode(self) -> Self {
+        match self {
+            Self::Off => Self::Track,
+            Self::Track => Self::Album,
+            Self::Album => Self::Off,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Leveling off",
+            Self::Track => "Track gain",
+            Self::Album => "Album gain",
+        }
+    }
+}
+
 /// Media source plus authentication material.
 ///
 /// `Debug` intentionally omits the path, query, fragment, header values, and
@@ -148,11 +175,15 @@ pub struct TrackPreferenceIntent {
 pub struct PlaybackSource {
     film: Option<OpenFilm>,
     track_intent: Option<TrackPreferenceIntent>,
+    dialogue: Option<String>,
     playback_defaults:
         Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
     uri: Url,
     title: Option<String>,
     audio_only: bool,
+    pub(crate) video_interval: Option<(u64, u64)>,
+    pub(crate) music_gain: MusicGain,
+    pub(crate) spectrum: bool,
     start_paused: bool,
     headers: Vec<PlaybackHttpHeader>,
     cookies: Vec<PlaybackCookie>,
@@ -174,8 +205,12 @@ impl PlaybackSource {
             uri,
             playback_defaults: None,
             track_intent: None,
+            dialogue: None,
             title: None,
             audio_only: false,
+            video_interval: None,
+            music_gain: MusicGain::Off,
+            spectrum: false,
             start_paused: false,
             headers: Vec::new(),
             cookies: Vec::new(),
@@ -204,6 +239,18 @@ impl PlaybackSource {
         self.track_intent.as_ref()
     }
 
+    pub fn with_dialogue(mut self, dialogue: Option<String>) -> Self {
+        if dialogue.is_some() {
+            self.playback_defaults.get_or_insert_default();
+        }
+        self.dialogue = dialogue;
+        self
+    }
+
+    pub(crate) fn dialogue(&self) -> Option<&str> {
+        self.dialogue.as_deref()
+    }
+
     pub fn with_playback_defaults(
         mut self,
         defaults: Option<
@@ -222,8 +269,26 @@ impl PlaybackSource {
     }
 
     /// Suppress video streams and attached pictures on a listening plan.
+    /// Local origin and duration of an explicitly bounded video episode.
+    pub fn with_video_interval(
+        mut self,
+        start_ms: Option<u64>,
+        length_ms: Option<u64>,
+    ) -> Self {
+        self.video_interval = start_ms.zip(length_ms);
+        self
+    }
+
     pub fn with_audio_only(mut self, audio_only: bool) -> Self {
         self.audio_only = audio_only;
+        self
+    }
+
+    /// Use decoded samples from the first audio stream for an optional
+    /// spectrum. Video editions keep their original picture and levels.
+    pub fn with_listening(mut self, gain: MusicGain, spectrum: bool) -> Self {
+        self.music_gain = gain;
+        self.spectrum = spectrum;
         self
     }
 
@@ -298,7 +363,7 @@ impl fmt::Debug for PlaybackSource {
         formatter
             .debug_struct("PlaybackSource")
             .field("uri", &self.redacted_uri())
-            .field("title", &self.title)
+            .field("has_title", &self.title.is_some())
             .field("headers", &self.headers)
             .field("cookies", &self.cookies)
             .finish()
@@ -409,11 +474,26 @@ impl DurationDelta {
 /// can contain private account or media information. Backends must likewise
 /// avoid copying the raw path into normal logs or diagnostics.
 #[derive(Clone, PartialEq, Eq)]
-pub struct PlaybackFilePath(PathBuf);
+pub struct PlaybackFilePath(
+    PathBuf,
+    pub(crate) Option<(String, String, Option<(u64, u64)>)>,
+);
 
 impl PlaybackFilePath {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self(path.into())
+        Self(path.into(), None)
+    }
+
+    /// Preserve subtitle name, language and the source's cut on a
+    /// generation-owned temporary file. Labels never become filenames.
+    pub fn with_subtitle_info(
+        mut self,
+        title: String,
+        language: String,
+        interval: Option<(u64, u64)>,
+    ) -> Self {
+        self.1 = Some((title, language, interval));
+        self
     }
 
     pub fn as_path(&self) -> &Path {
@@ -1162,6 +1242,7 @@ mod tests {
             )
             .unwrap(),
         )
+        .with_title("private-title")
         .with_header("Authorization", "Bearer header-secret")
         .with_cookie("session", "cookie-secret");
 

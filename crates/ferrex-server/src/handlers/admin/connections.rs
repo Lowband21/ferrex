@@ -74,12 +74,16 @@ async fn everything(
         })
         .collect();
     keys.sort_by_key(|key| key.name.to_lowercase());
-    let reader = Reader::of(state, reader).await?;
+    let activity_reader = Reader::of(state, reader).await?;
     Ok(Connections {
         file: all.path().display().to_string(),
         keys,
+        music_sources: crate::handlers::catalog::subsonic::sources(
+            state, reader,
+        )
+        .await?,
         targets: targets(all),
-        programs: all.programs(&reader).await,
+        programs: all.programs(&activity_reader).await,
     })
 }
 
@@ -128,8 +132,17 @@ pub async fn make_key(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<server_changes::Author>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Json(wanted): Json<WantedKey>,
 ) -> AppResult<Response> {
+    if let ferrex_console::connections::May::Music(id) = wanted.may
+        && !crate::handlers::catalog::subsonic::sources(&state, &corpus)
+            .await?
+            .iter()
+            .any(|(library, _)| *library == id)
+    {
+        return Err(AppError::bad_request("Choose an enabled Music library"));
+    }
     let by = Author {
         id: Some(user.id),
         name: user.display_name.clone(),

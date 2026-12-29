@@ -1684,3 +1684,25 @@ mod tests {
         );
     }
 }
+
+/// Close only the presentation layer while the current music attempt plays.
+pub(crate) fn hide_listening(state: &mut State) -> Task<DomainMessage> {
+    let layer = state.domains.ui.state.navigation.view.playback;
+    playback_ended(state, layer)
+}
+
+/// Reopening a music player reuses the decoder attempt. Associate this
+/// attempt with the new caller, including when it was previously minimized.
+pub(crate) fn show_listening(state: &mut State) {
+    super::super::playback_ui::origin::capture(state);
+    let attempt = state.domains.player.state.playback_attempt;
+    let host = &mut state.domains.ui.state.navigation;
+    if let Some(op) = host.view.playback {
+        host.attempts.retain(|(at, _)| *at != attempt);
+        host.attempts.push((attempt, op));
+        if host.attempts.len() > MAX_ATTEMPTS {
+            host.attempts.remove(0);
+        }
+    }
+    state.domains.ui.state.view = ViewState::Player;
+}

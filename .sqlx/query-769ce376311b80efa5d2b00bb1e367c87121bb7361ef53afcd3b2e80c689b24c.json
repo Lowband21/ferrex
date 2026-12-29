@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.item_id,concat_ws(' · ',i.title,\n                     nullif(n.notes#>>'{music,edition}',''),n.notes#>>'{music,year}',\n                     nullif(n.notes#>>'{music,country}',''),nullif(n.notes#>>'{music,label}',''),\n                     nullif(n.notes#>>'{music,catalog_number}','')) AS \"label!\"\n                    FROM ferrex.catalog_aliases a\n                    JOIN ferrex.catalog_items i ON i.library_id=a.library_id AND i.id=a.item_id AND i.kind='music.release'\n                    JOIN ferrex.catalog_media_notes n ON n.library_id=a.library_id AND n.item_id=a.item_id\n                   WHERE a.library_id=$1 AND a.item_id<>$2 AND a.provider='musicbrainz'\n                     AND a.entity='release_group' AND a.provenance='tags' AND a.external_id=$3\n                     AND EXISTS (SELECT FROM ferrex.catalog_placements p WHERE p.library_id=a.library_id\n                            AND p.parent_id=a.item_id AND p.scheme IN ('album','videos'))\n                   ORDER BY n.notes#>>'{music,year}',i.title,a.item_id LIMIT 16",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "label!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "769ce376311b80efa5d2b00bb1e367c87121bb7361ef53afcd3b2e80c689b24c"
+}

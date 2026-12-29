@@ -38,6 +38,15 @@ impl PostgresCatalogRepository {
         corpus: &AuthorizedCorpus,
         command: &SavePosition,
     ) -> Result<PositionReceipt> {
+        self.save_playback(corpus, command, None).await
+    }
+
+    pub async fn save_playback(
+        &self,
+        corpus: &AuthorizedCorpus,
+        command: &SavePosition,
+        evidence: Option<&PlaybackEvidence>,
+    ) -> Result<PositionReceipt> {
         if command.operation_id.is_nil()
             || command.expected_revision < 0
             || command.expected_revision == i64::MAX
@@ -51,24 +60,35 @@ impl PostgresCatalogRepository {
             |tx| {
                 let corpus = corpus.clone();
                 let command = command.clone();
-                Box::pin(
-                    async move { Self::save_on(tx, &corpus, &command).await },
-                )
+                let features = self.features;
+                let evidence = evidence.cloned();
+                Box::pin(async move {
+                    Self::save_on(
+                        tx,
+                        &corpus,
+                        &command,
+                        features,
+                        evidence.as_ref(),
+                    )
+                    .await
+                })
             },
         )
         .await
     }
 
-    async fn save_on(
+    pub(super) async fn save_on(
         tx: &mut PgConnection,
         corpus: &AuthorizedCorpus,
         command: &SavePosition,
+        features: Option<CatalogFeatures>,
+        evidence: Option<&PlaybackEvidence>,
     ) -> Result<PositionReceipt> {
         let account = corpus.account_id();
         let bookmark = &command.bookmark;
         let target = bookmark.target;
         let edition = bookmark.edition;
-        Self::ensure_current(tx, corpus, target.library).await?;
+        Self::ensure_current(tx, corpus, target.library, features).await?;
         // A catalog edition (not a film ticket) must still exist and be
         // visible, even to retrieve a prior receipt.
         let revision=sqlx::query_scalar!(
@@ -78,7 +98,11 @@ impl PostgresCatalogRepository {
             target.library.0,target.item.0,edition.0
         ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
         let operation_id = command.operation_id;
-        let request = serde_json::to_value(command)?;
+        let request = if let Some(event) = evidence {
+            serde_json::json!({"command":command,"evidence":event})
+        } else {
+            serde_json::to_value(command)?
+        };
         let next = command.expected_revision + 1;
         let claimed=sqlx::query!(
             "INSERT INTO ferrex.catalog_position_receipts(account_id,operation_id,library_id,request,revision)
@@ -112,17 +136,20 @@ impl PostgresCatalogRepository {
                 "INSERT INTO ferrex.catalog_positions(account_id,library_id,item_id,edition_id,revision,manifest_revision,location)
                  VALUES($1,$2,$3,$4,1,$5,$6) ON CONFLICT DO NOTHING",
                 account,target.library.0,target.item.0,edition.0,revision,location
-            ).execute(tx).await?
+            ).execute(&mut *tx).await?
         } else {
             sqlx::query!(
                 "UPDATE ferrex.catalog_positions SET revision=revision+1,manifest_revision=$5,
                         location=$6,updated_at=now()
                   WHERE account_id=$1 AND library_id=$2 AND item_id=$3 AND edition_id=$4 AND revision=$7",
                 account,target.library.0,target.item.0,edition.0,revision,location,command.expected_revision
-            ).execute(tx).await?
+            ).execute(&mut *tx).await?
         };
         if changed.rows_affected() != 1 {
             return Err(conflict());
+        }
+        if let Some(event) = evidence {
+            Self::history_on(tx, corpus, command, event, &manifest).await?;
         }
         Ok(PositionReceipt {
             operation_id,

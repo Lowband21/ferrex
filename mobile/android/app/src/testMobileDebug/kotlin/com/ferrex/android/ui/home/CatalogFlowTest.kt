@@ -134,6 +134,9 @@ class CatalogFlowTest {
                     if (admin != null) admin()
                     else if (render && playing != null) {
                         CatalogPlayer(playing, screen.detail?.summary?.title.orEmpty(), null,
+                            // This JVM has no Android FFmpeg binary. Keep the real
+                            // ExoPlayer loader, data source and access watchdog.
+                            renderers = { androidx.media3.exoplayer.DefaultRenderersFactory(it) },
                             back = { main.launch { browser.act(visit, CatalogCommand.Back) } },
                             revoke = { if (browser.state.value.playback === playing) browser.revoke() })
                     } else if (playing == null) {

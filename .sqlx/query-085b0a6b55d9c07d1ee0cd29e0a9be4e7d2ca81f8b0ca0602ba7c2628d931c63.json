@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.family,l.continued_session,l.played_before_ms FROM ferrex.catalog_leases l JOIN ferrex.catalog_items i\n               ON i.library_id=l.library_id AND i.id=l.item_id\n             WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.item_id=$4\n               AND l.edition_id=$5 AND l.rendition_id=$6 AND l.manifest_revision=$7\n               AND l.policy_revision=$8 AND l.corpus_revision=$9\n               AND l.expires_at > clock_timestamp() FOR SHARE OF l",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "family",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "continued_session",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "played_before_ms",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "085b0a6b55d9c07d1ee0cd29e0a9be4e7d2ca81f8b0ca0602ba7c2628d931c63"
+}

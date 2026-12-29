@@ -456,6 +456,7 @@ fn wanted(name: &str, folder: &Path) -> Wanted {
         folders: vec![folder.display().to_string()],
         on: true,
         watches: false,
+        anime: None,
         regular: false,
         every_minutes: 60,
         seen: None,

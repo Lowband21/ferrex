@@ -42,7 +42,7 @@ public final class LocalPlaybackEngine {
     private var retiring: VLCMediaPlayer?
     private var timer: Timer?
     private let notifications = NativeNotificationSubscriptions()
-    private(set) var synchronizationObservation: NativeMediaSession.Observation?
+    public private(set) var synchronizationObservation: NativeMediaSession.Observation?
     private var priorPoll: (time: UInt64, position: UInt64)?
     private(set) var rate: Float = 1
     private var normalVolume: Int32?
@@ -53,6 +53,7 @@ public final class LocalPlaybackEngine {
     private var authorization: (@Sendable () -> Bool)?
     private let clock = ContinuousClock()
     private var didPlay = false
+    private var interval: Range<UInt64>?
     private var recovery = AudioSelectionRecovery()
     private var priorAudio: AudioCounterSample?
     private var explicitAudioChoice = false
@@ -67,7 +68,8 @@ public final class LocalPlaybackEngine {
     /// Await the old decoder stopping before allocating the next decoder; rapid
     /// episode changes cannot accumulate input workers or VideoToolbox sessions.
     public func prepare(source: any MediaByteSource, container: Container,
-                        validFor lifetime: Duration, authorization: @escaping @Sendable () -> Bool) async throws {
+                        validFor lifetime: Duration, clip: Range<UInt64>? = nil,
+                        authorization: @escaping @Sendable () -> Bool) async throws {
         let authorityDeadline = clock.now.advanced(by: lifetime)
         invalidate()
         let attempt = generation
@@ -85,6 +87,15 @@ public final class LocalPlaybackEngine {
         // Pin the demuxer to a negotiated source container. Do not let arbitrary
         // byte streams become network playlists with their own resource URLs.
         media.addOption(":demux=\(container.rawValue)")
+        if let clip {
+            guard !clip.isEmpty && clip.upperBound < UInt64(Int64.max) / 1_000 else {
+                source.invalidate()
+                throw LocalMediaError.invalidRange
+            }
+            media.addOption(":start-time=\(Double(clip.lowerBound) / 1_000)")
+            media.addOption(":stop-time=\(Double(clip.upperBound) / 1_000)")
+            interval = clip
+        }
         media.addOption(":start-paused")
         // Require the modern CoreMedia output. Its native pixel-buffer color/HDR
         // metadata path must not silently fall back to the legacy OpenGL view.
@@ -186,7 +197,13 @@ public final class LocalPlaybackEngine {
         guard seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) / 1000 else { throw LocalMediaError.invalidRange }
         guard player.isSeekable else { throw LocalMediaError.notSeekable }
         priorAudio = nil
-        player.time = VLCTime(number: NSNumber(value: Int64(seconds * 1000)))
+        let time = Int64(seconds * 1_000)
+        if let interval {
+            guard time < (interval.upperBound - interval.lowerBound) else { throw LocalMediaError.invalidRange }
+            player.time = VLCTime(number: NSNumber(value: Int64(interval.lowerBound) + time))
+        } else {
+            player.time = VLCTime(number: NSNumber(value: time))
+        }
         // Setting time can synchronously post the old clock before the
         // asynchronous seek lands. Require a subsequent native observation.
         synchronizationObservation = nil
@@ -203,7 +220,7 @@ public final class LocalPlaybackEngine {
                                            observedAtContinuousUS: HostClock.sample().continuousUS, timingUncertaintyUS: 1_000)
     }
 
-    func setRate(_ value: Float) {
+    public func setRate(_ value: Float) {
         guard authorized, let player, rate != value else { return }
         player.rate = value
         rate = value
@@ -211,7 +228,7 @@ public final class LocalPlaybackEngine {
 
     // The acquisition envelope belongs only to this decoder. Do not change
     // the system output, the user's mute choice, or the idle AVPlayer.
-    func setGain(_ value: Float) {
+    public func setGain(_ value: Float) {
         guard authorized else { return }
         gain = value
         applyGain()
@@ -314,6 +331,13 @@ public final class LocalPlaybackEngine {
 
     /// Shows a subtitle file with the picture, unless something else is chosen before VLC has it. VLC lists it as one
     /// more track, whose identity this returns.
+    public func addCatalogSubtitles(_ text: Data, fileExtension: String) async throws -> String {
+        guard !text.isEmpty, text.count <= 4 * 1024 * 1024,
+              ["ass", "ssa", "vtt", "srt"].contains(fileExtension)
+        else { throw LocalMediaError.unavailableTrack }
+        return try await addSubtitles(text, fileExtension: fileExtension)
+    }
+
     func addSubtitles(_ text: Data, fileExtension: String) async throws -> String {
         guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
         let attempt = generation, before = subtitleChoice.turn
@@ -365,6 +389,7 @@ public final class LocalPlaybackEngine {
         priorAudio = nil
         explicitAudioChoice = false
         deadline = nil
+        interval = nil
         authorization = nil
         drawable?.retire()
         drawable = nil
@@ -429,7 +454,10 @@ public final class LocalPlaybackEngine {
         let ended = didPlay && state == .stopped
         let observedGeneration = generation
         drawable?.observe(positionUS: position, durationUS: durationUS, playing: playing)
-        onObservation?(Observation(positionUS: position, durationUS: durationUS, playing: playing,
+        let base = (interval?.lowerBound ?? 0) * 1_000
+        let elapsed = position >= base ? position - base : 0
+        let total = interval.map { ($0.upperBound - $0.lowerBound) * 1_000 } ?? durationUS
+        onObservation?(Observation(positionUS: min(elapsed, total ?? elapsed), durationUS: total, playing: playing,
                                    decodedVideo: stats?.decodedVideo ?? 0, hasStatistics: stats != nil,
                                    decodedAudio: stats?.decodedAudio ?? 0,
                                    playedAudioBuffers: stats?.playedAudioBuffers ?? 0, readBytes: stats?.readBytes ?? 0,

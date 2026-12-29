@@ -10,6 +10,8 @@ Open the [console](/operator/console/) with an account that can manage libraries
 
 Choosing a portrait searches the library’s credits. When a viewer opens [About](/start/connections/#read-about-someone), a server with a TMDB key can ask for missing details using the person’s TMDB ID and the configured language. The lookup sends no account name, viewing history or list of films. The library credits remain available if TMDB is offline.
 
+For an audio collection or anime, see [Music and Anime libraries](/operator/music-and-anime/). Both are optional. Music can include videos, and Anime accepts films and episodes together. You can also keep an existing film or series library and turn on anime matching there.
+
 ## Organize your folders
 
 Keep films and series in separate folders. Names that include the year help distinguish remakes. For episodes, include the season and episode number in the filename.

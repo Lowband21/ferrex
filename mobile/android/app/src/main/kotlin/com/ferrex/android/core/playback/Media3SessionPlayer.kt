@@ -128,6 +128,12 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     }
     private val handler = Handler(Looper.getMainLooper())
     private var callbacks: SessionPlayer.Events? = null
+    private var channelVideo: ChannelLibraryVideo? = null
+    private fun leaveLibraryVideo(ended: Boolean = false) {
+        val current = channelVideo ?: return
+        channelVideo = null
+        current.retire(media3.currentPosition, durationMs, renderingObserved, ended)
+    }
     private var hasVideo = false
     private var firstVideoFrame = false
     private var audioAdvancing = false
@@ -235,6 +241,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override val trackIntent: PlaybackTrackPreferences?
         get() = playbackDefaults?.let { captureTrackIntent(media3.trackSelectionParameters, startTrackPreferences, it) }
     override fun prepare(playback: PreparedPlayback) {
+        if (channelVideo !== playback.libraryVideo) leaveLibraryVideo()
+        channelVideo = playback.libraryVideo
         renderers.resetForMediaItem()
         audioRecovery.resetForMediaItem()
         endAudioRecovery()
@@ -268,7 +276,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         // Recordings say DTS with a number that American cable gives to something else. Media3 plays it when told to.
         val extractors = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
         // Reaches the progressive extractors and HLS alike; PGS subtitles stay raw for the renderer.
-        val main = DefaultMediaSourceFactory((if (stream == null) file() else parts()).setTransferListener(telemetry).also { reads = it }, extractors)
+        val main = channelVideo?.source(item) ?: DefaultMediaSourceFactory((if (stream == null) file() else parts()).setTransferListener(telemetry).also { reads = it }, extractors)
             .setSubtitleParserFactory(ExtractionSubtitleParsers)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         val added = playback.film?.addedSubtitles(parts(), ::part).orEmpty()
@@ -297,6 +305,14 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         if (playback.startPositionMs > 0) media3.setMediaSource(source, playback.startPositionMs)
         else media3.setMediaSource(source)
         media3.prepare()
+        channelVideo?.let { video ->
+            video.begin(media3, { renderingObserved }) {
+                if (channelVideo === video && !released) {
+                    leaveLibraryVideo()
+                    deliverFailure(PlaybackFailure(PlaybackFailureKind.Unavailable, "Library playback could not be verified. Retry this programme."))
+                }
+            }
+        }
         // A player that was BUFFERING stays BUFFERING through setMediaSource without a state event.
         SystemClock.elapsedRealtime().let { stalls.stateChanged(it, media3.playbackState, stallProbe(it)) }
     }
@@ -314,7 +330,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                     events.ready()
                 }
                 // A retried item may reach its end without passing READY; its EOF is still real.
-                if (state == Player.STATE_ENDED) { endAudioRecovery(); events.ended() }
+                if (state == Player.STATE_ENDED) { leaveLibraryVideo(true); endAudioRecovery(); events.ended() }
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
@@ -336,6 +352,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 reason: Int,
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    channelVideo?.seek()
                     readiness.clear()
                     dropSilentRead(newPosition.positionMs)
                 }
@@ -429,6 +446,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         endAudioRecovery()
         if (errorDelivered) return
         errorDelivered = true
+        leaveLibraryVideo()
         // Synthetic track/output failures must silence native playback just like a Media3
         // fatal error. Stop retains the item/position and wanted state for an explicit Retry.
         media3.stop()
@@ -478,6 +496,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         // track selector owns platform listeners that can only be removed once.
         if (released) return
         released = true
+        leaveLibraryVideo()
         handler.removeCallbacks(watchdog)
         measuring?.cancel()
         SystemClock.elapsedRealtime().let { stalls.released(it, stallProbe(it)) }

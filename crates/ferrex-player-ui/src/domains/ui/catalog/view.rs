@@ -5,7 +5,9 @@ use crate::domains::ui::theme::{Button, cover};
 use ferrex_player_kit::{Icon, action, picture, word};
 use iced::{
     ContentFit, Element, Length, Size,
-    widget::{Space, button, column, container, row, scrollable, text},
+    widget::{
+        Space, button, column, container, row, scrollable, text, text_input,
+    },
 };
 
 use crate::common::focus::FocusRect;
@@ -25,12 +27,16 @@ fn kind(code: &str) -> &str {
     match code {
         "film.movie" => "Movie",
         "tv.series" => "Series",
+        "tv.franchise" => "Franchise",
         "tv.season" => "Season",
         "tv.episode" => "Episode",
         "personal.video" => "Personal video",
         "creator.upload" => "Upload",
         "music.recording" => "Recording",
-        "music.release" => "Release",
+        "music.release" => "Album",
+        "music.artist" => "Artist",
+        "music.genre" => "Genre",
+        "music.folder" => "Folder",
         "audio.book" => "Audiobook",
         "podcast.episode" => "Podcast episode",
         "book.volume" => "Book",
@@ -71,7 +77,13 @@ impl Surface {
                 .into()
         } else {
             container(crate::common::ui_utils::icon_text_with_size(
-                Icon::Video,
+                if title.kind == "music.folder" {
+                    Icon::Folder
+                } else if title.kind.starts_with("music.") {
+                    Icon::Music
+                } else {
+                    Icon::Video
+                },
                 32.,
             ))
             .center_x(size.width)
@@ -134,7 +146,12 @@ fn card<'a>(
     } else {
         (height - (if tv { 88.0 } else { 64.0 }) * scale).max(1.)
     };
-    let place = Size::new(width, art_height);
+    let place = if title.kind.starts_with("music.") {
+        let side = width.min(art_height);
+        Size::new(side, side)
+    } else {
+        Size::new(width, art_height)
+    };
     let title_size = if tv {
         22.0
     } else if wide {
@@ -142,8 +159,10 @@ fn card<'a>(
     } else {
         16.0
     };
-    let metadata = if title.available {
-        kind(&title.kind)
+    let metadata = if title.available && title.gap_from.is_some() {
+        "Numbering gap"
+    } else if title.available {
+        title.byline.as_deref().unwrap_or_else(|| kind(&title.kind))
     } else {
         "Unavailable"
     };
@@ -170,7 +189,11 @@ fn card<'a>(
     if wide && !tv {
         let mut actions = row![].spacing(8. * scale);
         if title.available
-            && title.kind == "personal.video"
+            && (matches!(
+                title.kind.as_str(),
+                "personal.video" | "music.recording"
+            ) || (s.local_video()
+                && matches!(title.kind.as_str(), "film.movie" | "tv.episode")))
             && playback::supported(state)
             && playback::can_start(state)
         {
@@ -298,62 +321,503 @@ impl Control {
     }
 }
 
+fn ordering_label(code: &str) -> Option<(&'static str, &'static str)> {
+    Some(match code {
+        "album" => ("album", "Tracks"),
+        "videos" => ("videos", "Videos"),
+        "songs" => ("songs", "Songs"),
+        "albums" => ("albums", "Albums"),
+        "folders" => ("folders", "Folders"),
+        "music_videos" => ("music_videos", "Music videos"),
+        "season" => ("season", "Seasons"),
+        "episode" => ("episode", "Episodes"),
+        "story" => ("story", "Story order"),
+        "disc" => ("disc", "Disc order"),
+        "release" => ("release", "Release order"),
+        "broadcast" => ("broadcast", "Broadcast order"),
+        "chronological" => ("chronological", "Chronological order"),
+        "absolute" => ("absolute", "Absolute order"),
+        "extras" => ("extras", "Optional extras"),
+        _ => return None,
+    })
+}
+
 fn controls(state: &State, s: &Surface) -> Vec<Control> {
     let mut buttons = Vec::new();
+    if s.transfer.visible {
+        buttons.push(Control::new("back", "Back", Action::Back));
+        return buttons;
+    }
+    if s.room_controls {
+        let count = s
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.media.as_ref())
+            .map_or(0, |m| m.rooms.len());
+        if let Some((_, to)) = &s.room_replacement {
+            buttons.push(Control::new("back", "Cancel", Action::Back));
+            if to.is_some() && count > 2 {
+                buttons.push(Control::new(
+                    "change-destination",
+                    "Change destination",
+                    Action::ChooseDestination,
+                ));
+            }
+            buttons.push(Control::new(
+                "confirm-room",
+                if to.is_some() {
+                    "Move queue"
+                } else {
+                    "Replace and play"
+                },
+                Action::ConfirmRoom,
+            ));
+            return buttons;
+        }
+        buttons.push(Control::new("back", "Back", Action::Back));
+        if let Some(room) = s.selected_room() {
+            if count > 1 {
+                buttons.push(Control::new(
+                    "room",
+                    "Change room",
+                    Action::SelectRoom,
+                ));
+                buttons.push(Control::new(
+                    "transfer-room",
+                    "Move room queue…",
+                    Action::ChooseDestination,
+                ));
+            }
+            for (id, label, command) in [
+                ("room-add", "Add to room queue", RoomAction::Append),
+                ("room-play", "Replace queue and play…", RoomAction::Replace),
+                ("room-toggle", "Pause", RoomAction::Pause),
+                ("room-resume", "Resume", RoomAction::Resume),
+                ("room-prev", "Previous", RoomAction::Previous),
+                ("room-next", "Next", RoomAction::Next),
+                ("room-back", "Back 10 seconds", RoomAction::BackTen),
+                ("room-forward", "Forward 10 seconds", RoomAction::ForwardTen),
+                ("room-stop", "Stop", RoomAction::Stop),
+                ("room-quieter", "Volume down", RoomAction::Quieter),
+                ("room-louder", "Volume up", RoomAction::Louder),
+            ] {
+                if room.volume
+                    || !matches!(
+                        command,
+                        RoomAction::Quieter | RoomAction::Louder
+                    )
+                {
+                    buttons.push(Control::new(
+                        id,
+                        label,
+                        Action::Room(room.clone(), command),
+                    ));
+                }
+            }
+        }
+        return buttons;
+    }
+    if s.refining {
+        buttons.push(Control::new("back", "Show results", Action::Back));
+        for &(key, label) in s.refinements() {
+            let mut control = Control::new(key, label, Action::Shelf(key));
+            control.primary = s.shelf == key;
+            buttons.push(control);
+        }
+        return buttons;
+    }
+    if s.lists.visible {
+        buttons.push(Control::new("back", "Back", Action::Back));
+        if let Some(list) = &s.lists.selected {
+            buttons.push(
+                Control::new(
+                    "play-list",
+                    "Play all",
+                    Action::Lists(ListInput::Play(None)),
+                )
+                .primary(
+                    playback::supported(state) && playback::can_start(state),
+                ),
+            );
+            if s.controls.offline_days > 0
+                && s.lists.page.as_ref().is_some_and(|p| !p.entries.is_empty())
+            {
+                buttons.push(Control::new(
+                    "download-list",
+                    "Download playlist",
+                    Action::Download,
+                ));
+            }
+            if !list.imported && !state.interface_mode.is_tenfoot() {
+                buttons.push(Control::new(
+                    "rename",
+                    "Rename",
+                    Action::Lists(ListInput::Rename),
+                ));
+                buttons.push(Control::new(
+                    "delete",
+                    if s.lists.confirming {
+                        "Confirm delete"
+                    } else {
+                        "Delete playlist"
+                    },
+                    Action::Lists(ListInput::Delete),
+                ));
+            }
+        } else if !state.interface_mode.is_tenfoot() {
+            buttons.push(Control::new(
+                "new-list",
+                "New playlist",
+                Action::Lists(ListInput::New),
+            ));
+            if s.sequence.lineup.current().is_some() {
+                buttons.push(Control::new(
+                    "save-list",
+                    "Save queue",
+                    Action::Lists(ListInput::SaveQueue),
+                ));
+            }
+            buttons.push(Control::new(
+                "smart-list",
+                "Save smart playlist",
+                Action::Lists(ListInput::Smart),
+            ));
+        }
+        if s.lists.next.is_some() {
+            buttons.push(Control::new(
+                "more",
+                "Next page",
+                Action::Lists(ListInput::More),
+            ));
+        }
+        buttons.push(Control::new(
+            "all-lists",
+            "All playlists",
+            Action::Lists(ListInput::Index),
+        ));
+        return buttons;
+    }
+    if s.is_collection() {
+        if s.controls.resume_queue
+            && s.detail.is_none()
+            && playback::can_start(state)
+        {
+            buttons.push(Control::new(
+                "resume-queue",
+                "Resume queue",
+                Action::ResumeQueue,
+            ));
+            buttons.push(Control::new(
+                "move-queue",
+                "Move playback here",
+                Action::MoveQueue,
+            ));
+        }
+        buttons.push(Control::new(
+            "playlists",
+            "Playlists",
+            Action::Lists(ListInput::Index),
+        ));
+        if s.controls.resume_queue
+            && !state.interface_mode.is_tenfoot()
+            && s.selected().is_some_and(|folder| folder.family == "music")
+            && matches!(s.nav.visit().route, CatalogRoute::Titles { .. })
+        {
+            buttons.push(Control::new(
+                "listening-data",
+                "Listening data",
+                Action::Transfer(exchange::Input::Show),
+            ));
+        }
+        if state.catalog.downloads.present() {
+            buttons.push(Control::new(
+                "downloads",
+                "Downloads",
+                Action::Downloads,
+            ));
+        }
+    }
     let details = matches!(s.nav.visit().route, CatalogRoute::Detail { .. });
     if details || matches!(s.nav.visit().route, CatalogRoute::Children { .. }) {
         buttons.push(Control::new("back", "Back", Action::Back));
+    }
+    if matches!(s.nav.visit().route, CatalogRoute::Titles { .. }) {
+        if s.is_collection() {
+            let mut filter = Control::new(
+                "refine",
+                s.refinement().unwrap_or("Browse by…"),
+                Action::Refine,
+            );
+            filter.primary = s.refinement().is_some();
+            buttons.push(filter);
+        }
+        for &(key, label) in s.shelves() {
+            let mut control = Control::new(key, label, Action::Shelf(key));
+            control.primary = key == s.shelf;
+            buttons.push(control);
+        }
     }
     if let Some(detail) = s.detail.as_ref() {
         let title = &detail.summary;
         let playable = playback::supported(state)
             && playback::can_start(state)
             && detail.choices.iter().any(|c| c.playable);
-        match catalog_action(&title.kind, title.available, true, true) {
-            CatalogAction::Video | CatalogAction::Audio => {
+        if s.is_collection() {
+            let album = detail.orderings.iter().any(|k| k == "album");
+            if s.controls.offline_days > 0
+                && (album || detail.choices.iter().any(|c| c.playable))
+            {
+                buttons.push(Control::new(
+                    "download",
+                    if album { "Download album" } else { "Download" },
+                    Action::Download,
+                ));
+            }
+            if !detail.choices.is_empty() {
+                let label = match detail.media.as_ref() {
+                    Some(media) if !s.local_video() && !media.video => "Listen",
+                    Some(_) if !s.local_video() => "Watch",
+                    _ => "Play / resume",
+                };
+                let audio = title.kind == "music.recording"
+                    && detail.media.as_ref().is_some_and(|m| !m.video);
                 buttons.push(
-                    Control::new("play", "Play / resume", Action::Play(false))
+                    Control::new("play", label, Action::Play(audio))
                         .primary(playable),
                 );
-                buttons.push(Control {
-                    enabled: playable,
-                    ..Control::new("start", "From start", Action::Play(true))
-                });
+                if !audio
+                    || detail
+                        .media
+                        .as_ref()
+                        .and_then(|m| m.viewer.as_ref()?.position_ms)
+                        .is_some_and(|ms| ms > 0)
+                {
+                    buttons.push(Control {
+                        enabled: playable,
+                        ..Control::new(
+                            "start",
+                            if audio { "Resume track" } else { "From start" },
+                            Action::Play(!audio),
+                        )
+                    });
+                }
             }
-            CatalogAction::Viewing | CatalogAction::Episodes => {
-                if matches!(title.kind.as_str(), "tv.series" | "tv.season") {
-                    let series = title.kind == "tv.series";
-                    if detail.orderings.iter().any(|order| {
-                        order == if series { "season" } else { "episode" }
-                    }) {
+            if s.local_video()
+                && detail.collection_video.is_some()
+                && matches!(
+                    detail.summary.kind.as_str(),
+                    "film.movie" | "tv.series"
+                )
+            {
+                buttons.push(Control::new(
+                    "collection",
+                    "Save to collection",
+                    Action::SaveCollection,
+                ));
+            }
+            if let Some(v) =
+                detail.media.as_ref().and_then(|n| n.viewer.as_ref())
+            {
+                buttons.push(Control::new(
+                    "favorite",
+                    if v.favorite { "Unfavorite" } else { "Favorite" },
+                    Action::Favorite,
+                ));
+                let rating = match v.rating {
+                    1 => "1 / 5",
+                    2 => "2 / 5",
+                    3 => "3 / 5",
+                    4 => "4 / 5",
+                    5 => "5 / 5",
+                    _ => "Rate",
+                };
+                buttons.push(Control::new(
+                    "rate",
+                    rating,
+                    Action::Rate((v.rating + 1) % 6),
+                ));
+                if s.local_video() {
+                    buttons.push(Control::new(
+                        "dialogue",
+                        "Change audio and subtitles",
+                        Action::Dialogue,
+                    ));
+                }
+            }
+            if title.kind.starts_with("music.") && title.kind != "music.folder"
+            {
+                buttons.push(Control::new(
+                    "radio",
+                    "Start radio",
+                    Action::PlayOrder("radio"),
+                ));
+            }
+            if title.kind.starts_with("music.")
+                && detail.media.as_ref().is_none_or(|n| !n.video)
+            {
+                let quality = match s.audio_kbps {
+                    Some(128) => "AAC 128 kbps",
+                    Some(256) => "AAC 256 kbps",
+                    _ => "Original quality",
+                };
+                buttons.push(Control::new("bitrate", quality, Action::Bitrate));
+                buttons.push(Control::new(
+                    "gain",
+                    s.sequence.gain.label(),
+                    Action::Gain,
+                ));
+                let label = if s.sequence.spectrum {
+                    "Spectrum on"
+                } else {
+                    "Spectrum off"
+                };
+                buttons.push(Control::new("spectrum", label, Action::Spectrum));
+            }
+            if s.selected_room().is_some() {
+                buttons.push(Control::new(
+                    "open-room",
+                    "Music Assistant",
+                    Action::OpenRoom,
+                ));
+            }
+            if dock::accepts(state, s) {
+                buttons.push(Control::new(
+                    "play-next",
+                    "Play next",
+                    Action::Enqueue(true),
+                ));
+                buttons.push(Control::new(
+                    "add-queue",
+                    "Add to queue",
+                    Action::Enqueue(false),
+                ));
+            }
+            if let Some((key, label)) = sequence::preferred(detail) {
+                buttons.push(
+                    Control::new("order-play", label, Action::PlayOrder(key))
+                        .primary(
+                            playback::supported(state)
+                                && playback::can_start(state),
+                        ),
+                );
+            }
+            if s.local_video()
+                && title.kind == "tv.series"
+                && let Some(viewer) =
+                    detail.media.as_ref().and_then(|m| m.viewer.as_ref())
+            {
+                buttons.push(Control::new(
+                    "episode-titles",
+                    if viewer.hide_episode_titles {
+                        "Show unwatched titles and images"
+                    } else {
+                        "Hide unwatched titles and images"
+                    },
+                    Action::EpisodeTitles,
+                ));
+            }
+            if s.local_video()
+                && matches!(title.kind.as_str(), "tv.series" | "tv.franchise")
+                && detail
+                    .orderings
+                    .iter()
+                    .any(|o| !matches!(o.as_str(), "season" | "extras"))
+            {
+                buttons.push(Control::new(
+                    "home-order",
+                    if detail
+                        .orderings
+                        .iter()
+                        .filter(|o| !matches!(o.as_str(), "season" | "extras"))
+                        .count()
+                        > 1
+                    {
+                        "Change Play and Up Next order"
+                    } else {
+                        "Use this order for Up Next"
+                    },
+                    Action::WatchOrder,
+                ));
+            }
+            for (key, label) in
+                detail.orderings.iter().filter_map(|o| ordering_label(o))
+            {
+                buttons.push(Control::new(key, label, Action::Ordered(key)));
+            }
+            if let Some(related) =
+                detail.media.as_ref().and_then(|m| m.related.first())
+            {
+                let label = if detail.summary.kind == "music.release" {
+                    "Other edition"
+                } else if detail.summary.kind == "tv.episode" {
+                    "Other version"
+                } else if related.video {
+                    "View video"
+                } else {
+                    "View recording"
+                };
+                buttons.push(Control::new(
+                    "related",
+                    label,
+                    Action::Related(related.item.clone()),
+                ));
+            }
+        } else {
+            match catalog_action(&title.kind, title.available, true, true) {
+                CatalogAction::Video | CatalogAction::Audio => {
+                    buttons.push(
+                        Control::new(
+                            "play",
+                            "Play / resume",
+                            Action::Play(false),
+                        )
+                        .primary(playable),
+                    );
+                    buttons.push(Control {
+                        enabled: playable,
+                        ..Control::new(
+                            "start",
+                            "From start",
+                            Action::Play(true),
+                        )
+                    });
+                }
+                CatalogAction::Viewing | CatalogAction::Episodes => {
+                    if matches!(title.kind.as_str(), "tv.series" | "tv.season")
+                    {
+                        let series = title.kind == "tv.series";
+                        if detail.orderings.iter().any(|order| {
+                            order == if series { "season" } else { "episode" }
+                        }) {
+                            buttons.push(Control::new(
+                                "children",
+                                if series {
+                                    "Browse seasons"
+                                } else {
+                                    "Browse episodes"
+                                },
+                                Action::Children,
+                            ));
+                        }
+                    }
+                    if viewing::ready(state) {
                         buttons.push(Control::new(
-                            "children",
-                            if series {
-                                "Browse seasons"
-                            } else {
-                                "Browse episodes"
-                            },
-                            Action::Children,
+                            "view",
+                            "Full details",
+                            Action::Viewing,
+                        ));
+                    } else if crate::domains::library::startup::error(state)
+                        .is_some()
+                    {
+                        buttons.push(Control::new(
+                            "retry",
+                            "Retry library",
+                            Action::RetryLibrary,
                         ));
                     }
                 }
-                if viewing::ready(state) {
-                    buttons.push(Control::new(
-                        "view",
-                        "Full details",
-                        Action::Viewing,
-                    ));
-                } else if crate::domains::library::startup::error(state)
-                    .is_some()
-                {
-                    buttons.push(Control::new(
-                        "retry",
-                        "Retry library",
-                        Action::RetryLibrary,
-                    ));
-                }
+                _ => {}
             }
-            _ => {}
         }
     } else if !details {
         if s.previous.len() > 1 {
@@ -398,6 +862,37 @@ pub(crate) fn browse_targets(state: &State) -> Vec<nav::Target> {
         }
         x += width + 8. * scale;
     }
+    if s.room_controls {
+        return results;
+    }
+    if s.lists.visible || s.refining {
+        let actions: Vec<_> = if s.refining {
+            (0..s.page.as_ref().map_or(0, |p| p.terms.len()))
+                .map(Action::ChooseTerm)
+                .collect()
+        } else {
+            list_rows(s)
+                .into_iter()
+                .map(|(_, input)| Action::Lists(input))
+                .collect()
+        };
+        for (i, action) in actions.into_iter().enumerate() {
+            let top = i as f32 * 60.0 * scale;
+            let mut target = nav::Target::new(
+                list_key(i),
+                FocusRect::new(
+                    inset,
+                    y + 70.0 * scale + top,
+                    tenfoot::content_width(state) - 2.0 * inset,
+                    56.0 * scale,
+                ),
+                s.click(action),
+            );
+            target.reveal = Some((LIST_ROWS, false, top));
+            results.push(target);
+        }
+        return results;
+    }
     if let Some(page) = &s.page {
         for (i, title) in page.titles.iter().enumerate() {
             let left = (i % geo.columns) as f32 * (geo.card_width + geo.gap);
@@ -437,6 +932,123 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
     .wrap();
     let mut body =
         column![container(bar).padding(horizontal)].spacing(8. * scale);
+    if s.room_controls {
+        let heading = if let Some((source, to)) = &s.room_replacement {
+            match to {
+                Some(dest) => format!(
+                    "Move playback from {} and replace the queue in {}?",
+                    source.name, dest.name
+                ),
+                None => format!(
+                    "Replace the current queue in {} with this selection?",
+                    source.name
+                ),
+            }
+        } else if let Some(room) = s.selected_room() {
+            format!("Music Assistant · {}", room.name)
+        } else {
+            "Room no longer available".into()
+        };
+        body = body.push(
+            container(text(heading).size(26.0 * scale)).padding(horizontal),
+        );
+        if let Some(detail) = &s.detail {
+            body = body.push(
+                container(caption(format!(
+                    "Selected · {}",
+                    detail.summary.title
+                )))
+                .padding(horizontal),
+            );
+        }
+        if let Some(note) = &s.notice {
+            body =
+                body.push(container(caption(note.clone())).padding(horizontal));
+        }
+        return body.height(Length::Fill).into();
+    }
+    if s.transfer.visible {
+        return body.push(exchange::view(s)).height(Length::Fill).into();
+    }
+    if s.lists.visible {
+        return body
+            .push(
+                container(list_panel(state, s))
+                    .padding(horizontal)
+                    .height(Length::Fill),
+            )
+            .height(Length::Fill)
+            .into();
+    }
+    if s.is_collection()
+        && !state.interface_mode.is_tenfoot()
+        && matches!(s.nav.visit().route, CatalogRoute::Titles { .. })
+    {
+        let search = text_input(
+            s.refinement().map_or(
+                "Search this library",
+                |_| "Find a name in this category",
+            ),
+            &s.search,
+        )
+        .on_input(move |value| s.click(Action::Search(value)))
+        .on_submit(s.click(Action::Shelf(s.shelf)))
+        .padding(9)
+        .width(Length::Fill);
+        let find =
+            action(&state.domains.ui.state.size_provider.kit(), "Search")
+                .on_press(s.click(Action::Shelf(s.shelf)));
+        body = body.push(
+            container(row![search, find].spacing(8. * scale))
+                .padding(horizontal),
+        );
+    }
+    if s.refining {
+        let mut rows = column![].spacing(4.0 * scale);
+        let choices = s
+            .page
+            .as_ref()
+            .map_or(&[][..], |page| page.terms.as_slice());
+        rows = rows.push(caption(if s.busy {
+            "Loading…"
+        } else if s.refinement().is_none() {
+            "Choose a category to explore this library."
+        } else if choices.is_empty() {
+            "No matching tags. Try a different name or category."
+        } else {
+            "Choose a name to see matching titles."
+        }));
+        for (i, name) in choices.iter().enumerate() {
+            rows = rows.push(list_button(
+                s,
+                scale,
+                i,
+                name.clone(),
+                Action::ChooseTerm(i),
+            ));
+        }
+        return body
+            .push(
+                container(
+                    scrollable(rows)
+                        .id(iced::widget::Id::new(LIST_ROWS))
+                        .height(Length::Fill),
+                )
+                .padding(horizontal),
+            )
+            .height(Length::Fill)
+            .into();
+    }
+    if let Some(label) = s.refinement()
+        && matches!(s.nav.visit().route, CatalogRoute::Titles { .. })
+    {
+        let description = if s.submitted.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label} · {}", s.submitted)
+        };
+        body = body.push(container(caption(description)).padding(horizontal));
+    }
     if let Some(detail) = &s.detail {
         let title = &detail.summary;
         let mut facts =
@@ -448,7 +1060,138 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
         if let Some(album) = &detail.album {
             facts = facts.push(text(album))
         }
-        for credit in detail.credits.iter().take(5) {
+        if let Some(media) = &detail.media {
+            if let Some(v) = &media.viewer {
+                if v.plays > 0 {
+                    facts = facts
+                        .push(caption(format!("{} completed plays", v.plays)));
+                }
+                if let Some(ms) =
+                    v.position_ms.filter(|ms| !v.finished && *ms > 0)
+                {
+                    facts = facts.push(caption(format!(
+                        "Resume at {}:{:02}",
+                        ms / 60000,
+                        ms / 1000 % 60
+                    )));
+                }
+            }
+            if let Some(room) = s.selected_room() {
+                facts = facts
+                    .push(text(format!("Music Assistant · {}", room.name)));
+            }
+            if let Some(series) = &media.series {
+                facts = facts.push(text(series));
+            }
+            if !media.aliases.is_empty() {
+                facts = facts.push(caption(media.aliases.join(" · ")));
+            }
+            if let Some(label) = &media.episode {
+                let season = media
+                    .season
+                    .map(|n| format!("Season {n} · "))
+                    .unwrap_or_default();
+                let absolute = media
+                    .absolute
+                    .as_deref()
+                    .filter(|v| *v != label.as_str())
+                    .map(|n| format!(" · Absolute {n}"))
+                    .unwrap_or_default();
+                facts = facts.push(caption(format!(
+                    "{season}Episode {label}{absolute}"
+                )));
+            }
+            if let Some(track) = media.track {
+                let disc = media
+                    .disc
+                    .map(|n| format!("Disc {n} · "))
+                    .unwrap_or_default();
+                facts = facts.push(caption(format!("{disc}Track {track}")));
+            }
+            for line in [
+                media.descriptors.join(" · "),
+                media.genres.join(" · "),
+                media.quality.clone(),
+            ] {
+                if !line.is_empty() {
+                    facts = facts.push(caption(line));
+                }
+            }
+            if let Some(viewer) = media.viewer.as_ref()
+                && let Some(code) = viewer
+                    .dialogue
+                    .as_deref()
+                    .or(viewer.inherited_dialogue.as_deref())
+                && let Some(choice) = ferrex_presentation::dialogue::choices(
+                    &media.languages,
+                    &media.subtitles,
+                    Some(code),
+                )
+                .into_iter()
+                .find(|c| c.code.as_deref() == Some(code))
+            {
+                let source = if viewer.dialogue.is_some() {
+                    "Selected"
+                } else {
+                    "Inherited"
+                };
+                facts =
+                    facts.push(caption(format!("{source} · {}", choice.label)));
+            }
+            for (label, values) in
+                [("Audio", &media.languages), ("Subtitles", &media.subtitles)]
+            {
+                if !values.is_empty() {
+                    facts = facts.push(caption(format!(
+                        "{label} · {}",
+                        values.join(", ")
+                    )));
+                }
+            }
+            for (index, link) in detail.themes.iter().enumerate() {
+                let by = link
+                    .song
+                    .byline
+                    .as_deref()
+                    .map(|line| format!(" · {line}"))
+                    .unwrap_or_default();
+                facts = facts.push(
+                    button(text(format!(
+                        "Music · {} · {}{by}",
+                        link.role, link.song.title
+                    )))
+                    .style(Button::Text.style())
+                    .on_press(s.click(Action::Theme(index))),
+                );
+            }
+            for related in &media.related {
+                let mode = if detail.summary.kind == "music.release" {
+                    "Edition"
+                } else if detail.summary.kind == "tv.episode" {
+                    "Version"
+                } else if related.video {
+                    "Video"
+                } else {
+                    "Audio"
+                };
+                let timing = if detail.summary.kind == "music.release" {
+                    "View track list"
+                } else if related.same_timeline {
+                    "Linked timing"
+                } else {
+                    "Separate cut"
+                };
+                facts = facts.push(
+                    button(text(format!(
+                        "{mode} · {} · {timing}",
+                        related.title
+                    )))
+                    .style(Button::Text.style())
+                    .on_press(s.click(Action::Related(related.item.clone()))),
+                );
+            }
+        }
+        for credit in &detail.credits {
             facts = facts
                 .push(caption(format!("{} · {}", credit.role, credit.name)))
         }
@@ -477,9 +1220,15 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
 
         if !title.available {
             facts = facts.push(caption("This source is unavailable."));
+        } else if !detail.orderings.is_empty() && detail.choices.is_empty() {
+            // A group has its own navigation and no playable rendition.
         } else if !playback::supported(state) {
             facts = facts.push(caption(
                 "Playback requires the embedded player and a compatible display.",
+            ));
+        } else if dock::accepts(state, s) {
+            facts = facts.push(caption(
+                "Choose where to add this to the playing queue.",
             ));
         } else if !playback::can_start(state) {
             facts = facts.push(caption(
@@ -491,7 +1240,15 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
         }
         let width = state.window_size.width.min(1280. * scale);
         let art_width = (width - 2. * inset).clamp(1., 300. * scale);
-        let place = Size::new(art_width, art_width * 1.15);
+        let place = Size::new(
+            art_width,
+            art_width
+                * if title.kind.starts_with("music.") {
+                    1.
+                } else {
+                    1.15
+                },
+        );
         let art = s.art_view(title, place);
         let section: Element<UiMessage> = if width < 720. * scale {
             column![art, facts].spacing(16. * scale).into()
@@ -509,7 +1266,13 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             let owner =
                 s.controls.scan && s.controls.owned.contains(&page.library);
             let place = SettingsSection::PersonalVideos.label();
-            let words = if owner {
+            let words = if s.is_collection() {
+                if s.submitted.is_empty() {
+                    "No titles here yet. Check the library scan or choose another view.".to_owned()
+                } else {
+                    "No matches in this view.".to_owned()
+                }
+            } else if owner {
                 format!(
                     "No videos yet. Look for new ones in Settings under {place}."
                 )
@@ -517,6 +1280,44 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
                 "No videos yet.".to_owned()
             };
             body = body.push(container(caption(words)).padding(horizontal));
+        } else if !state.interface_mode.is_tenfoot()
+            && (s.shelf == "songs"
+                || matches!(s.nav.visit().route, CatalogRoute::Children { ref scheme, .. } if scheme == "album" || scheme == "songs"))
+            && page.titles.iter().all(|t| t.kind == "music.recording")
+        {
+            let mut rows = column![].spacing(4. * scale);
+            for title in &page.titles {
+                let mut credit = column![text(&title.title).size(17. * scale)]
+                    .spacing(3. * scale);
+                if let Some(line) = &title.byline {
+                    credit =
+                        credit.push(caption(line.clone()).size(14. * scale));
+                }
+                let mut line = row![
+                    s.art_view(title, Size::new(44. * scale, 44. * scale)),
+                    button(credit)
+                        .style(Button::Text.style())
+                        .on_press(
+                            s.click(Action::Detail(title.target.item.clone()))
+                        )
+                        .width(Length::Fill),
+                ]
+                .spacing(12. * scale)
+                .align_y(iced::Alignment::Center);
+                if title.available
+                    && playback::supported(state)
+                    && playback::can_start(state)
+                {
+                    line = line.push(button("Listen").on_press(
+                        s.click(Action::PlayTitle(title.target.item.clone())),
+                    ));
+                }
+                rows = rows.push(line);
+            }
+            body = body.push(
+                scrollable(container(rows).padding(horizontal))
+                    .height(Length::Fill),
+            );
         } else {
             let visit = s.token();
             body = body.push(library_surface::view::surface_indexed_inset(
@@ -532,4 +1333,180 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
         }
     }
     body.width(Length::Fill).height(Length::Fill).into()
+}
+
+const LIST_ROWS: &str = "catalog-playlist-rows";
+
+fn list_key(index: usize) -> crate::common::focus::SemanticFocusKey {
+    nav::key("catalog-playlist", index.to_string(), "activate")
+}
+
+fn list_rows(s: &Surface) -> Vec<(String, ListInput)> {
+    let Some(page) = &s.lists.page else {
+        return Vec::new();
+    };
+    if s.lists.selected.is_some() {
+        page.entries
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let status = if row.title.available {
+                    ""
+                } else {
+                    " · Unavailable"
+                };
+                (
+                    match &row.title.byline {
+                        Some(info) => {
+                            format!("{} · {info}{status}", row.title.title)
+                        }
+                        None => format!("{}{status}", row.title.title),
+                    },
+                    ListInput::Play(Some(i)),
+                )
+            })
+            .collect()
+    } else {
+        page.lists
+            .iter()
+            .enumerate()
+            .map(|(i, list)| {
+                let label = if list.rule.is_some() {
+                    " · Smart"
+                } else if list.imported {
+                    " · Imported"
+                } else {
+                    ""
+                };
+                (format!("{}{label}", list.name), ListInput::Open(i))
+            })
+            .collect()
+    }
+}
+
+fn list_button(
+    s: &Surface,
+    scale: f32,
+    i: usize,
+    name: String,
+    action: Action,
+) -> Element<'static, UiMessage> {
+    let key = list_key(i);
+    let message = s.click(action);
+    let primary = button(text(name).size(17.0 * scale))
+        .width(Length::Fill)
+        .height(56.0 * scale)
+        .padding(10.0 * scale)
+        .style(Button::Text.style())
+        .on_press_maybe((!s.busy).then_some(message.clone()));
+    let cell = keyboard_action_with_ring(
+        primary,
+        message,
+        scale,
+        nav::widget_id(&key),
+        Ring::Around {
+            corner: 8.0 * scale,
+        },
+    );
+
+    cell.into()
+}
+
+fn list_panel<'a>(state: &'a State, s: &'a Surface) -> Element<'a, UiMessage> {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let tv = state.interface_mode.is_tenfoot();
+    let list = s.lists.selected.as_ref();
+    let add = s.detail.as_ref().filter(|d| !d.choices.is_empty());
+    let heading = list.map_or("Playlists", |l| &l.name);
+    let mut body =
+        column![text(heading).size(26.0 * scale)].spacing(10.0 * scale);
+    if !tv && list.is_none_or(|l| !l.imported) {
+        body = body.push(
+            text_input("Playlist name", &s.lists.name)
+                .on_input(move |value| {
+                    s.click(Action::Lists(ListInput::Name(value)))
+                })
+                .padding(9)
+                .width(Length::Fill),
+        );
+        if list.is_none() {
+            if let Some(detail) = add {
+                body = body.push(caption(format!(
+                    "Add {} to a new or existing playlist.",
+                    detail.summary.title
+                )));
+            }
+            let query = s.search.trim();
+            let suffix = if query.is_empty() {
+                String::new()
+            } else {
+                format!(" matching “{query}”")
+            };
+            let view = match s.shelf {
+                "library" | "albums" | "artists" | "folders" | "series"
+                | "franchises" => {
+                    if s.local_video() {
+                        "playable titles"
+                    } else {
+                        "songs"
+                    }
+                }
+                other => other,
+            };
+            body =
+                body.push(caption(format!("Smart playlist · {view}{suffix}")));
+        }
+    }
+    if let Some(note) = &s.notice {
+        body = body.push(caption(note.clone()));
+    }
+    if s.busy {
+        body = body.push(caption("Loading…"));
+    }
+    let mut rows = column![].spacing(4.0 * scale);
+    let contents = list_rows(s);
+    if contents.is_empty() && !s.busy {
+        rows = rows.push(caption(if list.is_some() {
+            "This playlist is empty."
+        } else {
+            "No saved playlists yet."
+        }));
+    }
+    for (i, (name, input)) in contents.into_iter().enumerate() {
+        let cell = list_button(s, scale, i, name, Action::Lists(input));
+        let mut line =
+            row![container(cell).width(Length::Fill)].spacing(10.0 * scale);
+        if !tv && !s.busy {
+            if let Some(l) = list {
+                if !l.imported && l.rule.is_none() {
+                    if i > 0 {
+                        line = line.push(button("Move up").on_press(
+                            s.click(Action::Lists(ListInput::Earlier(i))),
+                        ));
+                    }
+                    line = line.push(button("Remove").on_press(
+                        s.click(Action::Lists(ListInput::Remove(i))),
+                    ));
+                }
+            } else if add.is_some()
+                && s.lists
+                    .page
+                    .as_ref()
+                    .and_then(|v| v.lists.get(i))
+                    .is_some_and(|l| l.rule.is_none() && !l.imported)
+            {
+                line = line.push(
+                    button("Add")
+                        .on_press(s.click(Action::Lists(ListInput::Add(i)))),
+                );
+            }
+        }
+        rows = rows.push(line);
+    }
+    body.push(
+        scrollable(rows)
+            .id(iced::widget::Id::new(LIST_ROWS))
+            .height(Length::Fill),
+    )
+    .into()
 }

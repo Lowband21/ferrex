@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.name,p.rule IS NULL AS \"manual!\",\n                  array(SELECT e.item_id FROM ferrex.catalog_playlist_entries e\n                         WHERE e.library_id=p.library_id AND e.playlist_id=p.id ORDER BY e.position\n                         LIMIT 32769) AS \"entries!\"\n           FROM ferrex.catalog_playlists p\n           WHERE p.library_id=$1 AND p.owner_id=$2 AND p.missing_since IS NULL\n           ORDER BY p.id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "manual!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "entries!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "7deb2598b60923ba3da52caa3f4830c152b96f949e1b1f70c49033eb6e811da5"
+}

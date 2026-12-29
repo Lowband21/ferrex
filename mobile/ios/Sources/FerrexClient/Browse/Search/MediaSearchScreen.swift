@@ -14,6 +14,10 @@ struct MediaSearchScreen: View {
         let state = model.state
         VStack(spacing: 0) {
             queryField(state)
+            if !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                CatalogDiscoveries(store: store, navigator: navigator, term: state.query)
+                    .id(store.features?.session?.generation)
+            }
             tabs(state)
             BrowseRule()
             MediaSearchResults(store: store, model: model, navigator: navigator)

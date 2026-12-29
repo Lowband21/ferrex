@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind AS \"kind!\",(enabled AND ferrex.content_account_can_read_library($2,library_id)) AS \"visible!\"\n           FROM ferrex.catalog_collection_media WHERE id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "visible!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "4c3087d8eca7de25d3890093f38c3128cc5a9e6b979252f06886938f41e85e47"
+}

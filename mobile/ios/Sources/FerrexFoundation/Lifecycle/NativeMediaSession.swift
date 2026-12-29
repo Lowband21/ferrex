@@ -3,6 +3,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import UIKit
 
 @MainActor
 final class SystemAudioSession: NativeAudioSessionPort {
@@ -52,6 +53,7 @@ public final class NativeMediaSession {
     /// callback executor.
     enum RemoteCommand: Equatable, Sendable {
         case play, pause, toggle
+        case track(previous: Bool)
         /// Relative to the last observed position.
         case skip(seconds: Double)
         case seek(seconds: Double)
@@ -86,6 +88,41 @@ public final class NativeMediaSession {
     private let observers = NativeNotificationSubscriptions()
     private var commands: [(MPRemoteCommand, Any)] = []
     private var title = ""
+    private(set) var listeningTitle: String?
+    private var listeningArtist: String?
+    private var listeningArt: MPMediaItemArtwork?
+
+    /// Only an already authorized Music session can expose cover art. A
+    /// transition clears it synchronously before the next fetch begins.
+    public func setListeningArt(_ image: UIImage?) {
+        guard hasAuthority, listeningTitle != nil, audioOnly else { return }
+        listeningArt = image.map { cover in
+            MPMediaItemArtwork(boundsSize: cover.size) { _ in cover }
+        }
+        nowPlayingAnchor = nil
+        emitObservation()
+    }
+    private var changeTrack: (@MainActor (Bool) -> Void)?
+
+    /// Set before starting a non-private listening session. Playback still
+    /// goes through the owner's lease and the existing system command gate.
+    public func configureListening(title: String, artist: String?, changeTrack: (@MainActor (Bool) -> Void)?) {
+        guard commands.isEmpty, deadline == nil else { return }
+        listeningTitle = title
+        listeningArtist = artist
+        self.changeTrack = changeTrack
+    }
+    public func transitionListening(title: String, artist: String?) {
+        guard hasAuthority, listeningTitle != nil, audioOnly else { return }
+        self.title = title
+        listeningTitle = title
+        listeningArtist = artist
+        listeningArt = nil
+        nowPlayingAnchor = nil
+        lastPositionUS = nil
+        lastDurationUS = nil
+    }
+
     var audioOnly = false
     private let remoteGate = MediaCommandGate()
     /// The last published facts: what a toggle or a skip acts on, and whether
@@ -161,6 +198,10 @@ public final class NativeMediaSession {
         register(center.playCommand) { _ in RemoteCommand.play }
         register(center.pauseCommand) { _ in RemoteCommand.pause }
         register(center.togglePlayPauseCommand) { _ in RemoteCommand.toggle }
+        if changeTrack != nil {
+            register(center.nextTrackCommand) { _ in .track(previous: false) }
+            register(center.previousTrackCommand) { _ in .track(previous: true) }
+        }
         center.skipBackwardCommand.preferredIntervals = [NSNumber(value: Self.skipBackwardSeconds)]
         register(center.skipBackwardCommand) { event in
             guard let skip = event as? MPSkipIntervalCommandEvent else { return nil }
@@ -206,6 +247,9 @@ public final class NativeMediaSession {
         guard hasAuthority else { return }
         let action: Command
         switch remote {
+        case .track(let previous):
+            if !parked { changeTrack?(previous) }
+            return
         case .play: action = .play
         case .pause: action = .pause
         case .toggle:
@@ -364,6 +408,7 @@ public final class NativeMediaSession {
     /// resume between items. Only a fresh Play can retry after an interruption
     /// without an end notification. A fallback or redial has no such intent.
     func clearPresentation(for replacement: Replacement? = nil) {
+        listeningArt = nil
         deadline = nil
         leaseID = UUID()
         parked = false
@@ -401,6 +446,12 @@ public final class NativeMediaSession {
     }
     /// Forward only facts from the currently selected decoder. The owner checks
     /// its media generation before calling; AVPlayer's idle clock is suppressed.
+    public func observeCatalogVideo(_ value: LocalPlaybackEngine.Observation) {
+        observeLocalDecoder(Observation(positionUS: value.positionUS, durationUS: value.durationUS,
+                                        playing: value.playing, rate: value.playing ? 1 : 0,
+                                        observedAtContinuousUS: HostClock.sample().continuousUS))
+    }
+
     func observeLocalDecoder(_ value: Observation) {
         guard observationSource == .localDecoder, deadline != nil, !parked else { return }
         guard hasAuthority else { revoke(); return }
@@ -436,6 +487,8 @@ public final class NativeMediaSession {
             MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
+        if let artist = listeningArtist, !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
+        if let listeningArt { info[MPMediaItemPropertyArtwork] = listeningArt }
         if let duration = durationUS { info[MPMediaItemPropertyPlaybackDuration] = Double(duration) / 1_000_000 }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -445,6 +498,9 @@ public final class NativeMediaSession {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         observers.cancel()
+        changeTrack = nil
+        listeningTitle = nil
+        listeningArtist = nil
         removeRemoteCommands()
         releaseAudio()
     }

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_viewers AS v\n                (account_id,library_id,item_id,plays,last_play,position_ms,finished)\n             VALUES($1,$2,$3,$4,$5,$6,$7)\n             ON CONFLICT(account_id,library_id,item_id) DO UPDATE SET\n                plays=v.plays+excluded.plays,last_play=greatest(v.last_play,excluded.last_play),\n                position_ms=CASE WHEN $8 THEN excluded.position_ms ELSE v.position_ms END,\n                finished=CASE WHEN $8 THEN excluded.finished ELSE v.finished END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Timestamptz",
+        "Int8",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2dd200710d674a15cec27282a6e44aac215440766afda9dd7de076968213cc15"
+}

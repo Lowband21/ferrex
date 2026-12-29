@@ -51,6 +51,7 @@ fn wanted(name: &str, folders: &[&Path]) -> Wanted {
         folders: folders.collect(),
         on: true,
         watches: false,
+        anime: None,
         regular: false,
         every_minutes: 60,
         seen: None,
@@ -468,3 +469,956 @@ async fn a_library_that_an_administrator_may_not_see_is_never_named(
     stop.cancel();
     Ok(())
 }
+
+async fn with_presets(
+    pool: &PgPool,
+    root: &Path,
+    music: Option<&Path>,
+    anime: bool,
+) -> Result<Console> {
+    use ferrex_settings::{
+        Layer, Value,
+        catalog::{experimental, folders},
+    };
+    let mut settings = Layer::default();
+    settings.set(
+        experimental::MUSIC.setting(),
+        Some(Value::Switch(music.is_some())),
+    );
+    settings.set(experimental::ANIME.setting(), Some(Value::Switch(anime)));
+    if let Some(music) = music {
+        settings.set(
+            folders::MUSIC.setting(),
+            Some(Value::Text(music.display().to_string())),
+        );
+    }
+    let app = common::build_test_app_with_presets(
+        pool.clone(),
+        &ferrex_server::infra::startup::NoopStartupHooks,
+        root.to_owned(),
+        settings,
+    )
+    .await?;
+    Console::start(pool, app).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn music_and_anime_follow_independent_operator_choices(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::{routes::v1::catalog as routes, types::catalog::*};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let films = root.join("Media");
+    let music = root.join("Share/Records");
+    let anime = films.join("Animation");
+    let sibling = root.join("Share/Unrelated");
+    for path in [&anime, &music, &sibling] {
+        fs::create_dir_all(path)?;
+    }
+    let console = with_presets(&pool, &films, Some(&music), false).await?;
+    assert!(!console.state.config().media.catalog_rehearsal);
+    assert_eq!(console.libraries().await.presets, [Kind::Music]);
+    let folder: Place = console.get(&format!("{FOLDERS}?kind=music")).await;
+    assert_eq!(Path::new(&folder.path), music);
+    assert!(folder.above.is_none());
+    let add = |name, path: &Path, kind| {
+        let mut library = wanted(name, &[path]);
+        library.kind = kind;
+        json!(New {
+            library,
+            scan: false
+        })
+    };
+    for invalid in [
+        add("Wrong", &anime, Kind::Anime),
+        add("Not authorized", &sibling, Kind::Music),
+        add("Wrong source", &anime, Kind::Music),
+    ] {
+        let (status, _) = console.send(Method::POST, LIBRARIES, invalid).await;
+        assert!(status.is_client_error(), "{status}");
+    }
+    let (status, body) = console
+        .send(Method::POST, LIBRARIES, add("Records", &music, Kind::Music))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let libraries: Libraries = data(body);
+    let record = &libraries.all[0];
+    assert_eq!(record.kind, Kind::Music);
+    assert_eq!(record.people.len(), 1);
+    let private: bool = sqlx::query_scalar(
+        "SELECT private_owner_id IS NOT NULL FROM libraries WHERE id=$1",
+    )
+    .bind(record.id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!private);
+    // Enabling Music alone must never turn on a key or a public adapter.
+    let key = json!({"name":"Household","may":format!("music:{}",record.id)});
+    let denied = console
+        .send(Method::POST, ferrex_console::connections::KEYS, key)
+        .await;
+    assert!(denied.0.is_client_error());
+
+    let directory = console
+        .server
+        .get(routes::LIBRARIES)
+        .add_header("authorization", &console.bearer)
+        .add_header(VERSION_HEADER, VERSION)
+        .await;
+    let reply: CatalogReply<Directory> = data(directory.json());
+    let controls = reply.value.controls.unwrap();
+    assert_eq!(controls.presets, [LibraryFamily::Music]);
+    assert!(!controls.create && controls.owned.is_empty());
+    assert_eq!(reply.value.libraries[0].id.0, record.id);
+    let action = LibraryAction::Create {
+        name: "Clips".into(),
+        roots: vec!["Animation".into()],
+    };
+    let refused = console
+        .server
+        .post(routes::MANAGE)
+        .add_header("authorization", &console.bearer)
+        .add_header(VERSION_HEADER, VERSION)
+        .json(&ManageRequest {
+            expected: reply.scope,
+            action,
+        })
+        .await;
+    refused.assert_status(StatusCode::NOT_FOUND);
+
+    let mut edit = wanted("Listening", &[&music]);
+    edit.kind = Kind::Music;
+    edit.seen = Some(record.seen());
+    let url = LIBRARY.replace("{id}", &record.id.to_string());
+    assert_eq!(
+        console.send(Method::PUT, &url, json!(edit)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        console.send(Method::PUT, &url, json!(edit)).await.0,
+        StatusCode::CONFLICT
+    );
+    drop(console);
+    let console = with_presets(&pool, &films, None, true).await?;
+    assert_eq!(console.libraries().await.presets, [Kind::Anime]);
+    assert!(console.libraries().await.all.is_empty());
+    let result = console
+        .server
+        .post(routes::PAGE)
+        .add_header("authorization", &console.bearer)
+        .add_header(VERSION_HEADER, VERSION)
+        .json(&PageRequest {
+            filter: None,
+            library: LibraryId(record.id),
+            cursor: None,
+            limit: 10,
+        })
+        .await;
+    result.assert_status(StatusCode::NOT_FOUND);
+    let (status, body) = console
+        .send(
+            Method::POST,
+            LIBRARIES,
+            add("Animation", &anime, Kind::Anime),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shelves: Libraries = data(body);
+    assert_eq!(shelves.all.len(), 1);
+    assert_eq!(shelves.all[0].kind, Kind::Anime);
+    drop(console);
+
+    let both = with_presets(&pool, &films, Some(&music), true).await?;
+    let libraries = both.libraries().await;
+    assert_eq!(libraries.all.len(), 2);
+    assert_eq!(libraries.library(record.id).unwrap().name, "Listening");
+    let (status, _) = both.send(Method::DELETE, &url, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(music.is_dir());
+    assert_eq!(both.libraries().await.all.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn anime_matching_preserves_existing_video_libraries(
+    pool: PgPool,
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let console = with_presets(&pool, &root, None, true).await?;
+    let mut ids = Vec::new();
+    for kind in [Kind::Films, Kind::Series] {
+        let directory = root.join(kind.title());
+        fs::create_dir_all(&directory)?;
+        let mut new = wanted(kind.title(), &[&directory]);
+        new.kind = kind;
+        let new = New {
+            library: new,
+            scan: false,
+        };
+        let (status, body) =
+            console.send(Method::POST, LIBRARIES, json!(new)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let libraries: Libraries = data(body);
+        let library =
+            libraries.all.iter().find(|one| one.kind == kind).unwrap();
+        assert_eq!(library.anime, Some(false));
+        ids.push((library.id, kind));
+        let path = LIBRARY.replace("{id}", &library.id.to_string());
+        let mut form = Draft::of(library);
+        form.edit(Edit::Anime(true));
+        let save = json!(form.wanted().unwrap());
+        let (status, body) =
+            console.send(Method::PUT, &path, save.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let libraries: Libraries = data(body);
+        let current = libraries.library(library.id).unwrap();
+        assert_eq!((current.kind, current.anime), (kind, Some(true)));
+        assert_eq!(
+            console.send(Method::PUT, &path, save).await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    drop(console);
+    let disabled = with_presets(&pool, &root, None, false).await?;
+    let all = disabled.libraries().await;
+    for &(id, kind) in &ids {
+        let library = all.library(id).unwrap();
+        assert_eq!((library.kind, library.anime), (kind, None));
+        assert!(json!(library).get("anime").is_none());
+        let mut legacy = Draft::of(library);
+        legacy.edit(Edit::Name(format!("My {}", kind.title())));
+        let path = LIBRARY.replace("{id}", &id.to_string());
+        let (status, body) = disabled
+            .send(Method::PUT, &path, json!(legacy.wanted().unwrap()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    drop(disabled);
+    let again = with_presets(&pool, &root, None, true).await?;
+    let all = again.libraries().await;
+    assert_eq!(all.all.len(), 2);
+    for (id, kind) in ids {
+        let library = all.library(id).unwrap();
+        assert_eq!((library.kind, library.anime), (kind, Some(true)));
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_music_key_is_read_only_scoped_and_revocable(
+    pool: PgPool,
+) -> Result<()> {
+    music_provider(pool, false).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "full scan and OpenSubsonic provider page boundary with 503 local tracks"]
+async fn catalog_music_provider_pages(pool: PgPool) -> Result<()> {
+    music_provider(pool, true).await
+}
+
+async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
+    use ferrex_console::connections::{KEY, KEYS, NewKey};
+    use ferrex_core::{
+        database::repositories::catalog::{
+            CatalogFeatures, CatalogSource, PostgresCatalogRepository,
+        },
+        domain::scan::{
+            actors::folder::ScannerFileFilterPolicy, catalog::MediaTools,
+            orchestration::catalog::CatalogScanner,
+        },
+        types::LibraryId,
+    };
+    use ferrex_settings::{
+        Layer, Value as Setting,
+        catalog::{experimental, folders},
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let media = root.join("Video");
+    let music = root.join("Music");
+    let first = music.join("Here");
+    let second = music.join("Elsewhere");
+    for dir in [&media, &first, &second] {
+        fs::create_dir_all(dir)?;
+    }
+    let mut settings = Layer::default();
+    settings.set(experimental::MUSIC.setting(), Some(Setting::Switch(true)));
+    settings.set(
+        experimental::MUSIC_BRIDGE.setting(),
+        Some(Setting::Switch(true)),
+    );
+    settings.set(
+        folders::MUSIC.setting(),
+        Some(Setting::Text(music.display().to_string())),
+    );
+    let app = common::build_test_app_with_presets(
+        pool.clone(),
+        &ferrex_server::infra::startup::NoopStartupHooks,
+        media,
+        settings,
+    )
+    .await?;
+    let console = Console::start(&pool, app).await?;
+    let scanner = CatalogScanner::new(
+        PostgresCatalogRepository::new(pool.clone()).with_features(
+            CatalogFeatures {
+                music: true,
+                ..Default::default()
+            },
+        ),
+        ScannerFileFilterPolicy::default(),
+        MediaTools::default(),
+        std::time::Duration::ZERO,
+    );
+    let mut ids = Vec::new();
+    for (name, folder) in [("Here", &first), ("Elsewhere", &second)] {
+        let mut library = wanted(name, &[folder]);
+        library.kind = Kind::Music;
+        let (status, body) = console
+            .send(
+                Method::POST,
+                LIBRARIES,
+                json!(New {
+                    library,
+                    scan: false
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let all: Libraries = data(body);
+        let id = all.all.into_iter().find(|l| l.name == name).unwrap().id;
+        ids.push(id);
+        let result = std::process::Command::new("ffmpeg")
+            .current_dir(folder)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=mono",
+                "-t",
+                "1",
+                "-metadata",
+                "artist=Local Ensemble",
+                "-metadata",
+                "album=Example",
+                "-metadata",
+                "REPLAYGAIN_TRACK_GAIN=-3.50 dB",
+                "-metadata",
+                "genre=Fixture",
+                "-metadata",
+                &format!("title={name}"),
+                "Silent.flac",
+            ])
+            .status()?;
+        assert!(result.success());
+        let art = std::process::Command::new("ffmpeg")
+            .current_dir(folder)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:size=128x128",
+                "-frames:v",
+                "1",
+                "-threads",
+                "1",
+                "cover.jpg",
+            ])
+            .status()?;
+        assert!(art.success());
+        fs::write(folder.join("Set.m3u"), "Silent.flac\nSilent.flac\n")?;
+        fs::write(
+            folder.join("Silent.lrc"),
+            "[00:00.00]Signal\n[00:00.50]End\n",
+        )?;
+        let report = scanner
+            .full(&CatalogSource {
+                id: LibraryId(id),
+                family: ferrex_core::api::types::catalog::LibraryFamily::Music,
+                roots: vec![folder.clone()],
+                watch: false,
+            })
+            .await?;
+        assert_eq!(report.published, 1);
+    }
+    let (status, body) = console
+        .send(
+            Method::POST,
+            KEYS,
+            json!({
+                "name":"Receiver","may":format!("music:{}",ids[0])
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let made: NewKey = data(body);
+    let path = |call: &str, fields: &str| {
+        format!(
+            "/rest/{call}.view?f=json&c=fixture&v=1.16.1&apiKey={}&{fields}",
+            made.key
+        )
+    };
+    let metadata = |body: Value| body["subsonic-response"].clone();
+    let reply = metadata(
+        console
+            .server
+            .get(&path("search3", "query=&songCount=500"))
+            .await
+            .json(),
+    );
+    assert_eq!(reply["status"], "ok");
+    let songs = reply["searchResult3"]["song"].as_array().unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0]["title"], "Here");
+    assert_eq!(songs[0]["artists"][0]["name"], "Local Ensemble");
+    assert_eq!(songs[0]["genres"][0]["name"], "Fixture");
+    assert_eq!(songs[0]["replayGain"]["trackGain"], -3.5);
+    for (endpoint, fields) in [
+        ("getInternetRadioStations", ""),
+        ("getArtists", ""),
+        (
+            "getAlbumList2",
+            "type=alphabeticalByArtist&size=500&offset=0",
+        ),
+        ("getAlbumList2", "type=frequent&size=10"),
+        ("getOpenSubsonicExtensions", ""),
+        ("getStarred2", ""),
+        ("getBookmarks", ""),
+    ] {
+        let answer =
+            metadata(console.server.get(&path(endpoint, fields)).await.json());
+        assert_eq!(answer["status"], "ok", "{endpoint}");
+    }
+    let item = songs[0]["id"].as_str().unwrap();
+    let art_id = songs[0]["coverArt"].as_str().expect("scanned cover");
+    let art = console
+        .server
+        .get(&path("getCoverArt", &format!("id={art_id}")))
+        .await;
+    art.assert_status(StatusCode::OK);
+    assert!(art.as_bytes().starts_with(&[0xff, 0xd8]));
+    let lists =
+        metadata(console.server.get(&path("getPlaylists", "")).await.json());
+    let list = lists["playlists"]["playlist"][0]["id"].as_str().unwrap();
+    let order = metadata(
+        console
+            .server
+            .get(&path("getPlaylist", &format!("id={list}")))
+            .await
+            .json(),
+    );
+    assert_eq!(order["playlist"]["entry"].as_array().unwrap().len(), 2);
+    let stream = path("stream", &format!("id={item}&format=raw"));
+    let response = console
+        .server
+        .get(&stream)
+        .add_header("range", "bytes=0-3")
+        .await;
+    response.assert_status(StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.as_bytes().as_ref(), b"fLaC");
+    let elsewhere:uuid::Uuid=sqlx::query_scalar("SELECT id FROM catalog_items WHERE library_id=$1 AND kind='music.recording'")
+        .bind(ids[1]).fetch_one(&pool).await?;
+    for (endpoint, fields, code) in [
+        ("getSong", format!("id={elsewhere}"), 70),
+        ("getCoverArt", format!("id=song:{elsewhere}"), 70),
+        ("getLyricsBySongId", format!("id={elsewhere}"), 70),
+        ("scrobble", format!("id={item}&submission=true"), 50),
+        ("star", format!("id={item}"), 50),
+        ("setRating", format!("id={item}&rating=5"), 50),
+        ("stream", format!("id={elsewhere}"), 70),
+        ("deletePlaylist", format!("id={list}"), 50),
+        ("ping", "u=anna".to_owned(), 43),
+    ] {
+        let reply =
+            metadata(console.server.get(&path(endpoint, &fields)).await.json());
+        assert_eq!(reply["error"]["code"], code);
+    }
+    // A provider is a source reader, even when a client requests write-back.
+    let facts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM catalog_history WHERE library_id=$1),
+                (SELECT count(*) FROM catalog_viewers WHERE library_id=$1)",
+    )
+    .bind(ids[0])
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(facts, (0, 0));
+    if !page_boundary {
+        listening_transfer_roundtrip(&console, &pool, ids[0]).await?;
+    }
+    if page_boundary {
+        // Keep the FLAC audio identical. Vary only the four-byte title
+        // value in the generated Vorbis comment. This exercises equal
+        // titles, distinct physical files and the final partial page.
+        let mut bytes = fs::read(first.join("Silent.flac"))?;
+        let tag = bytes
+            .windows(10)
+            .position(|b| b.eq_ignore_ascii_case(b"title=Here"))
+            .expect("generated title")
+            + 6;
+        for i in 0..502 {
+            bytes[tag..tag + 4]
+                .copy_from_slice(format!("{:04}", i / 2).as_bytes());
+            fs::write(first.join(format!("Copy{i:04}.flac")), &bytes)?;
+        }
+        let source = CatalogSource {
+            id: LibraryId(ids[0]),
+            family: ferrex_core::api::types::catalog::LibraryFamily::Music,
+            roots: vec![first.clone()],
+            watch: false,
+        };
+        let started = std::time::Instant::now();
+        let report = scanner.full(&source).await?;
+        eprintln!("503-track import {:?}", started.elapsed());
+        assert_eq!(report.quarantined, 0);
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = Vec::new();
+        for (offset, expected) in [(0, 500), (500, 3), (503, 0)] {
+            let query = format!(
+                "query=&songCount=500&songOffset={offset}&artistCount=0&albumCount=0"
+            );
+            let started = std::time::Instant::now();
+            let page = metadata(
+                console.server.get(&path("search3", &query)).await.json(),
+            );
+            eprintln!("OpenSubsonic offset {offset} {:?}", started.elapsed());
+            assert_eq!(page["status"], "ok");
+            let batch = page["searchResult3"]["song"].as_array().unwrap();
+            assert_eq!(batch.len(), expected);
+            for song in batch {
+                let id = song["id"].as_str().unwrap().to_owned();
+                assert!(
+                    seen.insert(id.clone()),
+                    "duplicate occurrence in recording index"
+                );
+                pages.push(id);
+            }
+        }
+        assert!(seen.contains(item));
+        if let Some(python) = std::env::var_os("FERREX_OPENSONIC_PYTHON") {
+            use std::process::Stdio;
+            use tokio::io::AsyncWriteExt;
+            let url = console.server.server_address().unwrap();
+            let mut check = tokio::process::Command::new(python)
+                .arg("-I")
+                .arg("-B")
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/fixtures/music_assistant.py"),
+                )
+                .args(std::env::var_os("FERREX_MA_OPENSONIC_SOURCE"))
+                .env_clear()
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                .spawn()?;
+            let mut pipe = check.stdin.take().unwrap();
+            let request =
+                json!({"url":url.as_str(),"key":made.key,"item":item});
+            pipe.write_all(request.to_string().as_bytes()).await?;
+            drop(pipe);
+            let outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                check.wait(),
+            )
+            .await??;
+            assert!(
+                outcome.success(),
+                "Music Assistant connection exercise failed"
+            );
+        }
+        assert!(!seen.contains(&elsewhere.to_string()));
+        let all = metadata(
+            console
+                .server
+                .get(&path(
+                    "search3",
+                    "query=%22%22&songCount=1000&artistCount=0&albumCount=0",
+                ))
+                .await
+                .json(),
+        );
+        let full = all["searchResult3"]["song"].as_array().unwrap();
+        assert_eq!(
+            full.iter()
+                .map(|song| song["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            pages
+        );
+    }
+    let program = console
+        .server
+        .get(LIBRARIES)
+        .add_header("x-api-key", &made.key)
+        .await;
+    assert!(program.status_code().is_client_error());
+    let url = KEY.replace("{id}", &made.id);
+    let revoked = console
+        .server
+        .delete(&url)
+        .add_header("authorization", &console.bearer)
+        .await;
+    assert!(revoked.status_code().is_success());
+    let refused = metadata(console.server.get(&stream).await.json());
+    assert_eq!(refused["error"]["code"], 40);
+    Ok(())
+}
+
+/// Exercise real API admission and the in-process desktop playback adapters.
+/// The test binds only the disposable server and never reads an operator root.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "needs the ferrex-player-ui mpv unit test executable in FERREX_CATALOG_TRIAL"]
+async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
+    use ferrex_core::{
+        api::types::catalog::LibraryFamily,
+        database::repositories::catalog::{
+            CatalogFeatures, CatalogSource, PostgresCatalogRepository,
+        },
+        domain::scan::{
+            actors::folder::ScannerFileFilterPolicy, catalog::MediaTools,
+            orchestration::catalog::CatalogScanner,
+        },
+        types::LibraryId,
+    };
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    let test =
+        std::env::var_os("FERREX_CATALOG_TRIAL").expect("desktop test binary");
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let media = root.join("Video");
+    let anime = media.join("Series and films");
+    let music = root.join("Audio");
+    fs::create_dir_all(&music)?;
+    fs::create_dir_all(&anime)?;
+    let audio = Command::new("ffmpeg")
+        .current_dir(&music)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=8",
+            "-metadata",
+            "artist=Signal",
+            "-metadata",
+            "album=Examples",
+            "-metadata",
+            "title=Calibration",
+            "-metadata",
+            "track=1",
+            "Tone.flac",
+        ])
+        .status()?;
+    assert!(audio.success());
+    let next = Command::new("ffmpeg")
+        .current_dir(&music)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono",
+            "-t",
+            "12",
+            "-metadata",
+            "artist=Signal",
+            "-metadata",
+            "album=Examples",
+            "-metadata",
+            "title=Quiet",
+            "-metadata",
+            "track=2",
+            "Rest.flac",
+        ])
+        .status()?;
+    assert!(next.success());
+    fs::write(
+        music.join("Tone.lrc"),
+        "[00:00.00]Start\n[00:01.00]Second\n",
+    )?;
+    let video = Command::new("ffmpeg")
+        .current_dir(&anime)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=256x144:rate=12:duration=20",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono",
+            "-shortest",
+            "-c:v",
+            "mpeg4",
+            "-threads",
+            "1",
+            "-c:a",
+            "aac",
+            "Harbor - 013v2.mkv",
+        ])
+        .status()?;
+    assert!(video.success());
+    fs::write(
+        anime.join("Harbor - 013v2.en.srt"),
+        "1\n00:00:00,100 --> 00:00:03,800\nPier\n\n",
+    )?;
+    fs::write(
+        anime.join("Harbor - 013v2.nfo"),
+        "<episodedetails><title>Tide</title></episodedetails>",
+    )?;
+
+    let console = with_presets(&pool, &media, Some(&music), true).await?;
+    assert!(!console.state.config().media.catalog_rehearsal);
+    let scanner = CatalogScanner::new(
+        PostgresCatalogRepository::new(pool.clone()).with_features(
+            CatalogFeatures {
+                music: true,
+                anime: true,
+                ..Default::default()
+            },
+        ),
+        ScannerFileFilterPolicy::default(),
+        MediaTools::default(),
+        Duration::ZERO,
+    );
+    for (name, kind, family, folder) in [
+        ("Records", Kind::Music, LibraryFamily::Music, music),
+        ("Animation", Kind::Anime, LibraryFamily::MixedVideo, anime),
+    ] {
+        let mut library = wanted(name, &[&folder]);
+        library.kind = kind;
+        let (status, reply) = console
+            .send(
+                Method::POST,
+                LIBRARIES,
+                json!(New {
+                    library,
+                    scan: false
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let all: Libraries = data(reply);
+        let id = all.all.into_iter().find(|l| l.name == name).unwrap().id;
+        let report = scanner
+            .full(&CatalogSource {
+                id: LibraryId(id),
+                family,
+                roots: vec![folder],
+                watch: false,
+            })
+            .await?;
+        assert_eq!(report.published, if name == "Records" { 2 } else { 1 });
+    }
+
+    let account: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE username='anna'")
+            .fetch_one(&pool)
+            .await?;
+    let url = console.server.server_address().unwrap();
+    let token = console.bearer.strip_prefix("Bearer ").unwrap();
+    let mut child = Command::new(test)
+        .args([
+            "--ignored",
+            "--exact",
+            "domains::ui::catalog::tests::catalog_regular_desktop",
+            "--nocapture",
+        ])
+        .env("FERREX_TEST_NULL_OUTPUT", "1")
+        .env_remove("DATABASE_URL")
+        .env_remove("DATABASE_URL_ADMIN")
+        .env("XDG_CONFIG_HOME", root.join("client/config"))
+        .env("XDG_DATA_HOME", root.join("client/data"))
+        .env("XDG_CACHE_HOME", root.join("client/cache"))
+        .env("XDG_STATE_HOME", root.join("client/state"))
+        .stdin(Stdio::piped())
+        .spawn()?;
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{} {account} {token}",
+        url.as_str().trim_end_matches('/')
+    )?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            assert!(status.success(), "desktop playback failed");
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(100) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("desktop playback timed out");
+        }
+        tokio::time::sleep(Duration::from_millis(70)).await;
+    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ferrex.catalog_positions WHERE account_id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(total, 3);
+    let states=sqlx::query_as::<_,(String,bool,i64,i64)>(
+        "SELECT i.title,v.finished,v.plays,v.position_ms FROM ferrex.catalog_viewers v
+           JOIN ferrex.catalog_items i ON i.library_id=v.library_id AND i.id=v.item_id
+          WHERE v.account_id=$1 AND v.last_play IS NOT NULL ORDER BY i.title"
+    ).bind(account).fetch_all(&pool).await?;
+    assert_eq!(states.len(), 3, "{states:?}");
+    assert_eq!(states[0], ("Calibration".into(), true, 1, 0));
+    for (row, title) in states[1..].iter().zip(["Quiet", "Tide"]) {
+        assert_eq!(row.0, title);
+        assert!(!row.1 && row.2 == 0 && row.3 > 0, "{row:?}");
+    }
+    Ok(())
+}
+
+async fn listening_transfer_roundtrip(
+    console: &Console,
+    pool: &PgPool,
+    library: uuid::Uuid,
+) -> Result<()> {
+    use ferrex_core::api::{routes::v1::catalog as routes, types::catalog::*};
+    let directory: CatalogReply<Directory> = data(
+        console
+            .server
+            .get(routes::LIBRARIES)
+            .add_header("authorization", &console.bearer)
+            .add_header(VERSION_HEADER, VERSION)
+            .await
+            .json(),
+    );
+    let expected = directory.scope;
+    let account = expected.account_id;
+    let request = |action: ListeningAction| {
+        console
+            .server
+            .post(routes::LISTENING_TRANSFER)
+            .add_header("authorization", &console.bearer)
+            .add_header(VERSION_HEADER, VERSION)
+            .json(&ListeningTransfer {
+                library: LibraryId(library),
+                expected: expected.clone(),
+                action,
+            })
+    };
+    let decode =
+        |body: Value| data::<CatalogReply<ListeningResult>>(body).value;
+    let ListeningResult::Export { mut archive, .. } =
+        decode(request(ListeningAction::Export).await.json())
+    else {
+        panic!("missing export")
+    };
+    assert_eq!(archive.recordings.len(), 1);
+    assert!(archive.recordings[0].path.is_none());
+    assert!(
+        archive.lists.is_empty(),
+        "folder playlists do not belong to one account"
+    );
+    let record = &mut archive.recordings[0];
+    record.path = Some("Silent.flac".to_owned());
+    record.favorite = true;
+    record.rating = 4;
+    record.plays = 21;
+    archive.lists.push(ListeningList {
+        name: "Repeat".to_owned(),
+        entries: vec![0, 0],
+    });
+    let preview = ListeningAction::Preview {
+        archive: archive.clone(),
+    };
+    let ListeningResult::Preview { summary } =
+        decode(request(preview.clone()).await.json())
+    else {
+        panic!("missing preview")
+    };
+    assert_eq!(
+        (summary.matched, summary.preferences, summary.added_plays),
+        (1, 1, 21)
+    );
+    let before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM catalog_viewers WHERE account_id=$1 AND library_id=$2")
+        .bind(account).bind(library).fetch_one(pool).await?;
+    assert_eq!(before, 0);
+
+    let changed = ListeningAction::Import {
+        archive: archive.clone(),
+        check: "stale".into(),
+    };
+    request(changed).await.assert_status(StatusCode::CONFLICT);
+    let action = ListeningAction::Import {
+        archive: archive.clone(),
+        check: summary.check.clone(),
+    };
+    for (index, op) in [action.clone(), action, preview].into_iter().enumerate()
+    {
+        let ListeningResult::Imported {
+            summary: saved,
+            repeated,
+            latest: true,
+        } = decode(request(op).await.json())
+        else {
+            panic!("missing import receipt")
+        };
+        assert_eq!(saved, summary);
+        assert_eq!(repeated, index > 0);
+    }
+    let ListeningResult::Export { archive: saved, .. } =
+        decode(request(ListeningAction::Export).await.json())
+    else {
+        panic!("missing archive")
+    };
+    assert_eq!(
+        (saved.recordings[0].rating, saved.recordings[0].plays),
+        (4, 21)
+    );
+    assert_eq!(saved.lists.len(), 1);
+    assert_eq!(saved.lists[0].entries, [0, 0]);
+    sqlx::query("UPDATE catalog_viewers SET plays=plays+2, favorite=false, rating=5,edit_revision=edit_revision+1
+        WHERE account_id=$1 AND library_id=$2")
+        .bind(account).bind(library).execute(pool).await?;
+    for _ in 0..2 {
+        request(ListeningAction::Undo {
+            snapshot: archive.snapshot,
+        })
+        .await
+        .assert_status_ok();
+    }
+    let ListeningResult::Export { archive: after, .. } =
+        decode(request(ListeningAction::Export).await.json())
+    else {
+        panic!("missing archive")
+    };
+    assert_eq!(
+        (after.recordings[0].rating, after.recordings[0].plays),
+        (5, 2)
+    );
+    assert!(!after.recordings[0].favorite);
+    assert!(after.lists.is_empty());
+    request(ListeningAction::Preview { archive })
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[path = "fixtures/catalog_video.rs"]
+mod catalog_video;

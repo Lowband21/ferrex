@@ -295,9 +295,8 @@ fn update_shell_ui_inner(
         UiShellMessage::RetryBrowseQuery(library_id) => {
             if !matches!(state.domains.ui.state.view, ViewState::Library)
                 || state.domains.ui.state.scope != Scope::Library(library_id)
-                || !super::destinations::browse_libraries(state).any(
-                    |library| !library.personal && library.id == library_id,
-                )
+                || !super::destinations::browse_libraries(state)
+                    .any(|library| library.indexed && library.id == library_id)
             {
                 return DomainUpdateResult::task(Task::none());
             }

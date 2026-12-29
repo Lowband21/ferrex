@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_review_sources SET pending_audio=$3,retain_audio=false,revision=revision+1\n                  WHERE library_id=$1 AND item_id=$2 AND pending_audio IS DISTINCT FROM $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "071057b9da9b1b2c78eab0e5706a4a49b080d986e845f5bb2d1c7b875ca296a7"
+}

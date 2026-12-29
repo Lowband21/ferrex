@@ -618,6 +618,7 @@ pub fn libraries() -> Libraries {
         kind,
         on: true,
         watches: true,
+        anime: None,
         regular: true,
         every_minutes: 60,
         folders: Vec::new(),
@@ -707,7 +708,11 @@ pub fn libraries() -> Libraries {
         disk("/mnt/media", 14.0, 2.4),
         disk("/mnt/archive", 4.0, 0.07),
     ];
-    Libraries { all, disks }
+    Libraries {
+        all,
+        disks,
+        presets: Vec::new(),
+    }
 }
 
 /// A day on which one backup failed.
@@ -1100,6 +1105,7 @@ pub fn connections() -> Connections {
     Connections {
         file: "/var/lib/ferrex/connections.toml".into(),
         keys: vec![homepage, script],
+        music_sources: vec![],
         targets: vec![phone, family],
         programs: vec![films, series, recorder],
     }

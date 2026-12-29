@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_playlists SET seen_generation=$3,missing_since=NULL\n              WHERE library_id=$1 AND source_key=$2 AND owner_id IS NULL RETURNING id,name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0bd4eaa722ede8148ab86e65c0205948d9db8f1c8da27344f5e4a7f4cd68bb7b"
+}

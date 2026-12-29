@@ -167,7 +167,29 @@ pub async fn build_test_app_with_media_root<H: StartupHooks>(
     build_test_app_internal(
         pool,
         hooks,
-        Some(root),
+        Some((root, None)),
+        false,
+        None,
+        None,
+        #[cfg(feature = "demo")]
+        None,
+    )
+    .await
+}
+
+/// Normal server startup with a particular operator setting layer.
+/// No process-global environment changes for opt-in tests.
+#[allow(unused)]
+pub async fn build_test_app_with_presets<H: StartupHooks>(
+    pool: PgPool,
+    hooks: &H,
+    root: std::path::PathBuf,
+    layer: ferrex_settings::Layer,
+) -> Result<TestApp> {
+    build_test_app_internal(
+        pool,
+        hooks,
+        Some((root, Some(layer))),
         false,
         None,
         None,
@@ -200,7 +222,7 @@ pub async fn build_test_app_again<H: StartupHooks>(
 async fn build_test_app_internal<H: StartupHooks>(
     pool: PgPool,
     hooks: &H,
-    media_root: Option<std::path::PathBuf>,
+    media_root: Option<(std::path::PathBuf, Option<ferrex_settings::Layer>)>,
     enforce_transport_security: bool,
     intelligence: Option<(
         IntelligenceRunManagerConfig,
@@ -276,10 +298,22 @@ async fn build_test_app_internal<H: StartupHooks>(
         .load()
         .context("failed to load test config")?;
     config.database.primary_url = None;
-    if media_root.is_some() {
-        config.media.catalog_rehearsal = true;
+    config.media.root = None;
+    if let Some((root, settings)) = media_root {
+        config.media.root = Some(root);
+        if let Some(layer) = settings {
+            config.settings = Arc::new(config.settings.with_set(layer));
+        } else {
+            // This fixture exercises both legacy private clips and music.
+            // Production operators opt in independently.
+            use ferrex_settings::{Layer, Value, catalog::experimental};
+            let mut library_types = Layer::default();
+            library_types
+                .set(experimental::MUSIC.setting(), Some(Value::Switch(true)));
+            config.settings = Arc::new(config.settings.with_set(library_types));
+            config.media.catalog_rehearsal = true;
+        }
     }
-    config.media.root = media_root;
     config.cors.allowed_origins.clear();
     config.cors.allowed_methods = vec!["GET".into(), "POST".into()];
     config.cors.allowed_headers = vec!["authorization".into()];

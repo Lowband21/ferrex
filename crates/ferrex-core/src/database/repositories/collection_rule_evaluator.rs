@@ -457,6 +457,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 }),
                 order_key: order_key.clone(),
                 member: CollectionMember {
+                    catalog: None,
                     item_key: candidate.item_key.clone(),
                     media_id: candidate.media_id,
                     media_type: candidate.media_type,

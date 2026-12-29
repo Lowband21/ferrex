@@ -4,6 +4,9 @@
 //! token refresh, setup claims, and recovery/reset behavior behind the
 //! `AuthService` trait.
 
+mod downloads;
+pub use downloads::SavedLibrary;
+
 use crate::dto::UserListItemDto;
 use crate::errors::{
     AuthError, AuthResult, DeviceError, NetworkError, StorageError, TokenError,
@@ -262,6 +265,7 @@ pub struct AuthManager {
     identity_path: PathBuf,
     session_epoch: Arc<AtomicU64>,
     session_commit: Arc<Mutex<()>>,
+    downloads: Arc<Mutex<Option<Arc<SavedLibrary>>>>,
     refresh_lock: Arc<Mutex<()>>,
     device_setup: Arc<Mutex<()>>,
     auth_storage: Arc<AuthStorage>,
@@ -313,6 +317,7 @@ impl AuthManager {
             identity_path,
             session_epoch: Arc::new(AtomicU64::new(0)),
             session_commit: Arc::new(Mutex::new(())),
+            downloads: Arc::new(Mutex::new(None)),
             refresh_lock: Arc::new(Mutex::new(())),
             device_setup: Arc::new(Mutex::new(())),
             auth_storage,
@@ -320,9 +325,19 @@ impl AuthManager {
             device_trust_expires_at: Arc::new(Mutex::new(None)),
         };
 
-        let auth_manager_for_callback = manager.clone();
+        // The client retains its refresh callback. Keeping the live shelf
+        // there would outlive the last manager and lock the next login out
+        // of its own downloads. A rotation can borrow a still-live shelf.
+        let downloads = Arc::downgrade(&manager.downloads);
+        let auth_manager_for_callback = Self {
+            downloads: Arc::new(Mutex::new(None)),
+            ..manager.clone()
+        };
         api_client.initialize_refresh_callback(move |expected| {
-            let auth_manager = auth_manager_for_callback.clone();
+            let auth_manager = Self {
+                downloads: downloads.upgrade().unwrap_or_default(),
+                ..auth_manager_for_callback.clone()
+            };
             async move {
                 auth_manager
                     .refresh_access_token_expected(Some(expected))
@@ -351,6 +366,7 @@ impl AuthManager {
         let manager = self.clone();
         Box::pin(async move {
             let _commit = manager.session_commit.lock().await;
+            manager.release_downloads().await;
             manager.api_client.set_token(None).await;
             manager.auth_state.logout();
         })
@@ -909,6 +925,9 @@ impl AuthManager {
                     Some(stored),
                 ),
             };
+        if restored.is_none() {
+            self.close_downloads().await;
+        }
         *self.device_trust_expires_at.lock().await = trust_expires_at;
         self.api_client.set_token(Some(token.clone())).await;
         if let Some(device_session_id) = token.device_session_id
@@ -962,7 +981,9 @@ impl AuthManager {
             {
                 return Ok((user, permissions));
             }
-            if let Err(err) = self.save_current_auth_locked().await {
+            if let Err(err) =
+                self.persist_current_auth(restored.is_some()).await
+            {
                 warn!(
                     "Failed to persist remembered authentication; disabling auto-login for this device: {}",
                     err
@@ -1049,7 +1070,7 @@ impl AuthManager {
                         {
                             return Err(AuthError::AutoLoginNotEnabled);
                         }
-                        self.save_to_keychain(&stored).await?;
+                        self.save_to_keychain(&stored, true).await?;
                     }
                     fetched = self.fetch_user_with_token(&stored.token).await;
                 }
@@ -1152,7 +1173,11 @@ impl AuthManager {
     }
 
     /// Save authentication to encrypted storage
-    async fn save_to_keychain(&self, auth: &StoredAuth) -> AuthResult<()> {
+    async fn save_to_keychain(
+        &self,
+        auth: &StoredAuth,
+        preserve: bool,
+    ) -> AuthResult<()> {
         let auth_cache_fingerprint =
             self.device_auth_cache_fingerprint().await?;
 
@@ -1161,8 +1186,23 @@ impl AuthManager {
             auth.token.expires_in
         );
 
+        let mut stamped = auth.clone();
+        stamped.stored_at = Utc::now();
+        let key = if preserve && self.auth_storage.has_downloads().await {
+            self.auth_storage
+                .load_envelope(&auth_cache_fingerprint)
+                .await
+                .map_err(|error| AuthError::Internal(error.to_string()))?
+                .filter(|previous| {
+                    previous.auth.user.id == auth.user.id
+                        && previous.auth.server_url == auth.server_url
+                })
+                .and_then(|previous| previous.media)
+        } else {
+            None
+        };
         self.auth_storage
-            .save_auth(auth, &auth_cache_fingerprint)
+            .save_envelope(&stamped, &auth_cache_fingerprint, key)
             .await
             .map_err(|e| {
                 AuthError::Storage(StorageError::WriteFailed(
@@ -1288,6 +1328,10 @@ impl AuthManager {
     }
 
     async fn save_current_auth_locked(&self) -> AuthResult<()> {
+        self.persist_current_auth(true).await
+    }
+
+    async fn persist_current_auth(&self, preserve: bool) -> AuthResult<()> {
         self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         let state_snapshot = self.auth_state.current();
         let stored_auth = if let AuthState::Authenticated {
@@ -1326,7 +1370,7 @@ impl AuthManager {
         };
 
         match stored_auth {
-            Some(auth) => self.save_to_keychain(&auth).await,
+            Some(auth) => self.save_to_keychain(&auth, preserve).await,
             None => Err(AuthError::NotAuthenticated),
         }
     }
@@ -1334,6 +1378,7 @@ impl AuthManager {
     /// Clear stored authentication from encrypted storage
     pub async fn clear_keychain(&self) -> AuthResult<()> {
         self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
+        self.close_downloads().await;
         self.auth_storage.clear_auth().await.map_err(|e| {
             AuthError::Storage(StorageError::WriteFailed(
                 std::io::Error::other(format!("Failed to clear auth: {}", e)),

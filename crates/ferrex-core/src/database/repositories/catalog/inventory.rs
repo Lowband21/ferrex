@@ -11,7 +11,14 @@ use std::{
 };
 use uuid::Uuid;
 
+mod corrections;
+pub use corrections::ReviewInput;
+mod grouping;
+mod playlists;
 mod publish;
+mod retag;
+mod slices;
+mod summaries;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +38,7 @@ pub(crate) struct Previous {
     available: bool,
     item: Option<ItemId>,
     curated: bool,
+    pending: bool,
     metadata_key: Option<String>,
 }
 
@@ -106,7 +114,7 @@ impl PostgresCatalogRepository {
         let mut rows=sqlx::query!(
             r#"SELECT a.id,a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key,
                       a.content,a.media_type,a.duration_ms,a.audio_codec,a.video_codec,a.available,
-                      a.embedded_title,a.embedded_artist,a.embedded_album,a.attached_picture,
+                      a.embedded_title,a.embedded_artist,a.embedded_album,a.attached_picture,a.probe_version,a.probe_notes,a.issue,
                       b.item_id AS "item?",b.metadata_key AS "metadata_key?",
                       (b.item_id IS NULL AND EXISTS(
                         SELECT FROM ferrex.catalog_parts p WHERE p.library_id=a.library_id AND p.asset_id=a.id
@@ -141,19 +149,22 @@ impl PostgresCatalogRepository {
             }
         }
         let facts = match (row.content, row.media_type) {
-            (Some(code), Some(media_type)) => Some(StreamFacts {
-                content: Content::from_code(&code).ok_or_else(invalid)?,
-                media_type,
-                duration_ms: row.duration_ms,
-                audio_codec: row.audio_codec,
-                video_codec: row.video_codec,
-                title: row.embedded_title,
-                artist: row.embedded_artist,
-                album: row.embedded_album,
-                attached_picture: row
-                    .attached_picture
-                    .map(|index| index as u32),
-            }),
+            (Some(code), Some(media_type)) if row.probe_version == 2 => {
+                Some(StreamFacts {
+                    content: Content::from_code(&code).ok_or_else(invalid)?,
+                    media_type,
+                    notes: serde_json::from_value(row.probe_notes)?,
+                    duration_ms: row.duration_ms,
+                    audio_codec: row.audio_codec,
+                    video_codec: row.video_codec,
+                    title: row.embedded_title,
+                    artist: row.embedded_artist,
+                    album: row.embedded_album,
+                    attached_picture: row
+                        .attached_picture
+                        .map(|index| index as u32),
+                })
+            }
             _ => None,
         };
         Ok(Some(Previous {
@@ -164,6 +175,7 @@ impl PostgresCatalogRepository {
             facts,
             available: row.available,
             curated: row.curated,
+            pending: row.issue.as_deref() == Some("replacement_pending"),
             item: row.item.map(ItemId),
             metadata_key: row.metadata_key,
         }))
@@ -190,18 +202,40 @@ impl PostgresCatalogRepository {
         inspection: Inspected,
         report: &mut ScanReport,
     ) -> Result<()> {
-        let Inspected { previous, result } = inspection;
-        let previous = previous.as_ref();
+        let Inspected {
+            mut previous,
+            result,
+        } = inspection;
         let mut tx = self.current_scan(run).await?;
         let library = run.library.0;
         let candidate = &result.candidate;
         let stamp = &candidate.observed;
         let root = text(&candidate.root)?;
         let relative = text(&candidate.relative)?;
-        let asset = previous.map_or_else(AssetId::generate, |p| p.id);
+        let asset = previous.as_ref().map_or_else(AssetId::generate, |p| p.id);
         report.inspected += 1;
+        let retag = if let Some(prior) = &previous
+            && candidate.family == LibraryFamily::Music
+            && !prior.curated
+            && prior.item.is_some()
+            && (prior.pending || prior.observed != *stamp)
+        {
+            Self::retag(&mut tx, run, prior, &result).await?
+        } else {
+            false
+        };
+        if retag && let Some(prior) = &mut previous {
+            // Reproject tags and fence old stream grants. Keep the item,
+            // edition, placements, viewer facts and offline play receipts.
+            prior.metadata_key = None;
+            let target = prior.item.ok_or_else(invalid)?;
+            sqlx::query!("DELETE FROM ferrex.catalog_leases WHERE library_id=$1 AND item_id=$2",
+                library,target.0).execute(&mut *tx).await?;
+        }
+        let previous = previous.as_ref();
         if let Some(prior) = previous {
-            if (prior.curated || prior.item.is_some())
+            if !retag
+                && (prior.curated || prior.item.is_some())
                 && prior.observed != *stamp
             {
                 // Never give the replacement bytes the original's history.
@@ -244,12 +278,23 @@ impl PostgresCatalogRepository {
             _ => None,
         };
         let ready = result.item.is_some();
+        let notes = match facts {
+            Some(f)
+                if matches!(
+                    candidate.family,
+                    LibraryFamily::Music | LibraryFamily::MixedVideo
+                ) =>
+            {
+                serde_json::to_value(&f.notes)?
+            }
+            _ => serde_json::json!({}),
+        };
         let changed = previous.is_some_and(|p| p.observed != *stamp);
         sqlx::query!(
             "INSERT INTO ferrex.catalog_assets AS a(library_id,id,root_path,relative_path,byte_len,
                 modified_ns,file_key,content,media_type,duration_ms,audio_codec,video_codec,
-                embedded_title,embedded_artist,embedded_album,attached_picture,available,issue,seen_generation)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+                embedded_title,embedded_artist,embedded_album,attached_picture,available,issue,seen_generation,probe_version,probe_notes)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,2,$21)
              ON CONFLICT(library_id,id) DO UPDATE SET root_path=excluded.root_path,relative_path=excluded.relative_path,
                 byte_len=excluded.byte_len,modified_ns=excluded.modified_ns,file_key=excluded.file_key,
                 content=excluded.content,media_type=excluded.media_type,duration_ms=excluded.duration_ms,
@@ -257,6 +302,7 @@ impl PostgresCatalogRepository {
                 embedded_title=excluded.embedded_title,embedded_artist=excluded.embedded_artist,
                 embedded_album=excluded.embedded_album,attached_picture=excluded.attached_picture,
                 available=excluded.available,issue=excluded.issue,seen_generation=excluded.seen_generation,
+                probe_version=excluded.probe_version,probe_notes=excluded.probe_notes,
                 revision=a.revision+CASE WHEN $20 THEN 1 ELSE 0 END,missing_since=NULL",
             library,asset.0,root,relative,stamp.byte_len,stamp.modified_ns,stamp.file_key,
             facts.map(|f|f.content.code()),facts.map(|f|f.media_type.as_str()),
@@ -264,7 +310,7 @@ impl PostgresCatalogRepository {
             facts.and_then(|f|f.video_codec.as_deref()),facts.and_then(|f|f.title.as_deref()),
             facts.and_then(|f|f.artist.as_deref()),facts.and_then(|f|f.album.as_deref()),
             facts.and_then(|f|f.attached_picture).and_then(|n|i32::try_from(n).ok()),
-            ready,issue,run.generation,changed
+            ready,issue,run.generation,changed,notes
         ).execute(&mut *tx).await?;
         if let Some(prior) = previous.filter(|p| p.curated) {
             // A curator detached the single-file import. Continue tracking
@@ -284,6 +330,7 @@ impl PostgresCatalogRepository {
                 &mut tx,
                 run.library,
                 asset,
+                candidate.family,
                 content,
                 item,
                 previous,
@@ -330,9 +377,29 @@ impl PostgresCatalogRepository {
         grace: Duration,
         report: &mut ScanReport,
     ) -> Result<()> {
+        // Keep projection work resumable. Each batch releases the library
+        // lock before the next one, even after an interrupted full scan.
+        loop {
+            let mut batch = self.current_scan(run).await?;
+            let more = Self::refresh_groups(&mut batch, run.library).await?;
+            batch.commit().await?;
+            if !more {
+                break;
+            }
+        }
         let mut tx = self.current_scan(run).await?;
         let library = run.library.0;
         if full {
+            sqlx::query!(
+                "UPDATE ferrex.catalog_playlists SET missing_since=clock_timestamp()
+                   WHERE library_id=$1 AND source_key IS NOT NULL AND seen_generation<$2 AND missing_since IS NULL",
+                library, run.generation
+            ).execute(&mut *tx).await?;
+            sqlx::query!(
+                "DELETE FROM ferrex.catalog_playlists WHERE library_id=$1 AND source_key IS NOT NULL
+                   AND seen_generation<$2 AND missing_since<=clock_timestamp()-make_interval(secs=>$3)",
+                library, run.generation, grace.as_secs_f64()
+            ).execute(&mut *tx).await?;
             sqlx::query!("UPDATE ferrex.catalog_assets SET missing_since=clock_timestamp()
                 WHERE library_id=$1 AND available AND seen_generation>0 AND seen_generation<$2 AND missing_since IS NULL",
                 library,run.generation).execute(&mut *tx).await?;

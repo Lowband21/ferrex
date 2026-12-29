@@ -1,5 +1,6 @@
 //! Authenticated catalog protocol. The schema handshake applies to JSON,
 //! artwork, and range delivery. The latter two never enter the gzip layer.
+use crate::infra::config::catalog_features;
 use crate::{
     handlers::{
         scan::record::{ScanCommand, record_scan},
@@ -15,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
+use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
 use ferrex_core::{
     api::{
         routes::v1::catalog as route,
@@ -32,12 +34,29 @@ use ferrex_core::{
 use serde::Serialize;
 use uuid::Uuid;
 
+pub(crate) mod audio;
 mod delivery;
-mod management;
+mod exchange;
+mod listens;
+pub(crate) mod management;
+mod offline;
+pub(crate) mod subsonic;
+mod subtitles;
+#[cfg(target_os = "linux")]
+mod video;
 
 pub fn routes(state: AppState) -> Router<AppState> {
     let orders = middleware::from_fn(to_the_end);
-    Router::new()
+    let router = Router::new();
+    #[cfg(target_os = "linux")]
+    let router = if catalog_features(state.config()).anime
+        || catalog_features(state.config()).music
+    {
+        router.merge(video::routes())
+    } else {
+        router
+    };
+    router
         .route(
             route::LIBRARIES,
             get(directory).post(register).layer(orders.clone()),
@@ -52,10 +71,29 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(route::CHANGES, post(changes))
         .route(route::CHILDREN, post(children))
         .route(route::DETAIL, post(detail))
+        .route(route::COLLECTION_VIDEO, post(collection_video))
+        .route(route::VIDEO_SELECTION, post(video_selection))
+        .route(route::VIEWER, post(edit_viewer))
+        .route(
+            route::PLAY_QUEUE,
+            post(play_queue).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            route::PLAYLISTS,
+            post(playlists).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(route::LISTENING_TRANSFER, post(exchange::transfer))
+        .route(route::OFFLINE, post(offline::issue))
+        .route(route::OFFLINE_EVENT, post(offline::event))
+        .route(route::ROOM, post(subsonic::rooms::control))
+        .route(route::DISCOVERY, post(discovery))
         .route(route::OPEN, post(open))
         .route(route::POSITION, post(save_position))
         .route(route::ARTWORK, get(delivery::artwork))
         .route(route::RESOURCE, get(delivery::resource))
+        .route(route::LISTEN, get(delivery::resource))
+        .merge(subtitles::routes())
+        .layer(Extension(state.music_audio.clone()))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route_layer(middleware::from_fn_with_state(state.clone(), protocol))
         .route_layer(middleware::from_fn_with_state(state, auth_middleware))
@@ -67,7 +105,7 @@ async fn protocol(
     next: Next,
 ) -> Response {
     let mut versions = request.headers().get_all(VERSION_HEADER).iter();
-    let mut response = if !state.config().media.catalog_rehearsal
+    let mut response = if !catalog_features(state.config()).any()
         || demo_mode::is_demo_mode(&state)
     {
         StatusCode::NOT_FOUND.into_response()
@@ -91,10 +129,11 @@ async fn protocol(
     response
 }
 
-fn repository(state: &AppState) -> PostgresCatalogRepository {
+pub(crate) fn repository(state: &AppState) -> PostgresCatalogRepository {
     PostgresCatalogRepository::new(state.postgres().pool().clone())
+        .with_features(catalog_features(state.config()))
 }
-fn tools(state: &AppState) -> MediaTools {
+pub(crate) fn tools(state: &AppState) -> MediaTools {
     MediaTools {
         ffmpeg: state.config().ffmpeg.ffmpeg_path.clone().into(),
         ffprobe: state.config().ffmpeg.ffprobe_path.clone().into(),
@@ -145,16 +184,26 @@ async fn directory(
         ferrex_core::domain::users::auth::domain::value_objects::SessionScope,
     >,
 ) -> Result<Response, StatusCode> {
-    let libraries = state
+    let mut libraries = state
         .unit_of_work()
         .libraries
         .catalog_directory(&corpus)
         .await
         .map_err(status)?;
+    let features = catalog_features(state.config());
+    let mut withheld = Vec::new();
+    libraries.retain(|library| {
+        if features.permits(library.family) {
+            return true;
+        }
+        withheld.push(library.id);
+        false
+    });
     let controls =
         management::controls(&state, &corpus, &permissions, session).await?;
     let value = Directory {
         controls: Some(controls),
+        withheld,
         access: corpus.verification_snapshot(chrono::Utc::now()),
         libraries,
     };
@@ -177,8 +226,12 @@ async fn register(
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<UserPermissions>,
     Extension(author): Extension<Author>,
+    Extension(session): Extension<SessionScope>,
     Json(request): Json<RegisterLibrary>,
 ) -> Result<Response, StatusCode> {
+    if session != SessionScope::Full {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let (current, library) =
         create_library(&state, &corpus, &permissions, author, &request).await?;
     success(&current, library, MAX_PAGE_BYTES)
@@ -195,12 +248,8 @@ async fn create_library(
     if request.watch_for_changes {
         require(permissions, permissions::LIBRARIES_SCAN)?;
     }
-    let base = state
-        .config()
-        .media
-        .root
-        .as_deref()
-        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let source = management::source(state, request.family)?;
+    let base = source.validate(&request.roots)?;
     let repo = repository(state).by(author);
     let library = repo.register(corpus, base, request).await.map_err(status)?;
     // Creating a library advances the corpus generation even for an account
@@ -233,8 +282,15 @@ async fn membership(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(author): Extension<Author>,
+    Extension(session): Extension<SessionScope>,
     Json(request): Json<SetMembership>,
 ) -> Result<StatusCode, StatusCode> {
+    if session != SessionScope::Full {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !state.config().media.catalog_rehearsal {
+        return Err(StatusCode::NOT_FOUND);
+    }
     repository(&state)
         .by(author)
         .set_membership(&corpus, &request)
@@ -249,7 +305,11 @@ async fn scan(
     Extension(permissions): Extension<UserPermissions>,
     Extension(author): Extension<Author>,
     Path(id): Path<Uuid>,
+    Extension(session): Extension<SessionScope>,
 ) -> Result<Response, StatusCode> {
+    if session != SessionScope::Full {
+        return Err(StatusCode::FORBIDDEN);
+    }
     require(&permissions, permissions::LIBRARIES_SCAN)?;
     let source = repository(&state)
         .scan_source(&corpus, LibraryId(id))
@@ -301,26 +361,165 @@ async fn open(
 async fn save_position(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
     Json(request): Json<ScopedPosition>,
 ) -> Result<Response, StatusCode> {
     if request.expected != scope(&corpus) {
         return Err(StatusCode::CONFLICT);
     }
     let value = repository(&state)
-        .save_position(&corpus, &request.command)
+        .save_playback(&corpus, &request.command, request.evidence.as_ref())
         .await
         .map_err(status)?;
+    if session == SessionScope::Full
+        && let Some(evidence) = request.evidence
+    {
+        let target = request.command.bookmark.target;
+        listens::dispatch(
+            &state,
+            &corpus,
+            target.library,
+            Some((target, evidence.lease, false)),
+        );
+    }
+    success(&corpus, value, MAX_PAGE_BYTES)
+}
+
+async fn discovery(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<CatalogDiscoveryRequest>,
+) -> Result<Response, StatusCode> {
+    if request.expected != scope(&corpus) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let entries = repository(&state)
+        .discover(&corpus, &request)
+        .await
+        .map_err(status)?;
+    success(&corpus, entries, MAX_PAGE_BYTES)
+}
+
+async fn play_queue(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Json(request): Json<QueueRequest>,
+) -> Result<Response, StatusCode> {
+    if session != SessionScope::Full {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if request.expected != scope(&corpus) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let value = repository(&state)
+        .play_queue(&corpus, request.library, &request.action)
+        .await
+        .map_err(status)?;
+    success(&corpus, value, MAX_PAGE_BYTES)
+}
+
+async fn playlists(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Json(request): Json<PlaylistRequest>,
+) -> Result<Response, StatusCode> {
+    if session != SessionScope::Full && !request.action.read_only() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if request.expected != scope(&corpus) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let value = repository(&state)
+        .playlists(&corpus, request.library, &request.action)
+        .await
+        .map_err(status)?;
+    success(&corpus, value, MAX_PAGE_BYTES)
+}
+
+async fn edit_viewer(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Extension(permissions): Extension<UserPermissions>,
+    Json(request): Json<ViewerRequest>,
+) -> Result<Response, StatusCode> {
+    if request.expected != scope(&corpus) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let mut value = repository(&state)
+        .edit_viewer(&corpus, &request.edit)
+        .await
+        .map_err(status)?;
+    subsonic::rooms::offer(&state, &corpus, session, &permissions, &mut value)
+        .await;
     success(&corpus, value, MAX_PAGE_BYTES)
 }
 
 async fn detail(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Extension(permissions): Extension<UserPermissions>,
     Json(target): Json<ItemRef>,
 ) -> Result<Response, StatusCode> {
-    let value = repository(&state)
+    let mut value = repository(&state)
         .detail(&corpus, target)
         .await
         .map_err(status)?;
+    subsonic::rooms::offer(&state, &corpus, session, &permissions, &mut value)
+        .await;
     success(&corpus, value, MAX_PAGE_BYTES)
+}
+
+async fn collection_video(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(media): Json<ferrex_core::types::MediaID>,
+) -> Result<Response, StatusCode> {
+    let repo = repository(&state);
+    let Some(target) = repo
+        .collection_video(&corpus, media)
+        .await
+        .map_err(status)?
+    else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let value = repo.detail(&corpus, target).await.map_err(status)?;
+    if value.collection_video != Some(*media.as_uuid()) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    success(&corpus, value, MAX_PAGE_BYTES)
+}
+
+async fn video_selection(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<UserPermissions>,
+    Json(request): Json<VideoSelection>,
+) -> Result<Response, StatusCode> {
+    require(&permissions, permissions::MEDIA_STREAM)?;
+    let repo = repository(&state);
+    let manifest = repo
+        .selected_video(&corpus, request)
+        .await
+        .map_err(status)?;
+    let mut detail = repo
+        .detail(&corpus, manifest.target)
+        .await
+        .map_err(status)?;
+    detail.renditions.retain(|r| {
+        r.available
+            && r.edition == manifest.edition
+            && r.rendition == manifest.rendition
+    });
+    if detail.renditions.len() != 1
+        || detail.summary.known_kind() != Some(request.kind())
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    // Open still mints an independent lease. Recheck the selection on that
+    // returned manifest before the renderer takes over.
+    success(&corpus, detail, MAX_PAGE_BYTES)
 }

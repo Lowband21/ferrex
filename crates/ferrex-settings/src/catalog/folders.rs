@@ -10,6 +10,13 @@ section! {
         Fallback::Text(""),
         older: [OlderName::Same("MEDIA_ROOT")],
     }
+    MUSIC: Option<PathBuf> = "folders.music" {
+        "Music folder",
+        "Optional dedicated folder for Music libraries. When set, Music can use this folder or its subfolders. Other library types use the media folder.",
+        Kind::Path { folder: true, optional: true },
+        Fallback::Text(""),
+        level: Level::Advanced,
+    }
     CACHE: Option<PathBuf> = "folders.cache" {
         "Cache folder",
         "Artwork and other files that Ferrex can make again. An SSD keeps browsing quick. Leave it empty to keep them in the server's own folder.",

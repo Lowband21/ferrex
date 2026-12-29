@@ -194,6 +194,44 @@ where
     })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) async fn inherited_video(
+    tools: &Tools,
+    input: std::fs::File,
+    timeout: Duration,
+) -> Result<Option<MediaFacts>, ToolError> {
+    let mut command = tools.ffprobe();
+    command.stdin(std::process::Stdio::from(input)).args([
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        crate::tools::VIDEO_CONTAINERS,
+        "-probesize",
+        "8388608",
+        "-analyzeduration",
+        "5000000",
+        "-max_alloc",
+        "67108864",
+        "-show_streams",
+        "-show_format",
+        "-of",
+        "json",
+        "file:/proc/self/fd/0",
+    ]);
+    let data = Tools::output(command, OUTPUT_LIMIT, timeout).await?;
+    let report: Report = serde_json::from_slice(&data)
+        .map_err(|error| ToolError::Failed(error.to_string()))?;
+    // Do not renumber another subtitle when a track has no known decoder.
+    let subtitles = report
+        .streams
+        .iter()
+        .filter(|s| s.codec_type == "subtitle")
+        .count();
+    Ok(report.facts().filter(|f| f.subtitles.len() == subtitles))
+}
+
 impl Report {
     /// `None` when the file has no moving picture.
     pub(crate) fn facts(self) -> Option<MediaFacts> {

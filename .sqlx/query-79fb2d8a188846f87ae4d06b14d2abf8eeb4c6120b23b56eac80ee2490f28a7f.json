@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_viewers AS v\n                (account_id,library_id,item_id,edit_revision,favorite,rating,lyric_offset_ms,dialogue,watch_order,order_chosen_at,hide_episode_titles)\n             SELECT $1,$2,$3,1,$5,$6,$7,$8::text,$9::text,CASE WHEN $9::text IS NOT NULL THEN now() END,coalesce($10::boolean,false) FROM ferrex.catalog_items i\n              WHERE i.library_id=$2 AND i.id=$3 AND i.family IN ('music','mixed_video')\n                AND ($8::text IS NULL OR i.family='mixed_video')\n                AND ($10::boolean IS NULL OR (i.family='mixed_video' AND i.kind='tv.series'))\n                AND ($9::text IS NULL OR (i.family='mixed_video' AND i.kind IN ('tv.series','tv.franchise')\n                    AND EXISTS (SELECT FROM ferrex.catalog_placements p WHERE p.library_id=$2 AND p.parent_id=$3 AND p.scheme=$9)))\n                AND ($4::bigint=0 OR EXISTS (SELECT FROM ferrex.catalog_viewers old\n                       WHERE old.account_id=$1 AND old.library_id=$2 AND old.item_id=$3))\n             ON CONFLICT(account_id,library_id,item_id) DO UPDATE SET\n                edit_revision=v.edit_revision+1,favorite=excluded.favorite,\n                rating=excluded.rating,lyric_offset_ms=excluded.lyric_offset_ms,dialogue=excluded.dialogue,watch_order=coalesce(excluded.watch_order,v.watch_order),\n                order_chosen_at=coalesce(excluded.order_chosen_at,v.order_chosen_at),\n                hide_episode_titles=coalesce($10::boolean,v.hide_episode_titles)\n             WHERE v.edit_revision=$4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Bool",
+        "Int2",
+        "Int4",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "79fb2d8a188846f87ae4d06b14d2abf8eeb4c6120b23b56eac80ee2490f28a7f"
+}

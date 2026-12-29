@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_items SET title=CASE WHEN $3 AND NOT title_pinned THEN $4 ELSE title END,\n                        published_on=CASE WHEN $3 THEN $5 ELSE published_on END,\n                        kind=CASE WHEN $3 AND family='mixed_video' THEN $6 ELSE kind END\n                  WHERE library_id=$1 AND id=$2 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Text",
+        "Date",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b445a0a227dfce40b2c41f1345ae2c7909905aad6dbdc3dab260cec028df83cd"
+}

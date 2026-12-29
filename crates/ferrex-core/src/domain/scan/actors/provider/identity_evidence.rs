@@ -67,6 +67,55 @@ static IN_FRONT: LazyLock<Regex> = LazyLock::new(|| {
 const BRACKETS: [char; 4] = ['(', ')', '[', ']'];
 
 impl Said {
+    /// Fansub groups and technical tags are not part of the title. Keep the
+    /// full readings as alternatives and never replace a local title or ID.
+    pub(super) fn anime_release(&mut self, path: &Path, film: bool) {
+        if !self.ids.is_empty()
+            || self.title.as_ref().is_some_and(|title| {
+                !matches!(title.from, Source::Folder | Source::Name)
+            })
+        {
+            return;
+        }
+        let name = if film {
+            path.file_stem()
+        } else {
+            path.file_name()
+        };
+        let Some(name) = name.and_then(|s| s.to_str()) else {
+            return;
+        };
+        if !name.trim_start().starts_with('[') {
+            return;
+        }
+        static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^\s*(?:\[[^\]]{1,96}\]\s*)+").expect("release prefix")
+        });
+        static SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:\s*\[[^\]]{1,96}\])+\s*$").expect("release suffix")
+        });
+        let stem = RELEASE.replace(name, "");
+        let stem = SUFFIX.replace(&stem, "");
+        let source = if film { Source::Name } else { Source::Folder };
+        if stem.trim().is_empty() || stem == name {
+            return;
+        }
+        let Some(mut best) = readings(&stem, source).into_iter().next() else {
+            return;
+        };
+        best.year = best.year.or(self.year());
+        if is_no_name(&best.title) || self.title() == Some(best.title.as_str())
+        {
+            return;
+        }
+        self.otherwise = self
+            .readings()
+            .into_iter()
+            .filter(|item| *item != best)
+            .collect();
+        self.read_as(&best);
+    }
+
     /// What a film file says by its name, its folder and the files beside it.
     pub async fn of_film(path: &Path, own_folder: bool) -> Result<Self> {
         let mut said = Self::of_film_name(path, own_folder)?;
@@ -816,5 +865,24 @@ mod tests {
         );
         assert_eq!(said.year(), Some(2006), "only the folder says it");
         assert_eq!(said.shorter.concat(), [], "nobody needs another name");
+    }
+}
+
+#[cfg(test)]
+mod anime_tests {
+    use super::*;
+
+    #[test]
+    fn release_tags_can_supply_a_name_but_never_override_a_known_title() {
+        let mut said = Said::default();
+        let file = Path::new("[Group] Moon Harbor [1080p] [0BADF00D].mkv");
+        said.anime_release(file, true);
+        assert_eq!(said.title(), Some("Moon Harbor"));
+        said.title = Some(Told {
+            value: "My local name".into(),
+            from: Source::Nfo,
+        });
+        said.anime_release(file, true);
+        assert_eq!(said.title(), Some("My local name"));
     }
 }

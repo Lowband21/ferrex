@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.edition_id,g.rendition_id,g.part_id,g.manifest_revision,g.issued_at,g.expires_at,l.library_type\n               FROM ferrex.catalog_offline_permits g\n               JOIN ferrex.libraries l ON l.id=g.library_id AND l.enabled\n                AND l.library_type IN ('music','mixed_video')\n               JOIN ferrex.catalog_manifest_parts p ON p.library_id=g.library_id AND p.item_id=g.item_id\n                AND p.edition_id=g.edition_id AND p.rendition_id=g.rendition_id\n                AND p.part_id=g.part_id AND p.asset_revision=g.asset_revision\n                AND p.manifest_revision=g.manifest_revision AND p.available AND NOT p.film_file\n              WHERE g.id=$1 AND g.account_id=$2 AND g.installation=$3 AND g.library_id=$4 AND g.item_id=$5\n                AND g.expires_at>now()-interval '30 days'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "edition_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "rendition_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "part_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "manifest_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "issued_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "library_type",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4430f7ada41de386df7769f621d420554c9f8a101ec167f4270b36d6255ccadf"
+}

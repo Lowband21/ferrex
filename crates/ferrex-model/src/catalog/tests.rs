@@ -200,3 +200,19 @@ fn placements_do_not_grant_cross_library_access_or_change_recording_identity() {
     placement.parent.library = LibraryId::new();
     assert!(!placement.valid_for(ItemKind::Release, ItemKind::Recording));
 }
+
+#[test]
+fn mixed_video_shares_video_identities_only() {
+    for &kind in ItemKind::ALL {
+        for &family in LibraryFamily::ALL {
+            assert_eq!(
+                family.accepts_kind(kind),
+                family == kind.family()
+                    || (family == LibraryFamily::MixedVideo
+                        && kind.family().projects_video())
+            );
+        }
+    }
+    assert!(!LibraryFamily::MixedVideo.private_by_default());
+    assert!(LibraryFamily::MixedVideo.video_library().is_none());
+}

@@ -67,16 +67,19 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private var pending: Pending?=null
     private var load: Job?=null
     private var catalog: CatalogOutput? = null
+    val videoOutput get() = catalog?.takeIf { it.target != null }
     private var launched: Long?=null
 
     fun attachCatalog(output: CatalogOutput): Boolean {
         if (catalog != null || host.activeRoute != null || load?.isActive == true || pending != null ||
-            queue.isNotEmpty() || party?.retained == true || channels?.currentChannel() != null ||
+            queue.isNotEmpty() || channels?.currentChannel() != null ||
+            (if (output.ticket != null) party?.acceptCatalog(output) != true else party?.retained == true) ||
             template?.role == Role.FOLLOWER || sourceExit != null) return false
         template = null
         launched = null
         shared = false
         catalog = output
+        if (output.ticket != null) party?.attachedCatalog(output)
         state = state.copy(session = null, acceptsRemoteStart = false)
         publish()
         return true
@@ -85,6 +88,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     fun detachCatalog(output: CatalogOutput? = catalog, revoked: Boolean = false) {
         if (output == null || catalog !== output) return
         catalog = null
+        party?.detachedCatalog(output)
         state = state.copy(session = null)
         if (revoked) output.revoke()
         val outstanding = listOfNotNull(pending?.command) + queue
@@ -96,7 +100,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
 
     private fun sampleCatalog(output: CatalogOutput) {
         val facts = output.observe()
-        if (host.activeRoute != null || party?.active == true || facts == null) {
+        if (host.activeRoute != null || (party?.active == true && output.target == null) || facts == null) {
             detachCatalog(output, revoked = true)
             return
         }
@@ -105,6 +109,8 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         val rate = if (facts.rendering == Rendering.PLAYING) 1_000_000 else 0
         val mapped = clock()?.sample(at, at, at, facts.positionMs.coerceIn(0, Long.MAX_VALUE / 1000) * 1000,
             rate, old?.timeline, false) ?: return
+        if (output.target != null) party?.observeCatalog(output, facts, mapped, at)
+        if (catalog !== output) return
         val session = output.current(boot(), mapped.observedUs, facts)
         state = state.copy(session = session, volumePpm = (facts.gain * 1_000_000).toUInt())
         if (publicationNeeded(lastPublished, state, mapped.needsState)) publish()

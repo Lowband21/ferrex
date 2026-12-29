@@ -103,6 +103,19 @@ const PATIENT: Duration = Duration::from_secs(120);
 /// Long enough for 100 GB from a slow network disk.
 const WHOLE_FILE: Duration = Duration::from_secs(90 * 60);
 
+/// Read a checked descriptor for a freshly encoded stream. No neighbouring
+/// paths are inspected. No copied track needs a precomputed keyframe index.
+#[cfg(target_os = "linux")]
+pub async fn from_handle(
+    tools: &Tools,
+    file: &File,
+) -> Result<MediaFacts, InspectError> {
+    let input = file.try_clone()?;
+    crate::probe::inherited_video(tools, input, QUICK)
+        .await?
+        .ok_or(InspectError::NotVideo)
+}
+
 /// Inspects one file. Only this crate's own readers and FFprobe open it.
 pub async fn inspect(
     tools: &Tools,

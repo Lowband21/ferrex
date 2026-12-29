@@ -7,8 +7,15 @@ import FerrexPresentationCore
 @MainActor
 protocol ChannelEngine: AnyObject {
     func playConfirmed(_ session: ChannelPlayerSession, request: DetailPlayRequest)
+    func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64, launch: UUID) async throws -> CatalogBrowser
     func resumeConfirmed(_ session: ChannelPlayerSession)
     func channelFinished(_ session: ChannelPlayerSession, failure: String?)
+}
+
+extension ChannelEngine {
+    func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64, launch: UUID) async throws -> CatalogBrowser {
+        throw ChannelDeliveryError.changed
+    }
 }
 
 /// A single serial chain of receipts owns one playback layer. In particular,
@@ -24,6 +31,12 @@ final class ChannelPlayerSession {
     private(set) var view: ChannelPlaybackView?
     private(set) var lineupRevision: UInt64 = 0
     private(set) var launch: UUID?
+    private(set) var library: CatalogBrowser?
+    func acceptsLibrary(_ id: UUID) -> Bool { !closing && !done && id == launch }
+    private func stopLibrary() {
+        library?.close()
+        library = nil
+    }
     private(set) var changing = true
     private(set) var done = false
     private var closing = false
@@ -149,6 +162,7 @@ final class ChannelPlayerSession {
         guard !closing, !done else { return }
         remember(position)
         closing = true
+        stopLibrary()
         changing = true
         queued = nil
         if !requestActive { release() }
@@ -205,6 +219,7 @@ final class ChannelPlayerSession {
         }
         if let item = receipt.load {
             // Neither a position nor a queued control belongs to the new occurrence.
+            stopLibrary()
             queued = nil
             launch = nil
             last = nil
@@ -226,6 +241,25 @@ final class ChannelPlayerSession {
                                                 mpv: false, caller: caller, title: name)
                 player.playConfirmed(self, request: request)
             } catch {
+                if !closing, !done, receipt.session.kind == .finite, let player {
+                    let id = UUID()
+                    launch = id
+                    if let browser = try? await player.resolveLibrary(self, item: item, position: receipt.startMs, launch: id) {
+                        guard acceptsLibrary(id), let video = browser.screen.playback else {
+                            browser.close()
+                            requestActive = false
+                            if closing { release() }
+                            return
+                        }
+                        requestActive = false
+                        engine = UInt64.random(in: 1...UInt64(Int64.max))
+                        changing = false
+                        video.channelSession = self
+                        library = browser
+                        return
+                    }
+                    launch = nil
+                }
                 requestActive = false
                 if closing { release(); return }
                 loadError = "This programme is no longer available. Refresh Channels to check the lineup."
@@ -267,6 +301,7 @@ final class ChannelPlayerSession {
     private func complete(uncertain: Bool = false) {
         guard !done else { return }
         done = true
+        stopLibrary()
         requestActive = false
         launch = nil
         queued = nil

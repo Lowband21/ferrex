@@ -895,6 +895,7 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(libraries::FOLDERS, get(admin_libraries::folders))
         .route(review::REVIEW, get(admin_review::read))
         .route(review::DECIDE, post(admin_review::decide))
+        .route(review::local::PATH, post(admin_review::local))
         .route(review::CASE, get(admin_review::case))
         .route(review::SEARCH, get(admin_review::search))
         .route(review::EFFECT, get(admin_review::effect))

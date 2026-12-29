@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_review_sources AS r(library_id,item_id,input_kind,evidence)\n             VALUES($1,$2,$3,$4)\n             ON CONFLICT(library_id,item_id) DO UPDATE SET\n                input_kind=excluded.input_kind,evidence=excluded.evidence,revision=r.revision+1\n             WHERE (r.input_kind,r.evidence) IS DISTINCT FROM (excluded.input_kind,excluded.evidence)\n             RETURNING correction",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "correction",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e9a0ec70eaaec97ac62e0c986a9beaae802691ccf8f0c7c1f58f0e27f218c073"
+}

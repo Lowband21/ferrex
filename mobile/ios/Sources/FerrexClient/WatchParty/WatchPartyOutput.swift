@@ -3,13 +3,67 @@ import Foundation
 import FerrexFoundation
 import FerrexRemoteCoreFfi
 
+/// Keep a single clock-mapping and drift controller for both library
+/// sources. Never ask the ordinary owner's idle player for catalog samples.
+@MainActor
+private struct RoomRenderer {
+    let ordinary: any PlaybackOwnerPort
+    let video: CatalogPlayer?
+
+    var player: AVPlayer {
+        if let video { return video.engine }
+        return ordinary.player
+    }
+    var engine: NativePlaybackEngine? {
+        guard let video else { return ordinary.engine }
+        return video.videoDecoder == nil ? .primary : .local
+    }
+    var phase: NativePlaybackState.Phase {
+        guard let video else { return ordinary.phase }
+        guard video.partyReady else { return .loading }
+        if video.videoDecoder == nil && video.engine.timeControlStatus == .waitingToPlayAtSpecifiedRate { return .buffering }
+        return video.playing ? .playing : .paused
+    }
+    var rate: Float { video?.partyRate ?? ordinary.rate }
+    var localClock: LocalPlaybackClock? {
+        guard let video else { return ordinary.localClock }
+        guard let sample = video.videoDecoder?.synchronizationObservation else { return nil }
+        let start = (video.playback.clipStartMs ?? 0).multipliedReportingOverflow(by: 1_000)
+        guard !start.overflow, sample.positionUS >= start.partialValue else { return nil }
+        let offset = sample.positionUS - start.partialValue
+        if let duration = video.playback.durationMs, offset / 1_000 >= duration { return nil }
+        return LocalPlaybackClock(observedUS: sample.observedAtContinuousUS, positionUS: offset,
+                                  playing: sample.playing, rate: sample.rate, uncertaintyUS: sample.timingUncertaintyUS)
+    }
+    func setRate(_ rate: Float) {
+        if let video { video.setPartyRate(rate) } else { ordinary.setRate(rate) }
+    }
+    func setSynchronizationGain(_ gain: Float) {
+        if let video { video.setPartyGain(gain) } else { ordinary.setSynchronizationGain(gain) }
+    }
+    func resume() {
+        if let video { video.play() } else { ordinary.resume() }
+    }
+    func pause() {
+        if let video { video.pause() } else { ordinary.pause() }
+    }
+    func seekForSynchronization(seconds: Double) {
+        if let video { video.seek(seconds) } else { ordinary.seekForSynchronization(seconds: seconds) }
+    }
+}
+
 /// One native installation, even when two launches play the same file.
 /// Only the measured output ever supplies a position to the Rust follower.
 @MainActor
 final class WatchPartyOutput {
     private weak var player: PlayerController?
     private let generation: Int
-    private let request: NativePlaybackRequest
+    private let request: NativePlaybackRequest?
+    private weak var catalog: CatalogPlayer?
+    private var renderer: RoomRenderer? {
+        guard let player, request != nil || catalog != nil else { return nil }
+        return RoomRenderer(ordinary: player.owner, video: catalog)
+    }
     private let started: UInt64
     private var follower: PartyFollowerHandle?
     private var engine: NativePlaybackEngine?
@@ -21,26 +75,34 @@ final class WatchPartyOutput {
     private var observed = false
 
     init?(_ player: PlayerController, media: PartyMedia, now: UInt64) {
-        guard let source = player.partySource, source.partyTarget == media.partyTarget else { return nil }
+        if let video = player.party?.catalog, video.partyTarget == media.partyTarget {
+            catalog = video
+            request = nil
+        } else {
+            guard let source = player.partySource, source.partyTarget == media.partyTarget else { return nil }
+            request = source
+        }
         self.player = player
         generation = player.playbackGeneration
-        request = source
         started = now
     }
 
     var current: Bool {
         guard let player else { return false }
-        return player.playbackGeneration == generation && player.partySource == request
+        guard player.playbackGeneration == generation else { return false }
+        if let request { return player.partySource == request }
+        guard let catalog else { return false }
+        return player.party?.catalog === catalog && !catalog.stopped
     }
 
-    var settled: Bool { attenuation == nil && observed && engine == player?.owner.engine }
+    var settled: Bool { attenuation == nil && observed && engine == renderer?.engine }
 
     func failed(_ time: UInt64) -> Bool {
         !current || (!observed && time >= started + 45_000_000)
     }
 
     func retarget(_ target: PlaybackTimeline) {
-        if target.ratePpm == 0 && current && player?.owner.phase != .paused { player?.owner.pause() }
+        if target.ratePpm == 0 && current && renderer?.phase != .paused { renderer?.pause() }
         follower?.retarget(target: target)
     }
 
@@ -48,8 +110,7 @@ final class WatchPartyOutput {
 
     func release(pause: Bool, reconnecting: Bool = false) {
         follower = nil
-        if let player, current {
-            let owner = player.owner
+        if let owner = renderer, current {
             if pause { owner.pause() }
             if let ordinaryRate, owner.engine == engine {
                 owner.setRate(reconnecting && !pause ? 1 : ordinaryRate)
@@ -73,7 +134,7 @@ final class WatchPartyOutput {
 
     /// Poll AVPlayer's presentation clock directly. For VLCKit consume a
     /// native event once, at its original time, even if several ticks pass.
-    private func sample(_ owner: any PlaybackOwnerPort, now: UInt64, link: WatchPartyLink)
+    private func sample(_ owner: RoomRenderer, now: UInt64, link: WatchPartyLink)
         -> (now: UInt64, sample: Sample, buffered: UInt64?)? {
         let time: UInt64
         let position: UInt64
@@ -124,7 +185,7 @@ final class WatchPartyOutput {
     }
 
     func advance(_ time: UInt64, room: PartySnapshot, link: WatchPartyLink) -> PartyHealth? {
-        guard current, let owner = player?.owner, let actual = owner.engine, owner.phase != .loading else { return nil }
+        guard current, let owner = renderer, let actual = owner.engine, owner.phase != .loading else { return nil }
         if actual != engine {
             release(pause: false)
             engine = actual

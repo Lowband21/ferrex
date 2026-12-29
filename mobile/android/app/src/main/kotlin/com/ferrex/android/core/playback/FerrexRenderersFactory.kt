@@ -33,7 +33,10 @@ import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
 
 /** Shared Media3 output readiness and platform-first audio with an audio-only software fallback. */
-internal class FerrexRenderersFactory(private val context: Context) : DefaultRenderersFactory(context) {
+internal class FerrexRenderersFactory(
+    private val context: Context,
+    private val meter: PlayingSpectrum? = null,
+) : DefaultRenderersFactory(context) {
     @Volatile var outputReady: Boolean = false
         private set
     @Volatile private var softwareMime: String? = null
@@ -71,7 +74,7 @@ internal class FerrexRenderersFactory(private val context: Context) : DefaultRen
     fun resetForMediaItem() { softwareMime = null }
 
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-        soundOutput(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+        soundOutput(context, enableFloatOutput, enableAudioTrackPlaybackParams).let { meter?.observe(it) ?: it }
 
     override fun buildVideoRenderers(
         context: Context,

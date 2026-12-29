@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_items(library_id,id,kind,family,title,published_on)\n                     VALUES ($1,$2,'tv.episode','mixed_video',$3,$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3ab6b96d82e1164ce2666da3b5a16144fb62385c618d89963a8d1a0acff56903"
+}

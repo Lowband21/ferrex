@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT offline_event, offline_revision FROM ferrex.catalog_history\n              WHERE account_id=$1 AND session_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offline_event",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "offline_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "f194b40eb18cb8c36b41fefb8ebdc95caa11eaa183f4873a0aee6aa9c0c4cfd6"
+}

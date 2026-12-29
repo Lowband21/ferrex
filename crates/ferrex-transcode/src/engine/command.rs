@@ -62,10 +62,19 @@ impl Work {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Script {
+    Embedded(usize),
+    Ass,
+    Timed,
+}
+
 pub(crate) struct Job<'a> {
     pub tools: &'a Tools,
     pub features: &'a Features,
     pub path: &'a Path,
+    pub inherited: bool,
+    pub script: Option<Script>,
     pub container: &'a str,
     /// When the file's own clock starts, in seconds.
     pub start: f64,
@@ -174,6 +183,13 @@ impl Job<'_> {
     pub(crate) fn command(&self, first: usize, place: f64) -> Command {
         let mut command = self.tools.ffmpeg();
         command.args(["-v", "error", "-protocol_whitelist", "file,pipe"]);
+        if self.inherited {
+            command.args([
+                "-nostdin",
+                "-format_whitelist",
+                crate::tools::VIDEO_CONTAINERS,
+            ]);
+        }
         // Times stay those of the file, whatever point a run starts from.
         command.arg("-copyts");
         let edge = self.grid.start_ms(first) as f64 / 1000.0 + self.start;
@@ -257,7 +273,19 @@ impl Job<'_> {
                     command.args(["-filter_complex", &graph]);
                     command.args(["-map", "[picture]"]);
                 } else {
-                    let filters = [Some(filter.as_str()), last];
+                    // Only generated filenames and a numeric embedded
+                    // ordinal may enter the filter, after hardware download.
+                    let draw = self.script.map(|which| match which {
+                        Script::Embedded(index) => format!(
+                            "subtitles=filename=/proc/self/fd/0:si={index}"
+                        ),
+                        Script::Ass => String::from("ass=filename=words.ass"),
+                        Script::Timed => {
+                            String::from("subtitles=filename=words.srt")
+                        }
+                    });
+                    let filters =
+                        [Some(filter.as_str()), draw.as_deref(), last];
                     let filters = filters.into_iter().flatten();
                     let filters = filters.collect::<Vec<_>>().join(",");
                     command.args(["-map", &film, "-vf", &filters]);
@@ -312,7 +340,12 @@ impl Job<'_> {
         if place > 0.0 {
             command.args(["-noaccurate_seek", "-ss", &format!("{place:.3}")]);
         }
-        command.args(options).arg("-i").arg(local_file(self.path));
+        let path = if self.inherited {
+            Path::new("/proc/self/fd/0")
+        } else {
+            self.path
+        };
+        command.args(options).arg("-i").arg(local_file(path));
     }
 
     /// Times at which an encoder has to start afresh, if any are left.

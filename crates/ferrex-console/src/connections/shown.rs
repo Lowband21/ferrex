@@ -617,6 +617,10 @@ impl Key {
             ("Opens", self.may.title().to_owned()),
             ("Made", self.made(clock)),
         ];
+        if let super::May::Music(library) = self.may {
+            facts.push(("Music library ID", library.to_string()));
+            facts.push(("Key ID", self.id.clone()));
+        }
         let Some(Used { at, from, by }) = &self.used else {
             facts.push(("Used", "Never".into()));
             return facts;

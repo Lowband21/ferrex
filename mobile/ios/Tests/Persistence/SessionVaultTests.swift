@@ -284,3 +284,50 @@ private actor RefreshGate {
     }
     func release() { continuation?.resume(); continuation = nil }
 }
+
+extension SessionVaultTests {
+    func testSavedMediaRequiresTheSameFullLoginAndVerifiedServerAcrossRestoration() async throws {
+        let store = MemorySecretStore()
+        let vault = SessionVault(store: store)
+        let server = UUID().uuidString.lowercased()
+        let account = UUID().uuidString.lowercased()
+        let scope = SessionVault.Scope(server: server, account: account)
+        let device = UUID()
+        func response() -> Data {
+            Data("""
+            {"status":"success","data":{"scope":"full","access_token":"test","refresh_token":"rotate",
+             "expires_in":7200,"user_id":"\(account)","session_id":"\(UUID())","device_session_id":"\(device)"}}
+            """.utf8)
+        }
+        let first = try NativeSessionCredential(deviceLogin: response())
+        let ticket = await vault.begin(scope)
+        let credentials = try SessionVault.Credentials(bytes: first.encoded())
+        try await vault.publish(credentials, for: ticket)
+        let missing = try await vault.savedLogin(scope: scope)
+        XCTAssertNil(missing)
+        let stale = try await vault.savedLogin(scope: scope, createFor: server, generation: UUID())
+        XCTAssertNil(stale)
+        let key = try await vault.savedLogin(scope: scope, createFor: server, generation: first.loginGeneration)
+        let installation = try XCTUnwrap(key).id
+        let replacement = try NativeSessionCredential(refreshed: response(), replacing: first)
+        let rotated = try SessionVault.Credentials(bytes: replacement.encoded())
+        _ = try await vault.refresh(for: ticket, rejected: credentials, using: { _ in rotated })
+        let next = SessionVault(store: store)
+        let restored = try await next.savedLogin(scope: scope)
+        XCTAssertEqual(installation, restored?.id)
+        do {
+            _ = try await next.savedLogin(scope: scope, createFor: UUID().uuidString, generation: first.loginGeneration)
+            XCTFail("A download key was returned for a different server")
+        } catch SessionVault.Failure.stale {}
+        let secondTicket = await next.begin(scope)
+        let second = try NativeSessionCredential(deviceLogin: response())
+        try await next.publish(.init(bytes: second.encoded()), for: secondTicket)
+        let after = try await next.savedLogin(scope: scope)
+        XCTAssertNil(after)
+        let fresh = try await next.savedLogin(scope: scope, createFor: server, generation: second.loginGeneration)
+        XCTAssertNotEqual(try XCTUnwrap(fresh).id, installation)
+        try await next.revoke(secondTicket)
+        let revoked = try await SessionVault(store: store).savedLogin(scope: scope)
+        XCTAssertNil(revoked)
+    }
+}

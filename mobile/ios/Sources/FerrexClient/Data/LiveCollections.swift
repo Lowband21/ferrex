@@ -17,6 +17,7 @@ struct CollectionMemberRow: Sendable, Identifiable {
     let title: String?
     let subtitle: String?
     let route: BrowseDetailRoute?
+    var catalog: CatalogTarget? = nil
 }
 
 /// The live features share the session owner. The observable generation lets
@@ -116,8 +117,17 @@ final class LiveFeatureData: ShellRestoreReader {
             let page = try await data.feature(read.request(), in: session) { answer in
                 try read.decode(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
             }
-            let routes = try await data.resolve(page.items.compactMap { $0.title == nil ? nil : $0.item }, in: session)
+            let routes = try await data.resolve(page.items.compactMap {
+                $0.title == nil || $0.catalog != nil ? nil : $0.item
+            }, in: session)
             for row in page.items {
+                if let target = row.catalog {
+                    let allowed = session.scope.permits(target.library) && (header.libraryId == nil || header.libraryId == target.library)
+                    members.append(CollectionMemberRow(id: row.key, title: allowed ? row.title : nil,
+                                                       subtitle: allowed ? row.subtitle : nil, route: nil,
+                                                       catalog: allowed ? target : nil))
+                    continue
+                }
                 let route = routes[row.item]?.detailRoute
                 let visible = route != nil && (header.libraryId == nil || header.libraryId == route?.library.value)
                 members.append(CollectionMemberRow(id: row.key, title: visible ? row.title : nil,

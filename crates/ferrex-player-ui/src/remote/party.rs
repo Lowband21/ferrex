@@ -2,6 +2,7 @@
 //! No synthetic remote command or second playback owner is created.
 use super::*;
 use crate::common::messages::ContentTaskAuthority;
+use crate::domains::ui::catalog::playback as guest_playback;
 use ferrex_player_playback::contract::{
     PlaybackState as Native, SessionGeneration,
 };
@@ -56,6 +57,11 @@ pub enum Input {
     End,
     Confirm,
     Refresh,
+    SelectedVideo {
+        token: Uuid,
+        authority: ContentTaskAuthority,
+        response: Option<std::sync::Arc<guest_playback::GuestVideo>>,
+    },
     Hydrated {
         token: Uuid,
         authority: ContentTaskAuthority,
@@ -388,6 +394,9 @@ pub(crate) fn transport(
 }
 
 fn source(state: &State) -> Option<PartyTarget> {
+    if let Some(selection) = guest_playback::party_target(state) {
+        return Some(selection);
+    }
     let p = &state.domains.player.state;
     let id = p.current_media_id?;
     if !matches!(id, MediaID::Episode(_) | MediaID::Movie(_))
@@ -630,7 +639,9 @@ pub(super) fn receive(
         let input = PartyInput::Prepare {
             prompt,
             accepting: available && state.remote.state.accepts_remote_start,
-            occupied: !available || p.current_media_id.is_some(),
+            occupied: !available
+                || p.current_media_id.is_some()
+                || guest_playback::party_target(state).is_some(),
             session,
             start,
         };
@@ -1004,6 +1015,50 @@ fn hydrate(
     })
 }
 
+fn selected_video(
+    state: &mut State,
+    token: Uuid,
+    authority: ContentTaskAuthority,
+    response: Option<std::sync::Arc<guest_playback::GuestVideo>>,
+) -> Task<DomainMessage> {
+    let Some(load) = state
+        .remote
+        .party
+        .loading
+        .as_ref()
+        .filter(|l| l.token == token && l.attempt.is_none())
+    else {
+        return Task::none();
+    };
+    if view(state).reconnecting || view(state).browsing {
+        return Task::none();
+    }
+    let player = &state.domains.player.state;
+    if load.original_attempt != player.playback_attempt
+        || load.previous_native != player.playback_generation
+    {
+        return exit_player(state, false);
+    }
+    let Some(room) = current(state) else {
+        return Task::none();
+    };
+    let Some(target) = room.target() else {
+        return Task::none();
+    };
+    let at = server_now(state).map_or(room.timeline.position_us, |now| {
+        room.timeline.position_at(now)
+    });
+    let Some(task) = response.and_then(|guest| {
+        guest_playback::start_guest(state, authority, &guest, target, at / 1000)
+    }) else {
+        return fail_load(state);
+    };
+    state.remote.party.open = false;
+    state.remote.party.page = Page::People;
+    state.remote.controller.open = false;
+    task
+}
+
 fn launch(
     state: &mut State,
     token: Uuid,
@@ -1062,7 +1117,33 @@ fn launch(
         .and_then(|r| r.items.into_iter().find(|i| i.media_id == id))
         .and_then(|item| item.media.zip(item.library_id))
     else {
-        return fail_load(state);
+        // Only a non-authorizing name UUID can describe a catalog cut.
+        // Ordinary files are still checked first, including named ones.
+        if file.get_version_num() != 5 {
+            return fail_load(state);
+        }
+        let wanted = target.target();
+        let Ok(connection) =
+            state.companion_api.catalog_connection(authority.account_id)
+        else {
+            return fail_load(state);
+        };
+        let run = state.remote.run;
+        return Task::perform(
+            guest_playback::guest_video(connection, wanted),
+            move |response| {
+                DomainMessage::Remote(Message::Transport {
+                    run,
+                    message: Box::new(Message::Party(Box::new(
+                        Input::SelectedVideo {
+                            token,
+                            authority: authority.clone(),
+                            response,
+                        },
+                    ))),
+                })
+            },
+        );
     };
     let matches = match &media {
         Media::Movie(m) => {
@@ -1325,7 +1406,9 @@ fn open(state: &mut State) -> Task<DomainMessage> {
 }
 
 fn join(state: &mut State, input: PartyRequest) -> Task<DomainMessage> {
-    if state.domains.player.state.current_media_id.is_some() {
+    if state.domains.player.state.current_media_id.is_some()
+        || guest_playback::party_target(state).is_some()
+    {
         let caller = match &input {
             PartyRequest::JoinOwn { room } => {
                 iced::widget::Id::from(format!("party-own-{room}"))
@@ -1371,6 +1454,11 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
             state.remote.party.page = Page::People;
             return controller::update(state, Message::CloseController);
         }
+        Input::SelectedVideo {
+            token,
+            authority,
+            response,
+        } => return selected_video(state, token, authority, response),
         Input::Hydrated {
             token,
             authority,

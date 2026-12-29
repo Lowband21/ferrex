@@ -82,6 +82,8 @@ pub enum Ask {
     Day,
     /// The folders in a folder of the server.
     Folders(String),
+    /// A folder reply from the separately configured music source.
+    MusicFolders(String),
     /// Files whose match is missing or doubtful. The number tells a late
     /// answer from one that still matters.
     Review(u64, About),

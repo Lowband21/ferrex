@@ -967,7 +967,7 @@ fn folders_of(library: &MaintenanceLibrary) -> Vec<String> {
 
 pub struct ActorSystem {
     observer: Arc<NoopActorObserver>,
-    folder_actor: Arc<dyn FolderScanActor>,
+    folder_actor: Arc<DefaultFolderScanActor>,
     analyze_actor: Arc<dyn MediaAnalyzeActor>,
     titles: Arc<TmdbMetadataActor>,
     indexer_actor: Arc<dyn IndexerActor>,
@@ -1038,7 +1038,13 @@ impl ActorSystem {
     }
 
     pub fn folder_actor(&self) -> Arc<dyn FolderScanActor> {
-        Arc::clone(&self.folder_actor)
+        self.folder_actor.clone()
+    }
+
+    pub fn enable_anime_profiles(&self, work: &AppUnitOfWork) {
+        self.folder_actor
+            .enable_anime_profiles(work.libraries.clone());
+        self.titles.enable_anime_profiles(work.libraries.clone());
     }
 
     pub fn analyze_actor(&self) -> Arc<dyn MediaAnalyzeActor> {

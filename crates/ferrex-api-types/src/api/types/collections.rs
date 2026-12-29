@@ -565,6 +565,9 @@ impl Default for CollectionMemberAvailability {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CollectionMember {
+    /// Only for an available, currently permitted video outside the film index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<ferrex_model::catalog::ItemRef>,
     pub item_key: CollectionMemberKey,
     pub media_id: MediaID,
     pub media_type: CollectionMediaKind,
@@ -590,6 +593,7 @@ impl CollectionMember {
     ) -> Self {
         Self {
             item_key: CollectionMemberKey::for_media(&media_id),
+            catalog: None,
             media_type: CollectionMediaKind::from(&media_id),
             media_id,
             title: title.into(),

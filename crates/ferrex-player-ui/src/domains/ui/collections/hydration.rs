@@ -28,6 +28,7 @@ pub(crate) struct HydrationState {
     pub action: Option<(CollectionMemberKey, bool)>,
     pub generation_retries: u8,
     pub visit: Uuid,
+    pub lookup: Uuid,
 }
 #[derive(Debug, Clone)]
 pub struct HydrationFlight {
@@ -89,6 +90,7 @@ pub(crate) fn start_action(
     }
     discard_stale_flight(state, id);
     if let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) {
+        w.media_hydration.lookup = Uuid::nil();
         w.media_hydration.action = Some((item_key, play));
         w.media_hydration.generation_retries = 0;
     }
@@ -191,6 +193,7 @@ fn start(
     let queries: Vec<_> = ordered
         .filter(|m| {
             m.availability.status == Availability::Available
+                && m.catalog.is_none()
                 && (Some(m.media_id) == force
                     || !workspace
                         .media_hydration

@@ -1,0 +1,93 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.item_id,r.revision,r.input_kind,r.evidence,r.correction,r.previous,\n                     a.relative_path,a.duration_ms,i.title_pinned,\n                     r.pending_audio->>'label' AS \"incoming?\",r.retain_audio,\n                     EXISTS(SELECT FROM ferrex.catalog_artwork c WHERE c.library_id=r.library_id\n                         AND c.item_id=r.item_id AND c.slot='cover') AS \"has_cover!\"\n                 FROM ferrex.catalog_review_sources r\n                 JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id\n                 JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id\n                 JOIN ferrex.catalog_items i ON i.library_id=r.library_id AND i.id=r.item_id\n                 LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=r.library_id AND n.item_id=r.item_id\n                WHERE r.library_id=$1 AND ($2::uuid IS NULL OR r.item_id>$2)\n                  AND (cardinality($3::uuid[])=0 OR r.item_id=ANY($3))\n                  AND (NOT $4 OR r.correction<>'{}'::jsonb)\n                  AND ($5::text='' OR strpos(lower(i.title),lower($5))>0\n                        OR (r.pending_audio IS NOT NULL AND\n                             (strpos(lower(r.pending_audio->>'label'),lower($5))>0 OR lower($5)='changed file'))\n                        OR strpos(lower(n.search_text),lower($5))>0 OR strpos(lower(a.relative_path),lower($5))>0)\n                ORDER BY r.item_id LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "input_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "correction",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "previous",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "relative_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "title_pinned",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "incoming?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "retain_audio",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "has_cover!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Bool",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "a80bda586c6bac16226ef3886639f7d5c5745b2877f3ddd1f5df28b240030107"
+}

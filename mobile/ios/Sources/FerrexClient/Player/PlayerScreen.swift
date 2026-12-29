@@ -25,6 +25,15 @@ struct PlayerScreen: View {
     @Environment(\.verticalSizeClass) private var verticalSize
 
     var body: some View {
+        if let session = controller.channel, let launch = session.launch,
+           let browser = session.library, let video = browser.screen.playback {
+            ChannelLibraryScreen(controller: controller, session: session, video: video,
+                                 launch: launch, detail: browser.screen.detail, phase: scenePhase)
+                .id(launch)
+        } else { ordinary }
+    }
+
+    private var ordinary: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             PlayerSurface(controller: controller, display: display)
@@ -617,5 +626,65 @@ struct PlayerScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+
+/// The channel owns its slot in the lineup. Each item still reports its
+/// real decoded position, including a verified end, to the library writer.
+private struct ChannelLibraryScreen: View {
+    let controller: PlayerController
+    let session: ChannelPlayerSession
+    let video: CatalogPlayer
+    let launch: UUID
+    let detail: CatalogDetail?
+    let phase: ScenePhase
+    @State private var retiring = false
+
+    private var current: Bool {
+        controller.channel === session && session.acceptsLibrary(launch)
+            && session.library?.screen.playback === video
+    }
+
+    var body: some View {
+        VStack {
+            HStack {
+                Button("Previous") { advance(.previous) }.disabled(!session.allows(.previous))
+                Spacer()
+                Text(session.title).font(.subheadline).lineLimit(1)
+                Spacer()
+                Button(session.advanceLabel) { advance(.next) }.disabled(!session.allows(.next))
+            }
+            CatalogPlayerScreen(player: video, title: detail?.summary.title ?? session.title, phase: phase,
+                                notes: detail?.media, privateFolder: false, back: {
+                if current { controller.close() }
+            }, revoke: {
+                if current { session.failed(video.programmePosition, interrupted: true) }
+            })
+        }
+        .foregroundStyle(.white).padding().background(Color.black.ignoresSafeArea())
+        .disabled(retiring || session.changing)
+        .onChange(of: video.seconds) { _, _ in
+            if current && !retiring { session.observed(video.programmePosition) }
+        }
+        .onChange(of: video.ended) { _, ended in
+            if ended && current { advance(.ended) }
+        }
+    }
+
+    private func advance(_ command: ChannelControl) {
+        guard current, !retiring, !session.changing, command == .ended || session.allows(command) else { return }
+        retiring = true
+        Task { @MainActor in
+            let saved = await video.finish()
+            guard current else { return }
+            retiring = false
+            guard saved else {
+                if command == .ended { session.failed(video.programmePosition, interrupted: true) }
+                return
+            }
+            if command == .ended { session.ended(video.programmePosition) }
+            else { session.navigate(command, position: video.programmePosition) }
+        }
     }
 }

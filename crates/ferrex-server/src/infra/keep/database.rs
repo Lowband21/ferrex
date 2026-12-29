@@ -2,7 +2,8 @@
 
 use super::files::{
     Access, Account, AccountPermission, AccountRole, Credentials, Kept,
-    Libraries, Library, Match, Matches, People, Permission, Role, Server,
+    Libraries, Library, LocalMatch, Match, Matches, People, Permission, Role,
+    Server,
 };
 use sqlx::{PgConnection, PgExecutor, PgPool, types::Json};
 use uuid::Uuid;
@@ -89,7 +90,7 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
     let libraries = sqlx::query_as!(
         Library,
         r#"
-        SELECT id, name, library_type, paths, enabled, auto_scan,
+        SELECT id, name, library_type, anime_profile, paths, enabled, auto_scan,
                scan_interval_minutes, watch_for_changes, analyze_on_scan,
                max_retry_attempts, movie_ref_batch_size, created_at,
                private_owner_id,
@@ -213,11 +214,25 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    let mut decisions = Matches::new(server_id, matches);
+    decisions.local=sqlx::query_as!(LocalMatch,
+        r#"SELECT r.library_id AS "library!",r.item_id AS "source!",a.root_path AS "root!",
+                 a.relative_path AS "relative!",a.byte_len AS "byte_len!",a.modified_ns AS "modified_ns!",
+                 a.file_key AS "file_key?",r.input_kind AS "input_kind!",r.correction AS "correction!"
+            FROM ferrex.catalog_review_sources r
+            JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id
+            JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
+           WHERE r.correction<>'{}'::jsonb
+           UNION ALL
+          SELECT library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction
+            FROM ferrex.catalog_deferred_matches
+           ORDER BY 1,2"#
+    ).fetch_all(&mut *tx).await?;
     Ok(Some(Kept {
         server: Server::new(server_id),
         libraries: Libraries::new(server_id, libraries),
         people: People::new(server_id, accounts, roles, permissions),
-        matches: Matches::new(server_id, matches),
+        matches: decisions,
     }))
 }
 
@@ -351,6 +366,54 @@ pub(super) async fn put_back(
     for one in &kept.matches.matches {
         put_match_back(connection, one).await?;
     }
+    // A folder-only restore has no catalog yet. Preserve pending decisions
+    // across restarts, even if a mount is absent or a feature is off. An
+    // existing database keeps its own active decisions and history.
+    sqlx::query!("DELETE FROM ferrex.catalog_deferred_matches")
+        .execute(&mut *connection)
+        .await?;
+    for row in &kept.matches.local {
+        use ferrex_core::api::types::catalog::{
+            LibraryFamily, LocalCorrection,
+        };
+        let Some(library) = kept
+            .libraries
+            .libraries
+            .iter()
+            .find(|l| l.id == row.library)
+        else {
+            continue;
+        };
+        let family = LibraryFamily::from_code(&library.library_type)
+            .ok_or_else(|| {
+                sqlx::Error::Protocol("Unknown library in a local match".into())
+            })?;
+        let patch: LocalCorrection =
+            serde_json::from_value(row.correction.clone()).map_err(|_| {
+                sqlx::Error::Protocol("Invalid kept media correction".into())
+            })?;
+        if !patch.valid(family)
+            || patch == LocalCorrection::default()
+            || row.byte_len < 0
+            || row.source.is_nil()
+        {
+            return Err(sqlx::Error::Protocol(
+                "Invalid local media decision".into(),
+            ));
+        }
+        sqlx::query!(
+            "INSERT INTO ferrex.catalog_deferred_matches
+               (library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction)
+             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+              WHERE NOT EXISTS (SELECT FROM ferrex.catalog_review_sources WHERE library_id=$1 AND item_id=$2)
+                AND NOT EXISTS (SELECT FROM ferrex.catalog_assets a
+                    JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id
+                   WHERE a.library_id=$1 AND a.root_path=$3 AND a.relative_path=$4
+                     AND a.byte_len=$5 AND a.modified_ns=$6 AND a.file_key IS NOT DISTINCT FROM $7)",
+            row.library,row.source,row.root,row.relative,row.byte_len,row.modified_ns,row.file_key,
+            row.input_kind,row.correction
+        ).execute(&mut *connection).await?;
+    }
     sqlx::query!(
         "UPDATE ferrex.content_access_server
          SET server_id = $1,
@@ -462,10 +525,11 @@ async fn put_library_back(
              (id, name, library_type, paths, enabled, auto_scan,
               scan_interval_minutes, watch_for_changes, analyze_on_scan,
               max_retry_attempts, movie_ref_batch_size, created_at,
-              private_owner_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+              private_owner_id,anime_profile)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14)
          ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name, paths = EXCLUDED.paths,
+             anime_profile=EXCLUDED.anime_profile,
              enabled = EXCLUDED.enabled, auto_scan = EXCLUDED.auto_scan,
              scan_interval_minutes = EXCLUDED.scan_interval_minutes,
              watch_for_changes = EXCLUDED.watch_for_changes,
@@ -490,6 +554,7 @@ async fn put_library_back(
         library.movie_ref_batch_size,
         library.created_at,
         library.private_owner_id,
+        library.anime_profile,
     )
     .execute(&mut *connection)
     .await?;

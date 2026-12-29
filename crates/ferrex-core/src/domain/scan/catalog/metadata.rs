@@ -11,16 +11,31 @@ use std::path::{Path, PathBuf};
 
 const MAX_METADATA: usize = 512 * 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
 pub struct LocalFields {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub episodes: Vec<super::EpisodeSlice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<super::Theme>,
     pub title: Option<String>,
     pub creator: Option<String>,
     pub album: Option<String>,
     pub published_on: Option<NaiveDate>,
     pub source: Option<Upload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<crate::api::types::catalog::MediaNotes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_key: Option<String>,
+    /// Each approved folder prefix contributes a digest and one display name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_link: Option<super::VideoLink>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Upload {
     pub site: String,
     pub external_id: String,
@@ -120,7 +135,7 @@ impl Info {
                 .as_deref()
                 .and_then(|s| clean(s, 1024)),
             source,
-            album: None,
+            ..LocalFields::default()
         }
     }
 }

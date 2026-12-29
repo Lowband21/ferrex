@@ -125,9 +125,34 @@ public final class AVPlaybackTrackAdapter {
                          selected: option == selected, language: language, channels: nil)
         }
     }
-    var canDisableSubtitles: Bool { legible?.allowsEmptySelection == true }
+    public var canDisableSubtitles: Bool { legible?.allowsEmptySelection == true }
     public var audioTracks: [Track] { tracks(audible, audio: true) }
     public var subtitleTracks: [Track] { tracks(legible, audio: false) }
+    /// Only use this prepared generation's supported options. A saved language
+    /// never stores the device's transient option identifiers.
+    public func applyDialogue(code: String) throws -> DialogueSelection? {
+        _ = try requireCurrent()
+        func candidates(_ group: AVMediaSelectionGroup?, audio: Bool) -> [DialogueTrack] {
+            guard let group else { return [] }
+            return group.options.enumerated().compactMap { index, option in
+                guard option.isPlayable, !option.hasMediaCharacteristic(.describesVideoForAccessibility)
+                else { return nil }
+                return DialogueTrack(id: id(index, audio: audio),
+                                     language: option.extendedLanguageTag ?? option.locale?.identifier,
+                                     title: titles[option] ?? option.displayName,
+                                     preferred: group.defaultOption == option,
+                                     forced: option.hasMediaCharacteristic(.containsOnlyForcedSubtitles))
+            }
+        }
+        let decision = selectDialogue(code: code, audio: candidates(audible, audio: true),
+                                      subtitles: candidates(legible, audio: false))
+        if let audio = decision?.audio { try selectAudio(id: audio) }
+        if let decision, decision.subtitle != nil || canDisableSubtitles {
+            try selectSubtitle(id: decision.subtitle)
+        }
+        return decision
+    }
+
     public func selectAudio(id: String) throws { try select(id: id, audio: true) }
     public func selectSubtitle(id: String?) throws { try select(id: id, audio: false) }
     private func select(id: String?, audio: Bool) throws {
@@ -150,7 +175,7 @@ public final class AVPlaybackTrackAdapter {
     }
     /// AVPlayer loads the subtitles of a stream from where they were chosen on.
     /// Going back to before that shows none until they are chosen again.
-    func wentBack(to seconds: Double) {
+    public func wentBack(to seconds: Double) {
         guard authorization?() == true, let item, let legible, legible.allowsEmptySelection, seconds < subtitlesSince,
               let option = item.currentMediaSelection.selectedMediaOption(in: legible) else { return }
         item.select(nil, in: legible)

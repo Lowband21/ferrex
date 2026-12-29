@@ -31,7 +31,7 @@ pub fn view(bench: Bench) -> Parts {
     let add = action("Add a library").sign("plus");
     let add = add.on_press(Message::WriteLibrary(None));
     let main = if all.all.is_empty() {
-        let words = "Add one with your films or series. Ferrex only reads \
+        let words = "Choose a library type and its folders. Ferrex only reads \
                      the files and never changes them.";
         let words = desk.without_library(words);
         let add = add.lead().view(bench);
@@ -59,7 +59,7 @@ pub fn view(bench: Bench) -> Parts {
         .iter()
         .find(|one| desk.is_subject(&Subject::Library(one.id)));
     let details = match &desk.library {
-        Some(draft) => Some(form(bench, draft)),
+        Some(draft) => Some(form(bench, draft, all)),
         None => chosen.map(|one| explained(bench, all, one)),
     };
     Parts::new(main).details(DETAILS, details)
@@ -68,7 +68,8 @@ pub fn view(bench: Bench) -> Parts {
 fn sign_of(kind: Kind) -> &'static str {
     match kind {
         Kind::Films => "film",
-        Kind::Series => "tv",
+        Kind::Series | Kind::Anime => "tv",
+        Kind::Music => "library",
     }
 }
 
@@ -235,14 +236,14 @@ fn place_of(all: &Libraries, folder: &Folder) -> Element {
 }
 
 /// A new library, or one that somebody changes.
-fn form(bench: Bench, draft: &Draft) -> Element {
+fn form(bench: Bench, draft: &Draft, all: &Libraries) -> Element {
     let edit = move |edit| bench.act(Message::EditLibrary(edit));
     let save = || -> Option<Box<dyn Fn()>> {
         Some(Box::new(move || bench.act(Message::SaveLibrary)))
     };
     let new = draft.id.is_none();
     // What is in a library is decided once.
-    let kinds = Kind::ALL.map(|kind| (kind, kind.title().to_owned()));
+    let kinds = all.choices().map(|kind| (kind, kind.title().to_owned()));
     let kinds = segments(kinds, &draft.kind, false, move |kind| {
         edit(Edit::Kind(kind))
     });
@@ -312,6 +313,14 @@ fn form(bench: Bench, draft: &Draft) -> Element {
                 {look.view(bench)}
             }
             h3 { "Scanning" }
+            if let Some(on) = draft.anime {
+                {turned(
+                    "Anime matching",
+                    "Read release names and absolute episode numbers on new scans. Keep existing matches and watch history.",
+                    on,
+                    move |on| edit(Edit::Anime(on)),
+                )}
+            }
             {turned(
                 "Keep it up to date",
                 "Without it, nothing is scanned and nothing new is found",

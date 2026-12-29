@@ -66,6 +66,7 @@ codes! {
         Books => "books",
         Comics => "comics",
         Photos => "photos",
+        MixedVideo => "mixed_video",
     }
 }
 
@@ -95,7 +96,25 @@ impl From<LibraryType> for LibraryFamily {
 }
 
 impl LibraryFamily {
-    /// Only these families participate in film and episode matching.
+    /// A mixed library can project both existing video shapes without
+    /// changing a title's ID or allocating another library.
+    pub fn accepts_kind(self, kind: ItemKind) -> bool {
+        self == kind.family()
+            || (self == Self::MixedVideo
+                && matches!(
+                    kind,
+                    ItemKind::Movie
+                        | ItemKind::Series
+                        | ItemKind::Season
+                        | ItemKind::Episode
+                ))
+    }
+
+    pub const fn projects_video(self) -> bool {
+        matches!(self, Self::Movies | Self::Series | Self::MixedVideo)
+    }
+
+    /// Only these families can be described by a single legacy video type.
     pub const fn video_library(self) -> Option<LibraryType> {
         match self {
             Self::Movies => Some(LibraryType::Movies),
@@ -126,6 +145,10 @@ codes! {
         Book => "book.volume",
         Comic => "comic.volume",
         Photo => "photo.image",
+        Artist => "music.artist",
+        Genre => "music.genre",
+        Franchise => "tv.franchise",
+        MusicFolder => "music.folder",
     }
 }
 
@@ -143,15 +166,21 @@ codes! {
 }
 
 impl ItemKind {
+    /// Default home for this kind. Use LibraryFamily::accepts_kind for validation.
     pub const fn family(self) -> LibraryFamily {
         match self {
+            Self::Franchise => LibraryFamily::MixedVideo,
             Self::Movie => LibraryFamily::Movies,
             Self::Series | Self::Season | Self::Episode => {
                 LibraryFamily::Series
             }
             Self::PersonalVideo => LibraryFamily::PersonalVideos,
             Self::CreatorChannel | Self::Upload => LibraryFamily::CreatorVideos,
-            Self::Release | Self::Recording => LibraryFamily::Music,
+            Self::Release
+            | Self::Recording
+            | Self::Artist
+            | Self::Genre
+            | Self::MusicFolder => LibraryFamily::Music,
             Self::Audiobook => LibraryFamily::Audiobooks,
             Self::Podcast | Self::PodcastEpisode => LibraryFamily::Podcasts,
             Self::Book => LibraryFamily::Books,
@@ -172,21 +201,28 @@ impl ItemKind {
             Self::Comic => matches!(content, Content::Pages),
             Self::Photo => matches!(content, Content::Image),
             Self::Release
+            | Self::Artist
+            | Self::Genre
+            | Self::MusicFolder
             | Self::CreatorChannel
             | Self::Series
+            | Self::Franchise
             | Self::Season
             | Self::Podcast => false,
         }
     }
 
-    /// Structural ordering is acyclic by construction. Playlists and queue
-    /// occurrences do not confer parentage or access.
+    /// Folders must also increase depth by one at the storage boundary.
+    /// Playlists and queue occurrences do not confer parentage or access.
     pub const fn can_contain(self, child: Self) -> bool {
         matches!(
             (self, child),
-            (Self::Series, Self::Season | Self::Episode)
+            (Self::Series, Self::Season | Self::Episode | Self::Movie)
+                | (Self::Franchise, Self::Episode | Self::Movie)
                 | (Self::Season, Self::Episode)
                 | (Self::Release, Self::Recording)
+                | (Self::MusicFolder, Self::MusicFolder | Self::Recording)
+                | (Self::Artist | Self::Genre, Self::Recording | Self::Release)
                 | (Self::CreatorChannel, Self::Upload)
                 | (Self::Podcast, Self::PodcastEpisode)
         )
@@ -253,6 +289,17 @@ impl Placement {
         self.parent.library == self.child.library
             && self.parent != self.child
             && parent.can_contain(child)
+            && ((child != ItemKind::Movie && parent != ItemKind::Franchise)
+                || matches!(
+                    self.scheme.as_str(),
+                    "story"
+                        | "broadcast"
+                        | "release"
+                        | "disc"
+                        | "chronological"
+                        | "extras"
+                ))
+            && (child != ItemKind::MusicFolder || self.scheme == "folders")
             && !self.scheme.trim().is_empty()
             && self.scheme.len() <= 128
             && !self.scheme.chars().any(char::is_control)

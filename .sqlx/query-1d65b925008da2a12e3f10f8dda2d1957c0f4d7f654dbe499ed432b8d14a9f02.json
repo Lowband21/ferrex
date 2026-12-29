@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.item_key,m.media_id,m.media_type::text AS \"media_type!\"\n                FROM collection_manual_memberships m WHERE m.collection_id=$1 AND (\n                 EXISTS (SELECT FROM ferrex.catalog_collection_media v WHERE v.id=m.media_id AND v.kind=m.media_type::text\n                           AND v.library_id=ANY($2) AND v.enabled) OR CASE m.media_type\n                WHEN 'movie' THEN EXISTS(SELECT 1 FROM movie_references x WHERE x.id=m.media_id AND x.library_id=ANY($2))\n                WHEN 'series' THEN EXISTS(SELECT 1 FROM series x WHERE x.id=m.media_id AND x.library_id=ANY($2))\n                WHEN 'season' THEN EXISTS(SELECT 1 FROM season_references x JOIN series s ON s.id=x.series_id WHERE x.id=m.media_id AND x.library_id=s.library_id AND s.library_id=ANY($2))\n                WHEN 'episode' THEN EXISTS(SELECT 1 FROM episode_references x JOIN series s ON s.id=x.series_id JOIN media_files f ON f.id=x.file_id WHERE x.id=m.media_id AND f.library_id=s.library_id AND s.library_id=ANY($2))\n                ELSE false END) ORDER BY m.position_key,m.id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_type!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "1d65b925008da2a12e3f10f8dda2d1957c0f4d7f654dbe499ed432b8d14a9f02"
+}

@@ -47,6 +47,9 @@ final class WatchParty {
     }
     private var tuning: Tune?
     @ObservationIgnored private weak var player: PlayerController?
+    @ObservationIgnored weak var catalogStore: BrowseStore?
+    weak var catalog: CatalogPlayer?
+    @ObservationIgnored private var pendingCatalog = false
     @ObservationIgnored private let records: any DetailRecordSource
     @ObservationIgnored private let caller: @MainActor () -> CallerToken?
     @ObservationIgnored private let now: @MainActor () -> UInt64
@@ -79,7 +82,7 @@ final class WatchParty {
     }
 
     var room: PartySnapshot? { state.current }
-    var playingHere: Bool { player?.presented == true }
+    var playingHere: Bool { player?.presented == true || catalog != nil }
     var controlling: Bool { room != nil && output?.current == true }
     /// All observations still come from this device's ordinary decoder.
     /// The server clock is used only to schedule a separately approved reel.
@@ -98,6 +101,7 @@ final class WatchParty {
     }
 
     var canHost: Bool {
+        if let catalog { return catalog.partyReady && catalog.partyTarget != nil }
         guard let player, !player.story.showing, player.partySource != nil, player.engine != nil else { return false }
         return player.status == .playing || player.status == .paused
     }
@@ -252,6 +256,10 @@ final class WatchParty {
     func refresh() { request(.discover) }
 
     func start() {
+        if let catalog, canHost, let target = catalog.partyTarget, let us = WatchPartyOutput.microseconds(catalog.seconds) {
+            request(.create(target: target, positionUs: us, shared: true))
+            return
+        }
         if state.continuous && !playingHere {
             request(.open(shared: true))
             return
@@ -273,6 +281,14 @@ final class WatchParty {
         origin = Origin(generation: player.playbackGeneration, caller: caller, started: now())
         request(own.map { .joinOwn(room: $0) } ?? .join(code: code))
     }
+
+    func detachVideo(_ video: CatalogPlayer) {
+        guard catalog === video else { return }
+        if controlling && !replacing { browse(finished: video.ended) }
+        catalog = nil
+    }
+
+    func setPlaying(_ playing: Bool) { control(playing ? .play : .pause) }
 
     func toggle() {
         guard let room else { return }
@@ -334,10 +350,16 @@ final class WatchParty {
         panel = .people
     }
 
+    private func closeCurrentPlayback() {
+        if let catalog {
+            Task { @MainActor [weak catalog] in _ = await catalog?.closePartyVideo() }
+        } else { player?.closePlayback() }
+    }
+
     private func cancelLoad() {
         let close = replacing
         browse()
-        if close { player?.closePlayback() }
+        if close { closeCurrentPlayback() }
     }
 
     /// Single-title rooms still withdraw when the player closes.
@@ -371,7 +393,7 @@ final class WatchParty {
         tuning = nil
         let close = replacing
         releasePlayer()
-        if close { player?.closePlayback() }
+        if close { closeCurrentPlayback() }
         panel = .people
         query = ""
         reopenRoom = false
@@ -383,6 +405,7 @@ final class WatchParty {
         load?.cancel()
         load = nil
         pending = nil
+        pendingCatalog = false
         origin = nil
         resolving = false
         output?.release(pause: false)
@@ -402,7 +425,7 @@ final class WatchParty {
             notice = "Couldn’t open this copy. Check access and return to playback to try again."
             if close {
                 reopenRoom = true
-                player?.closePlayback()
+                closeCurrentPlayback()
             } else { showing = true }
         } else {
             if let room { request(.leave(room: room.room)) }
@@ -472,7 +495,7 @@ final class WatchParty {
                 let keepPicker = devicesOpen && showing && !stop
                 clear()
                 showing = keepPicker || state.problem != nil
-                if stop { player?.closePlayback() }
+                if stop { closeCurrentPlayback() }
             }
             if !state.joining && tuning == nil { origin = nil }
             return
@@ -485,7 +508,7 @@ final class WatchParty {
             if close {
                 reopenRoom = true
                 showing = false
-                player?.closePlayback()
+                closeCurrentPlayback()
             } else { showing = true }
             if panel != .queue { panel = .people }
             return
@@ -498,7 +521,8 @@ final class WatchParty {
                 releasePlayer()
                 if replace, let media = room.media {
                     replacing = true
-                    player?.switchingPartyTitle(media.title)
+                    if let catalog { catalog.pause() }
+                    else { player?.switchingPartyTitle(media.title) }
                 }
                 guard let player, let caller = caller() else { failed(); return }
                 origin = Origin(generation: player.playbackGeneration, caller: caller, started: now())
@@ -524,8 +548,25 @@ final class WatchParty {
             let result = await records.record(for: item)
             guard !Task.isCancelled, let self, self.room?.room == room.room, !self.state.reconnecting,
                   self.room?.programme?.occurrence == room.programme?.occurrence, !self.state.browsing else { return }
-            guard let subject = Self.subject(result, media: media) else { self.failed(); return }
-            self.pending = subject
+            if let subject = Self.subject(result, media: media) {
+                if let catalog = self.catalog {
+                    guard await catalog.closePartyVideo(), !Task.isCancelled, self.room?.media == media,
+                          self.room?.programme?.occurrence == room.programme?.occurrence, !self.state.browsing else {
+                        if !Task.isCancelled { self.failed() }
+                        return
+                    }
+                }
+                self.pending = subject
+                self.pendingCatalog = false
+            } else if let key = UUID(uuidString: media.file), key.uuid.6 >> 4 == 5, self.catalogStore != nil {
+                if let player = self.player, player.presented {
+                    player.closePlayback()
+                    guard let caller = self.caller() else { self.failed(); return }
+                    self.origin = Origin(generation: player.playbackGeneration, caller: caller, started: self.now())
+                }
+                self.pendingCatalog = true
+                self.pending = nil
+            } else { self.failed(); return }
             self.resolving = false
             if self.showing {
                 // A browser sheet has to finish dismissing before the cover.
@@ -557,7 +598,51 @@ final class WatchParty {
         launchPending()
     }
 
+    private func launchCatalog() {
+        guard let origin, let room, let media = room.media, let store = catalogStore,
+              let session = store.features?.session, let browser = store.features?.libraryBrowser(permitted: { [weak store] in
+                  store?.authority == session.scope.authority && store?.catalogPlayer?.presented != true
+              }) else { failed(); return }
+        pendingCatalog = false
+        resolving = true
+        load = Task { @MainActor [weak self] in
+            let joining: @MainActor () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return !Task.isCancelled && self.caller() == origin.caller && self.origin?.started == origin.started &&
+                    self.player?.playbackGeneration == origin.generation && self.room?.room == room.room &&
+                    self.room?.media == media && self.room?.programme?.occurrence == room.programme?.occurrence &&
+                    !self.state.browsing && !self.state.reconnecting
+            }
+            guard let self, joining() else { return }
+            do {
+                if let current = self.catalog {
+                    guard await current.closePartyVideo(), joining() else { throw NativeRequestError.stale }
+                } else if let other = store.listening?.screen.playback {
+                    guard await other.finish(), joining(), other === store.listening?.screen.playback
+                        else { throw NativeRequestError.stale }
+                    store.stopListening()
+                }
+                try await browser.enterParty(store, target: media.partyTarget, position: {
+                    let clock = self.room?.timeline ?? room.timeline
+                    let us = self.link.estimate(self.now()).map { remoteTimelinePosition(timeline: clock, serverUs: $0.serverUs) }
+                        ?? clock.positionUs
+                    return us / 1_000
+                }, currentRequest: joining)
+                guard joining(), let latest = self.room else { store.stopListening(browser); return }
+                self.resolving = false
+                self.origin = nil
+                self.replacing = false
+                self.panel = .people
+                self.bind(latest)
+            } catch {
+                browser.close()
+                if joining() { self.failed() }
+            }
+        }
+    }
+
     private func launchPending() {
+        if pendingCatalog { launchCatalog(); return }
         guard let pending, let origin, let room, let media = room.media, let player, !state.browsing else { return }
         guard caller() == origin.caller, player.playbackGeneration == origin.generation,
               !state.reconnecting else { failed(); return }
@@ -583,6 +668,7 @@ final class WatchParty {
         storyReady = false
         code = ""
         current.retarget(room.timeline)
+        if catalog != nil { return }
         guard let live = player.owner as? LivePlaybackOwner else { return }
         live.owner.routePlaybackCommand = { [weak self] command in
             guard let self, self.controlling else { return false }
@@ -598,7 +684,7 @@ final class WatchParty {
             guard let self else { return }
             if self.room?.programme != nil {
                 self.browse()
-                self.player?.closePlayback()
+                self.closeCurrentPlayback()
             } else { self.leave() }
         }
     }
@@ -685,7 +771,7 @@ extension WatchParty {
     }
 
     var busy: Bool { checking || state.routing != nil || state.reconnecting || moveDestination != nil }
-    var localTitle: String? { playingHere ? player?.title : nil }
+    var localTitle: String? { catalog != nil ? "Library video" : (playingHere ? player?.title : nil) }
 
     var source: FerrexRemoteCoreFfi.Device? {
         guard let you else { return nil }
@@ -829,7 +915,10 @@ extension WatchParty {
     private func prepareDevice(_ prompt: DevicePrompt) {
         var start: DeviceStart?
         let current = routingGeneration == player?.playbackGeneration && state.routing != nil && caller() != nil
-        if current, prompt.hosting, canHost, let player, let target = player.partySource?.partyTarget,
+        if current, prompt.hosting, canHost, let catalog, let target = catalog.partyTarget,
+           let us = WatchPartyOutput.microseconds(catalog.seconds) {
+            start = DeviceStart(target: target, positionUs: us, playing: catalog.playing)
+        } else if current, prompt.hosting, canHost, let player, let target = player.partySource?.partyTarget,
            let seconds = player.position?.seconds, let us = WatchPartyOutput.microseconds(seconds) {
             start = DeviceStart(target: target, positionUs: us, playing: player.status == .playing)
         } else if current, !prompt.hosting, !playingHere, let player, let caller = caller() {

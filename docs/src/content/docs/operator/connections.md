@@ -48,7 +48,7 @@ Both programs must reach each other. For automatic setup, Ferrex can also sugges
 
 ### What to ask
 
-Test a dashboard with `GET /api/v1/admin/health`. Send the key in `X-Api-Key`. See [allowed requests and examples](/reference/connections/#give-a-program-its-own-key). Keys cannot play media. **Everything** allows backup downloads, which can expose passwords and keys. It cannot change accounts or sign-in rules.
+Test a dashboard with `GET /api/v1/admin/health`. Send the key in `X-Api-Key`. See [allowed requests and examples](/reference/connections/#give-a-program-its-own-key). Dashboard, scan and administration keys cannot play media. To stream music, enable the [read-only Music connection](/operator/music-and-anime/#connect-music-assistant) and make a separate key for one library. **Everything** allows backup downloads, which can expose passwords and keys. It cannot change accounts or sign-in rules.
 
 ### Who stands behind a key
 

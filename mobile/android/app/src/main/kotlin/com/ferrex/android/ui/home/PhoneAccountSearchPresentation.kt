@@ -45,6 +45,7 @@ internal fun SearchDestinationContent(
     onResetConnection: () -> Unit,
     onOpenAccountServer: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    suggestions: CatalogSuggestions? = null,
 ) {
     ConnectionFeedback(connectionStatus, onRetryConnection, onOpenAccountServer)
     val analyzer = remember { TheaterPlateAnalyzer() }
@@ -83,6 +84,8 @@ internal fun SearchDestinationContent(
             paintBackground = !LocalSelectedBackground.current,
             contentPadding = if (compactEditing) PaddingValues(horizontal = density.tokens().outerPaddingHorizontal) else null,
         ) {
+            Column(Modifier.fillMaxSize()) {
+            if (suggestions != null && !compactEditing) SuggestedMedia(suggestions)
             PhoneSearchPanel(
                 presentation = presentation,
                 onOpenDiagnostics = onOpenDiagnostics,
@@ -94,6 +97,7 @@ internal fun SearchDestinationContent(
                 density = density,
                 compactEditing = compactEditing,
             )
+            }
         }
     }
 }

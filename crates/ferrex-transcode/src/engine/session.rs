@@ -108,6 +108,72 @@ impl Session {
         stream: Stream,
         now: &Now,
     ) -> Result<Self, SessionError> {
+        Self::create(source, stream, now, None)
+    }
+
+    /// Convert an already verified, open file. The workers inherit a clone
+    /// of this handle, including workers made after a seek. Neither playback
+    /// nor subtitle extraction resolves a library filename again.
+    #[cfg(target_os = "linux")]
+    pub fn from_handle(
+        file: std::fs::File,
+        facts: &MediaFacts,
+        stream: Stream,
+        now: &Now,
+    ) -> Result<Self, SessionError> {
+        Self::with_text(file, facts, stream, now, None)
+    }
+
+    /// Render a checked subtitle copy beside the inherited film. The
+    /// SubtitleChoice::File value is only an opaque cache identity.
+    #[cfg(target_os = "linux")]
+    pub fn with_text(
+        file: std::fs::File,
+        facts: &MediaFacts,
+        stream: Stream,
+        now: &Now,
+        text: Option<crate::subtitles::Sidecar>,
+    ) -> Result<Self, SessionError> {
+        use ferrex_model::playback::plan::SubtitleChoice;
+        use std::os::fd::AsRawFd;
+        if stream.video.iter().any(|form| {
+            matches!(form, VideoForm::Encode(target) if matches!(target.burn.as_ref(),Some(SubtitleChoice::File(_)))) != text.is_some()
+        }) {return Err(SessionError::SourceChanged);}
+        let script = text
+            .map(|contents| contents.stage())
+            .transpose()
+            .map_err(|_| SessionError::SourceChanged)?;
+        let source = Source {
+            path: format!("/proc/self/fd/{}", file.as_raw_fd()).into(),
+            facts,
+            keyframes: None,
+            files: Vec::new(),
+        };
+        if !stream.subtitles.is_empty()
+            || stream
+                .video
+                .iter()
+                .any(|form| !matches!(form, VideoForm::Encode(_)))
+        {
+            return Err(SessionError::SourceChanged);
+        }
+        Self::create(
+            source,
+            stream,
+            now,
+            Some(super::track::VerifiedInput {
+                media: file,
+                script,
+            }),
+        )
+    }
+
+    fn create(
+        source: Source<'_>,
+        stream: Stream,
+        now: &Now,
+        handle: Option<super::track::VerifiedInput>,
+    ) -> Result<Self, SessionError> {
         let video = source.facts.main_video();
         let video = video.ok_or(SessionError::SourceChanged)?;
         let routes = stream.video.iter().map(|form| match form {
@@ -118,7 +184,7 @@ impl Session {
             }
         });
         let routes = routes.collect::<Result<_, _>>()?;
-        Self::with_routes(source, stream, routes, now)
+        Self::start(source, stream, routes, now, handle)
     }
 
     /// A stream whose pictures are converted in exactly these ways.
@@ -127,6 +193,16 @@ impl Session {
         stream: Stream,
         routes: Vec<Option<Route>>,
         now: &Now,
+    ) -> Result<Self, SessionError> {
+        Self::start(source, stream, routes, now, None)
+    }
+
+    fn start(
+        source: Source<'_>,
+        stream: Stream,
+        routes: Vec<Option<Route>>,
+        now: &Now,
+        handle: Option<super::track::VerifiedInput>,
     ) -> Result<Self, SessionError> {
         let facts = source.facts;
         let start = (facts.start * 1000.0).round() as u64;
@@ -139,7 +215,7 @@ impl Session {
             routes,
             stream,
         };
-        Self::restore(source, saved, now)
+        Self::open(source, saved, now, handle)
     }
 
     /// Goes on with a stream that players already know.
@@ -147,6 +223,15 @@ impl Session {
         source: Source<'_>,
         saved: Saved,
         now: &Now,
+    ) -> Result<Self, SessionError> {
+        Self::open(source, saved, now, None)
+    }
+
+    fn open(
+        source: Source<'_>,
+        saved: Saved,
+        now: &Now,
+        handle: Option<super::track::VerifiedInput>,
     ) -> Result<Self, SessionError> {
         let Source {
             path,
@@ -163,6 +248,7 @@ impl Session {
         let video = facts.main_video().ok_or(SessionError::SourceChanged)?;
         let film = Arc::new(Film {
             path,
+            handle,
             facts: facts.clone(),
             files,
         });

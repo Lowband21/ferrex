@@ -1380,6 +1380,7 @@ impl PostgresCollectionRepository {
             out.insert(
                 media_id,
                 CollectionResolvedItem {
+                    catalog: None,
                     item_key: CollectionMemberKey::for_media(&media_id),
                     media_id,
                     title: row.title,
@@ -1825,6 +1826,7 @@ impl PostgresCollectionRepository {
                 )
             })?;
             items.push(CollectionMember {
+                catalog: resolved.and_then(|e| e.catalog),
                 item_key,
                 media_id,
                 media_type: Self::media_kind_from_id(media_id),
@@ -3314,6 +3316,7 @@ impl CollectionRepository for PostgresCollectionRepository {
                 )
             })?;
             items.push(CollectionMember {
+                catalog: resolved.and_then(|e| e.catalog),
                 item_key,
                 media_id,
                 media_type: Self::media_kind_from_id(media_id),
@@ -4567,12 +4570,45 @@ impl CollectionRepository for PostgresCollectionRepository {
         self.resolve_episode_items(&episode_ids, &mut resolved)
             .await?;
 
+        if let Some(corpus) = self.corpus.as_ref() {
+            let local = items
+                .iter()
+                // The movie and series resolvers return a Missing row even
+                // when the UUID does not belong to those tables.
+                .filter(|item| {
+                    resolved.get(&item.media_id).is_none_or(|row| {
+                        row.availability.status
+                            == CollectionMemberAvailabilityStatus::Missing
+                    })
+                })
+                .map(|item| *item.media_id.as_uuid())
+                .collect::<Vec<_>>();
+            if !local.is_empty() {
+                let mut tx = self.pool.begin().await?;
+                let videos=super::catalog::PostgresCatalogRepository::collection_videos_on(&mut tx,corpus,&local).await?;
+                tx.commit().await?;
+                for (entry, summary) in videos {
+                    let media_id = entry.media_id;
+                    resolved.insert(media_id,CollectionResolvedItem{
+                       catalog:entry.available.then_some(summary.target),
+                       item_key:CollectionMemberKey::for_media(&media_id),media_id,
+                       title:Some(entry.title),subtitle:None,
+                       availability:CollectionMemberAvailability{
+                           status: if entry.available{CollectionMemberAvailabilityStatus::Available}
+                                   else{CollectionMemberAvailabilityStatus::Unavailable},
+                           reason:None,checked_at:Some(Utc::now())
+                       }
+                    });
+                }
+            }
+        }
         let checked_at = Utc::now();
         Ok(items
             .iter()
             .map(|item| {
                 resolved.get(&item.media_id).cloned().unwrap_or_else(|| {
                     CollectionResolvedItem {
+                        catalog: None,
                         item_key: item.item_key.clone(),
                         media_id: item.media_id,
                         title: None,

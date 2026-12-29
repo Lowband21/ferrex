@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_aliases(library_id,item_id,provider,entity,external_id,provenance)\n             SELECT $1,$2,'musicbrainz',s.entity,s.identifier,'tags'\n               FROM jsonb_to_recordset($3) AS s(entity text, identifier text) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a3bf2f088ca5587670916fac07d1087b73f4bf0588a4907f3a05ae2012a722b"
+}

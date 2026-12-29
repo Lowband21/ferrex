@@ -16,6 +16,7 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | "/api/v1/users/me/content-access"
                 | v1::catalog::LIBRARIES
                 | v1::catalog::RESOURCE
+                | v1::catalog::LISTEN
                 | v1::catalog::ARTWORK
                 | v1::story::SOURCE
                 | v1::story::READ_ANCHOR
@@ -57,6 +58,8 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
             route,
             "/api/v1/users/me/content-access/verify"
                 | v1::catalog::PAGE
+                | v1::catalog::DISCOVERY
+                | v1::catalog::PLAYLISTS
                 | v1::catalog::CHANGES
                 | v1::catalog::CHILDREN
                 | v1::catalog::DETAIL
@@ -129,11 +132,14 @@ mod scan_recovery_tests {
             v1::catalog::LIBRARIES,
             v1::catalog::ARTWORK,
             v1::catalog::RESOURCE,
+            v1::catalog::LISTEN,
         ] {
             assert!(permits(&Method::GET, path));
         }
         for path in [
             v1::catalog::PAGE,
+            v1::catalog::DISCOVERY,
+            v1::catalog::PLAYLISTS,
             v1::catalog::DETAIL,
             v1::catalog::OPEN,
             v1::catalog::POSITION,

@@ -1,3 +1,4 @@
+use super::subtitles::Companions;
 use super::*;
 use crate::infra::media::catalog_file::{Observation, open_checked};
 use std::path::Path;
@@ -7,6 +8,7 @@ pub struct Resource {
     pub file: tokio::fs::File,
     pub byte_len: u64,
     pub media_type: String,
+    pub music: bool,
 }
 
 impl std::fmt::Debug for Resource {
@@ -44,10 +46,46 @@ impl PostgresCatalogRepository {
         corpus: &AuthorizedCorpus,
         request: &ResourceRequest,
     ) -> Result<Resource> {
+        self.checked_resource(corpus, request, false)
+            .await
+            .map(|(media, _)| media)
+    }
+
+    /// Only the new regular libraries offer server-rendered video.
+    pub async fn video_resource(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &ResourceRequest,
+    ) -> Result<(Resource, Companions)> {
+        let (media, companions) =
+            self.checked_resource(corpus, request, true).await?;
+        if !media.media_type.starts_with("video/") {
+            return Err(missing());
+        }
+        Ok((media, companions))
+    }
+
+    async fn checked_resource(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &ResourceRequest,
+        converted: bool,
+    ) -> Result<(Resource, Companions)> {
         let target = request.target;
         let mut tx = self.authorized(corpus, target.library).await?;
+        if converted {
+            let (_, family) =
+                Self::snapshot_on(&mut tx, target.library).await?;
+            if !matches!(
+                family,
+                LibraryFamily::Music | LibraryFamily::MixedVideo
+            ) {
+                return Err(missing());
+            }
+        }
         let row=sqlx::query!(
-            r#"SELECT a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key,a.media_type
+            r#"SELECT a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key,a.media_type,
+                    (l.library_type='music') AS "music!"
                  FROM ferrex.catalog_leases s
                  JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled
                  JOIN ferrex.catalog_manifest_parts p ON p.library_id=s.library_id AND p.item_id=s.item_id
@@ -75,13 +113,17 @@ impl PostgresCatalogRepository {
         )
         .await
         .map_err(|_| missing())?;
-        Ok(Resource {
-            file,
-            byte_len: row.byte_len as u64,
-            media_type: row
-                .media_type
-                .unwrap_or_else(|| "application/octet-stream".into()),
-        })
+        Ok((
+            Resource {
+                file,
+                byte_len: row.byte_len as u64,
+                music: row.music,
+                media_type: row
+                    .media_type
+                    .unwrap_or_else(|| "application/octet-stream".into()),
+            },
+            Companions::new(row.root_path, row.relative_path),
+        ))
     }
 
     pub async fn artwork(
@@ -92,8 +134,10 @@ impl PostgresCatalogRepository {
         let target = request.target;
         let mut tx = self.authorized(corpus, target.library).await?;
         let jpeg=sqlx::query_scalar!(
-            "SELECT a.jpeg FROM ferrex.catalog_artwork a JOIN ferrex.libraries l ON l.id=a.library_id AND l.enabled
-              WHERE a.library_id=$1 AND a.item_id=$2 AND a.slot=$3 AND a.revision=$4",
+            r#"SELECT coalesce(a.jpeg,p.jpeg) AS "jpeg!" FROM ferrex.catalog_artwork a
+               JOIN ferrex.libraries l ON l.id=a.library_id AND l.enabled
+               LEFT JOIN ferrex.catalog_pictures p ON p.library_id=a.library_id AND p.fingerprint=a.picture
+              WHERE a.library_id=$1 AND a.item_id=$2 AND a.slot=$3 AND a.revision=$4"#,
             target.library.0,target.item.0,request.slot.code(),request.revision
         ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
         tx.commit().await?;

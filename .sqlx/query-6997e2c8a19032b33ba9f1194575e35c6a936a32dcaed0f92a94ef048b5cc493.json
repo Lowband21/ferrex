@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_queue_moves WHERE account_id=$1 AND expires_at<=now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6997e2c8a19032b33ba9f1194575e35c6a936a32dcaed0f92a94ef048b5cc493"
+}

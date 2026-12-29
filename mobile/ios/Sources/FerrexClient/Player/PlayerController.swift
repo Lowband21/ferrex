@@ -68,6 +68,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     private(set) var episodes: PlayerEpisodeQueue?
     var party: WatchParty?
     private(set) var channel: ChannelPlayerSession?
+    @ObservationIgnored weak var libraryStore: BrowseStore?
     var playbackGeneration: Int { generation }
     var partySource: NativePlaybackRequest? {
         guard channel == nil, !catchingUp, !story.showing || story.room != nil, var source = launched else { return nil }
@@ -313,7 +314,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         if played { owner.stopPlayback() }
         let session = channel
         channel = nil
-        session?.close(owner.channelPosition)
+        session?.close(session?.library?.screen.playback?.programmePosition ?? owner.channelPosition)
         endLayer()
         if played { playbackChanged() }
         reset()
@@ -803,7 +804,25 @@ extension PlayerController: ChannelEngine {
         activate(request, paused: false, confirmed: true)
     }
 
+    func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64, launch: UUID) async throws -> CatalogBrowser {
+        guard let store = libraryStore, let features = store.features, let scope = features.session?.scope,
+              let browser = features.libraryBrowser(permitted: { [weak store, weak session, weak self] in
+                  guard let self, let session, session === self.channel, self.layer != nil,
+                        self.authority != nil, store?.authority == scope.authority, store?.listening == nil else { return false }
+                  return session.acceptsLibrary(launch)
+              }) else { throw ChannelDeliveryError.changed }
+        do {
+            try await browser.enterProgramme(item, position: position)
+            guard browser.current, session === channel else { throw ChannelDeliveryError.changed }
+            return browser
+        } catch {
+            browser.close()
+            throw error
+        }
+    }
+
     func resumeConfirmed(_ session: ChannelPlayerSession) {
+        if session === channel, let video = session.library?.screen.playback { video.play(); return }
         guard session === channel, let id = session.launch, id == launched?.channelLaunchID else { return }
         owner.resume()
     }

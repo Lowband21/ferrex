@@ -254,7 +254,13 @@ fn form<'a>(
     let asks = draft.asks().iter();
     first = first.extend(asks.map(|one| blank(desk, kit, draft, one)));
     if draft.part == Part::Key {
-        let levels = May::ALL.map(|may| (may, may.title()));
+        let levels = May::levels(
+            desk.console
+                .connections
+                .as_ref()
+                .map(|all| all.music_sources.as_slice())
+                .unwrap_or_default(),
+        );
         let levels =
             segments(kit, levels, &draft.may, move |may| edit(Edit::May(may)));
         first = first.push(asked(kit, "It may", levels)).push(prose(

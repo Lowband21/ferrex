@@ -13,7 +13,7 @@ impl PostgresCatalogRepository {
         let mut tx = self.authorized(corpus, target.library).await?;
         let row=sqlx::query!(
             r#"SELECT e.title AS "title!",e.kind AS "kind!",e.revision AS "revision!",e.available AS "available!",
-                      i.published_on AS "published_on?",b.album AS "album?"
+                      l.library_type AS "family!",i.published_on AS "published_on?",b.album AS "album?"
                  FROM ferrex.catalog_entries e JOIN ferrex.libraries l ON l.id=e.library_id AND l.enabled
                  LEFT JOIN ferrex.catalog_items i ON i.library_id=e.library_id AND i.id=e.id
                  LEFT JOIN ferrex.catalog_local_bindings b ON b.library_id=e.library_id AND b.item_id=e.id
@@ -101,24 +101,163 @@ impl PostgresCatalogRepository {
               WHERE library_id=$1 AND item_id=$2",library,id
         ).fetch_optional(&mut *tx).await?.map(|r|UploadInfo {site:r.site,external_id:r.external_id,channel_id:r.channel_id,
             playlist_id:r.playlist_id,playlist_position:r.playlist_position});
-        tx.commit().await?;
-        let summary = Summary {
+        let mut media: Option<MediaNotes> = sqlx::query_scalar!(
+            "SELECT notes FROM ferrex.catalog_media_notes WHERE library_id=$1 AND item_id=$2",
+            library,id
+        ).fetch_optional(&mut *tx).await?
+         .map(serde_json::from_value).transpose()?;
+        if let Some(notes) = &mut media
+            && row.kind == ItemKind::Release.code()
+            && let Some(group) =
+                notes.music.as_ref().and_then(|m| m.release_group_id)
+        {
+            // A common group only permits comparing releases. The issue
+            // retains its own art, ordered discs, play history and versions.
+            notes.related=sqlx::query!(
+                r#"SELECT a.item_id,concat_ws(' · ',i.title,
+                     nullif(n.notes#>>'{music,edition}',''),n.notes#>>'{music,year}',
+                     nullif(n.notes#>>'{music,country}',''),nullif(n.notes#>>'{music,label}',''),
+                     nullif(n.notes#>>'{music,catalog_number}','')) AS "label!"
+                    FROM ferrex.catalog_aliases a
+                    JOIN ferrex.catalog_items i ON i.library_id=a.library_id AND i.id=a.item_id AND i.kind='music.release'
+                    JOIN ferrex.catalog_media_notes n ON n.library_id=a.library_id AND n.item_id=a.item_id
+                   WHERE a.library_id=$1 AND a.item_id<>$2 AND a.provider='musicbrainz'
+                     AND a.entity='release_group' AND a.provenance='tags' AND a.external_id=$3
+                     AND EXISTS (SELECT FROM ferrex.catalog_placements p WHERE p.library_id=a.library_id
+                            AND p.parent_id=a.item_id AND p.scheme IN ('album','videos'))
+                   ORDER BY n.notes#>>'{music,year}',i.title,a.item_id LIMIT 16"#,
+                library,id,group.to_string()
+            ).fetch_all(&mut *tx).await?.into_iter().map(|r|RelatedMedia{
+                item:ItemId(r.item_id),title:r.label,video:false,same_timeline:false
+            }).collect();
+        } else if let Some(notes) = &mut media
+            && notes.music.is_some()
+        {
+            let related = sqlx::query!(
+                r#"SELECT other.item_id,entry.title AS "title!",
+                       (other.notes#>>'{music,video}'='true') AS "video!",
+                       (mine.verified_timeline AND other.verified_timeline AND
+                         abs((mine.notes#>>'{music,duration_ms}')::bigint -
+                             (other.notes#>>'{music,duration_ms}')::bigint) <= 250) AS "verified?"
+                  FROM ferrex.catalog_media_notes mine
+                  JOIN ferrex.catalog_media_notes other ON other.library_id=mine.library_id
+                    AND other.link_key=mine.link_key AND other.item_id<>mine.item_id
+                  JOIN ferrex.catalog_entries entry ON entry.library_id=other.library_id
+                    AND entry.id=other.item_id AND entry.available
+                 WHERE mine.library_id=$1 AND mine.item_id=$2
+                   AND mine.notes#>>'{music,video}' <> other.notes#>>'{music,video}'
+                 ORDER BY lower(entry.title),other.item_id LIMIT 16"#,library,id
+            ).fetch_all(&mut *tx).await?;
+            notes.related = related
+                .into_iter()
+                .map(|r| RelatedMedia {
+                    item: ItemId(r.item_id),
+                    title: r.title,
+                    video: r.video,
+                    same_timeline: r.verified.unwrap_or(false),
+                })
+                .collect();
+        }
+        if let Some(notes) = &mut media
+            && notes
+                .anime
+                .as_ref()
+                .is_some_and(|a| a.episode_key.is_some())
+        {
+            let cuts=sqlx::query!(
+                r#"SELECT other.item_id AS "item!",other.label AS "label!",
+                         (mine.timeline IS NOT NULL AND mine.timeline=other.timeline
+                          AND mine.duration_ms>0 AND other.duration_ms>0
+                          AND abs(mine.duration_ms-other.duration_ms)<=250) AS "aligned?"
+                    FROM ferrex.catalog_episode_cuts mine
+                    JOIN ferrex.catalog_episode_cuts other ON other.library_id=mine.library_id
+                      AND other.work=mine.work AND other.item_id<>mine.item_id AND other.available
+                   WHERE mine.library_id=$1 AND mine.item_id=$2
+                   ORDER BY other.preferred DESC,other.version DESC,other.item_id LIMIT 16"#,library,id
+            ).fetch_all(&mut *tx).await?;
+            notes.related = cuts
+                .into_iter()
+                .map(|r| RelatedMedia {
+                    item: ItemId(r.item),
+                    title: r.label,
+                    video: true,
+                    same_timeline: r.aligned.unwrap_or(false),
+                })
+                .collect();
+        }
+        if matches!(row.family.as_str(), "music" | "mixed_video") {
+            let viewer =
+                Self::viewer_on(&mut tx, corpus.account_id(), target).await?;
+            media.get_or_insert_with(MediaNotes::default).viewer = Some(viewer);
+        }
+        let mut summary = Summary {
             target,
             kind: row.kind,
             title: row.title,
             revision: row.revision,
             available: row.available,
+            byline: None,
+            gap_from: None,
             cover_revision: artwork
                 .iter()
                 .find(|a| a.slot == ArtSlot::Cover)
                 .map(|a| a.revision),
         };
+        Self::describe_music_on(&mut tx, [&mut summary]).await?;
+        let hidden = row.family == "mixed_video"
+            && Self::hide_titles_on(
+                &mut tx,
+                corpus.account_id(),
+                [&mut summary],
+            )
+            .await?;
+        if hidden {
+            artwork.clear();
+            if let Some(notes) = &mut media {
+                if let Some(anime) = &mut notes.anime {
+                    anime.aliases.clear();
+                    anime.cast.clear();
+                }
+                for (i, related) in notes.related.iter_mut().enumerate() {
+                    related.title = format!("Version {}", i + 1);
+                }
+            }
+        }
+        let themes = if !hidden
+            && row.family == "mixed_video"
+            && self.features.is_none_or(|f| f.music)
+            && summary.available
+            && matches!(
+                summary.known_kind(),
+                Some(ItemKind::Movie | ItemKind::Episode)
+            ) {
+            Self::themes_on(&mut tx, corpus, target).await?
+        } else {
+            Vec::new()
+        };
+        let collection_video =
+            if row.family == "mixed_video" && summary.available {
+                sqlx::query_scalar!(
+                    r#"SELECT id AS "id!" FROM ferrex.catalog_collection_media
+               WHERE library_id=$1 AND item_id=$2 AND enabled"#,
+                    library,
+                    id
+                )
+                .fetch_optional(&mut *tx)
+                .await?
+            } else {
+                None
+            };
+        tx.commit().await?;
         Ok(Detail {
+            collection_video,
             summary,
+            themes,
+            media,
             orderings,
             renditions,
-            credits,
-            more_credits,
+            credits: if hidden { vec![] } else { credits },
+            more_credits: !hidden && more_credits,
             artwork,
             uploaded,
             published_on: row.published_on,

@@ -866,6 +866,7 @@ async fn a_new_library_can_be_the_one_for_a_folder_without_a_name(
         folders: vec![films.display().to_string()],
         on: true,
         watches: false,
+        anime: None,
         regular: false,
         every_minutes: 60,
         seen: None,

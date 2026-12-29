@@ -161,3 +161,142 @@ fn read(file: &Beside) -> io::Result<Document> {
     };
     Ok(Document { lines, script })
 }
+
+/// Same label rules as the video player, given only the part between the
+/// video's exact stem and the subtitle extension.
+pub fn text_label(qualifiers: &str) -> ferrex_model::playback::facts::Label {
+    beside::label(qualifiers, true)
+}
+
+/// Bounded subtitle text from an already authorized file. Keep ASS styles,
+/// collision rules and drawing commands intact. Reconstruct timed text to
+/// ensure that a demuxer cannot interpret a disguised playlist as a source.
+pub struct Sidecar {
+    text: String,
+    format: &'static str,
+}
+
+impl Sidecar {
+    pub fn parse(
+        bytes: Vec<u8>,
+        format: &str,
+        language: Option<&str>,
+    ) -> Option<Self> {
+        const LIMIT: usize = 4 << 20;
+        if bytes.is_empty() || bytes.len() > LIMIT {
+            return None;
+        }
+        let text = beside::decode(bytes, language);
+        if text.contains('\0') || text.len() > LIMIT {
+            return None;
+        }
+        let (text, format) = match format {
+            "ass" | "ssa" => {
+                // FFmpeg renders these through libass's script reader. Do not
+                // send arbitrary inputs to the multimedia format detector.
+                let first = text
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty() && !line.starts_with(';'))?;
+                if !first.eq_ignore_ascii_case("[Script Info]")
+                    || !text.lines().any(|line| {
+                        line.trim().eq_ignore_ascii_case("[Events]")
+                    })
+                    || !text
+                        .lines()
+                        .any(|line| line.trim_start().starts_with("Dialogue:"))
+                {
+                    return None;
+                }
+                (text, if format == "ass" { "ass" } else { "ssa" })
+            }
+            "vtt" => {
+                let lines = webvtt(&text);
+                if lines.is_empty() {
+                    return None;
+                }
+                (to_webvtt(&lines, ""), "vtt")
+            }
+            "srt" => {
+                let lines = subrip(&text);
+                if lines.is_empty() {
+                    return None;
+                }
+                (to_subrip(&lines), "srt")
+            }
+            _ => return None,
+        };
+        if text.len() > LIMIT {
+            return None;
+        }
+        Some(Self { text, format })
+    }
+
+    pub fn into_text(self) -> String {
+        self.text
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stage(self) -> io::Result<(tempfile::TempDir, bool)> {
+        // Use a private directory and constant names in the worker. The
+        // directory stays alive across restarts and seeks.
+        let dir = tempfile::Builder::new()
+            .prefix("ferrex-words-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()?;
+        let script = matches!(self.format, "ass" | "ssa");
+        let text = if self.format == "vtt" {
+            to_subrip(&webvtt(&self.text))
+        } else {
+            self.text
+        };
+        std::fs::write(
+            dir.path()
+                .join(if script { "words.ass" } else { "words.srt" }),
+            text,
+        )?;
+        Ok((dir, script))
+    }
+}
+
+#[cfg(test)]
+mod checked_text {
+    use super::*;
+
+    #[test]
+    fn catalog_sidecar_preserves_ass_and_rejects_disguised_playlists() {
+        let body = "[Script Info]\nPlayResY: 480\n[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\pos(20,40)}Sign\n";
+        assert_eq!(
+            Sidecar::parse(body.as_bytes().to_vec(), "ass", None)
+                .unwrap()
+                .into_text(),
+            body
+        );
+        for ext in ["ass", "ssa", "srt", "vtt"] {
+            assert!(
+                Sidecar::parse(
+                    b"#EXTM3U\n#EXTINF:1,\nfile:///other\n".to_vec(),
+                    ext,
+                    None
+                )
+                .is_none()
+            );
+        }
+        let mixed=b"#EXTM3U\nfile:///other\n\n1\n00:00:01,000 --> 00:00:02,000\nTest\n\n";
+        let safe = Sidecar::parse(mixed.to_vec(), "srt", None)
+            .unwrap()
+            .into_text();
+        assert!(safe.contains("Test") && !safe.contains("other"));
+        let label = text_label("eng.forced.signs");
+        assert!(label.forced);
+        assert_eq!(label.language.as_deref(), Some("eng"));
+    }
+}
+
+impl std::fmt::Debug for Sidecar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sidecar")
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
+}

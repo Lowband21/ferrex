@@ -20,7 +20,7 @@ $.data.value.access.verified_at  string  date-time  required  null:fails
 $.data.value.libraries  array  required  null:fails
 $.data.value.libraries[]  object  unknown-key:ignored
 $.data.value.libraries[].enabled  bool  required  null:fails
-$.data.value.libraries[].family  string  required  null:fails  enum LibraryFamily(unit): movies tvshows personal_videos creator_videos music audiobooks podcasts books comics photos  unknown-variant:fails
+$.data.value.libraries[].family  string  required  null:fails  enum LibraryFamily(unit): movies tvshows personal_videos creator_videos music audiobooks podcasts books comics photos mixed_video  unknown-variant:fails
 $.data.value.libraries[].id  string  uuid  required  null:fails
 $.data.value.libraries[].name  string  required  null:fails
 $.data.value.libraries[].private  bool  required  null:fails

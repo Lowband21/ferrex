@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_review_sources SET retain_audio=$4,revision=revision+1\n                              WHERE library_id=$1 AND item_id=$2 AND revision=$3 AND pending_audio IS NOT NULL\n                              RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "80fd6726c26133258515ec3e293307371e71f4bcf7868c343b5b3ef6065f1500"
+}

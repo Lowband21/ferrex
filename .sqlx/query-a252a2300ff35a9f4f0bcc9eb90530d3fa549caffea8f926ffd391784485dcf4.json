@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_groups g SET needs_summary=true\n                   FROM ferrex.catalog_items i\n                  WHERE g.library_id=$1 AND g.item_id=ANY($2)\n                    AND i.library_id=g.library_id AND i.id=g.item_id AND i.kind IN ('tv.series','tv.franchise','music.release')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a252a2300ff35a9f4f0bcc9eb90530d3fa549caffea8f926ffd391784485dcf4"
+}

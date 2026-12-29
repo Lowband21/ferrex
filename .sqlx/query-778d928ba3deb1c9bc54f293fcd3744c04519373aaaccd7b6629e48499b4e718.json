@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH current AS (\n           SELECT count(*) AS n, coalesce(max(position)::bigint,-1) AS last\n             FROM ferrex.catalog_playlist_entries WHERE library_id=$1 AND playlist_id=$2\n         )\n         INSERT INTO ferrex.catalog_playlist_entries(library_id,playlist_id,item_id,position)\n           SELECT $1,$2,i.id,(c.last + input.ord)::integer\n             FROM unnest($3::uuid[]) WITH ORDINALITY AS input(id,ord)\n             JOIN ferrex.catalog_items i ON i.library_id=$1 AND i.id=input.id\n             CROSS JOIN current c\n            WHERE i.kind IN ('music.recording','film.movie','tv.episode')\n              AND c.n + cardinality($3) <= $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "778d928ba3deb1c9bc54f293fcd3744c04519373aaaccd7b6629e48499b4e718"
+}

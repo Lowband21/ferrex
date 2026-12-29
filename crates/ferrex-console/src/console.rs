@@ -363,12 +363,17 @@ impl Console {
             // Whoever draws the form hears of it, not the console.
             Ask::Form(_)
             | Ask::Folders(_)
+            | Ask::MusicFolders(_)
             | Ask::Connection(_)
             | Ask::Trial(_) => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
             Ask::Review(number, about) => {
                 let heard = match about {
+                    About::Local => {
+                        self.review.local.hear(*number, read(answer));
+                        return Vec::new();
+                    }
                     About::List { .. } => read(answer).map(Heard::List),
                     About::Case => read(answer).map(Heard::Case),
                     About::Search(_) => read(answer).map(Heard::Titles),

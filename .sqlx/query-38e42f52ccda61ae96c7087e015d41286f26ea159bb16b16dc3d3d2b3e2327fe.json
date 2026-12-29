@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_assets SET probe_version=0 WHERE library_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38e42f52ccda61ae96c7087e015d41286f26ea159bb16b16dc3d3d2b3e2327fe"
+}

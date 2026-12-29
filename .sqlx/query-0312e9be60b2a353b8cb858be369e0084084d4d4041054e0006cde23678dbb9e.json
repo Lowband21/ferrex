@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_listening_transfers\n         SET reversed_at=clock_timestamp(),undo=NULL\n         WHERE account_id=$1 AND library_id=$2 AND snapshot=$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0312e9be60b2a353b8cb858be369e0084084d4d4041054e0006cde23678dbb9e"
+}

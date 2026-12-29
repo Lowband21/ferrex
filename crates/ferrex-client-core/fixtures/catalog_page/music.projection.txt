@@ -14,7 +14,10 @@ CatalogPage {
             cover_path: Some(
                 "/api/v1/catalog/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-000000000033/artwork/cover/2",
             ),
+            byline: None,
+            gap_from: None,
         },
     ],
+    terms: [],
 }
 more = true

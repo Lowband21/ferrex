@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.id AS library,\n               (SELECT count(*) FROM movie_references m\n                WHERE m.library_id = l.id)\n               + (SELECT count(*) FROM series s\n                  WHERE s.library_id = l.id)\n               + (SELECT count(*) FROM ferrex.catalog_items i WHERE i.library_id=l.id\n                  AND i.kind IN ('music.recording','film.movie','tv.series')) AS \"titles!\",\n               (SELECT count(*) FROM episode_references e\n                JOIN series s ON s.id = e.series_id\n                WHERE s.library_id = l.id)\n               + (SELECT count(*) FROM ferrex.catalog_items i WHERE i.library_id=l.id\n                  AND i.kind='tv.episode') AS \"episodes!\",\n               -- A title without its artwork is still a title.\n               (SELECT count(*) FROM media_problems p\n                WHERE p.library_id = l.id AND p.resolved_at IS NULL\n                  AND p.kind <> 'artwork')\n               + (SELECT count(*) FROM ferrex.catalog_assets a WHERE a.library_id=l.id\n                  AND a.issue IS NOT NULL) AS \"problems!\"\n        FROM libraries l\n        WHERE ferrex.content_account_can_read_library($1, l.id)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "titles!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "episodes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "problems!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "a8f0b3c4d6c67c809df726eb7e840c4f5861f440a9a4dbc31ae8afa5cdcdfa84"
+}

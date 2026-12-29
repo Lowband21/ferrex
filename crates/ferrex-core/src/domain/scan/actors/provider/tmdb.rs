@@ -23,6 +23,7 @@ use super::evidence::{About, Said, Subject};
 use crate::{
     database::repository_ports::{
         images::VarInput,
+        library::LibraryRepository,
         media_files::MediaFilesWritePort,
         media_references::{
             CatalogKey, FoundSeason, FoundSeries, MediaReferencesRepository,
@@ -103,6 +104,7 @@ pub struct TmdbMetadataActor {
     tmdb: Arc<TmdbApiProvider>,
     image_service: Arc<ImageService>,
     matches: Arc<dyn MatchLog>,
+    profiles: std::sync::OnceLock<Arc<dyn LibraryRepository>>,
 }
 
 impl fmt::Debug for TmdbMetadataActor {
@@ -151,6 +153,19 @@ impl TmdbMetadataActor {
             tmdb,
             image_service,
             matches,
+            profiles: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Called once when the operator opts in, before registering libraries.
+    pub fn enable_anime_profiles(&self, libraries: Arc<dyn LibraryRepository>) {
+        let _ = self.profiles.set(libraries);
+    }
+
+    async fn anime(&self, id: LibraryId) -> Result<bool> {
+        match self.profiles.get() {
+            Some(libraries) => libraries.anime_profile(id).await,
+            None => Ok(false),
         }
     }
 
@@ -401,12 +416,16 @@ impl TmdbMetadataActor {
             .matches
             .chosen(library_id, subject, root.as_str())
             .await?;
-        let said = self.said_of_series(root, hint, chosen.is_some()).await?;
+        let mut said =
+            self.said_of_series(root, hint, chosen.is_some()).await?;
         let choice = match chosen {
             Some(tmdb_id) => Choice::known(tmdb_id, How::Correction),
             None => {
                 let kept =
                     self.matches.before(library_id, root.as_str()).await?;
+                if kept.is_none() && self.anime(library_id).await? {
+                    said.anime_release(Path::new(root.as_str()), false);
+                }
                 let region = hint.region.as_deref();
                 choose(&*self.tmdb, subject, &said, kept, region).await?
             }
@@ -2254,6 +2273,9 @@ impl TmdbMetadataActor {
                 if known.is_none() {
                     known = self.matches.before(library_id, path_norm).await?;
                 }
+                if known.is_none() && self.anime(library_id).await? {
+                    said.anime_release(&path, true);
+                }
                 choose(&*self.tmdb, subject, &said, known, None).await?
             }
         };
@@ -2905,10 +2927,20 @@ impl TmdbMetadataActor {
             ));
         }
         let series = self.resolve_series(library_id, &info, &hierarchy).await?;
-        let order = super::episode_catalog::EpisodeOrder::read(Path::new(
-            hierarchy.series_root_path.as_str(),
-        ))
-        .await?;
+        use super::episode_catalog::EpisodeOrder;
+        let root = Path::new(hierarchy.series_root_path.as_str());
+        let order = match EpisodeOrder::read(root).await? {
+            Some(order) => order,
+            None if matches!(info.address, EpisodeAddress::Absolute { .. })
+                && matches!(&hierarchy.episode, EpisodeLink::Hint(_))
+                && self.anime(library_id).await? =>
+            {
+                // The provider requires a configured token and a unique
+                // mapping back to this show's actual TMDB episode.
+                EpisodeOrder::Tvdb("absolute".into())
+            }
+            None => EpisodeOrder::Aired,
+        };
         let coordinates = self
             .episode_coordinates(&series, &info, &hierarchy, &path, &order)
             .await?;

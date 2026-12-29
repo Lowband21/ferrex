@@ -30,7 +30,7 @@ ABIS = {
 }
 # Rust closure whose sources must be fresh in the shared target. build.gradle.kts
 # (rustInputs) lists the same crates; keep the two lists equal.
-CLOSURE = ["crates/ferrex-model", "crates/ferrex-api-types", "crates/ferrex-client-core",
+CLOSURE = ["crates/ferrex-model", "crates/ferrex-api-types", "crates/ferrex-client-core", "crates/ferrex-offline",
            "crates/ferrex-connect", "crates/ferrex-connect-ffi", "crates/ferrex-uniffi-bindgen",
            "vendor/iroh", "Cargo.toml", "Cargo.lock"]
 

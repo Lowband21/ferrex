@@ -3,23 +3,31 @@
 use super::*;
 use serde::de::DeserializeOwned;
 
-fn ensure(condition: bool) -> Result<(), Failure> {
+pub(super) fn ensure(condition: bool) -> Result<(), Failure> {
     condition.then_some(()).ok_or(Failure::Malformed)
 }
 
-fn title_ok(
+pub(super) fn title_ok(
     s: &Summary,
     library: LibraryId,
     family: Option<LibraryFamily>,
 ) -> bool {
     s.target.library == library
         && !s.target.item.0.is_nil()
+        && s.gap_from.is_none_or(|from| {
+            s.kind == "tv.episode" && from != s.target.item && !from.0.is_nil()
+        })
+        && s.byline.as_deref().is_none_or(|v| {
+            !v.trim().is_empty()
+                && v.len() <= 512
+                && !v.chars().any(char::is_control)
+        })
         && !s.kind.trim().is_empty()
         && !s.title.trim().is_empty()
         && s.revision >= 0
         && s.cover_revision.is_none_or(|r| r > 0)
         && s.known_kind()
-            .is_none_or(|kind| Some(kind.family()) == family)
+            .is_none_or(|kind| family.is_some_and(|f| f.accepts_kind(kind)))
 }
 
 struct Reply<'a> {
@@ -75,6 +83,7 @@ impl CatalogCall {
                 let Directory {
                     access,
                     libraries,
+                    withheld,
                     controls,
                 } = reply.read()?;
                 let s = &self.authority.scope;
@@ -85,7 +94,7 @@ impl CatalogCall {
                         && access.corpus_revision == s.corpus_revision
                         && access.policy_revision == s.policy_revision
                         && access.verified_at < access.expires_at
-                        && libraries.len() == expected.len()
+                        && libraries.len() + withheld.len() == expected.len()
                         && access.permitted_library_ids.len() == expected.len()
                         && &access
                             .permitted_library_ids
@@ -95,6 +104,7 @@ impl CatalogCall {
                         && &libraries
                             .iter()
                             .map(|l| l.id)
+                            .chain(withheld)
                             .collect::<HashSet<_>>()
                             == expected
                         && libraries.iter().all(|l| {
@@ -105,7 +115,24 @@ impl CatalogCall {
                 if let Some(controls) = &controls {
                     let mut seen = HashSet::new();
                     ensure(
-                        (!controls.create || controls.scan)
+                        controls.offline_days <= 30
+                            && ((!controls.create
+                                && controls.presets.is_empty())
+                                || controls.scan)
+                            && controls.presets.iter().all(|f| {
+                                matches!(
+                                    f,
+                                    LibraryFamily::Music
+                                        | LibraryFamily::MixedVideo
+                                )
+                            })
+                            && controls
+                                .presets
+                                .iter()
+                                .copied()
+                                .collect::<HashSet<_>>()
+                                .len()
+                                == controls.presets.len()
                             && controls.owned.iter().all(|id| {
                                 seen.insert(id)
                                     && libraries.iter().any(|l| {
@@ -130,12 +157,38 @@ impl CatalogCall {
                 next = following;
                 CatalogData::Managed(result)
             }
+            Subject::Queue(intent) => {
+                let (data, following) =
+                    self.decode_queue(intent, reply.read()?)?;
+                next = following;
+                data
+            }
+            Subject::Playlists(library, action) => {
+                let (page, following) =
+                    self.decode_playlists(*library, action, reply.read()?)?;
+                next = following;
+                CatalogData::Playlists(page)
+            }
+            Subject::Discover(request, families) => {
+                let entries: Vec<CatalogDiscoveryEntry> = reply.read()?;
+                CatalogData::Shelves(shelves(
+                    entries,
+                    request.query.is_some(),
+                    families,
+                )?)
+            }
             Subject::Page(p) => {
                 let page: Page = reply.read()?;
                 let mut ids = HashSet::new();
                 ensure(
                     page.library == p.library
                         && page.revision >= 0
+                        && page.terms.len() <= 36
+                        && page.terms.iter().all(|term| {
+                            !term.trim().is_empty()
+                                && term.len() <= 256
+                                && !term.chars().any(char::is_control)
+                        })
                         && page.entries.len() <= usize::from(p.limit)
                         && p.cursor.as_ref().is_none_or(|c| {
                             c.revision == page.revision
@@ -153,6 +206,11 @@ impl CatalogCall {
                 if let Some(c) = page.next {
                     ensure(
                         c.library == page.library
+                            && c.filter == p.filter
+                            && c.viewer_revision.is_none_or(|head| head >= 0)
+                            && p.cursor.as_ref().is_none_or(|prior| {
+                                prior.viewer_revision == c.viewer_revision
+                            })
                             && c.revision == page.revision
                             && page
                                 .entries
@@ -167,6 +225,7 @@ impl CatalogCall {
                 CatalogData::Page(CatalogPage {
                     library: page.library.0.to_string(),
                     revision: page.revision,
+                    terms: page.terms,
                     titles: page.entries.into_iter().map(Into::into).collect(),
                 })
             }
@@ -276,6 +335,7 @@ impl CatalogCall {
                     Some(CatalogPage {
                         library: p.parent.library.0.to_string(),
                         revision: children.revision,
+                        terms: Vec::new(),
                         titles: children
                             .titles
                             .into_iter()
@@ -328,11 +388,74 @@ impl CatalogCall {
                     entries,
                 })
             }
-            Subject::Detail(target) => {
+            Subject::Detail(_)
+            | Subject::Viewer(_)
+            | Subject::Room(_)
+            | Subject::CollectionVideo(_, _)
+            | Subject::Selection(_, _) => {
                 let detail: Detail = reply.read()?;
+                ensure(detail.collection_video.is_none_or(|alias| {
+                    self.family == Some(LibraryFamily::MixedVideo)
+                        && detail.summary.available
+                        && collection_video_id(&detail.summary.kind, alias)
+                            .is_some()
+                }))?;
+                let target = match &self.subject {
+                    Subject::Detail(target)
+                    | Subject::Viewer(ViewerEdit { target, .. })
+                    | Subject::Room(RoomRequest { target, .. }) => target,
+                    Subject::CollectionVideo(media, libraries) => {
+                        ensure(
+                            detail.summary.available
+                                && libraries
+                                    .contains(&detail.summary.target.library)
+                                && detail.collection_video
+                                    == Some(*media.as_uuid())
+                                && collection_video_id(
+                                    &detail.summary.kind,
+                                    *media.as_uuid(),
+                                ) == Some(*media),
+                        )?;
+                        &detail.summary.target
+                    }
+                    Subject::Selection(selection, libraries) => {
+                        let target = &detail.summary.target;
+                        ensure(
+                            target.item.0 == selection.item
+                                && libraries.contains(&target.library)
+                                && detail.summary.known_kind()
+                                    == Some(selection.kind())
+                                && detail.summary.available
+                                && matches!(detail.renditions.as_slice(),[r] if r.available && r.content.video()),
+                        )?;
+                        target
+                    }
+                    _ => return Err(stale()),
+                };
                 let mut ids = HashSet::new();
                 let mut slots = HashSet::new();
                 let mut schemes = HashSet::new();
+                ensure(
+                    detail.themes.len() <= 8
+                        && detail.themes.iter().all(|link| {
+                            let library = link.song.target.library;
+                            self.family == Some(LibraryFamily::MixedVideo)
+                                && library != target.library
+                                && self.authority.libraries.contains(&library)
+                                && matches!(
+                                    link.role.as_str(),
+                                    "opening" | "ending" | "insert" | "theme"
+                                )
+                                && link.song.known_kind()
+                                    == Some(ItemKind::Recording)
+                                && link.song.available
+                                && title_ok(
+                                    &link.song,
+                                    library,
+                                    Some(LibraryFamily::Music),
+                                )
+                        }),
+                )?;
                 ensure(
                     detail.summary.target == *target
                         && title_ok(
@@ -340,6 +463,66 @@ impl CatalogCall {
                             target.library,
                             self.family,
                         )
+                        && detail.media.as_ref().is_none_or(|notes| {
+                            notes.viewer.as_ref().is_none_or(|v| {
+                                v.revision >= 0
+                                    && v.rating <= 5
+                                    && v.lyric_offset_ms.unsigned_abs() <= 30000
+                                    && (!v.hide_episode_titles
+                                        || self.family
+                                            == Some(LibraryFamily::MixedVideo)
+                                            && detail.summary.kind
+                                                == "tv.series")
+                                    && v.watch_order.as_deref().is_none_or(
+                                        |o| {
+                                            self.family
+                                                == Some(
+                                                    LibraryFamily::MixedVideo,
+                                                )
+                                                && anime_order(o)
+                                        },
+                                    )
+                                    && [
+                                        v.dialogue.as_deref(),
+                                        v.inherited_dialogue.as_deref(),
+                                    ]
+                                    .into_iter()
+                                    .flatten()
+                                    .all(|code| {
+                                        self.family
+                                            == Some(LibraryFamily::MixedVideo)
+                                            && valid_dialogue(code)
+                                    })
+                            }) && (notes.rooms.is_empty()
+                                || self.family == Some(LibraryFamily::Music)
+                                    && notes.rooms.len() <= 16
+                                    && notes.rooms.iter().all(MusicRoom::valid))
+                                && notes
+                                    .music
+                                    .as_ref()
+                                    .is_none_or(|m| m.valid_cues())
+                                && notes
+                                    .lyrics
+                                    .as_ref()
+                                    .is_none_or(|l| l.valid())
+                                && (notes.music.is_none()
+                                    || self.family
+                                        == Some(LibraryFamily::Music))
+                                && (notes.anime.is_none()
+                                    || self.family
+                                        == Some(LibraryFamily::MixedVideo))
+                                && notes.markers.len() <= 64
+                                && notes
+                                    .markers
+                                    .iter()
+                                    .all(|m| m.start_ms < m.end_ms)
+                                && notes.related.len() <= 16
+                                && notes.related.iter().all(|r| {
+                                    !r.item.0.is_nil()
+                                        && r.item != target.item
+                                        && !r.title.trim().is_empty()
+                                })
+                        })
                         && detail.orderings.len() <= 64
                         && detail.orderings.iter().all(|s| {
                             !s.trim().is_empty()
@@ -397,11 +580,16 @@ impl CatalogCall {
                 match plan.delivery {
                     Delivery::FilmTicket => ensure(
                         kind.family().video_library().is_some()
+                            && self.family == Some(kind.family())
                             && plan.lease.is_none()
                             && plan.position.is_none(),
                     )?,
                     Delivery::CatalogResource => {
-                        ensure(kind.family().video_library().is_none())?;
+                        ensure(
+                            kind.family().video_library().is_none()
+                                || self.family
+                                    == Some(LibraryFamily::MixedVideo),
+                        )?;
                         ensure(plan.lease.as_ref().is_some_and(|l| {
                             !l.id.is_nil()
                                 && l.expires_at.timestamp_millis() > now_ms
@@ -409,11 +597,30 @@ impl CatalogCall {
                     }
                 }
                 CatalogData::Opened(OpenedCatalogItem {
+                    audio_kbps: None,
                     authority: self.authority.clone(),
                     plan,
                 })
             }
-            Subject::Position(p) => {
+            Subject::Download(intent) => {
+                let permit: OfflinePermit = reply.read()?;
+                CatalogData::Download(Box::new(intent.finish(permit, now_ms)?))
+            }
+            Subject::Sync(report) => {
+                let receipt: OfflineReceipt = reply.read()?;
+                ensure(
+                    receipt.operation_id == report.event.operation_id
+                        && receipt.revision.is_none_or(|r| {
+                            report.event.expected_revision.checked_add(1)
+                                == Some(r)
+                        }),
+                )?;
+                CatalogData::Sync(CatalogSync {
+                    operation_id: receipt.operation_id.to_string(),
+                    revision: receipt.revision,
+                })
+            }
+            Subject::Position(p, _) => {
                 let r: PositionReceipt = reply.read()?;
                 ensure(
                     r.operation_id == p.operation_id
@@ -434,4 +641,66 @@ impl CatalogCall {
             }),
         })
     }
+}
+
+fn shelves(
+    entries: Vec<CatalogDiscoveryEntry>,
+    search: bool,
+    families: &[(LibraryId, LibraryFamily)],
+) -> Result<Vec<CatalogShelf>, Failure> {
+    use LibraryFamily::{MixedVideo, Music};
+    const HOME: &[(&str, &str, LibraryFamily)] = &[
+        ("listening", "Resume listening", Music),
+        ("watching", "Continue anime", MixedVideo),
+        ("next", "Up next in anime", MixedVideo),
+        ("albums", "Recently added albums", Music),
+        ("anime", "Recently added anime", MixedVideo),
+    ];
+    const SEARCH: &[(&str, &str, LibraryFamily)] = &[
+        ("music_matches", "Music", Music),
+        ("anime_matches", "Anime", MixedVideo),
+    ];
+    ensure(entries.len() <= DISCOVERY_LIMIT)?;
+    let rules = if search { SEARCH } else { HOME };
+    let mut rows: Vec<_> = rules
+        .iter()
+        .map(|(key, label, _)| CatalogShelf {
+            key: (*key).into(),
+            label: (*label).into(),
+            titles: Vec::new(),
+        })
+        .collect();
+    let mut ids = HashSet::new();
+    for CatalogDiscoveryEntry { entry, section } in entries {
+        let pos = rules
+            .iter()
+            .position(|(key, _, _)| section == *key)
+            .ok_or(Failure::Malformed)?;
+        let family = rules[pos].2;
+        let target = entry.target;
+        ensure(
+            families.contains(&(target.library, family))
+                && title_ok(&entry, target.library, Some(family))
+                && entry.available
+                && entry.known_kind().is_some()
+                && ids.insert((pos, target.library, target.item))
+                && rows[pos].titles.len() < if search { 24 } else { 10 }
+                && match section.as_str() {
+                    "listening" => entry.kind == "music.recording",
+                    "albums" => entry.kind == "music.release",
+                    "anime" => matches!(
+                        entry.kind.as_str(),
+                        "tv.series" | "film.movie"
+                    ),
+                    "watching" | "next" => matches!(
+                        entry.kind.as_str(),
+                        "tv.episode" | "film.movie"
+                    ),
+                    _ => search,
+                },
+        )?;
+        rows[pos].titles.push(entry.into());
+    }
+    rows.retain(|row| !row.titles.is_empty());
+    Ok(rows)
 }

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH store AS (\n                             INSERT INTO ferrex.catalog_pictures(library_id,fingerprint,jpeg)\n                             SELECT $1,$6,$7 WHERE $10::boolean ON CONFLICT DO NOTHING\n                         )\n                         INSERT INTO ferrex.catalog_artwork AS a\n                           (library_id,item_id,slot,revision,provenance,fingerprint,jpeg,width,height,picture)\n                         VALUES($1,$2,$3,$4,$5,$6,CASE WHEN NOT $10 THEN $7 END,$8,$9,CASE WHEN $10 THEN $6 END)\n                         ON CONFLICT(library_id,item_id,slot) DO UPDATE SET\n                           revision=excluded.revision,provenance=excluded.provenance,fingerprint=excluded.fingerprint,\n                           picture=excluded.picture,jpeg=excluded.jpeg,width=excluded.width,height=excluded.height\n                         WHERE NOT a.pinned",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int4",
+        "Int4",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a2a0ff59b3e3a87851a47bc55fd6855de23a5c9590459feca0a05e1a5bc06cf"
+}

@@ -36,6 +36,7 @@ default = []
 demo = ["ferrex-core/demo"]
 
 [dependencies]
+ferrex-offline = { path = "../ferrex-offline" }
 ferrex-client-core = { path = "../ferrex-client-core" }
 ferrex-remote-core = { path = "../ferrex-remote-core" }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [

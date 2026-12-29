@@ -248,6 +248,8 @@ pub enum Message {
     ReviewGroup(Group),
     /// Shows those of one library, or of all, on whatever page this is.
     ReviewLibrary(Option<Uuid>),
+    /// A local metadata search, edit or preview.
+    LocalReview(crate::review::local::Action),
     /// Goes further back in them.
     OlderReview,
     /// Looks at one of them.
@@ -538,7 +540,23 @@ impl Desk {
                 self.saved(number, answer)
             }
             Message::Answered(Ask::Folders(path), answer) => {
-                self.looked_into(&path, answer);
+                if self
+                    .library
+                    .as_ref()
+                    .is_some_and(|d| d.kind != libraries::Kind::Music)
+                {
+                    self.looked_into(&path, answer);
+                }
+                Vec::new()
+            }
+            Message::Answered(Ask::MusicFolders(path), answer) => {
+                if self
+                    .library
+                    .as_ref()
+                    .is_some_and(|d| d.kind == libraries::Kind::Music)
+                {
+                    self.looked_into(&path, answer);
+                }
                 Vec::new()
             }
             Message::Answered(Ask::Connection(number), answer) => {
@@ -656,12 +674,25 @@ impl Desk {
             }
             Message::WriteLibrary(id) => self.write_library(id),
             Message::EditLibrary(edit) => {
+                let mut requests = Vec::new();
                 if let Some(draft) = &mut self.library {
+                    let music = draft.kind == libraries::Kind::Music;
                     draft.edit(edit);
+                    if music != (draft.kind == libraries::Kind::Music) {
+                        draft.place = None;
+                        draft.path.clear();
+                        draft.folders.clear();
+                        requests = look_into(None, !music);
+                    }
                 }
-                Vec::new()
+                requests
             }
-            Message::LookInto(path) => look_into(path),
+            Message::LookInto(path) => look_into(
+                path,
+                self.library
+                    .as_ref()
+                    .is_some_and(|d| d.kind == libraries::Kind::Music),
+            ),
             Message::SaveLibrary => self.save_library(),
             Message::FillLibrary(kind, folder) => {
                 let mut requests = self.open(Page::Libraries);
@@ -720,6 +751,9 @@ impl Desk {
                 self.console.viewing.look_for(person, title)
             }
             Message::OlderViewings => self.console.viewing.go_back(),
+            Message::LocalReview(action) => {
+                self.console.review.local.act(action)
+            }
             Message::ReviewGroup(group) => self.console.review.open(group),
             Message::ReviewLibrary(library) => {
                 // The page asks for all of them if it is not open yet.
@@ -727,7 +761,7 @@ impl Desk {
                     Page::Review => Vec::new(),
                     _ => self.open(Page::Review),
                 };
-                requests.extend(self.console.review.open_library(library));
+                requests.extend(self.review_library(library));
                 requests
             }
             Message::OlderReview => self.console.review.go_back(),
@@ -1130,10 +1164,17 @@ impl Desk {
         let mut requests = self.console.open(page);
         if page == Page::Review && opens {
             let library = self.console.review.library();
-            requests.extend(self.console.review.open_library(library));
+            requests.extend(self.review_library(library));
         }
         requests.extend(self.look_back());
         requests
+    }
+
+    fn review_library(&mut self, library: Option<Uuid>) -> Vec<Request> {
+        let kind = library
+            .and_then(|id| self.console.libraries.as_ref()?.library(id))
+            .map(|l| l.kind);
+        self.console.review.select_library(library, kind)
     }
 
     fn save_account(&mut self) -> Vec<Request> {
@@ -1451,7 +1492,7 @@ impl Desk {
             self.subject = None;
             self.library = Some(libraries::Draft::new());
             // Nobody knows by heart where the folders are.
-            return look_into(None);
+            return look_into(None, false);
         };
         let known = self.console.libraries.as_ref();
         let known = known.and_then(|known| known.library(id));
@@ -1736,13 +1777,22 @@ impl Desk {
 }
 
 /// Asks for the folders in a folder of the server.
-fn look_into(path: Option<String>) -> Vec<Request> {
+fn look_into(path: Option<String>, music: bool) -> Vec<Request> {
     let path = path.unwrap_or_default();
-    let place = match path.as_str() {
+    let mut place = match path.as_str() {
         "" => libraries::FOLDERS.to_owned(),
         path => format!("{}?in={}", libraries::FOLDERS, crate::escape(path)),
     };
-    let ask = Ask::Folders(path);
+    let ask = if music {
+        place.push_str(if path.is_empty() {
+            "?kind=music"
+        } else {
+            "&kind=music"
+        });
+        Ask::MusicFolders(path)
+    } else {
+        Ask::Folders(path)
+    };
     vec![Request {
         ask,
         method: Method::Get,

@@ -1376,7 +1376,7 @@ pub async fn update_library_handler(
     }
     library.updated_at = chrono::Utc::now();
 
-    match change_library(&state, &author, &was, library).await {
+    match change_library(&state, &author, &was, library, None).await {
         Ok(()) => Ok(Json(ApiResponse::success("Library updated".into()))),
         Err(error) => Ok(Json(ApiResponse::error(error.message))),
     }
@@ -1389,6 +1389,7 @@ pub(crate) async fn change_library(
     author: &Author,
     was: &Library,
     library: Library,
+    anime: Option<(bool, bool)>,
 ) -> Result<(), AppError> {
     let (id, watch) = (library.id, library.watch_for_changes);
     let moved = was.paths != library.paths;
@@ -1397,6 +1398,7 @@ pub(crate) async fn change_library(
     let actor_config = actor_config_for_library(state, &library);
     let orchestrator = state.scan_control().orchestrator();
     libraries_by(state, author.clone())
+        .with_anime(anime)
         .update_library(was, library)
         .await?;
     if moved || was.watch_for_changes != watch {

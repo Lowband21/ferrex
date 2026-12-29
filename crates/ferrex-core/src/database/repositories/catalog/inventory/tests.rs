@@ -43,6 +43,7 @@ async fn stale_probe_and_stale_sweep_cannot_publish(pool: PgPool) {
                 artist: None,
                 album: None,
                 attached_picture: None,
+                notes: Default::default(),
             }),
         )
         .await

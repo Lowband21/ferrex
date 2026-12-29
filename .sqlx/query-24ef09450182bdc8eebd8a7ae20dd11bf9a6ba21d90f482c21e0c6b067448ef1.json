@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH members AS (\n                     SELECT DISTINCT ON (parent_id,child_id) parent_id,child_id,scheme,local_sort\n                       FROM ferrex.catalog_placements\n                      WHERE library_id=$1 AND parent_id=ANY($2) AND local_sort IS NOT NULL\n                        AND scheme IN ('album','videos','story','extras','broadcast','disc','release','chronological')\n                      ORDER BY parent_id,child_id,CASE WHEN scheme IN ('album','story') THEN 0 ELSE 1 END,scheme\n                   )\n                   SELECT p.parent_id AS \"parent!\",\n                          (i.kind='tv.franchise') AS \"franchise!\",\n                          ((n.notes->'music')-'cue_tracks') AS \"song?\",\n                          (n.notes->'anime') AS \"episode?\"\n                     FROM members p\n                     JOIN ferrex.catalog_items i ON i.library_id=$1 AND i.id=p.parent_id\n                     JOIN ferrex.catalog_media_notes n\n                       ON n.library_id=$1 AND n.item_id=p.child_id\n                    ORDER BY p.parent_id,CASE WHEN p.scheme IN ('album','story') THEN 0 ELSE 1 END,\n                             p.local_sort COLLATE \"C\",p.child_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "parent!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "franchise!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "song?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "episode?",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "24ef09450182bdc8eebd8a7ae20dd11bf9a6ba21d90f482c21e0c6b067448ef1"
+}

@@ -24,7 +24,7 @@ Start with [keys, notifications and incoming media](/operator/connections/). The
 
 Post `{"name":"Home dashboard","may":"look"}` to `/api/v1/admin/connections/keys`. Save `data.key` securely when returned and use it as `X-Api-Key` on `GET /api/v1/admin/health`. Keep `data.id` for revocation.
 
-The `may` field accepts `look`, `scan` or `everything`. An API key is separate from a device session. Even `everything` gives read-only access to accounts, roles, rights, library permissions, devices and sign-in rules. A key cannot issue or revoke keys, upload or restore backups or reset the server. See the [route access rules](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-server/src/handlers/users/auth/key.rs) for exact methods and paths.
+The `may` field accepts `look`, `scan` or `everything` for the administrative API. With the [Music bridge](/operator/music-and-anime/#connect-music-assistant) enabled, `music:LIBRARY_UUID` issues a read-only key for the OpenSubsonic routes of that one library. These keys cannot call the administrative API. An API key is separate from a device session. Even `everything` gives read-only access to accounts, roles, rights, library permissions, devices and sign-in rules. A key cannot issue or revoke keys, upload or restore backups or reset the server. See the [route access rules](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-server/src/handlers/users/auth/key.rs) for exact methods and paths.
 
 ### Check access
 

@@ -322,9 +322,17 @@ internal fun TvHomeScreen(
     val browseTab = selectedTab
     val activeBrowseLibrary = if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val gridVisible = childScreen is TvHomeChild.Grid && activePlaybackContract == null && collectionState.inspection == null
-    val personal = if (gridVisible && state.online) com.ferrex.android.ui.home.rememberPersonalLibraries(
-        indexBinding, libraryIndexTransport,
+    val discovering = (childScreen == null || childScreen == TvHomeChild.Search) &&
+        activePlaybackContract == null && collectionState.inspection == null
+    val catalogs = if ((gridVisible || discovering || childScreen == TvHomeChild.Collections) && state.online) com.ferrex.android.ui.home.rememberPersonalLibraries(
+        indexBinding, libraryIndexTransport, collectionSaveController,
     ) { com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope) } else null
+
+    com.ferrex.android.ui.home.BindCatalogParty(catalogs, connectedPlayback?.remote)
+    val personal = catalogs?.takeIf { gridVisible || it.screen.playback != null }
+    LaunchedEffect(catalogs, gridVisible) {
+        if (!gridVisible && catalogs?.screen?.selected != null) catalogs.browser.deselect()
+    }
     val personalFolder = personal?.screen?.selected
     val browseVisible = gridVisible && personalFolder == null
     com.ferrex.android.ui.home.RememberBrowseMovieCacheEntry(libraryRepository, indexBinding, activeBrowseLibrary,
@@ -1370,6 +1378,23 @@ internal fun TvHomeScreen(
         fun current() = collectionActionId == requestId && childScreen == TvHomeChild.Collections &&
             admittedCollectionAuthority() == occurrence.authority && controller.isCurrentOccurrence(occurrence)
         coroutineScope.launch {
+            if (member.catalog != null) {
+                val title = catalogs?.browser?.collectionTitle(member)
+                if (!current()) {
+                    if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }
+                    return@launch
+                }
+                collectionActionBusy = false
+                if (catalogs == null || title == null) {
+                    collectionActionError = "Couldn't open the library title. Retry."
+                    return@launch
+                }
+                collectionActionId = null
+                collectionActionRetry = null
+                selectRoot("browse")
+                catalogs.reveal(title, play)
+                return@launch
+            }
             val displayCard = cachedBrowse.cardForMember(member)
             val cached = withContext(Dispatchers.IO) {
                 val reference = libraryRepository?.resolveCachedMedia(scope, com.ferrex.android.core.library.CachedMediaLookupKey(
@@ -1395,6 +1420,13 @@ internal fun TvHomeScreen(
             }
         }
     }
+    val suggestions = if (discovering && !modalVisible) com.ferrex.android.ui.home.rememberCatalogSuggestions(
+        catalogs, searchQuery.takeIf { childScreen == TvHomeChild.Search }) { title ->
+        if (admittedCollectionAuthority() != null) {
+            selectRoot("browse")
+            catalogs?.reveal(title)
+        }
+    } else null
     val searchVisible = childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible
     val openSearchResult: (com.ferrex.android.core.search.SearchDetailTarget) -> Unit = { target ->
         if(childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible &&
@@ -1512,6 +1544,7 @@ internal fun TvHomeScreen(
                 channelRows = homeChannelRows,
                 scrollState = scroll,
                 railStates = rails,
+                suggestions = suggestions.takeIf { childScreen == null },
                 homeHeaderKeys = tvHomeHeaderKeys(channelFeature != null, watchParty != null),
                 onFocusHeader = focusHeader,
                 onRetryLibraries = { syncSelectedLibrary(selectedTab) },
@@ -1581,6 +1614,7 @@ internal fun TvHomeScreen(
             }) }
         TvHomeChild.Search -> com.ferrex.android.tv.ui.search.TvSearchPanel(
             com.ferrex.android.tv.ui.search.tvSearchPresentation(controlledSearch),searchFocusRestorer,
+            suggestions = suggestions,
             onDiagnostics=onOpenDiagnostics,contentPadding=rootPadding,showHeader=false)
         TvHomeChild.Grid -> {
             var personalLayout by remember(personal) { mutableStateOf<BrowseViewMode?>(null) }
@@ -1719,6 +1753,7 @@ internal fun TvHomeScreen(
     }
     }
     }
+    com.ferrex.android.ui.home.MusicPlaybackBar()
     com.ferrex.android.ui.watch.BulkWatchDialog(watchRepository?.bulkWatch, {com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)})
     if (collectionActionId != null) {
         val dismissAction = { collectionActionId = null; collectionActionBusy = false; collectionActionError = null; collectionActionRetry = null }

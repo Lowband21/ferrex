@@ -3,7 +3,7 @@
 //! excluded. Select attached pictures only for artwork.
 use super::path::{Observation, open_checked};
 use crate::{
-    api::types::catalog::Content,
+    api::types::catalog::{Content, Lyrics, Marker, MusicTags},
     error::{MediaError, Result},
     infra::media::process::run_bounded_command,
 };
@@ -13,7 +13,9 @@ use std::{
     time::Duration,
 };
 
-const CONTAINERS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,aac,mp3,flac,ogg,wav,aiff,ape,wv";
+pub const CONTAINERS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,aac,mp3,flac,ogg,wav,aiff,ape,wv";
+mod recording;
+
 const PROBE_LIMIT: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
@@ -42,10 +44,36 @@ pub struct StreamFacts {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub attached_picture: Option<u32>,
+    pub notes: ProbeNotes,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, serde::Serialize, Deserialize,
+)]
+#[serde(default)]
+pub struct ProbeNotes {
+    /// Local evidence only, omitted from every public metadata response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) audio_digest: Option<String>,
+    pub music: MusicTags,
+    pub lyrics: Option<Lyrics>,
+    pub markers: Vec<Marker>,
+    pub languages: Vec<String>,
+    pub subtitles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Chapter {
+    start_time: String,
+    end_time: String,
+    #[serde(default)]
+    tags: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
 struct Probe {
+    #[serde(default)]
+    chapters: Vec<Chapter>,
     streams: Vec<Stream>,
     format: Container,
 }
@@ -55,6 +83,13 @@ struct Stream {
     index: u32,
     codec_type: Option<String>,
     codec_name: Option<String>,
+    sample_rate: Option<String>,
+    channels: Option<u16>,
+    bits_per_sample: Option<u16>,
+    bits_per_raw_sample: Option<String>,
+    bit_rate: Option<String>,
+    #[serde(default)]
+    tags: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     disposition: Disposition,
 }
@@ -69,6 +104,7 @@ struct Disposition {
 struct Container {
     format_name: String,
     duration: Option<String>,
+    bit_rate: Option<String>,
     #[serde(default)]
     tags: std::collections::BTreeMap<String, String>,
 }
@@ -103,9 +139,15 @@ fn media_type(container: &str, content: Content) -> Option<&'static str> {
     })
 }
 
-fn parse(bytes: &[u8]) -> Result<StreamFacts> {
-    let Probe { streams, format } =
-        serde_json::from_slice(bytes).map_err(|_| unreadable())?;
+fn parse(
+    bytes: &[u8],
+    local: super::tag_reader::Embedded,
+) -> Result<StreamFacts> {
+    let Probe {
+        streams,
+        format,
+        chapters,
+    } = serde_json::from_slice(bytes).map_err(|_| unreadable())?;
     let codec = |kind: &str| {
         streams
             .iter()
@@ -134,10 +176,84 @@ fn parse(bytes: &[u8]) -> Result<StreamFacts> {
         .map(|s| (s * 1000.0).round())
         .filter(|n| *n >= 1.0 && *n < i64::MAX as f64)
         .map(|ms| ms as i64);
-    let tag = |name: &str| {
-        format
-            .tags
+    let audio = streams
+        .iter()
+        .find(|s| s.codec_type.as_deref() == Some("audio"));
+    let mut tags = format.tags;
+    // Ogg and some Matroska files carry credits on the audio stream.
+    if let Some(stream) = audio {
+        for (key, value) in &stream.tags {
+            if !tags.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+                tags.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let mut tags: std::collections::BTreeMap<_, _> = tags
+        .into_iter()
+        .map(|(name, value)| (super::music::field_key(&name), value))
+        .collect();
+    tags.extend(local.fields);
+    let (mut music, text) = super::music::tags(tags.clone());
+    let lyrics = local.timed.or(text);
+    music.codec = audio_codec.clone();
+    music.duration_ms = duration_ms.map(|v| v as u64);
+    music.video = content.video();
+    music.channels = audio.and_then(|s| s.channels);
+    music.sample_rate = audio
+        .and_then(|s| s.sample_rate.as_deref())
+        .and_then(|s| s.parse().ok());
+    music.bits_per_sample = audio.and_then(|s| {
+        s.bits_per_raw_sample
+            .as_deref()
+            .and_then(|n| n.parse::<u16>().ok())
+            .filter(|n| *n > 0)
+            .or(s.bits_per_sample.filter(|n| *n > 0))
+    });
+    music.bitrate = audio
+        .and_then(|s| s.bit_rate.as_deref())
+        .or(format.bit_rate.as_deref().filter(|_| !content.video()))
+        .and_then(|n| n.parse().ok());
+    let languages = |kind: &str| {
+        let mut names = Vec::new();
+        for track in streams
             .iter()
+            .filter(|s| s.codec_type.as_deref() == Some(kind))
+            .take(32)
+        {
+            let Some(language) =
+                track.tags.get("language").and_then(|l| super::clean(l, 32))
+            else {
+                continue;
+            };
+            if !names.contains(&language) {
+                names.push(language);
+            }
+        }
+        names
+    };
+    let markers = chapters
+        .iter()
+        .take(512)
+        .filter_map(|c| {
+            super::anime::chapter(
+                c.tags.get("title")?,
+                &c.start_time,
+                &c.end_time,
+                duration_ms,
+            )
+        })
+        .take(64)
+        .collect();
+    let notes = ProbeNotes {
+        audio_digest: None,
+        music,
+        lyrics,
+        markers,
+        languages: languages("audio"),
+        subtitles: languages("subtitle"),
+    };
+    let tag = |name: &str| {
+        tags.iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .and_then(|(_, v)| super::clean(v, 1024))
     };
@@ -149,6 +265,7 @@ fn parse(bytes: &[u8]) -> Result<StreamFacts> {
         duration_ms,
         audio_codec,
         video_codec,
+        notes,
         title: tag("title"),
         artist: tag("artist"),
         album: tag("album"),
@@ -168,9 +285,25 @@ impl MediaTools {
         root: &Path,
         relative: &Path,
         stamp: &Observation,
+        music: bool,
     ) -> Result<StreamFacts> {
-        let data = self.run(root, relative, stamp, None).await?;
-        parse(&data)
+        let mut file = open_checked(root, relative, stamp).await?;
+        let embedded = if music {
+            use tokio::io::AsyncSeekExt;
+            let local =
+                super::tag_reader::read(&mut file, stamp.byte_len as u64).await;
+            file.rewind().await?;
+            local
+        } else {
+            Default::default()
+        };
+        let data = self.run(root, relative, file, None).await?;
+        let mut facts = parse(&data, embedded)?;
+        if music && facts.content == Content::Audio {
+            facts.notes.audio_digest =
+                recording::identify(self, root, relative, stamp, &facts).await;
+        }
+        Ok(facts)
     }
 
     pub(super) async fn picture(
@@ -180,17 +313,19 @@ impl MediaTools {
         stamp: &Observation,
         index: u32,
     ) -> Result<Vec<u8>> {
-        self.run(root, relative, stamp, Some(index)).await
+        let file = open_checked(root, relative, stamp).await?;
+        self.run(root, relative, file, Some(index)).await
     }
 
     async fn run(
         &self,
         root: &Path,
         relative: &Path,
-        stamp: &Observation,
+        file: tokio::fs::File,
         picture: Option<u32>,
     ) -> Result<Vec<u8>> {
-        let file = open_checked(root, relative, stamp).await?;
+        #[cfg(target_os = "linux")]
+        let _ = (root, relative);
         #[cfg(target_os = "linux")]
         let (source, input) =
             ("/proc/self/fd/0".to_owned(), Some(file.into_std().await));
@@ -243,7 +378,11 @@ impl MediaTools {
             (&self.ffmpeg, super::artwork::MAX_INPUT)
         } else {
             args.extend(["-show_entries",
-                "stream=index,codec_type,codec_name:stream_disposition=attached_pic:format=format_name,duration:format_tags=title,artist,album",
+                concat!(
+                    "stream=index,codec_type,codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,bit_rate:",
+                    "stream_disposition=attached_pic:stream_tags:format=format_name,duration,bit_rate:format_tags:",
+                    "chapter=start_time,end_time:chapter_tags=title"
+                ),
                 "-of","json"].into_iter().map(String::from));
             (&self.ffprobe, PROBE_LIMIT)
         };

@@ -1,0 +1,312 @@
+//! A saved copy uses the same restricted loopback resource, decoder and
+//! journal as an online item. Its permit only opens encrypted local blocks.
+use super::transfer::access;
+use super::*;
+use crate::domains::player::{messages::PlayerMessage, update::update_player};
+use ferrex_connect::local_resource::LocalResource;
+use ferrex_player_playback::contract::{PlaybackSource, PlaybackState};
+use ferrex_presentation::catalog::CatalogProgress;
+
+pub struct Prepared {
+    store: Arc<SavedLibrary>,
+    pub(super) key: String,
+    pub(super) item: CatalogDownload,
+    pub(super) cover: Option<iced::widget::image::Handle>,
+    local: LocalResource,
+    rights: offline::PlaybackRights,
+    subtitles: playback::SubtitleFiles,
+}
+
+impl Prepared {
+    pub(super) fn valid(&self) -> bool {
+        self.store.current()
+            && self.item.expires_ms > chrono::Utc::now().timestamp_millis()
+            && self.rights.valid(&self.key, &self.item.permit)
+    }
+}
+
+pub(super) async fn prepare(
+    store: Arc<SavedLibrary>,
+    key: String,
+) -> Option<Arc<Prepared>> {
+    let id = key.clone();
+    let (item, rights, picture, subtitles) = access(&store, move |s| {
+        let item = s.open_item(&id)?;
+        let tracks = s.subtitles(&id, &item.permit)?;
+        let clip = item.playback.clip_start_ms.zip(item.playback.duration_ms);
+        Ok((
+            item,
+            s.playback_rights(),
+            s.cover(&id).ok().flatten(),
+            playback::SubtitleFiles::prepare(tracks, clip),
+        ))
+    })
+    .await?;
+    let cover = picture.map(iced::widget::image::Handle::from_bytes);
+    let read = store.clone();
+    let pin = item.permit.clone();
+    let id = key.clone();
+    let local = LocalResource::start(
+        item.byte_len,
+        &item.media_type,
+        move |first, last| {
+            let (read, pin, id) = (read.clone(), pin.clone(), id.clone());
+            async move {
+                let count = last
+                    .checked_sub(first)
+                    .and_then(|n| u32::try_from(n + 1).ok())
+                    .ok_or(std::io::ErrorKind::InvalidInput)?;
+                access(&read, move |s| s.read(&id, &pin, first, count))
+                    .await
+                    .ok_or_else(|| std::io::ErrorKind::PermissionDenied.into())
+            }
+        },
+    )
+    .await
+    .ok()?;
+    Some(Arc::new(Prepared {
+        store,
+        key,
+        item,
+        local,
+        rights,
+        subtitles,
+        cover,
+    }))
+}
+
+pub(crate) struct Reader {
+    pub(super) input: Arc<Prepared>,
+    attempt: u64,
+    clock: Instant,
+    journal: CatalogProgress,
+    completed: bool,
+    writing: Option<Uuid>,
+    last: Instant,
+    paused: bool,
+    finished: bool,
+    failed: bool,
+    attached: bool,
+}
+
+pub(super) fn start(
+    state: &mut State,
+    input: Arc<Prepared>,
+) -> DomainUpdateResult {
+    if !input.valid()
+        || !playback::can_start(state)
+        || !playback::supported(state)
+        || !state
+            .catalog
+            .downloads
+            .store
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, &input.store))
+    {
+        state.catalog.downloads.notice =
+            Some("Stop the current player or check the saved copy.");
+        return none();
+    }
+    let copy = &input.item;
+    let playback = &copy.playback;
+    let view = copy.media.as_ref().and_then(|m| m.viewer.as_ref());
+    let source = PlaybackSource::new(input.local.url().clone())
+        .with_header("Authorization", input.local.authorization())
+        .with_audio_only(!playback.video)
+        .with_video_interval(playback.clip_start_ms, playback.duration_ms)
+        .with_dialogue(
+            view.and_then(|v| {
+                v.dialogue.as_ref().or(v.inherited_dialogue.as_ref())
+            })
+            .cloned(),
+        )
+        .with_title(copy.title.title.clone());
+    let player = &mut state.domains.player.state;
+    player.reset();
+    player.queue = None;
+    player.queue_items.clear();
+    player.untitled = Some(Untitled::Catalog);
+    player.backend_request = playback::backend_request();
+    player.pending_resume_position =
+        playback.resume_ms.map(|ms| ms as f32 / 1000.);
+    player.last_valid_duration =
+        playback.duration_ms.unwrap_or_default() as f64 / 1000.;
+    let journal = CatalogProgress::new(
+        playback.revision,
+        playback.duration_ms,
+        playback.resume_ms,
+    );
+    let started = Instant::now();
+    state.catalog.downloads.reader = Some(Reader {
+        input,
+        attempt: player.playback_attempt,
+        clock: started,
+        journal,
+        completed: false,
+        writing: None,
+        last: started,
+        paused: false,
+        finished: false,
+        failed: false,
+        attached: false,
+    });
+    state.catalog.downloads.shown = false;
+    state.catalog.downloads.notice = None;
+    let disconnect = crate::remote::local_start(state);
+    crate::domains::ui::playback_ui::origin::capture(state);
+    let mut result =
+        update_player(state, PlayerMessage::SetStreamSource(source));
+    result.task = Task::batch([disconnect, result.task]);
+    result
+}
+
+pub(super) fn observe(state: &mut State, message: &PlayerMessage) {
+    if let Some(r) = state.catalog.downloads.reader.as_mut()
+        && !r.finished
+        && r.input.valid()
+    {
+        if !r.attached {
+            r.attached = r
+                .input
+                .subtitles
+                .apply(&mut state.domains.player.state, r.attempt);
+        }
+        playback::observe_decoder(
+            &state.domains.player.state,
+            message,
+            r.attempt,
+            r.clock,
+            &mut r.journal,
+            &mut r.completed,
+        );
+    }
+}
+
+pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
+    if state.catalog.downloads.reader.take().is_some() && plays(state) {
+        let player = &mut state.domains.player.state;
+        player.stop_native_playback();
+        player.current_source = None;
+        player.current_url = None;
+        return update_player(state, PlayerMessage::NavigateBack).task;
+    }
+    Task::none()
+}
+
+pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
+    let owns = plays(state);
+    let party = crate::remote::party::active(state);
+    let device = &mut state.catalog.downloads;
+    let Some(reader) = device.reader.as_mut() else {
+        return Task::none();
+    };
+    if !reader.input.valid() || party {
+        return revoke(state);
+    }
+    let player = &mut state.domains.player.state;
+    if !owns || player.playback_attempt != reader.attempt {
+        if owns && player.current_source.is_none() {
+            player.untitled = None;
+        }
+        reader.finished = true;
+    }
+    let paused = player
+        .playback_snapshot()
+        .is_some_and(|s| s.state == PlaybackState::Paused);
+    let flush = paused && !reader.paused;
+    reader.paused = paused;
+    if reader.writing.is_some()
+        || reader.failed
+        || (!reader.finished
+            && !flush
+            && reader.last.elapsed() < Duration::from_secs(5))
+    {
+        return Task::none();
+    }
+    reader.last = Instant::now();
+    let Some(sample) = reader.journal.local_sample() else {
+        if reader.finished {
+            device.reader = None;
+            device.shown = true;
+        }
+        return Task::none();
+    };
+    let settle = reader.finished;
+    if sample.finished && !settle {
+        return Task::none();
+    }
+    let input = reader.input.clone();
+    let operation = Uuid::new_v4();
+    reader.writing = Some(operation);
+    let stamp = device.stamp;
+    Task::perform(
+        async move {
+            let saved = input.store.clone();
+            access(&saved, move |s| {
+                s.checkpoint(
+                    &input.key,
+                    &input.item.permit,
+                    sample.source_ms,
+                    sample.played_ms,
+                    sample.finished,
+                    settle,
+                )
+            })
+            .await
+            .is_some()
+        },
+        move |ok| event(stamp, Event::Written(operation, settle, ok)),
+    )
+}
+
+pub(super) fn written(
+    state: &mut State,
+    operation: Uuid,
+    settle: bool,
+    ok: bool,
+) -> Task<DomainMessage> {
+    let device = &mut state.catalog.downloads;
+    let Some(reader) = device
+        .reader
+        .as_mut()
+        .filter(|p| p.writing == Some(operation))
+    else {
+        return Task::none();
+    };
+    reader.writing = None;
+    if !ok {
+        reader.failed = true;
+        device.notice = Some(
+            "Could not save position. Free space or reconnect, then retry.",
+        );
+        device.shown = true;
+        return update_player(state, PlayerMessage::NavigateBack).task;
+    }
+    if !settle {
+        return Task::none();
+    }
+    let completed = reader.completed;
+    device.reader = None;
+    device.shown = true;
+    device.synced = None;
+    let more = if completed {
+        device.next.pop_front()
+    } else {
+        None
+    };
+    if let Some(key) = more {
+        return open(state, key);
+    }
+    refresh(state)
+}
+
+pub(super) fn retry(state: &mut State) -> Task<DomainMessage> {
+    if let Some(reader) = state.catalog.downloads.reader.as_mut() {
+        reader.failed = false;
+    }
+    sync(state)
+}
+
+pub(super) fn failed(device: &Device) -> bool {
+    device.reader.as_ref().is_some_and(|r| r.failed)
+}

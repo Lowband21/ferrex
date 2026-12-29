@@ -8,6 +8,7 @@ mod connected_hook_tests;
 pub(crate) mod continuation;
 mod directory;
 mod independent_selection;
+mod mixed_video;
 mod personal;
 mod personal_source;
 pub(super) mod publication;
@@ -245,7 +246,14 @@ impl PostgresChannelRepository {
         }
         if let ChannelSource::Manual { media_ids } = &request.source {
             for id in media_ids {
-                if !access.ensure_media_access(&corpus, *id).await? {
+                if !access.ensure_media_access(&corpus, *id).await?
+                    && super::catalog::PostgresCatalogRepository::new(
+                        self.pool.clone(),
+                    )
+                    .collection_video(&corpus, *id)
+                    .await?
+                    .is_none()
+                {
                     return Err(not_found());
                 }
             }
@@ -330,7 +338,14 @@ impl PostgresChannelRepository {
         }
         if let ChannelSource::Manual { media_ids } = &request.source {
             for id in media_ids {
-                if !access.ensure_media_access(&corpus, *id).await? {
+                if !access.ensure_media_access(&corpus, *id).await?
+                    && super::catalog::PostgresCatalogRepository::new(
+                        self.pool.clone(),
+                    )
+                    .collection_video(&corpus, *id)
+                    .await?
+                    .is_none()
+                {
                     return Err(not_found());
                 }
             }
@@ -382,7 +397,7 @@ impl PostgresChannelRepository {
             let expanded: Vec<MediaID> = if let MediaID::Series(series_id) =
                 source
             {
-                sqlx::query_scalar!(r#"SELECT er.id FROM episode_references er
+                let mut regular=sqlx::query_scalar!(r#"SELECT er.id FROM episode_references er
                     JOIN media_files mf ON mf.id=er.file_id
                     LEFT JOIN user_watch_progress wp ON wp.user_id=$2 AND wp.media_uuid=er.id
                     WHERE er.series_id=$1 AND er.season_number>0 AND mf.is_available AND mf.tombstoned_at IS NULL
@@ -390,7 +405,22 @@ impl PostgresChannelRepository {
                     AND NOT EXISTS(SELECT 1 FROM user_episode_state es WHERE es.user_id=$2 AND es.tmdb_series_id=er.tmdb_series_id
                       AND es.season_number=er.season_number AND es.episode_number=er.episode_number AND es.is_completed)
                     ORDER BY (COALESCE(wp.position,0)>0) DESC, er.season_number,er.episode_number,er.id LIMIT 50"# , series_id.to_uuid(), owner).fetch_all(&self.pool).await?
-                    .into_iter().map(|id| MediaID::Episode(EpisodeID(id))).collect()
+                    .into_iter().map(|id| MediaID::Episode(EpisodeID(id))).collect::<Vec<_>>();
+                if regular.is_empty() {
+                    regular.extend(
+                        mixed_video::expand(
+                            &mut *self.pool.acquire().await?,
+                            owner,
+                            &[series_id.to_uuid()],
+                            &scope,
+                            50,
+                        )
+                        .await?
+                        .into_iter()
+                        .map(|(_, id)| id),
+                    );
+                }
+                regular
             } else if matches!(source, MediaID::Season(_)) {
                 return Err(invalid(
                     "select a series or exact episode, not a season",
@@ -427,6 +457,7 @@ impl PostgresChannelRepository {
         }
         let resolver = PostgresCollectionRepository::new(self.pool.clone());
         let resolved = resolver
+            .authorized(&corpus)?
             .resolve_collection_items(
                 &concrete
                     .iter()
@@ -438,6 +469,26 @@ impl PostgresChannelRepository {
             concrete.iter().map(|(id, _)| *id.as_uuid()).collect();
         let progress: HashMap<Uuid, (f32, f32)> = sqlx::query!("SELECT media_uuid,position,duration FROM user_watch_progress WHERE user_id=$1 AND media_uuid=ANY($2)", owner, &media_ids)
             .fetch_all(&self.pool).await?.into_iter().map(|row| (row.media_uuid, (row.position, row.duration))).collect();
+        let mixed = resolved
+            .iter()
+            .filter(|item| item.catalog.is_some())
+            .map(|item| *item.media_id.as_uuid())
+            .collect::<Vec<_>>();
+        let mut local_progress = HashMap::new();
+        if !mixed.is_empty() {
+            let mut conn = self.pool.acquire().await?;
+            for (media, _) in
+                super::catalog::PostgresCatalogRepository::collection_videos_on(
+                    &mut conn, &corpus, &mixed,
+                )
+                .await?
+            {
+                local_progress.insert(
+                    media.media_id,
+                    (media.resume_position_ms, media.duration_ms),
+                );
+            }
+        }
         let mut entries = Vec::new();
         for (item, (_, source)) in resolved.into_iter().zip(concrete) {
             if item.availability.status
@@ -450,14 +501,21 @@ impl PostgresChannelRepository {
                 continue;
             }
             let progress = progress.get(item.media_id.as_uuid());
+            let (position, duration) = local_progress
+                .get(&item.media_id)
+                .copied()
+                .unwrap_or_else(|| {
+                    (
+                        progress.map(|p| seconds_ms(p.0)).unwrap_or(0),
+                        progress.map(|p| seconds_ms(p.1)),
+                    )
+                });
             entries.push(ChannelEntry {
                 occurrence_id: Uuid::now_v7(),
                 media_id: item.media_id,
                 title: item.title.unwrap_or_else(|| "Untitled".into()),
-                duration_ms: progress.map(|p| seconds_ms(p.1)),
-                resume_position_ms: progress
-                    .map(|p| seconds_ms(p.0))
-                    .unwrap_or(0),
+                duration_ms: duration,
+                resume_position_ms: position,
                 source_media_id: source,
                 locked: locked.contains(&source),
             });
@@ -511,7 +569,14 @@ impl PostgresChannelRepository {
             MediaID::Episode(_) => sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id WHERE er.id=$1 AND mf.library_id=ANY($2)) AS "valid!""#, media.as_uuid(), libraries).fetch_one(&self.pool).await?,
             MediaID::Season(_) => return Err(invalid("season selections are unsupported")),
         };
-        if !valid {
+        if !valid
+            && !mixed_video::permits(
+                &mut *self.pool.acquire().await?,
+                media,
+                libraries,
+            )
+            .await?
+        {
             return Err(invalid(
                 "selected media is missing or outside the requested library",
             ));
@@ -1075,8 +1140,16 @@ impl PostgresChannelRepository {
                 .await?;
             let duration =
                 observation.duration_ms.or(previous.session.duration_ms);
-            let viewing=crate::database::repositories::watch_status::ledger::finite_viewing_on(tx,&corpus,&previous.session,&observation.ticket,request.device_id).await?;
-            if let Some(viewing) = viewing {
+            // Local video reports use the normal edition lease and playback
+            // receipts. Only advance the channel here. A second writer would
+            // count one watch twice and lose the exact edition.
+            if mixed_video::catalog_delivery(tx,owner,observation.ticket.media_id).await? {
+                crate::database::repositories::watch_status::ledger::record_channel_playback_on(
+                    tx,owner,observation.ticket.channel_id
+                ).await?;
+            } else if let Some(viewing) = crate::database::repositories::watch_status::ledger::finite_viewing_on(
+                tx,&corpus,&previous.session,&observation.ticket,request.device_id
+            ).await? {
                 use crate::database::repositories::watch_status::ledger::{
                     ConfirmedObservation, observe_on,
                 };
@@ -1146,7 +1219,11 @@ impl PostgresChannelRepository {
             let corpus=crate::database::repositories::collections::channel_source::corpus_on(tx,owner).await?;
             PostgresWatchStatusRepository::lock_watch_account(tx, owner)
                 .await?;
-            crate::database::repositories::watch_status::ledger::finite_viewing_on(tx,&corpus,session,ticket,request.device_id).await?;
+            if !mixed_video::catalog_delivery(tx, owner, ticket.media_id)
+                .await?
+            {
+                crate::database::repositories::watch_status::ledger::finite_viewing_on(tx,&corpus,session,ticket,request.device_id).await?;
+            }
         }
         for (item, session) in stored.iter_mut().zip(sessions) {
             if item.session != session {

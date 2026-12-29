@@ -27,6 +27,9 @@ pub const REMEMBERED_DAYS: u32 = 30;
 /// Every library, and the disks they are on.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Libraries {
+    /// Additional choices advertised by the server at startup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<Kind>,
     /// The libraries, by name.
     pub all: Vec<Library>,
     /// The disks with their files.
@@ -46,6 +49,9 @@ pub struct Library {
     pub on: bool,
     /// Whether it notices at once when files come and go.
     pub watches: bool,
+    /// Anime matching on an existing film or series library, if offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anime: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes, if it is.
@@ -82,6 +88,10 @@ pub enum Kind {
     Films,
     /// Series with their seasons and episodes.
     Series,
+    /// Recordings and their optional videos.
+    Music,
+    /// Films and episodes with anime matching.
+    Anime,
 }
 
 /// Where files of a library are.
@@ -208,6 +218,9 @@ pub struct Wanted {
     pub on: bool,
     /// Whether it notices at once when files come and go.
     pub watches: bool,
+    /// Anime matching on an existing film or series library, if offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anime: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes.
@@ -245,6 +258,9 @@ pub struct Seen {
     pub on: bool,
     /// Whether it notices at once when files come and go.
     pub watches: bool,
+    /// Anime matching on an existing film or series library, if offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anime: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes.
@@ -268,6 +284,15 @@ pub struct Place {
 }
 
 impl Libraries {
+    /// The ordinary form stays usable against servers predating presets.
+    pub fn choices(&self) -> impl Iterator<Item = Kind> + '_ {
+        Kind::ALL.into_iter().chain(
+            [Kind::Music, Kind::Anime]
+                .into_iter()
+                .filter(|kind| self.presets.contains(kind)),
+        )
+    }
+
     /// Libraries that could be scanned now.
     pub fn idle(&self) -> impl Iterator<Item = &Library> {
         self.all.iter().filter(|one| one.orders() == [Order::Start])
@@ -394,7 +419,7 @@ impl Disk {
 }
 
 impl Kind {
-    /// Both of them.
+    /// Always available, including on older servers.
     pub const ALL: [Self; 2] = [Self::Films, Self::Series];
 
     /// What to call it.
@@ -402,12 +427,20 @@ impl Kind {
         match self {
             Self::Films => "Films",
             Self::Series => "Series",
+            Self::Music => "Music",
+            Self::Anime => "Anime",
         }
     }
 
     /// How the folders in it should look.
     pub fn help(self) -> &'static str {
         match self {
+            Self::Music => {
+                "Choose folders with songs, albums and optional music videos. Tags set album and track order."
+            }
+            Self::Anime => {
+                "Keep films and episodes together. Group each series in its own folder."
+            }
             Self::Films => {
                 "Each film in a folder of its own, such as Dune (2021)"
             }
@@ -428,6 +461,7 @@ impl Library {
             folders: folders.collect(),
             on: self.on,
             watches: self.watches,
+            anime: self.anime,
             regular: self.regular,
             every_minutes: self.every_minutes,
         }
@@ -438,14 +472,16 @@ impl Library {
         match self.kind {
             Kind::Films => many(self.titles, "film", "films"),
             Kind::Series => many(self.titles, "series", "series"),
+            Kind::Music => many(self.titles, "recording", "recordings"),
+            Kind::Anime => many(self.titles, "title", "titles"),
         }
     }
 
     /// `1,204 films, 5.1 TB` or `87 series with 3,411 episodes, 9.2 TB`.
     pub fn holds(&self) -> String {
         let titles = match self.kind {
-            Kind::Films => self.titles(),
-            Kind::Series => {
+            Kind::Films | Kind::Music => self.titles(),
+            Kind::Series | Kind::Anime => {
                 let episodes = many(self.episodes, "episode", "episodes");
                 format!("{} with {episodes}", self.titles())
             }
@@ -716,6 +752,8 @@ pub struct Draft {
     pub on: bool,
     /// Whether it notices at once when files come and go.
     pub watches: bool,
+    /// A present value lets the operator change this profile.
+    pub anime: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes, as somebody types it.
@@ -749,6 +787,8 @@ pub enum Edit {
     On(bool),
     /// Whether it notices at once when files come and go.
     Watches(bool),
+    /// Choose how to interpret new anime releases.
+    Anime(bool),
     /// Whether it is looked through again and again.
     Regular(bool),
     /// How often, in minutes.
@@ -766,6 +806,7 @@ impl Draft {
             folders: Vec::new(),
             on: true,
             watches: true,
+            anime: None,
             regular: true,
             every_minutes: 60,
         };
@@ -802,6 +843,7 @@ impl Draft {
             place: None,
             on: began.on,
             watches: began.watches,
+            anime: began.anime,
             regular: began.regular,
             every_minutes: began.every_minutes.to_string(),
             now: true,
@@ -832,6 +874,7 @@ impl Draft {
             || set(&self.folders) != set(&was.folders)
             || self.on != was.on
             || self.watches != was.watches
+            || self.anime != was.anime
             || self.regular != was.regular
             || self.every_minutes != was.every_minutes.to_string()
             || self.may_wait() && !self.now;
@@ -865,6 +908,11 @@ impl Draft {
         follow(&mut self.every_minutes, &every(&was), every(&now));
         follow(&mut self.on, &was.on, now.on);
         follow(&mut self.watches, &was.watches, now.watches);
+        if now.anime.is_none() {
+            self.anime = None;
+        } else {
+            follow(&mut self.anime, &was.anime, now.anime);
+        }
         follow(&mut self.regular, &was.regular, now.regular);
         let mine = mem::take(&mut self.folders);
         self.folders = merged(mine, &was.folders, &now.folders);
@@ -896,6 +944,7 @@ impl Draft {
             Edit::Leave(path) => self.folders.retain(|one| *one != path),
             Edit::On(on) => self.on = on,
             Edit::Watches(watches) => self.watches = watches,
+            Edit::Anime(on) => self.anime = self.anime.map(|_| on),
             Edit::Regular(regular) => self.regular = regular,
             Edit::Every(minutes) => self.every_minutes = minutes,
             Edit::Now(now) => self.now = now,
@@ -974,6 +1023,7 @@ impl Draft {
             folders: self.folders.clone(),
             on: self.on,
             watches: self.watches,
+            anime: self.anime,
             regular: self.regular,
             every_minutes,
             seen: self.id.map(|_| self.began.clone()),
@@ -1006,6 +1056,7 @@ mod tests {
             kind: Kind::Films,
             on: true,
             watches: true,
+            anime: None,
             regular: true,
             every_minutes: 60,
             folders: vec![Folder {
@@ -1090,6 +1141,23 @@ mod tests {
     }
 
     #[test]
+    fn add_library_only_offers_enabled_presets() {
+        let mut libraries = Libraries::default();
+        assert_eq!(libraries.choices().collect::<Vec<_>>(), Kind::ALL);
+        libraries.presets = vec![Kind::Anime, Kind::Music, Kind::Music];
+        assert_eq!(
+            libraries.choices().collect::<Vec<_>>(),
+            [Kind::Films, Kind::Series, Kind::Music, Kind::Anime]
+        );
+        let mut draft = Draft::new();
+        draft.edit(Edit::Kind(Kind::Music));
+        assert_eq!(draft.name, "Music");
+        draft.edit(Edit::Name("Library for the house".into()));
+        draft.edit(Edit::Kind(Kind::Anime));
+        assert_eq!(draft.name, "Library for the house");
+    }
+
+    #[test]
     fn a_disk_says_what_is_on_it() {
         let mut series = library();
         series.name = "Series".into();
@@ -1100,6 +1168,7 @@ mod tests {
             free: 1 << 40,
         };
         let all = Libraries {
+            presets: Vec::new(),
             all: vec![library(), series],
             disks: vec![disk],
         };
@@ -1119,6 +1188,7 @@ mod tests {
     #[test]
     fn a_form_goes_on_from_what_somebody_else_saved() {
         let mut all = Libraries {
+            presets: Vec::new(),
             all: vec![library()],
             disks: Vec::new(),
         };
@@ -1140,6 +1210,7 @@ mod tests {
             folders: vec!["/mnt/new".into(), "/mnt/moved".into()],
             on: true,
             watches: false,
+            anime: None,
             regular: true,
             every_minutes: 90,
             seen: Some(all.all[0].seen()),

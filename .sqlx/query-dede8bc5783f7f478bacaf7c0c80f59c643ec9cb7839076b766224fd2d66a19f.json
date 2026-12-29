@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_episode_slices SET active=true\n                        WHERE library_id=$1 AND item_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dede8bc5783f7f478bacaf7c0c80f59c643ec9cb7839076b766224fd2d66a19f"
+}

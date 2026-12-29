@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH clock AS (\n                UPDATE ferrex.catalog_play_queues SET position_ms=$5,finished=$6,updated_at=clock_timestamp()\n                 WHERE account_id=$1 AND library_id=$2 AND active_item=$3 AND lease_id=$7\n             )\n             INSERT INTO ferrex.catalog_viewers AS v\n                (account_id,library_id,item_id,plays,last_play,position_ms,finished)\n             VALUES($1,$2,$3,$4,now(),$5,$6)\n             ON CONFLICT(account_id,library_id,item_id) DO UPDATE SET\n                plays=v.plays+excluded.plays,last_play=excluded.last_play,\n                position_ms=excluded.position_ms,finished=excluded.finished",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fafa10f2ae9bb8c025fc04895b72b2b4c3363b421e6cf98765f4bd5bfbb663ed"
+}

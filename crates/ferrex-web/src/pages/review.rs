@@ -30,6 +30,9 @@ const WIDEST: usize = 320;
 pub fn view(bench: Bench) -> Parts {
     let desk = bench.desk.read();
     let review = &desk.console.review;
+    if review.local.visible() {
+        return local_review(bench);
+    }
     let Some(known) = review.known() else {
         let Some(why) = review.trouble() else {
             return Parts::waiting();
@@ -93,7 +96,15 @@ fn groups(bench: Bench, known: &Review) -> Element {
 fn libraries(bench: Bench) -> Option<Element> {
     let desk = bench.desk.read();
     let all = &desk.console.libraries.as_ref()?.all;
-    if all.len() < 2 {
+    if all.len() < 2
+        && !all.iter().any(|library| {
+            matches!(
+                library.kind,
+                ferrex_console::libraries::Kind::Music
+                    | ferrex_console::libraries::Kind::Anime
+            )
+        })
+    {
         return None;
     }
     let every = (String::new(), "All libraries".to_owned());
@@ -445,4 +456,157 @@ fn part(bench: Bench, name: &str, words: &str, code: Option<&str>) -> Element {
             {code}
         }
     }
+}
+
+fn local_review(bench: Bench) -> Parts {
+    use ferrex_console::review::local::Action;
+    let desk = bench.desk.read();
+    let form = &desk.console.review.local;
+    let edit = Message::LocalReview;
+    let find = Field {
+        id: "review-local-query".into(),
+        name: "Find local files".into(),
+        text: form.query.clone(),
+        placeholder: "File, title or credit".into(),
+        ..Field::default()
+    }
+    .view(
+        move |value| bench.act(Message::LocalReview(Action::Query(value))),
+        Some(Box::new(move || {
+            bench.act(Message::LocalReview(Action::Find))
+        })),
+        None,
+    );
+    let filters = footer(
+        bench,
+        [
+            action("Find")
+                .busy(form.busy())
+                .on_press(edit(Action::Find)),
+            action(if form.edited {
+                "All files"
+            } else {
+                "Edited only"
+            })
+            .on_press(edit(Action::Edited)),
+            action(if form.count() == form.rows().len() {
+                "Clear"
+            } else {
+                "Select page"
+            })
+            .on_press(edit(Action::All)),
+        ],
+    );
+    let files = form.rows().iter().map(|entry| {
+        let id = entry.target.id;
+        let selected = form.picked(id);
+        rsx! {
+            button { key:"{id}", r#type:"button", class:if selected { "selected" },
+                "aria-pressed":"{selected}",onclick:move |_| bench.act(Message::LocalReview(Action::Select(id))),
+                span { "{entry.current}" }
+                small { class:"dim",
+                    if entry.retain_audio==Some(true) { "Confirmed · " }
+                    if entry.retain_audio==Some(false) { "Changed file · " }
+                    if entry.corrected { "Edited · " }
+                    "{entry.filename}"
+                }
+            }
+        }
+    });
+    let list = rsx! {
+        {libraries(bench)}
+        div { class:"filters", {find} }
+        {filters}
+        div { class:"scroll groups", {files}
+            if form.more() { {action("Next page").on_press(edit(Action::Next)).view(bench)} }
+        }
+    };
+    let heading = format!("{} selected", form.count());
+    let controls = if let Some(rows) = form.comparison() {
+        let changes = rows.iter().map(|row| {
+            let after = row.proposed.as_deref().unwrap_or_default();
+            rsx! { div { class:"statement",
+                h4 { "{row.filename}" }
+                p { class:"dim", "Current · {row.current}" }
+                p { "Proposed · {after}" }
+            } }
+        });
+        let apply = footer(
+            bench,
+            [
+                action("Back to editing").on_press(edit(Action::Cancel)),
+                action("Apply corrections")
+                    .lead()
+                    .busy(form.busy())
+                    .on_press(edit(Action::Apply)),
+            ],
+        );
+        rsx! { {changes} {apply} }
+    } else if form.count() > 0 {
+        let selected = form.rows().iter().filter(|r| form.picked(r.target.id));
+        let undo = selected.clone().all(|r| r.undo);
+        let selected = selected.take(3).map(|row| {
+            rsx! {
+                div { class:"statement",
+                    h4 { "{row.filename}" }
+                    p { class:"dim", "Scanned · {row.scanned}" }
+                    if row.corrected { p { "Current · {row.current}" } }
+                }
+            }
+        });
+        let fields = form.form().map(|(key,value)| {
+            let name = key.label(form.music);
+            let input = Field {
+                id:format!("local-{key:?}"), name:name.to_owned(), text:value.to_string(),
+                placeholder:"Keep current".into(), ..Field::default()
+            }.view(move |text| bench.act(Message::LocalReview(Action::Edit(key,text))),None,None);
+            rsx! { div { class:"another", span { class:"dim", "{name}" } {input} } }
+        });
+        let compare = footer(
+            bench,
+            [
+                action("Preview")
+                    .lead()
+                    .busy(form.busy())
+                    .on_press(edit(Action::Preview)),
+                action("Preview undo")
+                    .off(!undo)
+                    .on_press(edit(Action::Undo)),
+                action("Restore scanned tags").on_press(edit(Action::Reset)),
+            ],
+        );
+        let confirmation = form.retag_label().map(|name| {
+            footer(
+                bench,
+                [action(name).busy(form.busy()).on_press(edit(Action::Retag))],
+            )
+        });
+        let lookup = form.lookup().map(|name| {
+            footer(
+                bench,
+                [action(name)
+                    .busy(form.busy())
+                    .on_press(edit(Action::Lookup))],
+            )
+        });
+        let scenes =
+            (!form.music && (3..=6).contains(&form.count())).then(|| {
+                footer(
+                    bench,
+                    [action("Find openings and endings")
+                        .busy(form.busy())
+                        .on_press(edit(Action::DetectScenes))],
+                )
+            });
+        rsx! { {selected} {confirmation} {lookup} {scenes} p { "Blank fields keep their current values. Files stay unchanged." } {fields} {compare} }
+    } else {
+        rsx! { p { "Select one or more files to review their tags and placement." } }
+    };
+    Parts::new(rsx! {
+        {bar("Review",&heading,vec![])}
+        div { class:"scroll",
+            if let Some(message) = &form.notice { p { role:"status", "{message}" } }
+            {controls}
+        }
+    }).list(LIST,list)
 }

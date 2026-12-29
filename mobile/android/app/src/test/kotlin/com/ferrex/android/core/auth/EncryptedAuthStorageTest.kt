@@ -51,6 +51,27 @@ class EncryptedAuthStorageTest {
         assertFalse(storage.commitSession(record))
     }
 
+    @Test
+    fun aDownloadKeyBelongsToOneRememberedLoginAndSurvivesOnlyItsOwnRotations() {
+        val prefs = Preferences()
+        val storage = EncryptedAuthStorage { prefs.instance }
+        val token = AuthTokens("access", "refresh", userId = "user")
+        assertTrue(storage.storeNewLogin(token, "name", "first-login"))
+        assertNull(storage.downloads("first-login", "user", "host", create = false))
+        val saved = mapOf("copy_key" to "secret", "copy_installation" to "installation", "copy_server" to "host")
+        prefs.memory.putAll(saved)
+        assertTrue(storage.storeRefreshedTokens(AuthTokens("rotation", "refresh2"), "first-login"))
+        saved.forEach { (k, v) -> assertEquals(v, prefs.disk[k]) }
+        assertNull(storage.downloads("first-login", "user", "other-host", create = false))
+        assertNull(storage.downloads("first-login", "other-user", "host", create = false))
+        assertNull(storage.downloads("different", "user", "host", create = false))
+        assertTrue(storage.storeNewLogin(token, "name", "second-login"))
+        saved.keys.forEach { assertNull(prefs.disk[it]) }
+        prefs.memory.putAll(saved)
+        assertTrue(storage.clearTokens())
+        saved.keys.forEach { assertNull(prefs.disk[it]) }
+    }
+
     /** Models commit failure with changed in-memory preferences but unchanged disk. Not crypto/framework proof. */
     private class Preferences {
         val memory = mutableMapOf<String, Any?>()
@@ -67,6 +88,7 @@ class EncryptedAuthStorageTest {
             lateinit var editor: SharedPreferences.Editor
             editor = proxy { name, args -> when (name) {
                 "putString", "putBoolean" -> { staged[args[0] as String] = args[1]; editor }
+                "remove" -> { staged[args[0] as String] = null; editor }
                 "commit" -> {
                     commits++
                     staged.forEach { (key, value) -> if (value == null) memory.remove(key) else memory[key] = value }

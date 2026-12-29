@@ -22,6 +22,7 @@ use crate::{
 pub struct PostgresLibraryRepository {
     pool: PgPool,
     author: Author,
+    anime: Option<(bool, bool)>,
 }
 
 impl PostgresLibraryRepository {
@@ -29,6 +30,7 @@ impl PostgresLibraryRepository {
         Self {
             pool,
             author: Author::default(),
+            anime: None,
         }
     }
 
@@ -36,6 +38,24 @@ impl PostgresLibraryRepository {
     pub fn by(mut self, author: Author) -> Self {
         self.author = author;
         self
+    }
+
+    /// Compare and save this preference under the same lock as the name
+    /// and folders. Missing means that the caller does not manage profiles.
+    pub fn with_anime(mut self, change: Option<(bool, bool)>) -> Self {
+        self.anime = change;
+        self
+    }
+
+    /// Only called for an enabled operator console.
+    pub async fn anime_libraries(&self, reader: Uuid) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar!(
+            "SELECT id FROM libraries WHERE anime_profile
+                AND ferrex.content_account_can_read_library($1, id)",
+            reader,
+        )
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     fn pool(&self) -> &PgPool {
@@ -227,6 +247,16 @@ impl LibraryRepository for PostgresLibraryRepository {
         Self::find(self.pool(), id).await
     }
 
+    async fn anime_profile(&self, id: LibraryId) -> Result<bool> {
+        Ok(sqlx::query_scalar!(
+            "SELECT anime_profile FROM libraries WHERE id = $1",
+            id.as_uuid(),
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false))
+    }
+
     async fn list_libraries(&self) -> Result<Vec<Library>> {
         let rows = sqlx::query!(
             r#"
@@ -364,11 +394,31 @@ impl LibraryRepository for PostgresLibraryRepository {
             }
             MediaError::Internal(format!("Failed to update library: {}", e))
         })?;
+        let (mut previous, mut next) = (settings(&before), settings(&library));
+        if let Some((seen, wanted)) = self.anime {
+            let saved = sqlx::query!(
+                "UPDATE libraries SET anime_profile = $2
+                 WHERE id = $1 AND anime_profile = $3
+                    AND library_type IN ('movies', 'tvshows')",
+                id.as_uuid(),
+                wanted,
+                seen,
+            )
+            .execute(&mut *tx)
+            .await?;
+            if saved.rows_affected() != 1 {
+                return Err(MediaError::Conflict(
+                    "Anime matching changed. Look at the library again before saving".into(),
+                ));
+            }
+            previous["anime_profile"] = json!(seen);
+            next["anime_profile"] = json!(wanted);
+        }
         let change = Change::edit(
             "library.update",
             Target::library(id, &library.name),
-            settings(&before),
-            settings(&library),
+            previous,
+            next,
             |names| format!("Changed the library {}: {names}", library.name),
         );
         self.author.record(&mut *tx, change).await?;

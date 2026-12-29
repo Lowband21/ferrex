@@ -40,6 +40,7 @@ private struct MemberLabelStyle: LabelStyle {
 }
 
 private struct CollectionList: View {
+    @Environment(BrowseStore.self) private var store: BrowseStore?
     let collection: BrowseID?
     let features: LiveFeatureData
     let session: FeatureSession
@@ -131,7 +132,17 @@ private struct CollectionList: View {
                         }
                         if rows.isEmpty { Text("This collection has no available titles.") }
                         ForEach(rows) { row in
-                            if let title = row.title, let route = row.route {
+                            if let title = row.title, let target = row.catalog, let store {
+                                Button {
+                                    guard features.session == session, store.authority == session.scope.authority,
+                                          session.scope.permits(target.library),
+                                          navigator.shell.isCurrent(navigator.caller) else { return }
+                                    store.selectedCatalogTitle = target
+                                    navigator.shell.select(.libraries)
+                                } label: {
+                                    Label(title, systemImage: "play.rectangle")
+                                }
+                            } else if let title = row.title, let route = row.route {
                                 Button {
                                     guard features.session == session else { return }
                                     navigator.openDetail(route, title: title, caller: navigator.caller, leaving: nil)

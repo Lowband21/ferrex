@@ -87,6 +87,7 @@ public final class NativeAuthorityOwner {
     private var cachePermit: ScopedContentCache.Permit?
     private var currentMedia: UUID?
     private var catalogMedia: NativeMediaSession?
+    private var savedMediaLogin: UUID?
 
     /// The request whose item is loaded (`currentMedia` is its file).
     private var currentRequest: NativePlaybackRequest?
@@ -538,7 +539,7 @@ public final class NativeAuthorityOwner {
     /// kept, parked at its position, and Play loads it again once permits are
     /// bound again. `keepingItem` is false when the session itself ends.
     private func revoke(retireConnection: Bool, keepingItem: Bool = true) {
-        releaseCatalogMedia()
+        if savedMediaLogin == nil || !keepingItem || endingSession { releaseCatalogMedia() }
         let interrupted = keepingItem && !endingSession ? interruptedItem() : nil
         if interrupted != nil { reportProgress() }
         lifetime?.revoke()
@@ -3122,7 +3123,7 @@ extension NativeAuthorityOwner {
     /// ordinary engine, parked item and journal untouched. Retire this media
     /// session synchronously with the owner or before ordinary playback.
     public func bindCatalogMedia(_ proposed: NativeMediaSession, for identity: NativeSessionIdentity,
-                                 until deadline: UInt64, video: Bool) throws {
+                                 until deadline: UInt64, video: Bool, localDecoder: Bool = false) throws {
         let now = HostClock.sample().continuousUS
         guard session.state.identity == identity, nativelyVerified, let verifiedDeadline,
               currentMedia == nil, loading == nil, parked == nil, requested == nil, media.routeUserCommand == nil,
@@ -3137,8 +3138,72 @@ extension NativeAuthorityOwner {
         // A bounded range proves the particular part is still admitted.
         // It can shorten the verified session's deadline, never extend it.
         proposed.audioOnly = !video
-        proposed.authorize(title: video ? "Personal video" : "Audio",
-                           validUntilContinuousUS: min(verifiedDeadline, deadline, now + 7_000_000))
+        proposed.authorize(title: proposed.listeningTitle ?? (video ? "Video" : "Audio"),
+                           validUntilContinuousUS: min(verifiedDeadline, deadline, now + 7_000_000),
+                           observationSource: localDecoder ? .localDecoder : .avPlayer)
+    }
+
+    /// A saved copy has no authenticated transport. Recover the device
+    /// key only for this selected, remembered, full login. This cannot
+    /// publish a connection, cache permit, remote controller or bearer.
+    private var savedScope: SessionVault.Scope? {
+        guard let selected, let account = selected.account, !stopping, !endingSession,
+              signingOut == nil else { return nil }
+        switch session.state {
+        case .ready(let identity):
+            guard identity.scope == .full, identity.account == account else { return nil }
+        case .failed(let failure):
+            guard failure.recoversAutomatically || failure == .localNetworkDenied else { return nil }
+        case .idle, .connecting: break
+        default: return nil
+        }
+        return .init(server: selected.server, account: account)
+    }
+
+    public func permitsSavedMedia(_ key: SessionVault.SavedLogin) -> Bool {
+        guard savedScope == key.scope else { return false }
+        if let login = credential {
+            guard login.scope == .full, login.loginGeneration == key.generation else { return false }
+        }
+        if let identity = session.state.identity {
+            return identity.loginGeneration == key.generation && identity.access.serverId == key.server
+        }
+        return true
+    }
+
+    public func savedLogin(create: Bool = false) async throws -> SessionVault.SavedLogin? {
+        guard let scope = savedScope else { return nil }
+        let fresh = session.state.identity
+        if create && (!nativelyVerified || fresh?.scope != .full) { throw NativeRequestError.stale }
+        let saved = try await vault.savedLogin(scope: scope, createFor: create ? fresh?.access.serverId : nil,
+                                               generation: fresh?.loginGeneration)
+        guard let saved, permitsSavedMedia(saved) else { return nil }
+        return saved
+    }
+
+    /// A short renewable local deadline bounds already-buffered samples.
+    /// This is never passed to the network or the ordinary media engine.
+    public func bindSavedMedia(_ proposed: NativeMediaSession, key: SessionVault.SavedLogin,
+                               title: String, until deadline: UInt64, video: Bool, localDecoder: Bool = false) throws {
+        let now = HostClock.sample().continuousUS
+        guard permitsSavedMedia(key), currentMedia == nil, loading == nil, parked == nil,
+              requested == nil, media.routeUserCommand == nil, deadline > now,
+              catalogMedia == nil || (catalogMedia === proposed && savedMediaLogin == key.id)
+        else { throw NativeRequestError.stale }
+        if catalogMedia == nil {
+            try proposed.start(observeSystemEvents: platformEvents)
+            media.removeRemoteCommands()
+            proposed.onMediaServicesReset = { [weak proposed] in proposed?.revoke() }
+            catalogMedia = proposed
+            savedMediaLogin = key.id
+        }
+        proposed.audioOnly = !video
+        proposed.authorize(title: title, validUntilContinuousUS: min(deadline, now + 7_000_000),
+                           observationSource: localDecoder ? .localDecoder : .avPlayer)
+    }
+
+    public func activateSavedAudio(_ current: NativeMediaSession, key: SessionVault.SavedLogin) -> Bool {
+        permitsSavedMedia(key) && savedMediaLogin == key.id && catalogMedia === current && current.activateForPlayback()
     }
 
     public func activateCatalogAudio(_ current: NativeMediaSession) -> Bool {
@@ -3152,6 +3217,7 @@ extension NativeAuthorityOwner {
     private func releaseCatalogMedia() {
         guard let ending = catalogMedia else { return }
         catalogMedia = nil
+        savedMediaLogin = nil
         ending.stop()
         if platformEvents && !stopping { media.registerRemoteCommands() }
     }

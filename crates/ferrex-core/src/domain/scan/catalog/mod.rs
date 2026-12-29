@@ -1,14 +1,23 @@
 //! Provider-independent inventory and local evidence. Manual scans and
 //! filesystem notifications use the same directory listing and resolver.
 //! Discovery assigns no library item or provider identity.
+mod anime;
 mod artwork;
+mod cue;
+mod lyrics;
+pub(crate) mod m3u;
+mod music;
+mod tag_reader;
+pub(super) use anime::profile_address;
+pub use anime::{EpisodeSlice, Theme};
+pub use music::VideoLink;
 mod metadata;
 pub use crate::infra::media::catalog_file as path;
 mod probe;
 
 pub use artwork::{Artwork, ArtworkSlot, Picture, Selection};
 pub use metadata::{LocalFields, Upload};
-pub use probe::{MediaTools, StreamFacts};
+pub use probe::{CONTAINERS, MediaTools, ProbeNotes, StreamFacts};
 
 use super::actors::folder::{
     ScannerFileFilterPolicy, ignore_rules::IgnoreRules, is_hidden, is_hidden_in,
@@ -29,6 +38,7 @@ pub fn local_kind(family: LibraryFamily) -> Option<ItemKind> {
         LibraryFamily::PersonalVideos => ItemKind::PersonalVideo,
         LibraryFamily::CreatorVideos => ItemKind::Upload,
         LibraryFamily::Music => ItemKind::Recording,
+        LibraryFamily::MixedVideo => ItemKind::Movie,
         LibraryFamily::Audiobooks => ItemKind::Audiobook,
         LibraryFamily::Podcasts => ItemKind::PodcastEpisode,
         LibraryFamily::Movies
@@ -85,12 +95,14 @@ pub struct Candidate {
     pub observed: path::Observation,
     unique_stem: bool,
     single_owner: bool,
+    cue_sheet: Option<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct Folder {
     pub directories: Vec<PathBuf>,
     pub candidates: Vec<Candidate>,
+    pub(crate) playlists: Vec<PathBuf>,
 }
 
 /// Paths returned here are relative to `root`. Fail the listing on an I/O
@@ -124,6 +136,7 @@ pub(crate) async fn list_selected(
         return Ok(Folder {
             directories: Vec::new(),
             candidates: Vec::new(),
+            playlists: Vec::new(),
         });
     }
     if tokio::fs::canonicalize(&dir).await? != dir {
@@ -133,6 +146,8 @@ pub(crate) async fn list_selected(
         IgnoreRules::load(root, &dir, filters.ignored_path_patterns()).await?;
     let mut listing = tokio::fs::read_dir(&dir).await?;
     let mut directories = Vec::new();
+    let mut playlists = Vec::new();
+    let mut cues = Vec::new();
     let mut files = Vec::new();
     let mut stems = HashMap::new();
     while let Some(entry) = listing.next_entry().await? {
@@ -147,6 +162,21 @@ pub(crate) async fn list_selected(
         }
         if kind.is_dir() {
             directories.push(path);
+        } else if kind.is_file()
+            && family == LibraryFamily::Music
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+        {
+            cues.push(path);
+        } else if kind.is_file()
+            && family == LibraryFamily::Music
+            && m3u::matches(&path)
+        {
+            if selected.is_none_or(|files| files.contains(&path)) {
+                playlists.push(path);
+            }
         } else if kind.is_file() && consider(&path, filters) {
             *stems
                 .entry(path.file_stem().unwrap_or_default().to_owned())
@@ -163,7 +193,13 @@ pub(crate) async fn list_selected(
         let observed = path::observe(root, &relative).await?;
         let unique_stem =
             stems.get(relative.file_stem().unwrap_or_default()) == Some(&1);
+        let cue_sheet = cues
+            .iter()
+            .find(|p| p.file_stem() == relative.file_stem())
+            .or_else(|| if cues.len() == 1 { cues.first() } else { None })
+            .cloned();
         candidates.push(Candidate {
+            cue_sheet,
             root: root.to_owned(),
             relative,
             family,
@@ -175,6 +211,7 @@ pub(crate) async fn list_selected(
     Ok(Folder {
         directories,
         candidates,
+        playlists,
     })
 }
 
@@ -204,20 +241,101 @@ impl Candidate {
         tools: &MediaTools,
         existing: Option<StreamFacts>,
     ) -> Result<Inspection> {
-        let kind = local_kind(self.family).ok_or_else(|| {
+        let mut kind = local_kind(self.family).ok_or_else(|| {
             MediaError::InvalidMedia("unsupported_catalog_family".into())
         })?;
         let streams = match existing {
             Some(known) => Some(known),
             None => tools
-                .inspect(&self.root, &self.relative, &self.observed)
+                .inspect(
+                    &self.root,
+                    &self.relative,
+                    &self.observed,
+                    self.family == LibraryFamily::Music,
+                )
                 .await
                 .ok(),
         };
         let item = if let Some(facts) =
             streams.as_ref().filter(|s| kind.accepts(s.content))
         {
-            let metadata = metadata::Metadata::load(&self).await;
+            let mut metadata = metadata::Metadata::load(&self).await;
+            match self.family {
+                LibraryFamily::Music => {
+                    let mut music = facts.notes.music.clone();
+                    let mut lyrics = facts.notes.lyrics.clone();
+                    match music::sidecars(
+                        &self,
+                        &mut music,
+                        &mut lyrics,
+                        &mut metadata.sidecars,
+                    )
+                    .await
+                    {
+                        Ok(link) => metadata.fields.video_link = link,
+                        Err(()) => metadata.invalid = true,
+                    }
+                    if !music.video
+                        && let Some(path) = &self.cue_sheet
+                    {
+                        metadata.sidecars.push(path.clone());
+                        if cue::load(&self, path, &mut music).await.is_err() {
+                            metadata.invalid = true;
+                        }
+                    }
+                    metadata.fields.folders = music::folders(&self);
+                    metadata.fields.album_key = music::album_key(&self, &music);
+                    metadata.fields.album.clone_from(&music.album);
+                    if facts.title.is_none() && music.cue_tracks.len() == 1 {
+                        metadata.fields.title =
+                            Some(music.cue_tracks[0].title.clone());
+                    }
+                    metadata.fields.notes =
+                        Some(crate::api::types::catalog::MediaNotes {
+                            music: Some(music),
+                            lyrics,
+                            ..Default::default()
+                        });
+                }
+                LibraryFamily::MixedVideo => {
+                    match anime::load(
+                        &self,
+                        facts,
+                        &mut metadata.fields.title,
+                        &mut metadata.sidecars,
+                    )
+                    .await
+                    {
+                        Ok((anime, markers, episodes, themes)) => {
+                            metadata.fields.episodes = episodes;
+                            metadata.fields.themes = themes;
+                            if anime.episode.is_some() {
+                                kind = ItemKind::Episode;
+                            }
+                            metadata.fields.notes =
+                                Some(crate::api::types::catalog::MediaNotes {
+                                    anime: Some(anime),
+                                    markers,
+                                    ..Default::default()
+                                });
+                        }
+                        Err(()) => metadata.invalid = true,
+                    }
+                }
+                _ => {}
+            }
+            if let Some(notes) = &mut metadata.fields.notes
+                && serde_json::to_vec(notes)?.len()
+                    > crate::api::types::catalog::MAX_NOTES_BYTES
+            {
+                notes.lyrics = None;
+                if serde_json::to_vec(notes)?.len()
+                    > crate::api::types::catalog::MAX_NOTES_BYTES
+                {
+                    metadata.fields.notes = None;
+                    metadata.invalid = true;
+                }
+            }
             let mut artwork = Vec::new();
             for slot in [
                 ArtworkSlot::Cover,
@@ -240,7 +358,7 @@ impl Candidate {
             if self.family != LibraryFamily::PersonalVideos {
                 fields.creator =
                     fields.creator.or_else(|| facts.artist.clone());
-                fields.album = facts.album.clone();
+                fields.album = fields.album.or_else(|| facts.album.clone());
             }
             Some(LocalItem {
                 kind,

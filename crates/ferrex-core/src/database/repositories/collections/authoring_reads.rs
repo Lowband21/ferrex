@@ -429,7 +429,9 @@ impl PostgresCollectionRepository {
         id: CollectionId,
     ) -> Result<Vec<CollectionEditableMember>> {
         let bound = BROWSE_MEMBER_LIMIT as i64 + 1;
-        let rows = sqlx::query!("SELECT item_key,media_id,title_snapshot,media_type::text AS \"media_type!\" FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key,id LIMIT $2", id.0, bound).fetch_all(&mut *connection).await?;
+        let rows = sqlx::query!("SELECT item_key,media_id,CASE WHEN EXISTS(
+            SELECT FROM ferrex.catalog_video_keys k WHERE k.id=collection_manual_memberships.media_id
+        ) THEN NULL ELSE title_snapshot END AS title_snapshot,media_type::text AS \"media_type!\" FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key,id LIMIT $2", id.0, bound).fetch_all(&mut *connection).await?;
         if rows.len() > BROWSE_MEMBER_LIMIT {
             return Err(MediaError::Conflict(
                 "collection_edit_snapshot_too_large".into(),

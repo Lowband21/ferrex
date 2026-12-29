@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_groups SET needs_summary=false WHERE library_id=$1 AND item_id=ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7f4d92311c2bb36110163fb9598d1fa46339e3efd560ea27fae7a1837e9331f5"
+}

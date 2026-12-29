@@ -192,7 +192,16 @@ fn form(bench: Bench, draft: &Draft) -> Element {
     };
     let asks = draft.asks().iter().map(|one| blank(bench, draft, one));
     let level = (draft.part == Part::Key).then(|| {
-        let levels = May::ALL.map(|may| (may, may.title().to_owned()));
+        let levels = May::levels(
+            bench
+                .desk
+                .read()
+                .console
+                .connections
+                .as_ref()
+                .map(|all| all.music_sources.as_slice())
+                .unwrap_or_default(),
+        );
         let levels = segments(levels, &draft.may, false, move |may| {
             edit(Edit::May(may));
         });

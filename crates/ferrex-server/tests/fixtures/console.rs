@@ -42,7 +42,10 @@ impl Console {
         Self::start(pool, app.await?).await
     }
 
-    async fn start(pool: &PgPool, app: common::TestApp) -> Result<Self> {
+    pub(super) async fn start(
+        pool: &PgPool,
+        app: common::TestApp,
+    ) -> Result<Self> {
         let (_, state, folder) = app.into_parts();
         // It takes orders for scans, but nobody works on them.
         state

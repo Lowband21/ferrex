@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_items SET title=$3\n                     WHERE library_id=$1 AND id=$2 AND NOT title_pinned AND title<>$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "adb136d7b3e47cb8dfa4a29b7458b40c87ab8b8ab9f25e73f27960b580cceb0d"
+}

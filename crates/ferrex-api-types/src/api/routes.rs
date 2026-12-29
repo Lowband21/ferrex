@@ -36,16 +36,31 @@ pub mod v1 {
     pub mod catalog {
         pub const LIBRARIES: &str = v1_path!("/catalog/libraries");
         pub const MANAGE: &str = v1_path!("/catalog/manage");
+        pub const DISCOVERY: &str = v1_path!("/catalog/discovery");
+        pub const PLAY_QUEUE: &str = v1_path!("/catalog/play-queue");
+        pub const PLAYLISTS: &str = v1_path!("/catalog/playlists");
+        pub const LISTENING_TRANSFER: &str =
+            v1_path!("/catalog/listening-transfer");
+        pub const OFFLINE: &str = v1_path!("/catalog/offline");
+        pub const OFFLINE_EVENT: &str = v1_path!("/catalog/offline/event");
+        pub const ROOM: &str = v1_path!("/catalog/room");
+        pub const VIEWER: &str = v1_path!("/catalog/viewer");
         pub const MEMBERSHIP: &str = v1_path!("/catalog/membership");
         pub const SCAN: &str = v1_path!("/catalog/libraries/{library}/scan");
         pub const PAGE: &str = v1_path!("/catalog/page");
         pub const CHANGES: &str = v1_path!("/catalog/changes");
         pub const CHILDREN: &str = v1_path!("/catalog/children");
         pub const DETAIL: &str = v1_path!("/catalog/detail");
+        pub const COLLECTION_VIDEO: &str =
+            v1_path!("/catalog/collection-video");
+        pub const VIDEO_SELECTION: &str = v1_path!("/catalog/video-selection");
         pub const OPEN: &str = v1_path!("/catalog/open");
         pub const POSITION: &str = v1_path!("/catalog/position");
         pub const ARTWORK: &str =
             v1_path!("/catalog/{library}/{item}/artwork/{slot}/{revision}");
+        pub const LISTEN: &str = v1_path!(
+            "/catalog/{library}/{item}/{edition}/{rendition}/{part}/{manifest_revision}/{asset_revision}/audio/{kbps}"
+        );
         pub const RESOURCE: &str = v1_path!(
             "/catalog/{library}/{item}/{edition}/{rendition}/{part}/{manifest_revision}/{asset_revision}"
         );

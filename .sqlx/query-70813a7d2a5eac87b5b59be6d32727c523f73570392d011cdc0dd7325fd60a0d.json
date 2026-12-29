@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_history(account_id,library_id,item_id,session_id,\n                first_play,last_play,finished,played_ms,counted_at,offline_event,offline_revision)\n             VALUES($1,$2,$3,$4,$5,$5,$6,$7,CASE WHEN $8 THEN $5::timestamptz ELSE NULL END,$9,$10)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Bool",
+        "Int8",
+        "Bool",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "70813a7d2a5eac87b5b59be6d32727c523f73570392d011cdc0dd7325fd60a0d"
+}

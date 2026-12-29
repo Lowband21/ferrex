@@ -9,11 +9,12 @@ impl PostgresCatalogRepository {
         tx: &mut PgConnection,
         library: LibraryId,
         asset: AssetId,
+        family: LibraryFamily,
         content: Content,
         local: LocalItem,
         previous: Option<&Previous>,
     ) -> Result<bool> {
-        if !local.kind.accepts(content) {
+        if !family.accepts_kind(local.kind) || !local.kind.accepts(content) {
             return Err(invalid());
         }
         let existing = previous.and_then(|p| p.item);
@@ -21,7 +22,51 @@ impl PostgresCatalogRepository {
             library,
             item: existing.unwrap_or_else(ItemId::generate),
         };
-        let fields = local.fields;
+        let reviewable =
+            matches!(family, LibraryFamily::Music | LibraryFamily::MixedVideo)
+                && local.fields.notes.is_some()
+                && !local.metadata_invalid;
+        let mut kind = local.kind;
+        let mut fields = local.fields;
+        // A lost database does not have catalog item IDs yet. Recover
+        // reviewed fields only for an unambiguous unchanged local file.
+        let mut recovered = None;
+        if reviewable && existing.is_none() {
+            let mut candidates=sqlx::query!(
+                "SELECT saved.source_id,saved.correction
+                   FROM ferrex.catalog_assets a JOIN ferrex.catalog_deferred_matches saved
+                     ON saved.library_id=a.library_id AND saved.root_path=a.root_path
+                    AND saved.relative_path=a.relative_path AND saved.byte_len=a.byte_len
+                    AND saved.modified_ns=a.modified_ns AND saved.file_key IS NOT DISTINCT FROM a.file_key
+                  WHERE a.library_id=$1 AND a.id=$2 AND saved.input_kind=$3 LIMIT 2",
+                library.0,asset.0,kind.code()
+            ).fetch_all(&mut *tx).await?;
+            let mut revised = fields.clone();
+            if candidates.len() == 1
+                && let Some(row) = candidates.pop()
+                && let Ok(edit) = serde_json::from_value::<LocalCorrection>(
+                    row.correction.clone(),
+                )
+                && edit.valid(family)
+                && let Ok(classification) =
+                    super::corrections::project(kind, &mut revised, &edit)
+                && classification.accepts(content)
+            {
+                recovered = Some((
+                    row.source_id,
+                    row.correction,
+                    edit.prefer_cover == Some(true),
+                    kind,
+                    fields,
+                ));
+                fields = revised;
+                kind = classification;
+            }
+        }
+        if existing.is_some() && reviewable {
+            let edit = Self::remember_source(tx, target, kind, &fields).await?;
+            kind = super::corrections::project(kind, &mut fields, &edit)?;
+        }
         let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&fields)?));
         let previous_key = previous.and_then(|p| p.metadata_key.as_deref());
         let edit_fields = existing.is_none()
@@ -57,15 +102,16 @@ impl PostgresCatalogRepository {
         let revision = if existing.is_some() {
             sqlx::query_scalar!(
                 "UPDATE ferrex.catalog_items SET title=CASE WHEN $3 AND NOT title_pinned THEN $4 ELSE title END,
-                        published_on=CASE WHEN $3 THEN $5 ELSE published_on END
+                        published_on=CASE WHEN $3 THEN $5 ELSE published_on END,
+                        kind=CASE WHEN $3 AND family='mixed_video' THEN $6 ELSE kind END
                   WHERE library_id=$1 AND id=$2 RETURNING revision",
-                library.0,target.item.0,edit_fields,title,fields.published_on
+                library.0,target.item.0,edit_fields,title,fields.published_on,kind.code()
             ).fetch_one(&mut *tx).await?
         } else {
             let revision=sqlx::query_scalar!(
                 "INSERT INTO ferrex.catalog_items(library_id,id,kind,family,title,published_on)
                  VALUES($1,$2,$3,$4,$5,$6) RETURNING revision",
-                library.0,target.item.0,local.kind.code(),local.kind.family().code(),title,fields.published_on
+                library.0,target.item.0,local.kind.code(),family.code(),title,fields.published_on
             ).fetch_one(&mut *tx).await?;
             let edition = EditionId::generate();
             let rendition = RenditionId::generate();
@@ -85,19 +131,46 @@ impl PostgresCatalogRepository {
                 dependencies=CASE WHEN $8 THEN b.dependencies ELSE excluded.dependencies END",
             library.0,asset.0,target.item.0,key,&dependencies,fields.album,edit_fields,local.metadata_invalid
         ).execute(&mut *tx).await?;
+        if let Some((id, patch, preferred, original, evidence)) = recovered {
+            Self::remember_source(tx, target, original, &evidence).await?;
+            let applied=sqlx::query!(
+                "WITH recovered AS (
+                     DELETE FROM ferrex.catalog_deferred_matches
+                      WHERE library_id=$1 AND source_id=$3 AND correction=$4 RETURNING correction
+                 )
+                 UPDATE ferrex.catalog_review_sources AS r SET previous=r.correction,
+                        correction=recovered.correction,revision=r.revision+1,
+                        preferred_at=CASE WHEN $5 THEN now() END
+                   FROM recovered WHERE r.library_id=$1 AND r.item_id=$2",
+                library.0,target.item.0,id,patch,preferred
+            ).execute(&mut *tx).await?.rows_affected();
+            if applied != 1 {
+                return Err(conflict());
+            }
+        } else if existing.is_none() && reviewable {
+            Self::remember_source(tx, target, kind, &fields).await?;
+        }
         if edit_fields {
-            Self::local_evidence(tx, target, local.kind, &fields).await?;
+            Self::local_evidence(tx, target, kind, &fields).await?;
         }
         for changed in art {
             let slot = changed.slot.code();
             match changed.selection {
                 Selection::Selected(pic) => {
                     sqlx::query!(
-                        "INSERT INTO ferrex.catalog_artwork AS a(library_id,item_id,slot,revision,provenance,fingerprint,jpeg,width,height)
-                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(library_id,item_id,slot) DO UPDATE SET
-                         revision=excluded.revision,provenance=excluded.provenance,fingerprint=excluded.fingerprint,
-                         jpeg=excluded.jpeg,width=excluded.width,height=excluded.height WHERE NOT a.pinned",
-                        library.0,target.item.0,slot,revision,pic.provenance,pic.fingerprint,pic.jpeg,pic.width as i32,pic.height as i32
+                        "WITH store AS (
+                             INSERT INTO ferrex.catalog_pictures(library_id,fingerprint,jpeg)
+                             SELECT $1,$6,$7 WHERE $10::boolean ON CONFLICT DO NOTHING
+                         )
+                         INSERT INTO ferrex.catalog_artwork AS a
+                           (library_id,item_id,slot,revision,provenance,fingerprint,jpeg,width,height,picture)
+                         VALUES($1,$2,$3,$4,$5,$6,CASE WHEN NOT $10 THEN $7 END,$8,$9,CASE WHEN $10 THEN $6 END)
+                         ON CONFLICT(library_id,item_id,slot) DO UPDATE SET
+                           revision=excluded.revision,provenance=excluded.provenance,fingerprint=excluded.fingerprint,
+                           picture=excluded.picture,jpeg=excluded.jpeg,width=excluded.width,height=excluded.height
+                         WHERE NOT a.pinned",
+                        library.0,target.item.0,slot,revision,pic.provenance,pic.fingerprint,pic.jpeg,pic.width as i32,pic.height as i32,
+                        matches!(family, LibraryFamily::Music | LibraryFamily::MixedVideo)
                     ).execute(&mut *tx).await?;
                 }
                 Selection::Absent => {
@@ -106,6 +179,11 @@ impl PostgresCatalogRepository {
                 }
                 Selection::Invalid => {}
             }
+        }
+        if let Some(notes) = &fields.notes
+            && (edit_fields || !local.metadata_invalid)
+        {
+            Self::organize(tx, target, kind, &fields, notes).await?;
         }
         Ok(true)
     }
@@ -150,7 +228,12 @@ impl PostgresCatalogRepository {
         let item = target.item.0;
         sqlx::query!("DELETE FROM ferrex.catalog_credits WHERE library_id=$1 AND item_id=$2 AND provenance='local'",
             library,item).execute(&mut *tx).await?;
-        if let Some(creator) = &fields.creator {
+        if let Some(creator) = &fields.creator
+            && fields
+                .notes
+                .as_ref()
+                .is_none_or(|notes| notes.music.is_none())
+        {
             let role = if kind == ItemKind::Recording {
                 "artist"
             } else {

@@ -79,14 +79,20 @@ pub async fn holdings(pool: &PgPool, reader: Uuid) -> Result<Vec<Holding>> {
                (SELECT count(*) FROM movie_references m
                 WHERE m.library_id = l.id)
                + (SELECT count(*) FROM series s
-                  WHERE s.library_id = l.id) AS "titles!",
+                  WHERE s.library_id = l.id)
+               + (SELECT count(*) FROM ferrex.catalog_items i WHERE i.library_id=l.id
+                  AND i.kind IN ('music.recording','film.movie','tv.series')) AS "titles!",
                (SELECT count(*) FROM episode_references e
                 JOIN series s ON s.id = e.series_id
-                WHERE s.library_id = l.id) AS "episodes!",
+                WHERE s.library_id = l.id)
+               + (SELECT count(*) FROM ferrex.catalog_items i WHERE i.library_id=l.id
+                  AND i.kind='tv.episode') AS "episodes!",
                -- A title without its artwork is still a title.
                (SELECT count(*) FROM media_problems p
                 WHERE p.library_id = l.id AND p.resolved_at IS NULL
-                  AND p.kind <> 'artwork') AS "problems!"
+                  AND p.kind <> 'artwork')
+               + (SELECT count(*) FROM ferrex.catalog_assets a WHERE a.library_id=l.id
+                  AND a.issue IS NOT NULL) AS "problems!"
         FROM libraries l
         WHERE ferrex.content_account_can_read_library($1, l.id)
         "#,
@@ -108,7 +114,9 @@ pub async fn sizes(pool: &PgPool) -> Result<Vec<FolderSize>> {
                 FROM media_files f
                 WHERE f.library_id = l.id AND f.is_available
                   AND starts_with(f.file_path, rtrim(p.path, '/') || '/')
-               ) AS "bytes!"
+               ) + (SELECT COALESCE(sum(a.byte_len),0)::bigint
+                   FROM ferrex.catalog_assets a WHERE a.library_id=l.id
+                     AND a.available AND a.root_path=p.path) AS "bytes!"
         FROM libraries l
         CROSS JOIN LATERAL unnest(l.paths) AS p(path)
         "#
@@ -168,6 +176,23 @@ pub async fn ended_scans(
     )
     .fetch_all(pool)
     .await?;
+    let mut scans = scans;
+    let local = sqlx::query_as!(
+        EndedScan,
+        r#"SELECT l.id AS library, w.result AS "status!",
+                  CASE WHEN w.asked THEN 'manual' ELSE 'scheduled' END AS "mode!",
+                  w.began AS "started_at!", w.finished AS "ended_at!",
+                  w.folders AS "folders!", NULL::bigint AS "unchanged?",
+                  w.problems AS "problems!", NULL::text AS "error?", 1::int AS "repeats!"
+             FROM ferrex.libraries l CROSS JOIN LATERAL (
+               SELECT * FROM ferrex.catalog_walks s WHERE s.library_id=l.id
+               ORDER BY s.finished DESC, s.id LIMIT $2
+             ) w
+            WHERE ferrex.content_account_can_read_library($1, l.id)
+            ORDER BY w.finished DESC, w.id"#,
+        reader, each
+    ).fetch_all(pool).await?;
+    scans.extend(local);
     Ok(scans)
 }
 

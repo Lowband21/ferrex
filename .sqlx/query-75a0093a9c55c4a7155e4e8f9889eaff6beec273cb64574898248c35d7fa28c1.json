@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.ord AS \"offset!\",\n                      n.notes#>>'{music,artists,0}' AS \"artist?\",\n                      n.notes#>>'{music,artists,1}' AS \"second?\",\n                      n.notes#>>'{music,album_artists,0}' AS \"lead?\",\n                      n.notes#>>'{music,album}' AS \"album?\",\n                      n.notes#>>'{music,edition}' AS \"edition?\",\n                      n.notes#>>'{music,year}' AS \"year?\",\n                      n.notes#>>'{music,track}' AS \"track?\",\n                      n.notes#>>'{music,disc}' AS \"disc?\",\n                      n.notes#>>'{music,video}' AS \"video?\",\n                      n.notes#>>'{music,duration_ms}' AS \"duration?\"\n                 FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY p(lib,item,ord)\n                 JOIN ferrex.catalog_media_notes n ON n.library_id=p.lib AND n.item_id=p.item",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offset!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "artist?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "second?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "lead?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "album?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "edition?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "year?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "track?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "disc?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "video?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "duration?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "75a0093a9c55c4a7155e4e8f9889eaff6beec273cb64574898248c35d7fa28c1"
+}

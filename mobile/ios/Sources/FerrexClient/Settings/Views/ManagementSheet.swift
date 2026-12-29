@@ -9,7 +9,9 @@ struct ManagementSheet: View {
     let form: ManagementForm
     let browser: CatalogBrowser?
     @Environment(\.scenePhase) private var phase
-    @State private var personal = false
+    @State private var catalogKind: LibraryTypeChoice?
+    private var personal: Bool { catalogKind != nil }
+    private var privateFolder: Bool { managing || catalogKind == .personal }
     @State private var roots = [String]()
     private var busy: Bool { form.busy || ((personal || managing) && browser?.screen.busy == true) }
     private var managing: Bool {
@@ -88,7 +90,7 @@ struct ManagementSheet: View {
                     if case .saveLibrary = action, personal {
                         guard form.target == .library(nil), form.ready, !form.finished,
                               form.session == form.source.session, form.allows("libraries:create"),
-                              let browser, browser.belongs(to: form.source), browser.canCreate, browser.screen.visit.route == .create else { return }
+                              let browser, browser.belongs(to: form.source), browser.canAdd(catalogKind?.preset), browser.screen.preset == catalogKind?.preset, browser.screen.visit.route == .create else { return }
                         let visit = browser.screen.visit
                         let create = CatalogBrowser.Command.create(form.configuration.name, roots)
                         Task {
@@ -103,8 +105,8 @@ struct ManagementSheet: View {
                 Text(summary(action))
             }
         }
-        .privacySensitive(managing || personal)
-        .overlay { if (managing || personal) && phase != .active { Color.black.ignoresSafeArea() } }
+        .privacySensitive(privateFolder)
+        .overlay { if privateFolder && phase != .active { Color.black.ignoresSafeArea() } }
         .interactiveDismissDisabled(busy)
         .task { await form.load() }
         .onDisappear { password = "" }
@@ -238,19 +240,20 @@ struct ManagementSheet: View {
 
     private var libraryKind: Binding<LibraryTypeChoice> {
         Binding(get: {
-            if personal { return .personal }
+            if let catalogKind { return catalogKind }
             return form.configuration.kind == .movie ? .movies : .series
         }, set: { kind in
             guard form.target == .library(nil) else { return }
-            if kind == .personal {
-                guard !personal, let browser, browser.canCreate else { return }
+            if kind == .personal || kind.preset != nil {
+                guard catalogKind != kind, let browser, browser.canAdd(kind.preset) else { return }
                 browser.deselect()
-                personal = true
+                catalogKind = kind
+                roots = []
                 let visit = browser.screen.visit
-                Task { await browser.act(.go(.create), shown: visit) }
+                Task { await browser.act(.adding(kind.preset), shown: visit) }
             } else {
                 if personal { browser?.deselect() }
-                personal = false
+                catalogKind = nil
                 roots = []
                 form.configuration.kind = kind == .movies ? .movie : .series
             }
@@ -277,7 +280,7 @@ struct ManagementSheet: View {
         }
         .disabled(!allowed)
         if personal, creating, allowed {
-            if let browser, browser.canCreate {
+            if let browser, browser.canAdd(catalogKind?.preset) {
                 PersonalLibraryFolders(browser: browser, selected: $roots)
                 saveLibrary
             } else {

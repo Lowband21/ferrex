@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_credits AS c\n              WHERE c.library_id=$1 AND c.item_id=$2 AND c.provenance='local'\n                AND c.role<>'creator' AND NOT EXISTS (\n                    SELECT FROM jsonb_to_recordset($3) AS s(role text,position integer)\n                     WHERE s.role=c.role AND s.position=c.position)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31cc68818c56ebf3780a4798d39f07c0de8a67412dd61f262062686c8372e08d"
+}

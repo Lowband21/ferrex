@@ -36,7 +36,8 @@ pub(crate) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
             .icon(match one {
                 Find::Page(page) => sign(*page),
                 Find::Library(_, _, Kind::Films) => Icon::Film,
-                Find::Library(_, _, Kind::Series) => Icon::Tv,
+                Find::Library(_, _, Kind::Series | Kind::Anime) => Icon::Tv,
+                Find::Library(_, _, Kind::Music) => Icon::Library,
                 Find::Person(..) => Icon::User,
                 Find::Connection(..) => Icon::Plug,
                 Find::Watched(_) => Icon::History,

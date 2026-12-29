@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT other.item_id AS \"item!\",other.label AS \"label!\",\n                         (mine.timeline IS NOT NULL AND mine.timeline=other.timeline\n                          AND mine.duration_ms>0 AND other.duration_ms>0\n                          AND abs(mine.duration_ms-other.duration_ms)<=250) AS \"aligned?\"\n                    FROM ferrex.catalog_episode_cuts mine\n                    JOIN ferrex.catalog_episode_cuts other ON other.library_id=mine.library_id\n                      AND other.work=mine.work AND other.item_id<>mine.item_id AND other.available\n                   WHERE mine.library_id=$1 AND mine.item_id=$2\n                   ORDER BY other.preferred DESC,other.version DESC,other.item_id LIMIT 16",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "label!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "aligned?",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "545b9cf38b0a5dcb258d33e84646e7d959c9a8f8ebd7ed8628086af0e8f952b9"
+}

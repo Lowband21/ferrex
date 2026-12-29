@@ -118,8 +118,24 @@ impl CatalogNavigation {
             ) => {
                 library == target
                     && item == parent
-                    && matches!(scheme.as_str(), "season" | "episode")
-                    && self.history.len() <= 4
+                    && matches!(
+                        scheme.as_str(),
+                        "season"
+                            | "episode"
+                            | "absolute"
+                            | "story"
+                            | "broadcast"
+                            | "chronological"
+                            | "release"
+                            | "disc"
+                            | "extras"
+                            | "album"
+                            | "albums"
+                            | "songs"
+                            | "videos"
+                            | "music_videos"
+                    )
+                    && self.history.len() <= 12
             }
             (
                 Children {
@@ -130,6 +146,18 @@ impl CatalogNavigation {
                     item,
                 },
             ) => library == target && parent != item && valid_id(item),
+            (
+                Detail { library, item },
+                Detail {
+                    library: target,
+                    item: other,
+                },
+            ) => {
+                library == target
+                    && item != other
+                    && valid_id(other)
+                    && self.history.len() <= 12
+            }
             (
                 Detail { library, item },
                 Playing {
@@ -191,18 +219,31 @@ pub fn catalog_action(
     use CatalogAction::*;
     match kind {
         "film.movie" | "tv.episode" | "tv.series" | "tv.season"
-        | "personal.video" | "creator.upload" | "music.recording"
-        | "audio.book" | "podcast.episode"
+        | "tv.franchise" | "personal.video" | "creator.upload"
+        | "music.recording" | "audio.book" | "podcast.episode"
             if !available =>
         {
             Unavailable
         }
         "film.movie" | "tv.episode" if video => Viewing,
-        "tv.series" | "tv.season" => Episodes,
+        "tv.series" | "tv.season" | "tv.franchise" => Episodes,
         "personal.video" | "creator.upload" if video => Video,
         "music.recording" | "audio.book" | "podcast.episode" if audio => Audio,
         _ => Unsupported,
     }
+}
+
+/// Last sample for a device-only checkpoint. Reading this never increments
+/// the online revision or creates an in-flight network write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CatalogLocalSample {
+    /// Resume position in the selected source.
+    pub source_ms: u64,
+    /// Monotonic listening time in this playback.
+    pub played_ms: u64,
+    /// Whether this decoder reached the end of the source.
+    pub finished: bool,
 }
 
 /// A timed position write that can be retried with exactly the same identity.
@@ -215,6 +256,10 @@ pub struct CatalogCheckpoint {
     pub expected_revision: i64,
     /// An observed position in the source, in whole milliseconds.
     pub source_ms: u64,
+    /// An admitted end of this playback attempt.
+    pub finished: bool,
+    /// Cumulative time actually observed advancing under this writer.
+    pub played_ms: u64,
 }
 
 /// A serialized write journal for one opened part. The decoder may report
@@ -226,9 +271,12 @@ pub struct CatalogProgress {
     duration_ms: Option<u64>,
     saved: Option<u64>,
     observed: Option<u64>,
+    finished: bool,
     pending: Option<CatalogCheckpoint>,
     uncertain: bool,
     last_send_us: Option<u64>,
+    anchor: Option<(u64, u64)>,
+    played_us: u64,
 }
 
 impl CatalogProgress {
@@ -244,18 +292,78 @@ impl CatalogProgress {
             duration_ms,
             saved: resume_ms,
             observed: None,
+            finished: false,
             pending: None,
             uncertain: false,
             last_send_us: None,
+            anchor: None,
+            played_us: 0,
         }
     }
 
     /// Accept a real decoder sample, never a pending seek or unknown duration.
     /// The half-open interval excludes EOF. On normal completion use replay.
     pub fn observe(&mut self, source_ms: u64) {
+        self.discontinuity();
         if source_ms < self.duration_ms.unwrap_or(i64::MAX as u64) {
             self.observed = Some(source_ms);
+            if source_ms != 0 {
+                self.finished = false;
+            }
         }
+    }
+
+    /// A seek or a change of decoder breaks the interval. Paused samples,
+    /// retries and unplayed queue entries cannot advance listening time.
+    pub fn discontinuity(&mut self) {
+        self.anchor = None;
+    }
+
+    /// Consecutive admitted samples on the source clock and a monotonic
+    /// device clock. Discard large discontinuities and cap the contribution
+    /// of each interval to the elapsed wall time, even at faster speeds.
+    pub fn rendered(&mut self, source_ms: u64, mono_us: u64) {
+        let before = self.anchor;
+        // Some outputs repeat a position on unrelated UI events between samples.
+        if before.is_some_and(|(last, at)| {
+            last == source_ms && mono_us.saturating_sub(at) < 250_000
+        }) {
+            return;
+        }
+        self.observe(source_ms);
+        if self.observed != Some(source_ms) || self.finished {
+            return;
+        }
+        self.anchor = Some((source_ms, mono_us));
+        let Some((last, at)) = before else {
+            return;
+        };
+        let elapsed = mono_us.saturating_sub(at);
+        let moved = source_ms.saturating_sub(last).saturating_mul(1_000);
+        if elapsed == 0
+            || elapsed > 5_000_000
+            || moved == 0
+            || moved > elapsed.saturating_mul(2).saturating_add(75_000)
+        {
+            return;
+        }
+        self.played_us = self.played_us.saturating_add(moved.min(elapsed));
+    }
+
+    /// Retain the terminal event even for a short replay starting at zero.
+    pub fn finish(&mut self) {
+        self.discontinuity();
+        self.observed = Some(0);
+        self.finished = true;
+    }
+
+    /// Sample a local player. Only settling a saved copy queues a server write.
+    pub fn local_sample(&self) -> Option<CatalogLocalSample> {
+        Some(CatalogLocalSample {
+            source_ms: self.observed?,
+            played_ms: self.played_us / 1_000,
+            finished: self.finished,
+        })
     }
 
     /// Prepare a periodic write or flush on pause, explicit save or return.
@@ -268,10 +376,11 @@ impl CatalogProgress {
     ) -> Option<CatalogCheckpoint> {
         let source_ms = self.observed?;
         if self.pending.is_some()
-            || Some(source_ms) == self.saved
+            || (!self.finished && Some(source_ms) == self.saved)
             || !valid_id(&operation_id)
             || !(0..i64::MAX).contains(&self.revision)
             || (!flush
+                && !self.finished
                 && self.last_send_us.map_or(source_ms < 3000, |at| {
                     mono_us.saturating_sub(at) < 5_000_000
                 }))
@@ -282,6 +391,8 @@ impl CatalogProgress {
             operation_id,
             expected_revision: self.revision,
             source_ms,
+            finished: self.finished,
+            played_ms: self.played_us / 1_000,
         };
         self.last_send_us = Some(mono_us);
         self.pending = Some(command.clone());
@@ -297,6 +408,9 @@ impl CatalogProgress {
             || pending.expected_revision.checked_add(1) != Some(revision)
         {
             return false;
+        }
+        if pending.finished {
+            self.finished = false;
         }
         self.saved = Some(pending.source_ms);
         self.pending = None;
@@ -327,9 +441,127 @@ impl CatalogProgress {
 
     /// Preserve the writer until the final observation is acknowledged.
     pub fn unsettled(&self) -> bool {
-        self.pending.is_some()
+        self.finished
+            || self.pending.is_some()
             || self
                 .observed
                 .is_some_and(|sample| Some(sample) != self.saved)
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    #[test]
+    fn confirmed_end_survives_a_pending_save_and_a_short_repeat() {
+        let first = Uuid::from_u128(1).to_string();
+        let last = Uuid::from_u128(2).to_string();
+        let mut writer = CatalogProgress::new(0, Some(1000), Some(0));
+        writer.observe(0);
+        assert!(writer.prepare(first.clone(), 1, true).is_none());
+        writer.observe(500);
+        assert!(!writer.prepare(first.clone(), 2, true).unwrap().finished);
+        writer.finish();
+        assert!(writer.acknowledge(&first, 1));
+        let command = writer.prepare(last.clone(), 3, false).unwrap();
+        assert!(command.finished && command.source_ms == 0);
+        writer.failed(&last);
+        assert_eq!(writer.retry(), Some(command));
+        assert!(writer.acknowledge(&last, 2) && !writer.unsettled());
+        writer.finish();
+        assert!(
+            writer
+                .prepare(Uuid::from_u128(3).to_string(), 4, true)
+                .unwrap()
+                .finished
+        );
+    }
+}
+
+#[cfg(test)]
+mod listening_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_anime_routes_admit_each_published_order_on_its_own_parent() {
+        let library = Uuid::from_u128(1).to_string();
+        let parent = Uuid::from_u128(2).to_string();
+        let mut nav = CatalogNavigation::default();
+        let titles = nav
+            .push(
+                0,
+                CatalogRoute::Titles {
+                    library: library.clone(),
+                },
+            )
+            .unwrap();
+        nav.push(
+            titles.serial,
+            CatalogRoute::Detail {
+                library: library.clone(),
+                item: parent.clone(),
+            },
+        )
+        .unwrap();
+        for order in [
+            "season",
+            "episode",
+            "absolute",
+            "story",
+            "broadcast",
+            "chronological",
+            "release",
+            "disc",
+            "extras",
+        ] {
+            let children = CatalogRoute::Children {
+                library: library.clone(),
+                parent: parent.clone(),
+                scheme: order.into(),
+            };
+            let page = nav.push(nav.visit().serial, children).expect(order);
+            assert!(nav.back(page.serial).is_some());
+        }
+        for (id, order) in
+            [(parent.clone(), "unlisted"), (library.clone(), "story")]
+        {
+            let children = CatalogRoute::Children {
+                library: library.clone(),
+                parent: id,
+                scheme: order.into(),
+            };
+            assert!(nav.push(nav.visit().serial, children).is_none());
+        }
+    }
+
+    #[test]
+    fn catalog_listens_only_accumulate_during_continuous_rendering() {
+        let mut p = CatalogProgress::new(0, Some(300_000), None);
+        p.rendered(0, 0);
+        p.rendered(500, 500_000);
+        p.rendered(500, 1_000_000);
+        p.rendered(295_000, 1_500_000);
+        p.discontinuity();
+        p.rendered(295_500, 2_000_000);
+        p.rendered(296_000, 2_500_000);
+        p.rendered(297_000, 20_000_000);
+        p.rendered(5_000, 21_000_000);
+        let first = p
+            .prepare(Uuid::from_u128(1).to_string(), 21_000_000, true)
+            .unwrap();
+        assert_eq!(first.played_ms, 1000);
+        p.rendered(6_000, 22_000_000);
+        p.failed(&first.operation_id);
+        assert_eq!(p.retry().unwrap(), first);
+        assert!(p.acknowledge(&first.operation_id, 1));
+        p.finish();
+        let last = p
+            .prepare(Uuid::from_u128(2).to_string(), 22_000_000, true)
+            .unwrap();
+        assert_eq!(
+            (last.source_ms, last.played_ms, last.finished),
+            (0, 2000, true)
+        );
     }
 }

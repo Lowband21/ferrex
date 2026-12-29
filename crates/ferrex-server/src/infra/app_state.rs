@@ -47,6 +47,7 @@ use crate::demo::DemoCoordinator;
 pub struct AppState {
     inspector: Arc<Inspector>,
     playbacks: Arc<Playbacks>,
+    pub(crate) music_audio: crate::handlers::catalog::audio::Conversions,
     context: Arc<AppContext>,
     pub(crate) media_connections:
         ferrex_core::database::repositories::connections::ConnectionRepository,
@@ -128,6 +129,7 @@ impl AppState {
             media_connections: ferrex_core::database::repositories::connections::ConnectionRepository::new(context.postgres().pool().clone()),
             inspector,
             playbacks,
+            music_audio: Default::default(),
             context,
             discovery_model_settings_lock: Arc::new(Mutex::new(())),
             discovery_runtime: None,

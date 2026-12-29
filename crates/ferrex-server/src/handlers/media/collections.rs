@@ -491,6 +491,11 @@ pub(crate) async fn manual_add_collection_items_handler(
             .ensure_media_access(&corpus, item.media_id)
             .await
             .map_err(CollectionHttpError::from_media_error)?
+            && crate::handlers::catalog::repository(&state)
+                .collection_video(&corpus, item.media_id)
+                .await
+                .map_err(CollectionHttpError::from_media_error)?
+                .is_none()
         {
             return Err(CollectionHttpError::from_media_error(
                 MediaError::NotFound("Media".into()),

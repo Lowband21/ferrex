@@ -1219,3 +1219,70 @@ async fn sign_out_before_the_server_answers_ends_the_choice_to_stay() {
     assert!(!stays.await.unwrap());
     assert!(server.requests.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn catalog_offline_credentials_rotate_without_adopting_another_login() {
+    let server = Server::start().await;
+    let root = TempDir::new().unwrap();
+    let host = manager(&root, &server.url);
+    let stored = seed(&host, &server).await;
+    let account = stored.user.id;
+    let server_id = Uuid::new_v4();
+    assert!(host.saved_library(account, None).await.unwrap().is_none());
+    assert!(
+        host.saved_library(account, Some(server_id))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    host.apply_stored_auth(stored).await.unwrap();
+    let original = reload(&host).await;
+    let device = host
+        .saved_library(account, Some(server_id))
+        .await
+        .unwrap()
+        .unwrap();
+    let installation =
+        device.access(|s| Ok(s.installation().to_owned())).unwrap();
+    assert_eq!(original.stored_at, reload(&host).await.stored_at);
+    assert!(
+        host.saved_library(account, Some(Uuid::new_v4()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        host.saved_library(Uuid::new_v4(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(device);
+    drop(host);
+
+    let restored = manager(&root, &server.url);
+    server.expired.store(true, Ordering::SeqCst);
+    restored
+        .apply_stored_auth(reload(&restored).await)
+        .await
+        .unwrap();
+    let opened = restored
+        .saved_library(account, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        opened.access(|s| Ok(s.installation().to_owned())).unwrap(),
+        installation
+    );
+    restored.forget_session().await.unwrap();
+    assert!(!opened.current());
+    assert!(opened.access(|s| s.entries(0, 1)).is_err());
+    assert!(
+        restored
+            .saved_library(account, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(q.position_ms,0) AS \"ms!\" FROM ferrex.catalog_queue_moves m\n                        JOIN ferrex.catalog_play_queues q ON q.account_id=m.account_id AND q.library_id=m.library_id\n                          AND q.id=m.successor AND q.lease_id=m.target_lease\n                        JOIN ferrex.catalog_leases l ON l.id=q.lease_id AND l.expires_at>clock_timestamp()\n                       WHERE m.account_id=$1 AND m.library_id=$2 AND m.queue_id=$3 AND m.sequence=$4\n                         AND m.successor=$5 AND m.target_lease=$6 AND q.content=$7 AND q.sequence=1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ms!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "24e1dd89f8e86463e4330fac0f361e7173988b8ff98677e961c072abe4989911"
+}

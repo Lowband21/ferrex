@@ -55,6 +55,12 @@ internal class CatalogNetwork(
         read(session.cover(title, grant), null, 0, 0).bytes
     }
 
+    suspend fun warm(plan: CatalogPlanHandle, part: String) = runInterruptible(Dispatchers.IO) {
+        requireCurrent()
+        val resource = plan.resource(grant, part, System.currentTimeMillis())
+        read(resource.path, resource, 0, 0, warm = true)
+    }
+
     suspend fun check(plan: CatalogPlanHandle, part: String) = runInterruptible(Dispatchers.IO) {
         range(plan, part, 0, 0)
     }
@@ -69,13 +75,52 @@ internal class CatalogNetwork(
         return read(resource.path, resource, first, last)
     }
 
-    private fun read(path: String, lease: CatalogResource?, first: Long, last: Long): CatalogChunk {
+    suspend fun textTracks(plan: CatalogPlanHandle, part: String): List<CatalogText> =
+        runInterruptible(Dispatchers.IO) {
+            requireCurrent()
+            try {
+                val resource = plan.resource(grant, part, System.currentTimeMillis())
+                CatalogText.decode(read(resource.path + "/subtitles", resource, 0, 0, video = "application/json", text = true).bytes)
+            } catch (failed: CatalogFailure) {
+                if (failed.status == 401 || failed.status == 403 || failed.status == 410) throw failed
+                emptyList()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { emptyList() }
+        }
+
+    fun textFile(plan: CatalogPlanHandle, part: String, id: String): ByteArray {
+        requireCurrent()
+        if (!CatalogText.token.matches(id)) throw CatalogFailure()
+        val resource = try { plan.resource(grant, part, System.currentTimeMillis()) }
+            catch (_: FeatureRequestException) { throw CatalogFailure(403) }
+        return read(resource.path + "/subtitles/" + id, resource, 0, 0,
+            video = "text/plain; charset=utf-8", text = true).bytes
+    }
+
+    fun videoAsset(plan: CatalogPlanHandle, part: String, suffix: String): CatalogChunk {
+        requireCurrent()
+        if (suffix != "options" && !VIDEO_PATH.matches(suffix)) throw CatalogFailure()
+        val resource = try { plan.resource(grant, part, System.currentTimeMillis()) }
+            catch (_: FeatureRequestException) { throw CatalogFailure(403) }
+        val type = when {
+            suffix == "options" -> "application/json"
+            suffix.endsWith(".m3u8") -> "application/vnd.apple.mpegurl"
+            suffix.endsWith(".mp4") -> "video/mp4"
+            else -> "video/iso.segment"
+        }
+        return read(resource.path + "/hls/" + suffix, resource, 0, 0, video = type)
+    }
+
+    private fun read(path: String, lease: CatalogResource?, first: Long, last: Long,
+                     warm: Boolean = false, video: String? = null, text: Boolean = false): CatalogChunk {
         val login = transport.catalogCredentials(binding) ?: throw CatalogFailure(403)
         if (!path.startsWith("/api/v1/catalog/")) throw CatalogFailure()
         val origin = ServerConfig.transportUrl(binding.origin).toHttpUrl()
         val url = (origin.toString().trimEnd('/') + path).toHttpUrl()
         val sent = AtomicBoolean()
-        val transport = http.newBuilder().addNetworkInterceptor { chain ->
+        val transport = http.newBuilder().apply {
+            if (warm || video != null) readTimeout(52, TimeUnit.SECONDS)
+        }.addNetworkInterceptor { chain ->
             if (chain.request().url != url || !login.stillCurrent() || !sent.compareAndSet(false, true)) throw CatalogFailure(403)
             val builder = chain.request().newBuilder()
                 .header("Authorization", "Bearer ${login.bearer}")
@@ -84,9 +129,11 @@ internal class CatalogNetwork(
             chain.proceed(builder.build())
         }.build()
         val builder = Request.Builder().url(url).header("Accept-Encoding", "identity")
-        if (lease != null) builder.header("Range", "bytes=$first-$last")
+        if (lease != null && video == null) builder.header("Range", "bytes=$first-$last")
         val call = transport.newCall(builder.build())
-        if (lease != null && first == last) call.timeout().timeout(5, TimeUnit.SECONDS)
+        if (text) call.timeout().timeout(if (video == "application/json") 3L else 10L, TimeUnit.SECONDS)
+        else if (video != null) call.timeout().timeout(55L, TimeUnit.SECONDS)
+        else if (lease != null && first == last) call.timeout().timeout(if (warm) 50L else 5L, TimeUnit.SECONDS)
         return call.execute().use { response ->
             if (!response.isSuccessful) throw CatalogFailure(response.code)
             val version = response.headers(protocol.versionHeader).singleOrNull()
@@ -94,7 +141,14 @@ internal class CatalogNetwork(
             val type = response.headers("Content-Type").singleOrNull() ?: throw CatalogFailure()
             if (response.headers("Content-Encoding").any { !it.equals("identity", ignoreCase = true) }) throw CatalogFailure()
             if (lease == null && (response.code != 200 || type != "image/jpeg")) throw CatalogFailure()
-            val limit = if (lease == null) 8 * 1024 * 1024 else (last - first + 1).toInt()
+            if (video != null && (response.code != 200 || type != video)) throw CatalogFailure()
+            val limit = when {
+                text -> if (video == "application/json") 64 * 1024 else 4 * 1024 * 1024
+                video != null && video.startsWith("video/") -> 20 * 1024 * 1024
+                video != null -> 2 * 1024 * 1024
+                lease == null -> 8 * 1024 * 1024
+                else -> (last - first + 1).toInt()
+            }
             val body = response.body ?: throw CatalogFailure()
             if (body.contentLength() > limit) throw CatalogFailure()
             val data = body.byteStream().use { input ->
@@ -109,7 +163,7 @@ internal class CatalogNetwork(
                 output.toByteArray()
             }
             if (!login.stillCurrent() || (lease != null && lease.expiresMs <= System.currentTimeMillis())) throw CatalogFailure(403)
-            val length = if (lease == null) data.size.toLong() else try {
+            val length = if (lease == null || video != null) data.size.toLong() else try {
                 catalogRange(first.toULong(), last.toULong(), response.code.toUShort(), version,
                     response.headers("Content-Range").singleOrNull().orEmpty(), type, data.size.toULong()).toLong()
             } catch (_: FeatureRequestException) { throw CatalogFailure() }
@@ -117,3 +171,5 @@ internal class CatalogNetwork(
         }
     }
 }
+
+private val VIDEO_PATH = Regex("""(0|360|720|1080)/[0-9]{1,6}/[0-9]{1,10}/(main[.]m3u8|[av][0-9]{1,3}([.]m3u8|[.]mp4|-[0-9]{1,8}[.]m4s))""")

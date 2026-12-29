@@ -112,6 +112,45 @@ fn view_content<'a>(
     {
         return crate::domains::ui::views::tenfoot::access::view(state);
     }
+    if state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        == Some(window_id)
+    {
+        if let Some(device) = ui::catalog::downloads::panel(state) {
+            return device;
+        }
+        if ui::catalog::downloads::offline_player(state) {
+            return ui::catalog::overlay(
+                state,
+                view_player(state, None).map(DomainMessage::Player),
+            );
+        }
+        if let Some(button) = ui::catalog::downloads::outage_button(state) {
+            let base = if state.interface_mode.is_tenfoot() {
+                crate::domains::ui::views::tenfoot::access::view(state)
+            } else if crate::domains::ui::views::auth::access_error_shown(state)
+            {
+                crate::domains::ui::views::auth::view_access_error(state)
+            } else if !state.is_authenticated {
+                view_auth(state)
+            } else {
+                return Stack::new()
+                    .push(view_signed_in_or_away(state, window_id, detail))
+                    .push(button)
+                    .into();
+            };
+            return Stack::new().push(base).push(button).into();
+        }
+    }
+    view_signed_in_or_away(state, window_id, detail)
+}
+
+fn view_signed_in_or_away<'a>(
+    state: &'a State,
+    window_id: iced::window::Id,
+    detail: &mut Option<Vec<ui::feedback_ui::alerts::Alert>>,
+) -> Element<'a, DomainMessage> {
     // The access-error path: the lifecycle refused access or cannot show it
     // (a lapse, a clock mismatch), so no content is drawn; its view and
     // recovery actions show instead (D6).
@@ -160,7 +199,10 @@ fn view_content<'a>(
         // status plates, and the transparent native-video slot region.
         return crate::domains::ui::channels::with_player_recovery(
             state,
-            view_player(state, Some(window_id)).map(DomainMessage::Player),
+            ui::catalog::overlay(
+                state,
+                view_player(state, Some(window_id)).map(DomainMessage::Player),
+            ),
         );
     }
     // debug timing disabled in tests to simplify renderer unification
@@ -226,9 +268,10 @@ fn view_content<'a>(
             ViewState::Search(_) => {
                 crate::domains::ui::search_sessions::view::view(state)
             }
-            ViewState::Player => {
-                view_player(state, None).map(DomainMessage::Player)
-            }
+            ViewState::Player => ui::catalog::overlay(
+                state,
+                view_player(state, None).map(DomainMessage::Player),
+            ),
             ViewState::LoadingVideo { url } => {
                 if state.interface_mode.is_tenfoot() {
                     view_tenfoot_loading_status(url).map(DomainMessage::Player)
@@ -274,6 +317,8 @@ fn view_content<'a>(
             ViewState::Console => crate::domains::console::view(state),
         }
     };
+
+    let content = crate::domains::ui::catalog::with_shelves(state, content);
 
     let content = if matches!(
         state.domains.ui.state.view,
@@ -389,6 +434,8 @@ fn view_content<'a>(
     } else {
         content
     };
+    let content_with_header =
+        crate::domains::ui::catalog::bar(state, content_with_header);
 
     // Use ViewState helper methods for cleaner logic
     let result = if wallpaper::is_behind(&state.domains.ui.state.view) {

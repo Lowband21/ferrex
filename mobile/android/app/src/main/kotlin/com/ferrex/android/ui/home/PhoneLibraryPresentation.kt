@@ -153,12 +153,14 @@ internal fun LibraryDestinationContent(
     contextContent: (@Composable () -> Unit)? = null,
     shellPanels: PhoneBrowsePanels? = null,
     personal: PersonalLibraries? = null,
+    downloads: (@Composable () -> Unit)? = null,
 ) {
     val selection=com.ferrex.android.ui.watch.LocalBulkWatchActions.current?.selection
     val personalFolder = personal?.screen?.selected
     // A background recheck can retire the selected folder.
     if (personalFolder == null) CatalogFeedback(personal?.screen)
     val indexed = movieLibraryInfos + seriesLibraryInfos + movieLibraries.map { it.library } + seriesLibraries.map { it.library }
+    OpenRegularLibrary(personal, indexed.isEmpty())
     val panels = shellPanels ?: remember { PhoneBrowsePanels() }
     val activeCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
     val activeInfo = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
@@ -197,15 +199,16 @@ internal fun LibraryDestinationContent(
                 }
                 androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
             }
+            downloads?.invoke()
             contextContent?.invoke()
             // The results own all of the remaining height; summary status floats over them (BrowseSummaryStatus).
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 if (personal != null && personalFolder != null) {
-                    ProtectLibraryWindow()
+                    if (personalFolder.isPrivate) ProtectLibraryWindow()
                     PersonalLibraryGrid(personal, columns, layout)
                     return@Box
                 }
-                if (indexed.isEmpty() && personal?.screen?.personalLibraries?.isNotEmpty() == true) {
+                if (indexed.isEmpty() && personal?.screen?.browseLibraries?.isNotEmpty() == true) {
                     Text("Choose a library", modifier = Modifier.align(Alignment.Center), color = PhoneMediaColors.Secondary)
                     return@Box
                 }
@@ -354,10 +357,11 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
     }
     val titles = screen.page?.titles.orEmpty()
     Column(Modifier.fillMaxSize()) {
+        CatalogBrowseControls(libraries)
         if (titles.isEmpty()) {
             if (screen.busy) return@Column
             val canScan = selected in screen.managed && screen.controls?.scan == true
-            Text(if (canScan) "No videos yet. Scan folders in Libraries & scans." else "No videos yet.",
+            Text(if (!selected.isPrivate) "No titles in this view." else if (canScan) "No videos yet. Scan folders in Libraries & scans." else "No videos yet.",
                 color = PhoneMediaColors.Secondary, modifier = Modifier.padding(vertical = 16.dp))
         } else {
             PhonePageGrid(
@@ -378,7 +382,7 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
                         FerrexMobileWideMediaCard(title.title, null, title.kindLabel(), poster,
                             MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = null, fallbackLabel = "No backdrop"),
                             null, null, null, "", onDetails = open,
-                            onPlay = if (title.available && title.kind == "personal.video") {
+                            onPlay = if (title.available && title.kind in setOf("personal.video", "music.recording", "film.movie", "tv.episode")) {
                                 { libraries.open(screen.visit, title, play = true) }
                             } else null,
                             availability = if (title.available) null else "Unavailable",

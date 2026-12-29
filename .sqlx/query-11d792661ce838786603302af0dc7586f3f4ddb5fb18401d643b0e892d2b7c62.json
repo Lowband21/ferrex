@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_items SET title=CASE WHEN title_pinned THEN title\n                       ELSE coalesce($3,title) END WHERE library_id=$1 AND id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "11d792661ce838786603302af0dc7586f3f4ddb5fb18401d643b0e892d2b7c62"
+}

@@ -341,7 +341,9 @@ pub fn update_player(
         }
         _ => false,
     };
-    if starts {
+    let browsing = crate::domains::ui::catalog::minimized(state)
+        .then(|| state.domains.ui.state.view.clone());
+    if starts && browsing.is_none() {
         if state.domains.player.state.pending_channel_ticket.is_none() {
             crate::domains::ui::playback_ui::origin::capture(state);
         }
@@ -385,6 +387,14 @@ pub fn update_player(
         )
     };
 
+    if let Some(view) = browsing
+        && matches!(
+            state.domains.ui.state.view,
+            ViewState::Player | ViewState::LoadingVideo { .. }
+        )
+    {
+        state.domains.ui.state.view = view;
+    }
     // The opt-in integrated presenter needs a transparent controls host
     // only after a real load has selected it. Other sessions use one window.
     let needs_overlay = state

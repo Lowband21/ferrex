@@ -12,20 +12,67 @@ use super::collections::channel_source::corpus_on;
 
 mod browse;
 mod detail;
+mod discovery;
 #[cfg(feature = "scan-runtime")]
 mod inventory;
+mod video_membership;
+mod video_selection;
+#[cfg(feature = "scan-runtime")]
+pub use inventory::ReviewInput;
 #[cfg(feature = "scan-runtime")]
 mod sources;
 #[cfg(feature = "scan-runtime")]
 pub use sources::CatalogSource;
+#[cfg(feature = "scan-runtime")]
+mod administration;
+#[cfg(feature = "scan-runtime")]
+pub use administration::{CatalogSchedule, CompletedWalk, LibrarySetup};
+mod activity;
+mod exchange;
+mod labels;
+pub mod listens;
+mod music_index;
+mod offline;
 mod positions;
+mod spoilers;
+pub use music_index::{MusicIndexQuery, MusicRow};
+mod playlists;
+mod queues;
 mod resources;
+mod soundtracks;
 pub use resources::Resource;
+mod subtitles;
+pub use subtitles::{Companions, TextTrack};
 
 #[derive(Debug, Clone)]
 pub struct PostgresCatalogRepository {
     pool: PgPool,
     author: Author,
+    features: Option<CatalogFeatures>,
+}
+
+/// Immutable for the process lifetime. Rehearsal is a separate opt-in
+/// for isolated installations. It cannot enable Music or Anime.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogFeatures {
+    pub rehearsal: bool,
+    pub music: bool,
+    pub anime: bool,
+}
+
+impl CatalogFeatures {
+    pub fn any(self) -> bool {
+        self.rehearsal || self.music || self.anime
+    }
+
+    pub fn permits(self, family: LibraryFamily) -> bool {
+        match family {
+            LibraryFamily::Movies | LibraryFamily::Series => true,
+            LibraryFamily::MixedVideo => self.anime,
+            LibraryFamily::Music => self.music,
+            _ => self.rehearsal,
+        }
+    }
 }
 
 fn missing() -> MediaError {
@@ -43,7 +90,22 @@ impl PostgresCatalogRepository {
         Self {
             pool,
             author: Author::default(),
+            features: None,
         }
+    }
+
+    /// Bind server-facing reads and mutations to the operator's choices.
+    /// Internal inventory and migration tools have no HTTP feature policy.
+    pub fn with_features(mut self, features: CatalogFeatures) -> Self {
+        self.features = Some(features);
+        self
+    }
+
+    fn require_family(&self, family: LibraryFamily) -> Result<()> {
+        if self.features.is_some_and(|f| !f.permits(family)) {
+            return Err(missing());
+        }
+        Ok(())
     }
 
     /// Where new libraries and shares come from, for the record of changes.
@@ -64,7 +126,7 @@ impl PostgresCatalogRepository {
         sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
             .await?;
-        Self::ensure_current(&mut tx, corpus, library).await?;
+        Self::ensure_current(&mut tx, corpus, library, self.features).await?;
         Ok(tx)
     }
 
@@ -72,9 +134,16 @@ impl PostgresCatalogRepository {
         tx: &mut PgConnection,
         corpus: &AuthorizedCorpus,
         library: LibraryId,
+        features: Option<CatalogFeatures>,
     ) -> Result<()> {
         if !corpus.permits_library(library) {
             return Err(missing());
+        }
+        if let Some(features) = features {
+            let (_, family) = Self::snapshot_on(tx, library).await?;
+            if !features.permits(family) {
+                return Err(missing());
+            }
         }
         let current = corpus_on(tx, corpus.account_id()).await?;
         if current.server_id() != corpus.server_id()

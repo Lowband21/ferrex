@@ -84,6 +84,33 @@ impl CatalogProgressHandle {
             .unwrap_or_else(|err| err.into_inner())
             .observe(source_ms)
     }
+    /// Admit a timestamped sample from the active decoder.
+    pub fn rendered(&self, source_ms: u64, mono_us: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rendered(source_ms, mono_us);
+    }
+    /// End the current listen interval before a seek.
+    pub fn discontinuity(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .discontinuity();
+    }
+    /// Admit a decoder-confirmed completion for this exact playback.
+    pub fn finish(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).finish();
+    }
+    /// Read a device-only checkpoint without advancing server revisions.
+    pub fn local_sample(
+        &self,
+    ) -> Option<ferrex_presentation::catalog::CatalogLocalSample> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .local_sample()
+    }
     /// Prepare one command, leaving subsequent samples queued.
     pub fn prepare(
         &self,
@@ -121,4 +148,45 @@ impl CatalogProgressHandle {
             .unwrap_or_else(|err| err.into_inner())
             .unsettled()
     }
+}
+
+use ferrex_presentation::dialogue::{
+    DialogueChoice, DialogueSelection, DialogueTrack,
+};
+
+#[uniffi::export]
+pub fn dialogue_choices(
+    audio: Vec<String>,
+    subtitles: Vec<String>,
+    saved: Option<String>,
+) -> Vec<DialogueChoice> {
+    ferrex_presentation::dialogue::choices(&audio, &subtitles, saved.as_deref())
+}
+
+#[uniffi::export]
+pub fn select_dialogue(
+    code: String,
+    audio: Vec<DialogueTrack>,
+    subtitles: Vec<DialogueTrack>,
+) -> Option<DialogueSelection> {
+    ferrex_presentation::dialogue::select(&code, &audio, &subtitles)
+}
+
+#[uniffi::export]
+pub fn catalog_primary_order(
+    available: Vec<String>,
+    preference: Option<String>,
+) -> Option<String> {
+    ferrex_presentation::dialogue::primary_order(
+        &available,
+        preference.as_deref(),
+    )
+    .map(str::to_owned)
+}
+
+/// Peak levels, ordered from low to high frequencies. The device retains
+/// the decoder clock and supplies a single local window of PCM samples.
+#[uniffi::export]
+pub fn catalog_spectrum(samples: Vec<f32>, rate: u32) -> Vec<f32> {
+    ferrex_presentation::spectrum::bands(&samples, rate)
 }

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_listen_deliveries(account_id,library_id,session_id,state)\n             SELECT h.account_id,h.library_id,h.session_id,'ready'\n               FROM ferrex.catalog_listening_links l JOIN ferrex.catalog_history h\n                 ON h.account_id=l.account_id AND h.library_id=l.library_id\n               JOIN ferrex.catalog_music_audio a ON a.library_id=h.library_id AND a.id=h.item_id\n              WHERE h.account_id=$1 AND h.library_id=$2 AND h.item_id=$3 AND l.destination=$4\n                AND h.session_id=CASE WHEN $6 THEN $5 ELSE COALESCE((SELECT s.continued_session\n                    FROM ferrex.catalog_leases s WHERE s.id=$5 AND s.account_id=$1 AND s.library_id=$2\n                    AND s.item_id=$3),$5) END\n                AND (h.offline_event IS NOT NULL)=$6 AND h.counted_at IS NOT NULL\n                AND h.first_play>=l.enabled_at AND h.first_play<=clock_timestamp()\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bytea",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4599fd4c614deea7ea3dea17664d575d2eb66930f307871d4035c6e2566105a4"
+}

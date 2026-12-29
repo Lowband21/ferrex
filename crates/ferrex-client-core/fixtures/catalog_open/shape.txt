@@ -15,7 +15,7 @@ $.data.value.lease.id  string  uuid  required  null:fails
 $.data.value.manifest  object  required  null:fails  unknown-key:fails
 $.data.value.manifest.content  string  required  null:fails  enum Content(unit): audio !video audio_video !pages !text !image  unknown-variant:fails
 $.data.value.manifest.edition  string  uuid  required  null:fails
-$.data.value.manifest.kind  string  required  null:fails  enum ItemKind(unit): !film.movie !tv.series !tv.season !tv.episode !personal.video !creator.channel !creator.upload !music.release music.recording !audio.book !podcast.show !podcast.episode !book.volume !comic.volume !photo.image  unknown-variant:fails
+$.data.value.manifest.kind  string  required  null:fails  enum ItemKind(unit): !film.movie !tv.series !tv.season !tv.episode !personal.video !creator.channel !creator.upload !music.release music.recording !audio.book !podcast.show !podcast.episode !book.volume !comic.volume !photo.image !music.artist !music.genre !tv.franchise !music.folder  unknown-variant:fails
 $.data.value.manifest.parts  array  required  null:fails
 $.data.value.manifest.parts[]  object  unknown-key:fails
 $.data.value.manifest.parts[].asset  string  uuid  required  null:fails

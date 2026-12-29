@@ -30,6 +30,8 @@ pub(crate) struct LibraryChoice<'a> {
     pub id: LibraryId,
     pub name: &'a String,
     pub personal: bool,
+    /// Only indexed film and TV libraries use the cached query controller.
+    pub indexed: bool,
 }
 
 fn indexed_libraries(
@@ -61,26 +63,27 @@ pub(crate) fn browse_libraries(
         id: row.id,
         name: &row.name,
         personal: false,
+        indexed: true,
     });
-    let personal =
+    let catalog =
         crate::domains::ui::catalog::libraries(state).map(|(id, folder)| {
             LibraryChoice {
                 id,
                 name: &folder.name,
-                personal: true,
+                personal: folder.is_private,
+                indexed: false,
             }
         });
-    indexed.chain(personal)
+    indexed.chain(catalog)
 }
 
 pub(crate) fn awaiting_choice(state: &State) -> bool {
     state.domains.ui.state.scope == Scope::BrowseAll
-        && browse_libraries(state)
-            .next()
-            .is_some_and(|row| row.personal)
+        && browse_libraries(state).next().is_some()
+        && browse_libraries(state).all(|row| row.personal)
 }
 
-/// Resolve Browse to an indexed library until the user has made a choice.
+/// Offer the first regular library, including Music and Anime, by default.
 /// A private-only account lands at the same picker without loading any clips.
 pub(crate) fn browse_destination(state: &State) -> Option<Destination> {
     let remembered = state
@@ -93,7 +96,11 @@ pub(crate) fn browse_destination(state: &State) -> Option<Destination> {
             .browse_library);
     let id = remembered
         .filter(|id| browse_libraries(state).any(|library| library.id == *id))
-        .or_else(|| indexed_libraries(state).next().map(|library| library.id));
+        .or_else(|| {
+            browse_libraries(state)
+                .find(|library| !library.personal)
+                .map(|library| library.id)
+        });
     id.map(Destination::Browse).or_else(|| {
         crate::domains::ui::catalog::libraries(state)
             .next()

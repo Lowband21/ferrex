@@ -12,6 +12,21 @@ import XCTest
 /// request handles, player, range loader, seek and position writer run together.
 @MainActor
 final class CatalogFlowTests: XCTestCase {
+    func testFileSubtitleIdentifiersAndFlags() throws {
+        let token = String(repeating: "a", count: 64)
+        let row: [String: Any] = ["id": token, "format": "ass", "title": "Signs", "language": "eng",
+                                  "forced": true, "hearing_impaired": true]
+        func decode(_ rows: [[String: Any]]) throws -> [CatalogTextFile] {
+            try CatalogTextFile.decode(JSONSerialization.data(withJSONObject: rows))
+        }
+        let track = try XCTUnwrap(decode([row]).first)
+        XCTAssertTrue(track.name.contains("Forced") && track.name.contains("SDH"))
+        XCTAssertEqual(track.language, "eng")
+        XCTAssertThrowsError(try decode([row, row]))
+        XCTAssertThrowsError(try decode([["id": "other/words", "format": "ass"]]))
+        XCTAssertThrowsError(try decode([["id": token, "format": "../vtt"]]))
+    }
+
     @MainActor
     private final class Server: CatalogMediaOwner {
         let library = LibraryFixtures.id(3)
@@ -31,6 +46,7 @@ final class CatalogFlowTests: XCTestCase {
         var owner = true
         var enabled = true
         var mixedDirectory = false
+        var family = "personal_videos"
         var pages = 0
         var paginated = false
         var shared = false
@@ -59,11 +75,12 @@ final class CatalogFlowTests: XCTestCase {
         init(movie: Data) { self.movie = movie }
 
         func bindCatalogMedia(_ proposed: NativeMediaSession, for identity: NativeSessionIdentity,
-                              until deadline: UInt64, video: Bool) throws {
+                              until deadline: UInt64, video: Bool, localDecoder: Bool) throws {
             XCTAssertTrue(video)
             XCTAssertEqual(identity.access.permittedLibraryIds, [library])
             media = proposed
-            proposed.authorize(title: "Personal video", validUntilContinuousUS: deadline)
+            proposed.authorize(title: "Personal video", validUntilContinuousUS: deadline,
+                               observationSource: localDecoder ? .localDecoder : .avPlayer)
         }
 
         func activateCatalogAudio(_ current: NativeMediaSession) -> Bool { media === current && audioAllowed }
@@ -100,8 +117,8 @@ final class CatalogFlowTests: XCTestCase {
             }
             XCTAssertEqual(request.headers["x-ferrex-catalog-version"], "1")
             let target = ["library": library, "item": clip]
-            let folder: [String: Any] = ["id": library, "family": "personal_videos", "name": "Journeys",
-                                         "enabled": true, "private": true]
+            let folder: [String: Any] = ["id": library, "family": family, "name": "Journeys",
+                                         "enabled": true, "private": family == "personal_videos"]
             let summary: [String: Any] = ["target": target, "kind": "personal.video",
                                           "title": "Lake", "revision": coverRevision, "available": true, "cover_revision": coverRevision]
             switch request.path {
@@ -112,7 +129,11 @@ final class CatalogFlowTests: XCTestCase {
                 access["permitted_library_ids"] = ids
                 access["verified_at"] = "2026-01-01T00:00:00Z"
                 access["expires_at"] = "2026-01-02T00:00:00Z"
-                let controls: [String: Any] = ["create": owner, "scan": owner, "owned": owner ? ids : []]
+                let personal = family == "personal_videos"
+                let controls: [String: Any] = [
+                    "create": personal && owner, "scan": owner, "owned": personal && owner ? ids : [],
+                    "presets": !personal && owner ? [family] : []
+                ]
                 return try json(["access": access, "controls": controls, "libraries": exists ? [folder] : []])
             case base + "manage":
                 guard case .json(let bytes) = request.body else { throw NativeRequestError.undecodable }
@@ -306,6 +327,22 @@ final class CatalogFlowTests: XCTestCase {
     private func containsVideo(_ view: UIView, for engine: AVPlayer) -> Bool {
         if let layer = view.layer as? AVPlayerLayer, layer.player === engine { return true }
         return view.subviews.contains { containsVideo($0, for: engine) }
+    }
+
+    func testOrdinaryMusicAndAnimeUseTheLibraryPickerWithoutPersonalControls() async throws {
+        for kind in [LibraryTypeChoice.music, .anime] {
+            let server = Server(movie: Data())
+            server.exists = true
+            server.family = try XCTUnwrap(kind.preset)
+            let browser = try await server.browser()
+            defer { browser.close() }
+            XCTAssertEqual(LibraryChoice.choices([], browser: browser).map(\.kind), [kind])
+            XCTAssertEqual(LibraryTypeChoice.offered(creating: true, browser: browser), [.movies, .series, kind])
+            XCTAssertTrue(browser.personalLibraries.isEmpty)
+            XCTAssertTrue(browser.managed.isEmpty)
+            XCTAssertFalse(browser.canCreate)
+            XCTAssertEqual(server.pages, 0)
+        }
     }
 
     func testReadyLibraryPickerIsScopedAndSwitchingDiscardsPendingDetails() async throws {

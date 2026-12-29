@@ -19,6 +19,11 @@ pub trait LibraryRepository: Send + Sync {
     /// Fetch a library by id.
     async fn get_library(&self, id: LibraryId) -> Result<Option<Library>>;
 
+    /// An optional scanner preference on an existing video library.
+    async fn anime_profile(&self, _id: LibraryId) -> Result<bool> {
+        Ok(false)
+    }
+
     /// List all libraries.
     async fn list_libraries(&self) -> Result<Vec<Library>>;
 

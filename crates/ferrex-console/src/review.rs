@@ -1,5 +1,7 @@
 //! Files whose match is missing or doubtful, and what to do about them.
 
+pub mod local;
+
 use crate::{
     ask::{Ask, Method, Request, Trouble},
     clock::{count, many},
@@ -588,6 +590,8 @@ impl Verdict {
 /// The page as somebody looks at it.
 #[derive(Debug, Default)]
 pub struct ReviewDesk {
+    /// Local matches selected from this same library picker.
+    pub local: local::Editor,
     group: Group,
     /// Whether somebody chose the group.
     is_chosen: bool,
@@ -622,6 +626,8 @@ struct Waits {
 /// What a question of this page is about.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum About {
+    /// An operator preview, commit or list of local metadata.
+    Local,
     /// The list, or more of it.
     List {
         /// Whether it goes on where the known part ends.
@@ -833,6 +839,30 @@ impl ReviewDesk {
         self.trouble.as_deref()
     }
 
+    /// Open the appropriate review editor for the selected library.
+    pub fn select_library(
+        &mut self,
+        library: Option<Uuid>,
+        kind: Option<crate::libraries::Kind>,
+    ) -> Vec<Request> {
+        self.local.close();
+        if let (
+            Some(id),
+            Some(
+                kind @ (crate::libraries::Kind::Music
+                | crate::libraries::Kind::Anime),
+            ),
+        ) = (library, kind)
+        {
+            self.library = Some(id);
+            self.pick_nothing();
+            self.lists += 1;
+            self.waits.list = false;
+            return self.local.open(id, kind);
+        }
+        self.open_library(library)
+    }
+
     /// Opens a group.
     pub fn open(&mut self, group: Group) -> Vec<Request> {
         self.is_chosen = true;
@@ -1011,7 +1041,7 @@ impl ReviewDesk {
         match about {
             About::List { .. } => self.lists,
             About::Case | About::Search(_) | About::Effect(_) => self.cases,
-            About::Decision => 0,
+            About::Local | About::Decision => 0,
         }
     }
 
@@ -1151,7 +1181,7 @@ impl ReviewDesk {
             About::Search(_) => self.waits.search = None,
             About::Decision => self.waits.decision = None,
             // The choice can still be made.
-            About::Effect(_) => return (Vec::new(), None),
+            About::Local | About::Effect(_) => return (Vec::new(), None),
         }
         if matches!(about, About::Decision | About::Search(_)) {
             let text = format!("{}.", trouble.message);

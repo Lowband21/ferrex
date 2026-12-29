@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT credit.ordinal,credit.role,\n                      entry.library_id AS \"library!\",entry.id AS \"item!\",\n                      entry.title AS \"title!\",entry.revision AS \"revision!\",\n                      entry.available AS \"available!\",a.revision AS \"cover?\"\n                 FROM ferrex.catalog_soundtracks credit\n                 JOIN LATERAL (\n                    SELECT s.library_id,s.item_id\n                      FROM ferrex.catalog_media_notes s\n                      JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled AND l.library_type='music'\n                      JOIN ferrex.catalog_items i ON i.library_id=s.library_id AND i.id=s.item_id\n                        AND i.kind='music.recording' AND i.family='music'\n                     WHERE s.library_id=ANY($3::uuid[]) AND s.link_key=credit.recording\n                       AND s.notes#>>'{music,video}'='false'\n                       AND (credit.release_track_id IS NULL OR\n                            s.notes#>>'{music,release_track_id}'=credit.release_track_id::text)\n                     LIMIT 2\n                 ) linked ON true\n                 JOIN ferrex.catalog_entries entry ON entry.library_id=linked.library_id AND entry.id=linked.item_id\n                 LEFT JOIN ferrex.catalog_artwork a ON a.library_id=entry.library_id AND a.item_id=entry.id AND a.slot='cover'\n                WHERE credit.library_id=$1 AND credit.item_id=$2\n                ORDER BY credit.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ordinal",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "role",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "cover?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "3b8f4dfcd6f78e252d6063055840233314e2a93f78b0eedead237ceda5a479a5"
+}

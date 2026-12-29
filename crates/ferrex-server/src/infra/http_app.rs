@@ -147,6 +147,7 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
         .merge(crate::infra::web::routes())
         // Add versioned API routes
         .merge(versioned_api)
+        .merge(crate::handlers::catalog::subsonic::routes(&state))
         // Add middleware layers in correct order (outer to inner):
         // 1. CORS (outermost)
         .layer(cors_layer)

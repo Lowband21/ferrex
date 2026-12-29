@@ -484,11 +484,20 @@ internal fun PhoneHomeScreen(
     val activeLibraryInfo = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val retainedBrowse = if (selectedTab == HomeLibraryTab.Movies) routes.movieBrowse else routes.seriesBrowse
     val browseVisible = selectedDestination == PhoneShellDestination.Libraries && selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null
-    val personal = if (browseVisible && state.online) rememberPersonalLibraries(indexBinding, libraryIndexTransport) {
+    val discovering = (selectedDestination == PhoneShellDestination.Home || selectedDestination == PhoneShellDestination.Search) &&
+        selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null
+    val catalogs = if ((browseVisible || discovering || selectedDestination == PhoneShellDestination.Collections ||
+        collectionState.inspection != null) && state.online) rememberPersonalLibraries(indexBinding, libraryIndexTransport, collectionSaveController) {
         com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope)
     } else null
+
+    com.ferrex.android.ui.home.BindCatalogParty(catalogs, connectedPlayback?.remote)
+    val personal = catalogs?.takeIf { browseVisible || it.screen.playback != null }
+    LaunchedEffect(catalogs, browseVisible) {
+        if (!browseVisible && catalogs?.screen?.selected != null) catalogs.browser.deselect()
+    }
     val personalFolder = personal?.screen?.selected
-    val awaitingLibrary = personalFolder == null && !personal?.screen?.personalLibraries.isNullOrEmpty() &&
+    val awaitingLibrary = personalFolder == null && !personal?.screen?.browseLibraries.isNullOrEmpty() &&
         browseLibraries.isEmpty() && movieLibraries.isEmpty() && seriesLibraries.isEmpty()
     val browseQuery = rememberPhoneBrowseQuery(libraryIndexTransport, collectionOccurrenceResolver, indexBinding, activeLibraryInfo,
         retainedBrowse, selectedMovieLibrary, selectedSeriesLibrary, repositoryState?.scope, browseBackdropSize,
@@ -1169,6 +1178,24 @@ internal fun PhoneHomeScreen(
             routes.selectedDestination == destination && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
             com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
+            if (member.catalog != null) {
+                val title = catalogs?.browser?.collectionTitle(member)
+                if (!current()) {
+                    if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }
+                    return@launch
+                }
+                collectionActionBusy = false
+                if (catalogs == null || title == null) {
+                    collectionActionError = "Couldn't open the library title. Retry."
+                    return@launch
+                }
+                collectionActionId = null
+                collectionActionRetry = null
+                controller.clearInspection()
+                routes.selectDestination(PhoneShellDestination.Libraries)
+                if (routes.selectedDestination == PhoneShellDestination.Libraries) catalogs.reveal(title, play)
+                return@launch
+            }
             val displayCard = cachedBrowse.cardForMember(member)
             val cached = withContext(Dispatchers.IO) {
                 val reference = libraryRepository?.resolveCachedMedia(scope, com.ferrex.android.core.library.CachedMediaLookupKey(
@@ -1267,6 +1294,11 @@ internal fun PhoneHomeScreen(
         routes.selectDestination(destination)
         if (destination == PhoneShellDestination.Collections) collectionSaveController?.loadDirectory()
     }
+    val suggestions = if (discovering) rememberCatalogSuggestions(catalogs,
+        routes.searchQuery.takeIf { selectedDestination == PhoneShellDestination.Search }) { title ->
+        selectRoot(PhoneShellDestination.Libraries)
+        if (routes.selectedDestination == PhoneShellDestination.Libraries) catalogs?.reveal(title)
+    } else null
     fun cardMetadata(card: LibraryMediaCard): String? = cachedBrowse.presentation(card)?.let { facts ->
         listOfNotNull(facts.year, facts.runtimeMinutes?.let { "$it min" }).joinToString(" · ").takeIf(String::isNotBlank)
     }
@@ -1692,7 +1724,7 @@ internal fun PhoneHomeScreen(
                 libraryName = personalFolder?.name ?: activeLibraryInfo?.name,
                 countLabel = when {
                     awaitingLibrary -> ""
-                    personalFolder != null -> LibraryTypeChoice.PersonalVideos.label
+                    personalFolder != null -> LibraryTypeChoice.forFolder(personalFolder).label
                     else -> phoneBrowseQuery.countLabel
                 },
                 indexed = personalFolder == null && !awaitingLibrary,
@@ -1835,6 +1867,7 @@ internal fun PhoneHomeScreen(
                         } else Text("Channels unavailable.", modifier = Modifier.padding(contentPadding).padding(20.dp))
                     }
                     PhoneShellDestination.Home -> HomeDestinationContent(
+                        suggestions = suggestions,
                         listState = homeListState,
                         contentPadding = contentPadding,
                         state = state,
@@ -1858,6 +1891,7 @@ internal fun PhoneHomeScreen(
                     )
                     PhoneShellDestination.Libraries -> LibraryDestinationContent(
                         personal = personal,
+                        downloads = { DownloadsButton(state, catalogs?.browser?.network) },
                         contentPadding = contentPadding,
                         connectionStatus = homeConnectionUi,
                         selectedTab = selectedTab,
@@ -1909,6 +1943,7 @@ internal fun PhoneHomeScreen(
                         onPlay = { openBrowseCard(it, true) },
                     )
                     PhoneShellDestination.Search -> SearchDestinationContent(
+                        suggestions = suggestions,
                         contentPadding = contentPadding,
                         presentation = searchPresentation,
                         connectionStatus = homeConnectionUi,
@@ -2005,6 +2040,8 @@ internal fun PhoneHomeScreen(
             channels = homeChannelSelection.management, channelSelection = homeChannelSelection.selection,
             homeMessage = homeChannelSelection.message)
         if (personal != null) PersonalPlayback(personal, connectedPlayback?.remote)
+        MusicPlaybackBar()
+        SavedPlayback(state, catalogs?.browser?.network)
         if (browseEditorOpen && browseVisible && personalFolder == null) {
             PhoneBrowseEditorDialog(onDismissRequest = ::cancelBrowseEditor) {
                 com.ferrex.android.ui.theme.ModernBrowseTypography {

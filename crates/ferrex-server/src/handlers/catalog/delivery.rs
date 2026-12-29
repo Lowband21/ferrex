@@ -15,40 +15,70 @@ pub(super) struct ResourcePath {
     part: Uuid,
     manifest_revision: i64,
     asset_revision: i64,
+    #[serde(default)]
+    kbps: Option<u16>,
+}
+
+impl ResourcePath {
+    pub(super) fn request(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<ResourceRequest, StatusCode> {
+        let mut tokens = headers.get_all(LEASE_HEADER).iter();
+        let lease_id = tokens
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .filter(|_| tokens.next().is_none())
+            .ok_or(StatusCode::NOT_FOUND)?;
+        Ok(ResourceRequest {
+            lease_id,
+            target: ItemRef {
+                library: LibraryId(self.library),
+                item: ItemId(self.item),
+            },
+            edition: EditionId(self.edition),
+            rendition: RenditionId(self.rendition),
+            part: PartId(self.part),
+            manifest_revision: self.manifest_revision,
+            asset_revision: self.asset_revision,
+        })
+    }
 }
 
 pub(super) async fn resource(
     State(state): State<AppState>,
+    Extension(conversions): Extension<super::audio::Conversions>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(session): Extension<ValidatedAuthSessionContext>,
     Path(path): Path<ResourcePath>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let mut tokens = headers.get_all(LEASE_HEADER).iter();
-    let lease_id = tokens
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .filter(|_| tokens.next().is_none())
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let request = ResourceRequest {
-        lease_id,
-        target: ItemRef {
-            library: LibraryId(path.library),
-            item: ItemId(path.item),
-        },
-        edition: EditionId(path.edition),
-        rendition: RenditionId(path.rendition),
-        part: PartId(path.part),
-        manifest_revision: path.manifest_revision,
-        asset_revision: path.asset_revision,
-    };
+    let request = path.request(&headers)?;
     let repo = repository(&state);
     let resource = repo.resource(&corpus, &request).await.map_err(status)?;
     let deadline = repo
         .lease_deadline(&corpus, &request, session.session_id)
         .await
         .map_err(status)?;
+    let (resource, deadline) = if let Some(kbps) = path.kbps {
+        if !catalog_features(state.config()).music
+            || !resource.music
+            || !resource.media_type.starts_with("audio/")
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let converted =
+            conversions.listen(&state, &request, kbps, resource).await?;
+        // Cold conversion can outlive a grant or a library change.
+        let fresh = repo
+            .lease_deadline(&corpus, &request, session.session_id)
+            .await
+            .map_err(status)?;
+        (converted, fresh)
+    } else {
+        (resource, deadline)
+    };
     let content_type = if resource.media_type.starts_with("audio/")
         || resource.media_type.starts_with("video/")
     {

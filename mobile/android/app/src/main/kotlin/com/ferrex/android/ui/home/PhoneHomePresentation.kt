@@ -112,6 +112,7 @@ internal fun HomeDestinationContent(
     onOpenDiagnostics: () -> Unit,
     actions: HomePresentationActions? = null,
     channelRows: Map<String, PhoneHomeChannelsRowBinding> = emptyMap(),
+    suggestions: CatalogSuggestions? = null,
 ) {
     val onDetails = actions?.onDetails ?: onSelectHome
     playbackNotice?.let { FerrexFeedback("Playback", it, testTag = FerrexQaTags.Phone.HomeHeader) }
@@ -154,7 +155,8 @@ internal fun HomeDestinationContent(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (homeFeature.rows.isEmpty()) item("home-service-status") {
+                if (suggestions != null) item("catalog-suggestions") { SuggestedMedia(suggestions) }
+                if (homeFeature.rows.isEmpty() && suggestions == null) item("home-service-status") {
                     HomeEmptyState(homeFeature.title, homeFeature.message, density,
                         loading = homeFeature.status in listOf(HomeStatus.Idle, HomeStatus.Loading, HomeStatus.Unbound),
                         action = HomeStageAction("Retry Home", FerrexActionRole.Retry, onRetryContinue))

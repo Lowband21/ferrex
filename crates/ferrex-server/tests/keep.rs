@@ -1467,3 +1467,148 @@ async fn every_column_is_kept_or_left_out_on_purpose(
     }
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_decision(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::catalog::{
+            LibraryFamily, LocalCorrection, LocalRevision, RegisterLibrary,
+            ReviewLocal, ReviewLocalRequest,
+        },
+        database::{
+            repositories::{
+                catalog::{CatalogFeatures, PostgresCatalogRepository},
+                content_access::PostgresContentAccessRepository,
+            },
+            repository_ports::content_access::ContentAccessRepository,
+        },
+        domain::scan::{
+            actors::folder::ScannerFileFilterPolicy, catalog::MediaTools,
+            orchestration::catalog::CatalogScanner,
+        },
+    };
+    let dir = TempDir::new()?;
+    let base = dir.path().canonicalize()?;
+    let folder = base.join("animation");
+    fs::create_dir(&folder)?;
+    let generate = |name: &str, duration: u8| -> Result<()> {
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("color=black:size=80x60:rate=1:duration={duration}"))
+            .args(["-an", "-c:v", "mjpeg", "-threads", "1"])
+            .arg(folder.join(name))
+            .output()?;
+        ensure!(output.status.success(), "could not create synthetic clip");
+        Ok(())
+    };
+    generate("Example - 01.avi", 12)?;
+    generate("Example - 02.avi", 12)?;
+    let user = person(&pool, "watcher").await?;
+    let ordinary = library(&pool, "Films", &base.join("other")).await?;
+    sqlx::query("UPDATE libraries SET anime_profile=true WHERE id=$1")
+        .bind(ordinary)
+        .execute(&pool)
+        .await?;
+    let catalog = |db: &PgPool| {
+        PostgresCatalogRepository::new(db.clone()).with_features(
+            CatalogFeatures {
+                anime: true,
+                ..Default::default()
+            },
+        )
+    };
+    let authorized =
+        |db: &PgPool| PostgresContentAccessRepository::new(db.clone());
+    let scan = |db: &PgPool| {
+        CatalogScanner::new(
+            catalog(db),
+            ScannerFileFilterPolicy::default(),
+            MediaTools::default(),
+            Duration::ZERO,
+        )
+    };
+    let repo = catalog(&pool);
+    let corpus = authorized(&pool).resolve_corpus(user).await?;
+    let library = repo
+        .register(
+            &corpus,
+            &base,
+            &RegisterLibrary {
+                name: "Animation".into(),
+                family: LibraryFamily::MixedVideo,
+                roots: vec!["animation".into()],
+                watch_for_changes: false,
+            },
+        )
+        .await?
+        .id;
+    let corpus = authorized(&pool).resolve_corpus(user).await?;
+    scan(&pool)
+        .full(&repo.scan_source(&corpus, library).await?)
+        .await?;
+    let find = ReviewLocalRequest {
+        library: library.0,
+        action: ReviewLocal::Find {
+            query: String::new(),
+            after: None,
+            edited: false,
+        },
+    };
+    let rows = repo.review_local(&corpus, &find).await?.entries;
+    assert_eq!(rows.len(), 2);
+    repo.review_local(
+        &corpus,
+        &ReviewLocalRequest {
+            library: library.0,
+            action: ReviewLocal::Revise {
+                targets: rows.into_iter().map(|r| r.target).collect(),
+                commit: true,
+                revision: LocalRevision::Change(Box::new(LocalCorrection {
+                    volume: Some(7),
+                    ..Default::default()
+                })),
+            },
+        },
+    )
+    .await?;
+    let backup = TempDir::new()?;
+    Keeper::start(&pool, backup.path()).await.write().await?;
+    let saved: Value =
+        serde_json::from_slice(&fs::read(backup.path().join(MATCHES))?)?;
+    assert_eq!(
+        saved["local"].as_array().context("local decisions")?.len(),
+        2
+    );
+    generate("Example - 02.avi", 20)?;
+    let pool = new_database(&pool).await?;
+    let keep = Keeper::start(&pool, backup.path()).await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT anime_profile FROM libraries WHERE id=$1"
+        )
+        .bind(ordinary)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert_eq!(count(&pool, "catalog_deferred_matches").await?, 2);
+    keep.write().await?;
+    let corpus = authorized(&pool).resolve_corpus(user).await?;
+    let input = catalog(&pool).scan_source(&corpus, library).await?;
+    scan(&pool).full(&input).await?;
+    let rows = catalog(&pool).review_local(&corpus, &find).await?.entries;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.corrected, row.filename.ends_with("01.avi"));
+        if row.corrected {
+            assert!(
+                row.current.contains("S7 E1") || row.current.contains("S7 E01")
+            );
+        }
+    }
+    assert_eq!(count(&pool, "catalog_deferred_matches").await?, 1);
+    assert_eq!(scan(&pool).full(&input).await?.unchanged, 2);
+    keep.write().await?;
+    Ok(())
+}

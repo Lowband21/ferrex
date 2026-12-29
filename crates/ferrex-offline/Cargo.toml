@@ -1,0 +1,21 @@
+[package]
+name = "ferrex-offline"
+description = "Account-scoped storage and event reconciliation for Ferrex portable media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+ferrex-client-core = { path = "../ferrex-client-core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+zeroize.workspace = true

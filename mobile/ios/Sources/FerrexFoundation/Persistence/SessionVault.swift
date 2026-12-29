@@ -1,4 +1,5 @@
 import Foundation
+import FerrexConnectFfi
 
 /// Host-only credential transaction boundary. These tickets are NOT shared
 /// Authority/OpId: the presentation controller still owns content authority.
@@ -35,7 +36,47 @@ public actor SessionVault {
         // Independent of the account, login, signing key and device. Older
         // records acquire a random marker name on their next publication.
         var removalID: UUID?
+        var downloads: SavedLogin?
     }
+    /// The key lives in the same device-only Keychain item as the login.
+    /// Revocation clears it atomically even when no playback UI is mounted.
+    public struct SavedLogin: Codable, Sendable, CustomStringConvertible {
+        let scope: Scope
+        let generation: UUID
+        let installation: UUID
+        public let server: String
+        fileprivate let secret: Data
+        public var description: String { "SavedLogin(redacted)" }
+        public var id: UUID { installation }
+        public var account: String { scope.account }
+
+        public func open(root: String, quota: UInt64) throws -> CatalogStorageHandle {
+            try CatalogStorageHandle(root: root, secret: secret, installation: installation.uuidString.lowercased(),
+                                     server: server, account: account, quota: quota)
+        }
+    }
+
+    func savedLogin(scope: Scope, createFor server: String? = nil,
+                    generation: UUID? = nil) throws -> SavedLogin? {
+        guard var saved = try load(scope), let credentials = saved.credentials,
+              let login = try? NativeSessionCredential(credentials.bytes),
+              login.scope == .full, login.account == scope.account,
+              generation == nil || login.loginGeneration == generation else { return nil }
+        if let old = saved.downloads {
+            guard old.scope == scope, old.generation == login.loginGeneration, old.secret.count == 32,
+                  server == nil || old.server == server else { throw Failure.stale }
+            return old
+        }
+        guard let server, UUID(uuidString: server) != nil, generation == login.loginGeneration,
+              record?.credentials == credentials, ticket?.scope == scope else { return nil }
+        let value = SavedLogin(scope: scope, generation: login.loginGeneration, installation: UUID(),
+                               server: server, secret: catalogDownloadSecret())
+        saved.downloads = value
+        try persist(saved)
+        record = saved
+        return value
+    }
+
     private struct Refresh {
         let id: UUID
         let task: Task<Credentials, Error>
@@ -118,8 +159,10 @@ public actor SessionVault {
         try require(supplied)
         guard record == nil, refresh == nil else { throw Failure.stale }
         let old = try load(supplied.scope)
+        let generation = (try? NativeSessionCredential(credentials.bytes))?.loginGeneration
         let next = Record(version: 1, scope: supplied.scope, credentials: credentials,
-                          pending: old?.pending ?? [], removalID: removalDirectory == nil ? nil : UUID())
+                          pending: old?.pending ?? [], removalID: removalDirectory == nil ? nil : UUID(),
+                          downloads: old?.downloads.flatMap { $0.generation == generation ? $0 : nil })
         try persist(next)
         record = next
     }

@@ -225,7 +225,7 @@ const BREAKS: [char; 8] = ['.', '-', '_', ' ', '[', ']', '(', ')'];
 
 /// What the words of a file's name say about it. Unless they are its `own`,
 /// they may be the title of the film, and only the last one says something.
-fn label(name: &str, own: bool) -> Label {
+pub(super) fn label(name: &str, own: bool) -> Label {
     let words = name.split(BREAKS).filter(|word| !word.is_empty());
     let mut label = Label::default();
     let mut rest = Vec::new();
@@ -287,16 +287,20 @@ pub(super) fn read(path: &Path, language: Option<&str>) -> io::Result<String> {
         return Err(io::Error::other("too large for a subtitle file"));
     }
     let bytes = fs::read(path)?;
+    Ok(decode(bytes, language))
+}
+
+pub(super) fn decode(bytes: Vec<u8>, language: Option<&str>) -> String {
     if let Some(text) = super::markup::decode_marked(&bytes) {
-        return Ok(text);
+        return text;
     }
-    Ok(match String::from_utf8(bytes) {
+    match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => {
             let encoding = usual_encoding(language);
             encoding.decode(error.as_bytes()).0.into_owned()
         }
-    })
+    }
 }
 
 /// How text in a language was written before Unicode.

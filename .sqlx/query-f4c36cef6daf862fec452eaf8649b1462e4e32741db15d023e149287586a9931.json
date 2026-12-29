@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT x.id AS \"id!\",e.kind AS \"kind!\",e.title AS \"title!\",e.revision AS \"revision!\",\n                      e.available AS \"available!\",a.revision AS \"cover?\",\n                      CASE WHEN e.kind='tv.episode' THEN ferrex.catalog_gap_from(e.library_id,e.id) END AS \"gap_from?\"\n                 FROM unnest($2::uuid[]) WITH ORDINALITY x(id,n)\n                 JOIN ferrex.catalog_entries e ON e.library_id=$1 AND e.id=x.id\n                 LEFT JOIN ferrex.catalog_artwork a ON a.library_id=$1 AND a.item_id=x.id AND a.slot='cover'\n                ORDER BY x.n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "cover?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "gap_from?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "f4c36cef6daf862fec452eaf8649b1462e4e32741db15d023e149287586a9931"
+}

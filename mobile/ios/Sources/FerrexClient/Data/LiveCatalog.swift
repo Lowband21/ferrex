@@ -57,7 +57,7 @@ struct CatalogChunk: Sendable {
 @MainActor
 protocol CatalogMediaOwner: AnyObject {
     func bindCatalogMedia(_ proposed: NativeMediaSession, for identity: NativeSessionIdentity,
-                          until deadline: UInt64, video: Bool) throws
+                          until deadline: UInt64, video: Bool, localDecoder: Bool) throws
     func activateCatalogAudio(_ current: NativeMediaSession) -> Bool
     func endCatalogMedia(_ current: NativeMediaSession)
 }
@@ -132,5 +132,60 @@ struct CatalogConnection {
         let length = try catalogRange(first: UInt64(first), last: UInt64(last), status: UInt16(clamping: response.status),
                                       version: version, contentRange: bounds, mediaType: type, count: UInt64(response.body.count))
         return CatalogChunk(bytes: response.body, length: Int64(length), type: type)
+    }
+}
+
+struct CatalogTextFile: Decodable, Sendable {
+    let id: String
+    let format: String
+    let title: String?
+    let language: String?
+    let forced: Bool?
+    let preferred: Bool?
+    let commentary: Bool?
+    let hearingImpaired: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, format, title, language, forced, commentary
+        case preferred = "default", hearingImpaired = "hearing_impaired"
+    }
+
+    var key: String { "ferrex-file-" + id }
+    var name: String {
+        [language, title, forced == true ? "Forced" : nil, hearingImpaired == true ? "SDH" : nil,
+         commentary == true ? "Commentary" : nil, format.uppercased()].compactMap { $0 }.joined(separator: " · ")
+    }
+    var valid: Bool {
+        id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } &&
+            ["srt", "ass", "ssa", "vtt"].contains(format) && (language?.count ?? 0) <= 32 &&
+            (title?.count ?? 0) <= 120 && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    static func decode(_ data: Data) throws -> [CatalogTextFile] {
+        guard data.count <= 64 * 1024 else { throw NativeRequestError.undecodable }
+        let tracks = try JSONDecoder().decode([CatalogTextFile].self, from: data)
+        guard tracks.count <= 24, tracks.allSatisfy(\.valid), Set(tracks.map(\.id)).count == tracks.count
+        else { throw NativeRequestError.undecodable }
+        return tracks
+    }
+}
+
+extension CatalogConnection {
+    func subtitleFiles(_ plan: CatalogPlanHandle, part: String) async throws -> [CatalogTextFile] {
+        let list = try await subtitleBytes(plan, part: part, file: nil)
+        return try CatalogTextFile.decode(list)
+    }
+
+    func subtitleBytes(_ plan: CatalogPlanHandle, part: String, file: CatalogTextFile?) async throws -> Data {
+        if let file, !file.valid { throw NativeRequestError.invalidPath }
+        let lease = try plan.resource(current: grant, part: part, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let route = lease.path + "/subtitles" + (file.map { "/" + $0.id } ?? "")
+        let response = try await bytes(route, headers: [lease.leaseHeader: lease.leaseValue],
+                                       limit: file == nil ? 64 * 1024 : 4 * 1024 * 1024)
+        guard response.status == 200, !response.body.isEmpty,
+              response.header("Content-Type") == (file == nil ? "application/json" : "text/plain; charset=utf-8"),
+              lease.expiresMs > Int64(Date().timeIntervalSince1970 * 1000)
+        else { throw NativeRequestError.undecodable }
+        return response.body
     }
 }

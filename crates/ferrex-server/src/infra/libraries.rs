@@ -29,6 +29,68 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     let postgres = state.postgres();
     let pool = postgres.pool();
     let known = state.unit_of_work().libraries.list_libraries().await?;
+    let features = crate::infra::config::catalog_features(state.config());
+    let offered =
+        !crate::infra::demo_mode::is_demo_mode(state) && features.any();
+    let mut presets = Vec::new();
+    let mut rows = known
+        .into_iter()
+        .map(|one| {
+            (
+                one.id,
+                kind(&one),
+                one.name,
+                one.paths,
+                one.enabled,
+                one.watch_for_changes,
+                one.auto_scan,
+                one.scan_interval_minutes,
+            )
+        })
+        .collect::<Vec<_>>();
+    if offered {
+        use crate::handlers::catalog::{management::source, repository};
+        use ferrex_core::api::types::catalog::LibraryFamily;
+        for (family, kind) in [
+            (LibraryFamily::Music, Kind::Music),
+            (LibraryFamily::MixedVideo, Kind::Anime),
+        ] {
+            if source(state, family).is_ok() {
+                presets.push(kind);
+            }
+        }
+        for one in repository(state).library_settings(reader).await? {
+            let kind = match one.family {
+                LibraryFamily::Music => Kind::Music,
+                LibraryFamily::MixedVideo => Kind::Anime,
+                _ => continue,
+            };
+            let source = one.source();
+            rows.push((
+                one.id,
+                kind,
+                one.name,
+                source.roots,
+                one.schedule.enabled,
+                one.watch,
+                one.schedule.regular,
+                one.schedule.minutes,
+            ));
+        }
+        rows.sort_by_cached_key(|(id, _, name, ..)| {
+            (name.to_lowercase(), id.to_uuid())
+        });
+    }
+    let profiles = if offered && features.anime {
+        use ferrex_core::database::repositories::library::PostgresLibraryRepository;
+        Some(
+            PostgresLibraryRepository::new(pool.clone())
+                .anime_libraries(reader)
+                .await?,
+        )
+    } else {
+        None
+    };
     let holdings = library_facts::holdings(pool, reader).await?;
     let mut viewers = library_facts::viewers(pool, reader).await?;
     let mut ended = library_facts::ended_scans(pool, reader, SCANS).await?;
@@ -37,32 +99,48 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     let mut scans = state.scan_control().active_scans().await;
 
     let mut disks: Vec<(u64, Disk)> = Vec::new();
-    let mut all = Vec::with_capacity(known.len());
-    for one in known {
-        let id = one.id.to_uuid();
+    let mut all = Vec::with_capacity(rows.len());
+    for (library_id, kind, name, paths, on, watches, regular, every_minutes) in
+        rows
+    {
+        let id = library_id.to_uuid();
         let Some(holding) = holdings.iter().find(|has| has.library == id)
         else {
             continue;
         };
-        let said = one.paths.iter().map(|path| state.folders().recent(path));
+        let said = paths.iter().map(|path| state.folders().recent(path));
         let said = join_all(said).await;
-        let folders = one.paths.iter().zip(said).map(|(path, said)| {
+        let folders = paths.iter().zip(said).map(|(path, said)| {
             let path = path.display().to_string();
             let size = size_of(&sizes, id, &path);
             folder(path, size, said, &mut disks)
         });
         let folders: Vec<_> = folders.collect();
-        let scan = scans.iter().position(|scan| scan.library_id == one.id);
-        let scan = scan.map(|at| going_on(scans.swap_remove(at)));
+        let scan = if matches!(kind, Kind::Music | Kind::Anime) {
+            state
+                .scan_control()
+                .orchestrator()
+                .catalog_progress(library_id)
+                .await
+        } else {
+            scans
+                .iter()
+                .position(|scan| scan.library_id == library_id)
+                .map(|at| going_on(scans.swap_remove(at)))
+        };
         let ended = ended.extract_if(.., |scan| scan.library == id);
         let people = viewers.extract_if(.., |viewer| viewer.library == id);
         all.push(Library {
             id,
-            kind: kind(&one),
-            on: one.enabled,
-            watches: one.watch_for_changes,
-            regular: one.auto_scan,
-            every_minutes: one.scan_interval_minutes,
+            kind,
+            on,
+            watches,
+            anime: profiles
+                .as_ref()
+                .filter(|_| matches!(kind, Kind::Films | Kind::Series))
+                .map(|entries| entries.contains(&id)),
+            regular,
+            every_minutes,
             bytes: folders.iter().map(|folder| folder.bytes).sum(),
             folders,
             titles: number(holding.titles),
@@ -80,11 +158,15 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
                     name: viewer.name,
                 })
                 .collect(),
-            name: one.name,
+            name,
         });
     }
     let disks = disks.into_iter().map(|(_, disk)| disk).collect();
-    Ok(Libraries { all, disks })
+    Ok(Libraries {
+        all,
+        disks,
+        presets,
+    })
 }
 
 fn kind(one: &Stored) -> Kind {

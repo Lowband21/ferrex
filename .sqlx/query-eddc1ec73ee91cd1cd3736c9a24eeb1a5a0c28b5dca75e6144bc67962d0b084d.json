@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT other.item_id,entry.title AS \"title!\",\n                       (other.notes#>>'{music,video}'='true') AS \"video!\",\n                       (mine.verified_timeline AND other.verified_timeline AND\n                         abs((mine.notes#>>'{music,duration_ms}')::bigint -\n                             (other.notes#>>'{music,duration_ms}')::bigint) <= 250) AS \"verified?\"\n                  FROM ferrex.catalog_media_notes mine\n                  JOIN ferrex.catalog_media_notes other ON other.library_id=mine.library_id\n                    AND other.link_key=mine.link_key AND other.item_id<>mine.item_id\n                  JOIN ferrex.catalog_entries entry ON entry.library_id=other.library_id\n                    AND entry.id=other.item_id AND entry.available\n                 WHERE mine.library_id=$1 AND mine.item_id=$2\n                   AND mine.notes#>>'{music,video}' <> other.notes#>>'{music,video}'\n                 ORDER BY lower(entry.title),other.item_id LIMIT 16",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "video!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "verified?",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "eddc1ec73ee91cd1cd3736c9a24eeb1a5a0c28b5dca75e6144bc67962d0b084d"
+}

@@ -26,6 +26,7 @@ pub struct CollectionHeader {
 
 #[uniffi::remote(Record)]
 pub struct CollectionItem {
+    pub catalog: Option<ferrex_client_core::catalog::CatalogTarget>,
     pub key: String,
     pub item: ContentId,
     pub title: Option<String>,

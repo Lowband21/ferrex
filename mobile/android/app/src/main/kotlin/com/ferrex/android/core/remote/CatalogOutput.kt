@@ -14,11 +14,38 @@ internal class CatalogOutput(
     private val seek: (Long) -> Boolean,
     private val volume: (Float) -> Unit,
     val revoke: () -> Unit,
+    val target: PartyTarget? = null,
+    val ticket: Any? = null,
+    private val speed: (Float) -> Unit = {},
+    private val muted: (Boolean) -> Unit = {},
+    val finishVideo: () -> Unit = {},
 ) {
+    fun releaseParty(pause: Boolean) {
+        muted(false)
+        speed(1f)
+        if (pause) play(false)
+    }
+
+    fun follow(actions: List<Act>, current: () -> Boolean) {
+        for (action in actions) {
+            if (!current()) break
+            when (action) {
+                Act.Mute -> muted(true)
+                Act.Unmute -> muted(false)
+                Act.Play -> play(true)
+                Act.Pause -> play(false)
+                is Act.Seek -> seek(action.positionUs.toLongUs() / 1000L)
+                is Act.Rate -> speed(action.ppm / 1_000_000f)
+                is Act.Done -> Unit
+            }
+        }
+    }
+
     private val sessionId = UUID.randomUUID().toString()
     private val item = Item(UUID.randomUUID().toString(), if (video) Kind.VIDEO else Kind.AUDIO)
 
-    class Facts(val rendering: Rendering, val positionMs: Long, val durationMs: Long?, val gain: Float)
+    class Facts(val rendering: Rendering, val positionMs: Long, val durationMs: Long?, val gain: Float,
+                val speed: Float = 1f, val bufferedMs: Long? = null)
 
     fun current(clock: Uuid, atUs: ULong, sample: Facts): Session {
         val position = sample.positionMs.coerceIn(0, Long.MAX_VALUE / 1000).toULong() * 1000uL

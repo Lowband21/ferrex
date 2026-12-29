@@ -208,6 +208,16 @@ pub trait AuthService: Send + Sync {
     /// Load stored authentication from keychain (for auto-login)
     async fn load_from_keychain(&self) -> RepositoryResult<Option<StoredAuth>>;
 
+    /// None for unsupported sign-ins. A new store needs a verified server ID.
+    async fn saved_library(
+        &self,
+        _account: Uuid,
+        _create_for: Option<Uuid>,
+    ) -> RepositoryResult<Option<std::sync::Arc<crate::manager::SavedLibrary>>>
+    {
+        Ok(None)
+    }
+
     /// Apply stored authentication (restore session from keychain)
     async fn apply_stored_auth(
         &self,

@@ -76,6 +76,7 @@ struct SessionGateView<Content: View>: View {
             if let status { UIAccessibility.post(notification: .announcement, argument: status) }
         }
         .environment(model)
+        .modifier(DownloadsHost(model: model, device: model.downloads, covered: covered))
         .task {
             model.attach(hooks)
             model.start()

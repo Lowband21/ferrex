@@ -446,6 +446,7 @@ pub(crate) mod tests {
             snapshot,
             next_sequence: EventSequence::new(3),
             pending: HashMap::new(),
+            gapless: Default::default(),
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),

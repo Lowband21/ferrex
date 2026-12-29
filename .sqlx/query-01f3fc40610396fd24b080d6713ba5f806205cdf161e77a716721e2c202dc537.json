@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.library_id AS \"library!\", p.edition_id AS \"edition!\", p.rendition_id AS \"rendition!\"\n                 FROM ferrex.catalog_items i\n                 JOIN ferrex.catalog_manifest_parts p ON p.library_id=i.library_id AND p.item_id=i.id\n                 JOIN ferrex.libraries l ON i.library_id=l.id AND l.enabled AND l.library_type='mixed_video'\n                WHERE i.library_id=ANY($1::uuid[]) AND i.id=$2 AND i.kind=$3 AND i.family='mixed_video'\n                  AND p.available AND NOT p.film_file AND p.position=0\n                LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "edition!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "rendition!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "01f3fc40610396fd24b080d6713ba5f806205cdf161e77a716721e2c202dc537"
+}

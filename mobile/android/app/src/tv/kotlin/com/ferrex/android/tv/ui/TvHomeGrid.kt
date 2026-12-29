@@ -81,6 +81,8 @@ import com.ferrex.android.ui.home.LibraryTypeChoice
 import com.ferrex.android.ui.home.CatalogCover
 import com.ferrex.android.ui.home.kindLabel
 import com.ferrex.android.ui.home.ProtectLibraryWindow
+import com.ferrex.android.ui.home.CatalogBrowseControls
+import com.ferrex.android.ui.home.schemeLabel
 import com.ferrex.presentation.core.CatalogRoute
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -158,7 +160,7 @@ internal fun TvLibraryGridScreen(
     val folder = screen?.selected
     val titles = screen?.page?.titles.orEmpty()
     val personalViewport = if (folder != null) {
-        ProtectLibraryWindow()
+        if (folder.isPrivate) ProtectLibraryWindow()
         rememberPersonalViewport(personal, viewMode == BrowseViewMode.Wide)
     } else null
     if (personal != null && folder != null && (screen.visit.route is CatalogRoute.Detail || screen.playback != null)) {
@@ -177,8 +179,9 @@ internal fun TvLibraryGridScreen(
         HomeLibraryTab.Series -> selectedSeriesCards
     }
     val hasCards = if (folder == null) cards.isNotEmpty() else titles.isNotEmpty()
-    val awaitingSelection = folder == null && !screen?.personalLibraries.isNullOrEmpty() &&
+    val awaitingSelection = folder == null && !screen?.browseLibraries.isNullOrEmpty() &&
         movieLibraryInfos.isEmpty() && seriesLibraryInfos.isEmpty()
+    com.ferrex.android.ui.home.OpenRegularLibrary(personal, awaitingSelection)
     RememberTvGridDisappearanceRecovery(focusRestorer, hasCards)
     val selectedLibrary = when (tab) {
         HomeLibraryTab.Movies -> selectedMovieInfo
@@ -227,7 +230,7 @@ internal fun TvLibraryGridScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TvBrowseHeader(
-                    countLabel = if (folder != null) LibraryTypeChoice.PersonalVideos.label
+                    countLabel = if (folder != null) LibraryTypeChoice.forFolder(folder).label
                     else if (awaitingSelection) "" else browseQuery.currentOrder?.counts?.let {
                         if (it.matched == it.total) "${it.total} titles" else "${it.matched} of ${it.total} titles"
                     } ?: if (browseQuery.state.loading) "Updating…" else "Unavailable",
@@ -249,8 +252,13 @@ internal fun TvLibraryGridScreen(
                     onMoveDown = { runCatching { cardEntry.requestFocus(); true }.getOrDefault(false) },
                 )
                 if (personal != null && folder != null) {
+                    if (screen.shelves.isNotEmpty()) {
+                        Column(Modifier.padding(horizontal = TvCompactGeometry.gridSideInset)) {
+                            CatalogBrowseControls(personal)
+                        }
+                    }
                     if (titles.isEmpty()) {
-                        TvCompactText(if (screen.busy) "Loading videos…" else "No videos yet.",
+                        TvCompactText(if (screen.busy) "Loading titles…" else "No matching titles.",
                             modifier = Modifier.padding(contentPadding).padding(horizontal = TvCompactGeometry.gridSideInset))
                     } else {
                         val index = remember(titles) { TvGridIndex(titles) { it.target.item } }
@@ -260,7 +268,7 @@ internal fun TvLibraryGridScreen(
                             gridState = requireNotNull(personalViewport), autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_CARDS,
                             onSelect = { personal.open(screen.visit, it) }, presentation = { null },
                             onPlay = { personal.open(screen.visit, it, play = true) },
-                            playable = { it.available && it.kind == "personal.video" }, playLabel = { "Play" },
+                            playable = { it.available && it.kind in setOf("personal.video", "music.recording", "film.movie", "tv.episode") }, playLabel = { "Play" },
                             entryFocusRequester = cardEntry,
                             onMoveUp = { runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false) },
                             entryFor = { TvPosterEntry(it.target.item, it.title, it.kindLabel(), null, null, null, null) },
@@ -351,17 +359,17 @@ internal fun TvLibraryGridScreen(
                                 },
                             )
                         }.ifEmpty {
-                            if (!screen?.personalLibraries.isNullOrEmpty()) emptyList() else listOf(TvActionPanelAction(
+                            if (!screen?.browseLibraries.isNullOrEmpty()) emptyList() else listOf(TvActionPanelAction(
                                 key = "${type.name}:empty",
                                 label = "${type.label} (no libraries)",
                                 role = if (type == tab) TvActionRole.Primary else TvActionRole.Cache,
                                 onSelect = { onSelectedTab(type); openPanel = null },
                             ))
                         }
-                    } + screen?.personalLibraries.orEmpty().filter { row ->
+                    } + screen?.browseLibraries.orEmpty().filter { row ->
                         (movieLibraryInfos + seriesLibraryInfos).none { it.id == row.id }
                     }.mapIndexed { index, library ->
-                        val type = LibraryTypeChoice.PersonalVideos.label
+                        val type = LibraryTypeChoice.forFolder(library).label
                         TvActionPanelAction(
                             key = "personal-library-$index",
                             label = if (library.name.equals(type, true)) library.name else "${library.name} · $type",
@@ -507,27 +515,123 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
     val back = { libraries.send(screen.visit, CatalogCommand.Back) }
     BackHandler(enabled = screen.playback == null, onBack = back)
     val focus = remember(libraries, title?.target) { TvFocusRestorer("video-detail") }
-    val playable = detail != null && title?.available == true && title.kind == "personal.video" && detail.choices.any { it.playable }
+    val sendRoom = com.ferrex.android.ui.home.rememberRoomSender(libraries)
+    val playable = title?.available == true && detail?.choices?.any { it.playable } == true
     val actions = buildList {
+        if (detail != null) {
+            val target = detail.summary.target
+            if (libraries.canSave(detail)) {
+                add(TvActionPanelAction("save-collection", "Save to collection", TvActionRole.Cache, enabled = !screen.busy) {
+                    libraries.save(screen.visit)
+                })
+            }
+            if (detail.summary.kind.startsWith("music.") && detail.summary.kind != "music.folder") {
+                add(TvActionPanelAction("radio", "Start radio", TvActionRole.Cache, enabled = !screen.busy) {
+                    libraries.send(screen.visit, CatalogCommand.Order("radio"))
+                })
+            }
+            val order = com.ferrex.presentation.ffi.catalogPrimaryOrder(detail.orderings, detail.media?.viewer?.watchOrder)
+            if (detail.summary.kind in setOf("tv.series", "tv.franchise") && screen.selected?.family == "mixed_video") {
+                val options = detail.orderings.filter { it != "season" && it != "extras" }
+                if (order != null && options.isNotEmpty() && order in options) {
+                    val following = options[(options.indexOf(order) + 1) % options.size]
+                    add(TvActionPanelAction("home-order", "Up Next · " + schemeLabel(following), TvActionRole.Cache, enabled = !screen.busy) {
+                        libraries.send(screen.visit, CatalogCommand.ChooseOrder(following))
+                    })
+                }
+            }
+            if (order != null) add(TvActionPanelAction("play-group", "Play · " + schemeLabel(order),
+                TvActionRole.Primary, enabled = !screen.busy) {
+                libraries.send(screen.visit, CatalogCommand.Order(order))
+            })
+            detail.orderings.forEach { scheme ->
+                add(TvActionPanelAction("order-" + scheme, schemeLabel(scheme), TvActionRole.Cache, enabled = !screen.busy) {
+                    libraries.send(screen.visit, CatalogCommand.Go(CatalogRoute.Children(target.library, target.item, scheme)))
+                })
+            }
+        }
         if (playable) {
-            add(TvActionPanelAction("play", "Play or resume", TvActionRole.Primary, enabled = !screen.busy) {
+            val playLabel = when {
+                detail?.summary?.kind != "music.recording" -> "Play or resume"
+                detail.media?.video == true -> "Watch"
+                else -> "Listen"
+            }
+            add(TvActionPanelAction("play", playLabel, TvActionRole.Primary, enabled = !screen.busy) {
                 libraries.send(screen.visit, CatalogCommand.Play(false))
             })
             add(TvActionPanelAction("restart", "Play from start", TvActionRole.Cache, enabled = !screen.busy) {
                 libraries.send(screen.visit, CatalogCommand.Play(true))
             })
         }
+        if (screen.selected?.family == "music" && detail?.media?.video != true) {
+            val next = (screen.leveling + 1) % 3
+            val label = listOf("Off","Track","Album")[screen.leveling]
+            add(TvActionPanelAction("level", "ReplayGain · " + label, TvActionRole.Cache, enabled = !screen.busy) {
+                libraries.browser.selectLeveling(screen.visit, next)
+            })
+            val rate: UShort? = when (screen.audioKbps?.toInt()) { 256 -> 128u; 128 -> null; else -> 256u }
+            val quality = screen.audioKbps?.let { "AAC " + it + " kbps" } ?: "Original"
+            add(TvActionPanelAction("quality", "Audio · " + quality, TvActionRole.Cache, enabled = !screen.busy) {
+                libraries.browser.selectQuality(screen.visit, rate)
+            })
+        }
+        detail?.media?.viewer?.let { viewer ->
+            add(TvActionPanelAction("favorite", if (viewer.favorite) "Remove favorite" else "Favorite",
+                TvActionRole.Cache, enabled = !screen.busy) {
+                libraries.send(screen.visit, CatalogCommand.EditViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue))
+            })
+            val rating = if (viewer.rating.toInt() == 0) "Rate" else viewer.rating.toString() + " / 5"
+            add(TvActionPanelAction("rate", rating, TvActionRole.Cache, enabled = !screen.busy) {
+                libraries.send(screen.visit, CatalogCommand.EditViewer(viewer.favorite,
+                    ((viewer.rating.toInt() + 1) % 6).toUByte(), viewer.lyricOffsetMs, viewer.dialogue))
+            })
+            if (screen.selected?.family == "mixed_video") {
+                val tags = requireNotNull(detail.media)
+                val choices = com.ferrex.presentation.ffi.dialogueChoices(tags.languages, tags.subtitles,
+                    viewer.dialogue ?: viewer.inheritedDialogue)
+                val current = choices.indexOfFirst { it.code == viewer.dialogue }.coerceAtLeast(0)
+                if (choices.size > 1) {
+                    val following = choices[(current + 1) % choices.size]
+                    add(TvActionPanelAction("dialogue", "Switch to " + following.label, TvActionRole.Cache, enabled = !screen.busy) {
+                        libraries.send(screen.visit, CatalogCommand.EditViewer(viewer.favorite, viewer.rating,
+                            viewer.lyricOffsetMs, following.code))
+                    })
+                }
+            }
+        }
+        detail?.media?.rooms?.forEach { room ->
+            com.ferrex.android.ui.home.roomCommands(room, detail.media?.rooms.orEmpty()).forEach { (command, label) ->
+                val key = "room-" + room.key + command.action.name + command.destination?.key.orEmpty()
+                add(TvActionPanelAction(key, room.name + " · " + label,
+                    TvActionRole.Cache, enabled = !screen.busy) {
+                    sendRoom(command)
+                })
+            }
+        }
+        detail?.media?.related?.forEach { related ->
+            val label = when (detail.summary.kind) {
+                "music.release" -> "Edition · "
+                "tv.episode" -> "Version · "
+                else -> if (related.video) "Video · " else "Audio · "
+            }
+            add(TvActionPanelAction("linked-" + related.item, label + related.title, TvActionRole.Cache, enabled = !screen.busy) {
+                libraries.send(screen.visit, CatalogCommand.Go(CatalogRoute.Detail(detail.summary.target.library, related.item)))
+            })
+        }
         add(TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = back))
     }
     Row(Modifier.fillMaxSize().padding(contentPadding).padding(24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        if (title?.coverPath != null) CatalogCover(libraries.browser, screen.visit, title, Modifier.width(180.dp).aspectRatio(2f / 3f))
+        if (title?.coverPath != null) CatalogCover(libraries.browser, screen.visit, title, Modifier.width(180.dp).aspectRatio(if (title.kind.startsWith("music.")) 1f else 2f / 3f))
         val scroll = rememberScrollState()
         Column(Modifier.weight(1f).tvPageTop(scroll).verticalScroll(scroll)) {
             TvCompactActionPanel(
                 actions = actions, focusRestorer = focus, autoFocus = screen.playback == null && detail != null,
-                title = title?.title ?: "Loading video…",
+                title = title?.title ?: "Loading title…",
                 supportingText = listOfNotNull(
-                    detail?.publishedOn, if (detail == null || playable) null else "Playback unavailable",
+                    detail?.publishedOn, detail?.album,
+                    detail?.media?.descriptors?.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+                    detail?.media?.quality?.takeIf { it.isNotEmpty() },
+                    if (detail?.choices.isNullOrEmpty() || playable) null else "Playback unavailable",
                 ).joinToString(" · "),
             )
             detail?.choices?.forEach { choice ->
@@ -669,7 +773,7 @@ private fun TvGridControlPanelOverlay(
         }
         TvGridControlPanel.StatusMore -> if (personal != null && folder != null) {
             title = "Library status"
-            supportingText = listOf(folder.name, LibraryTypeChoice.PersonalVideos.label).joinToString("\n")
+            supportingText = listOf(folder.name, LibraryTypeChoice.forFolder(folder).label).joinToString("\n")
             actions = listOf(
                 TvActionPanelAction("refresh", "Refresh", TvActionRole.Retry, enabled = !screen.busy) {
                     personal.send(screen.visit, CatalogCommand.Refresh)
@@ -701,7 +805,7 @@ private fun TvGridControlPanelOverlay(
         }
     }
 
-    val secure = folder != null || panel == TvGridControlPanel.Library && !screen?.personalLibraries.isNullOrEmpty()
+    val secure = folder?.isPrivate == true || panel == TvGridControlPanel.Library && !screen?.personalLibraries.isNullOrEmpty()
     TvScaledDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false,
         securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {

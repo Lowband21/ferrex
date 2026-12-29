@@ -39,12 +39,57 @@ pub struct Artwork {
     pub dependencies: Vec<PathBuf>,
 }
 
-async fn normalize(bytes: Vec<u8>, provenance: String) -> Selection {
+struct Cached {
+    fingerprint: String,
+    jpeg: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+// The adjacent file is always read and checked first. Cache only the
+// deterministic normalization of identical public-format image bytes. No
+// title, account, server path or decision about access is retained here.
+static RECENT: std::sync::Mutex<std::collections::VecDeque<Cached>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+async fn normalize(
+    bytes: Vec<u8>,
+    provenance: String,
+    reuse: bool,
+) -> Selection {
     tokio::task::spawn_blocking(move || {
+        let fingerprint = format!("jpeg-v1-{:x}", Sha256::digest(&bytes));
+        if reuse
+            && let Ok(cache) = RECENT.lock()
+            && let Some(pic) =
+                cache.iter().find(|p| p.fingerprint == fingerprint)
+        {
+            return Selection::Selected(Picture {
+                provenance,
+                fingerprint,
+                jpeg: pic.jpeg.clone(),
+                width: pic.width,
+                height: pic.height,
+            });
+        }
         let Ok((jpeg, width, height)) = normalize_artwork(&bytes) else {
             return Selection::Invalid;
         };
-        let fingerprint = format!("jpeg-v1-{:x}", Sha256::digest(&bytes));
+        if reuse
+            && jpeg.len() <= 1024 * 1024
+            && let Ok(mut cache) = RECENT.lock()
+            && !cache.iter().any(|p| p.fingerprint == fingerprint)
+        {
+            if cache.len() >= 16 {
+                cache.pop_front();
+            }
+            cache.push_back(Cached {
+                fingerprint: fingerprint.clone(),
+                jpeg: jpeg.clone(),
+                width,
+                height,
+            });
+        }
         Selection::Selected(Picture {
             fingerprint,
             provenance,
@@ -65,6 +110,10 @@ impl Artwork {
         facts: &StreamFacts,
         tools: &MediaTools,
     ) -> Self {
+        let reuse = matches!(
+            candidate.family,
+            LibraryFamily::Music | LibraryFamily::MixedVideo
+        );
         let mut result = Self {
             slot,
             selection: Selection::Absent,
@@ -93,14 +142,52 @@ impl Artwork {
                 );
             }
         }
-        if candidate.single_owner {
-            let folder = if slot == ArtworkSlot::Cover
-                && candidate.family == LibraryFamily::Music
+        if slot == ArtworkSlot::Cover
+            && candidate.family == LibraryFamily::Music
+        {
+            for folder in relative
+                .parent()
+                .into_iter()
+                .chain(super::music::disc_parent(relative))
             {
-                "cover"
-            } else {
-                suffix
-            };
+                for name in ["cover", "folder", "front", "Cover", "Folder"] {
+                    for ext in extensions {
+                        result
+                            .dependencies
+                            .push(folder.join(format!("{name}.{ext}")));
+                    }
+                }
+            }
+        } else if candidate.family == LibraryFamily::MixedVideo
+            && slot == ArtworkSlot::Cover
+            && let Some(show) = metadata
+                .fields
+                .notes
+                .as_ref()
+                .and_then(|n| n.anime.as_ref())
+            && show.episode.is_some()
+        {
+            let base = super::anime::series_folder(relative);
+            if let (Some(season), Some(base)) = (show.season, base) {
+                for ext in extensions {
+                    result.dependencies.push(
+                        base.join(format!("season{season:02}-poster.{ext}")),
+                    );
+                }
+            }
+            for folder in relative
+                .parent()
+                .into_iter()
+                .chain(base.filter(|b| Some(*b) != relative.parent()))
+            {
+                for ext in extensions {
+                    result
+                        .dependencies
+                        .push(folder.join(format!("poster.{ext}")));
+                }
+            }
+        } else if candidate.single_owner {
+            let folder = suffix;
             for ext in extensions {
                 result
                     .dependencies
@@ -110,9 +197,12 @@ impl Artwork {
         for path in &result.dependencies {
             match read_bounded(&candidate.root, path, MAX_INPUT).await {
                 Ok(Some(bytes)) => {
-                    result.selection =
-                        normalize(bytes, path.to_string_lossy().into_owned())
-                            .await;
+                    result.selection = normalize(
+                        bytes,
+                        path.to_string_lossy().into_owned(),
+                        reuse,
+                    )
+                    .await;
                     return result;
                 }
                 Ok(None) => continue,
@@ -130,7 +220,7 @@ impl Artwork {
                 .await
             {
                 Ok(bytes) => {
-                    normalize(bytes, format!("embedded:{index}")).await
+                    normalize(bytes, format!("embedded:{index}"), reuse).await
                 }
                 Err(_) => Selection::Invalid,
             };

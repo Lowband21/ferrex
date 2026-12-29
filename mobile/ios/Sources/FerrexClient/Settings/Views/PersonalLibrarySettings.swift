@@ -22,7 +22,9 @@ struct PersonalLibraryFolders: View {
                 }
             }
         } footer: {
-            Text("Only you can see the library until you grant access. Ferrex reads the original files in place.")
+            Text(screen.preset == nil
+                ? "Only you can see the library until you grant access. Ferrex reads the original files in place."
+                : "Uses the standard library access rules. Ferrex reads the original files in place.")
         }
         Section("Server folders /" + screen.parent) {
             if !screen.parent.isEmpty {

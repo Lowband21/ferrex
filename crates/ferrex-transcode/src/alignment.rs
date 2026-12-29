@@ -9,6 +9,8 @@
 //! can leave an interval unbound. No global offset or running-time ratio is
 //! used to fill such a gap. Signatures stay in memory only for this request.
 
+#[cfg(target_os = "linux")]
+pub mod recurring;
 mod scan;
 mod signatures;
 mod timeline;

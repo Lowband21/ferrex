@@ -20,6 +20,7 @@ struct BrowseRoot: View {
     var body: some View {
         if let store, let shell {
             let navigator = PhoneShellBrowseNavigator(shell: shell)
+            Group {
             switch destination {
             case .home:
                 if let home = store.home {
@@ -38,8 +39,68 @@ struct BrowseRoot: View {
             default:
                 UnavailableSurface(destination)
             }
+            }
+            .safeAreaInset(edge: .bottom) { MusicDock(store: store) }
         } else {
             UnavailableSurface(destination)
+        }
+    }
+}
+
+/// System controls and the compact bar use exactly the same listening owner.
+private struct MusicDock: View {
+    let store: BrowseStore
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        Group {
+            if let browser = store.listening, browser.current {
+                if let player = browser.screen.playback, player.listening {
+                    HStack(spacing: 16) {
+                        Button {
+                            store.showingMusic = true
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(browser.screen.detail?.summary.title ?? "Now playing")
+                                    .font(.headline).lineLimit(1)
+                                if let artists = browser.screen.detail?.media?.artists, !artists.isEmpty {
+                                    Text(artists.joined(separator: " · ")).font(.caption).lineLimit(1)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill") {
+                            player.playing ? player.pause() : player.play()
+                        }.labelStyle(.iconOnly).disabled(!player.ready || player.leaving || player.writer.uncertain)
+                        Button("Stop", systemImage: "stop.fill") {
+                            Task { if await player.finish() { store.stopListening(browser) } }
+                        }.labelStyle(.iconOnly)
+                    }
+                    .padding(.horizontal).padding(.vertical, 10).background(.regularMaterial)
+                } else if browser.screen.busy {
+                    ProgressView("Loading next track…").padding(8)
+                } else if let notice = browser.screen.notice {
+                    HStack {
+                        Text(notice)
+                        Button("Dismiss") { store.stopListening(browser) }
+                    }.padding(8)
+                }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { store.showingMusic && store.listening?.current == true },
+            set: { if !$0 { store.showingMusic = false } }
+        )) {
+            if let browser = store.listening {
+                if browser.screen.playback != nil {
+                    PersonalPlayback(browser: browser, phase: phase, minimize: { store.showingMusic = false })
+                } else {
+                    VStack(spacing: 18) {
+                        if let notice = browser.screen.notice { Text(notice) }
+                        else { ProgressView("Loading next track…") }
+                        Button("Stop") { store.stopListening(browser) }
+                    }.interactiveDismissDisabled()
+                }
+            }
         }
     }
 }

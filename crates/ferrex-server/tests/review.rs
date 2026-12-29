@@ -791,6 +791,7 @@ async fn one_decision_counts_for_a_series_on_two_disks(
         folders: vec![disk("Old disk"), disk("New disk")],
         on: true,
         watches: false,
+        anime: None,
         regular: false,
         every_minutes: 60,
         seen: None,

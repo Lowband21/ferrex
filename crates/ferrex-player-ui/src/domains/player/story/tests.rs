@@ -589,7 +589,7 @@ async fn story_releases_controls_before_handoff_and_leaves_untitled_playback() {
     assert!(!state.domains.player.state.story.open);
     assert!(state.story.visit.is_none());
     state.playback_runtime.dispatching = None;
-    for untitled in [Untitled::Personal, Untitled::Trailer("Trailer".into())] {
+    for untitled in [Untitled::Catalog, Untitled::Trailer("Trailer".into())] {
         state.domains.player.state.untitled = Some(untitled);
         assert!(eligible(&state).is_none());
     }

@@ -79,6 +79,7 @@ fn library(id: LibraryId) -> Library {
         kind: Kind::Films,
         on: true,
         watches: true,
+        anime: None,
         regular: true,
         every_minutes: 60,
         folders: Vec::new(),
@@ -198,7 +199,11 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
         LIBRARIES => {
             let all = script.libraries.iter().copied().map(library).collect();
             let disks = Vec::new();
-            let mut reply = Reply::data(Libraries { all, disks });
+            let mut reply = Reply::data(Libraries {
+                all,
+                disks,
+                presets: Vec::new(),
+            });
             reply.body_gate = script.hold_libraries.take();
             reply
         }

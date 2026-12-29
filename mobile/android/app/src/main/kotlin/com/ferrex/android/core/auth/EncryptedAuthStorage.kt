@@ -5,6 +5,10 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
+internal class DownloadLogin(
+    val generation: String, val account: String, val server: String, val device: String, val secret: ByteArray,
+)
+
 class EncryptedAuthStorage internal constructor(private val preferences: () -> SharedPreferences) : AuthStorage {
     constructor(context: Context) : this(encryptedPreferences(context.applicationContext))
     private val prefs by lazy(preferences)
@@ -56,24 +60,54 @@ class EncryptedAuthStorage internal constructor(private val preferences: () -> S
     override val loginGeneration: String?
         get() = prefs.getString(KEY_LOGIN_GENERATION, null)
 
-    override fun commitSession(record: AuthSessionRecord): Boolean = try {
-        prefs.edit()
-            .putString(KEY_SERVER_URL, record.serverUrl)
-            .putString(KEY_ACCESS_TOKEN, record.accessToken)
-            .putString(KEY_REFRESH_TOKEN, record.refreshToken)
-            .putString(KEY_USERNAME, record.username)
-            .putString(KEY_USER_ID, record.userId)
-            .putString(KEY_USER_DISPLAY_NAME, record.userDisplayName)
-            .putString(KEY_USER_AVATAR_URL, record.userAvatarUrl)
-            .putString(KEY_SESSION_ID, record.sessionId)
-            .putString(KEY_DEVICE_SESSION_ID, record.deviceSessionId)
-            .putString(KEY_LOCAL_DEVICE_ID, record.localDeviceId)
-            .putBoolean(KEY_REQUIRES_PIN_SETUP, record.requiresPinSetup)
-            .putString(KEY_LOGIN_GENERATION, record.loginGeneration)
-            .commit()
-    } catch (_: Exception) {
-        false
+    override fun commitSession(record: AuthSessionRecord): Boolean = synchronized(downloadLock) {
+        try {
+            val retire = record.loginGeneration == null || record.accessToken.isNullOrEmpty() ||
+                loginGeneration != record.loginGeneration || record.userId != userId
+            val edit = prefs.edit()
+            if (retire) edit.remove(KEY_COPY_KEY).remove(KEY_COPY_DEVICE).remove(KEY_COPY_SERVER)
+            edit
+                .putString(KEY_SERVER_URL, record.serverUrl)
+                .putString(KEY_ACCESS_TOKEN, record.accessToken)
+                .putString(KEY_REFRESH_TOKEN, record.refreshToken)
+                .putString(KEY_USERNAME, record.username)
+                .putString(KEY_USER_ID, record.userId)
+                .putString(KEY_USER_DISPLAY_NAME, record.userDisplayName)
+                .putString(KEY_USER_AVATAR_URL, record.userAvatarUrl)
+                .putString(KEY_SESSION_ID, record.sessionId)
+                .putString(KEY_DEVICE_SESSION_ID, record.deviceSessionId)
+                .putString(KEY_LOCAL_DEVICE_ID, record.localDeviceId)
+                .putBoolean(KEY_REQUIRES_PIN_SETUP, record.requiresPinSetup)
+                .putString(KEY_LOGIN_GENERATION, record.loginGeneration)
+                .commit().also {
+                    if (retire) com.ferrex.android.core.browse.SavedMedia.signedOut()
+                }
+        } catch (_: Exception) {
+            false
+        }
     }
+
+    /** Only an explicit download may allocate a device key. No secret or
+     * installation id enters saved instance state, cache URLs or backups. */
+    internal fun downloads(generation: String, account: String, server: String?, create: Boolean): DownloadLogin? =
+        synchronized(downloadLock) {
+            if (generation != loginGeneration || generation.isBlank() || account != userId || accessToken.isNullOrEmpty())
+                return null
+            val host = prefs.getString(KEY_COPY_SERVER, null)
+            if (host != null && server != null && server != host) return null
+            val key = prefs.getString(KEY_COPY_KEY, null)
+            val device = prefs.getString(KEY_COPY_DEVICE, null)
+            if (key != null && device != null && host != null) {
+                return DownloadLogin(generation, account, host, device, android.util.Base64.decode(key, android.util.Base64.NO_WRAP))
+            }
+            if (!create || server == null) return null
+            val fresh = com.ferrex.connectivity.catalogDownloadSecret()
+            val id = java.util.UUID.randomUUID().toString()
+            if (!prefs.edit().putString(KEY_COPY_SERVER, server).putString(KEY_COPY_DEVICE, id)
+                    .putString(KEY_COPY_KEY, android.util.Base64.encodeToString(fresh, android.util.Base64.NO_WRAP))
+                    .commit()) { fresh.fill(0); return null }
+            DownloadLogin(generation, account, server, id, fresh)
+        }
 
     private fun putNullable(key: String, value: String?) {
         prefs.edit().apply {
@@ -88,6 +122,10 @@ class EncryptedAuthStorage internal constructor(private val preferences: () -> S
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
         }
+        private val downloadLock = Any()
+        private const val KEY_COPY_KEY = "copy_key"
+        private const val KEY_COPY_SERVER = "copy_server"
+        private const val KEY_COPY_DEVICE = "copy_installation"
         private const val KEY_LOGIN_GENERATION = "login_generation"
 
         private const val PREFS_NAME = "ferrex_secure_auth"

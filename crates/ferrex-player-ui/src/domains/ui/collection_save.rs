@@ -1523,6 +1523,9 @@ fn metadata(
     state: &State,
     media: MediaID,
 ) -> Result<(String, LibraryId), String> {
+    if let Some(title) = super::catalog::member::metadata(state, media) {
+        return Ok(title);
+    }
     if let ViewState::CollectionDetail { collection_id } =
         state.domains.ui.state.view
         && crate::domains::ui::collections::collections_tab(state)

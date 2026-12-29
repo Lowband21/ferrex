@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, library_type, paths, enabled, watch_for_changes,\n                    auto_scan, scan_interval_minutes FROM ferrex.libraries\n             WHERE library_type IN ('music', 'mixed_video')\n               AND ferrex.content_account_can_read_library($1, id)\n             ORDER BY lower(name), id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "library_type",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "paths",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 4,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "watch_for_changes",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "auto_scan",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "scan_interval_minutes",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c0393d19d5bee7aebe840e690a54f0c1f068f589cf555f36b26e7a2d1db6ff40"
+}

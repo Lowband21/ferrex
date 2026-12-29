@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_episode_slices SET active=false\n              WHERE library_id=$1 AND source_id=$2 AND active AND NOT (slice_key=ANY($3::text[]))\n              RETURNING item_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d208a080e14aac5ad08948d7fb921f501b7e08eda49479ef52f6e0f34b1936e8"
+}

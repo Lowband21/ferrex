@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_offline_permits(account_id,installation,library_id,\n                item_id,edition_id,rendition_id,part_id,manifest_revision,asset_revision,audio_kbps,expires_at)\n             SELECT s.account_id,$1,s.library_id,s.item_id,s.edition_id,s.rendition_id,\n                p.part_id,p.manifest_revision,p.asset_revision,$2,now()+make_interval(days => $3)\n               FROM ferrex.catalog_leases s\n               JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled\n                 AND l.library_type IN ('music','mixed_video')\n               JOIN ferrex.catalog_manifest_parts p\n                 ON p.library_id=s.library_id AND p.item_id=s.item_id\n                AND p.edition_id=s.edition_id AND p.rendition_id=s.rendition_id\n                AND p.manifest_revision=s.manifest_revision AND p.available AND NOT p.film_file\n              WHERE s.id=$4 AND s.account_id=$5 AND s.policy_revision=$6 AND s.corpus_revision=$7\n                AND s.library_id=$8 AND s.item_id=$9 AND s.edition_id=$10 AND s.rendition_id=$11\n                AND s.manifest_revision=$12 AND p.part_id=$13 AND p.asset_revision=$14\n                AND s.expires_at>clock_timestamp()\n                AND ($2::smallint IS NULL OR l.library_type='music')\n             RETURNING id,issued_at,expires_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "issued_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2",
+        "Int4",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3381d4e3c8003c5e010bbf078d42ccdc0c85d602fe340c301dce51dcc7711183"
+}

@@ -1,9 +1,10 @@
+use crate::database::repository_ports::library::LibraryRepository;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use crate::domain::media::extras::ExtrasParser;
 use crate::infra::media::metadata::FilenameParser;
@@ -340,9 +341,17 @@ fn belongs_to(name: &str, title: &Path) -> bool {
 }
 
 /// Folder scan actor that performs filesystem operations for one folder per job.
-#[derive(Debug)]
 pub struct DefaultFolderScanActor {
     filters: ScannerFileFilterPolicy,
+    profiles: OnceLock<Arc<dyn LibraryRepository>>,
+}
+
+impl std::fmt::Debug for DefaultFolderScanActor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefaultFolderScanActor")
+            .field("filters", &self.filters)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Shared helper so other actors (e.g., LibraryActor) can apply the
@@ -363,13 +372,19 @@ impl Default for DefaultFolderScanActor {
 
 impl DefaultFolderScanActor {
     pub fn new() -> Self {
-        Self {
-            filters: ScannerFileFilterPolicy::default(),
-        }
+        Self::with_filter_policy(ScannerFileFilterPolicy::default())
     }
 
     pub fn with_filter_policy(filters: ScannerFileFilterPolicy) -> Self {
-        Self { filters }
+        Self {
+            filters,
+            profiles: OnceLock::new(),
+        }
+    }
+
+    /// Enabled once alongside the provider actor at server startup.
+    pub fn enable_anime_profiles(&self, libraries: Arc<dyn LibraryRepository>) {
+        let _ = self.profiles.set(libraries);
     }
 
     fn is_media_file(&self, path: &Path) -> bool {
@@ -875,6 +890,14 @@ impl FolderScanActor for DefaultFolderScanActor {
     ) -> Result<DiscoveredMedia> {
         let context = &job.context;
 
+        // Read the library preference at most once per folder. An ordinary
+        // video library keeps its standard parser when opt-in is absent.
+        let anime = match self.profiles.get() {
+            Some(profiles) if context.series_root_path().is_some() => {
+                profiles.anime_profile(context.library_id()).await?
+            }
+            _ => false,
+        };
         let only_hinted = if let FolderScanContext::Season(season) = context {
             let path = Path::new(season.season_folder_path.as_str());
             let root = Path::new(season.series_root_path.as_str());
@@ -996,15 +1019,32 @@ impl FolderScanActor for DefaultFolderScanActor {
                     let address = sidecar.address.or(embedded).or_else(|| {
                         if sidecar.has_catalog_id() {
                             Some(EpisodeAddress::ExplicitIdentity)
-                        } else if default_season.is_some()
-                            || TvParser::has_flat_episode_address(file)
-                        {
-                            EpisodeAddress::from_path_with_season(
-                                file,
-                                default_season,
-                            )
                         } else {
-                            None
+                            let usual = (default_season.is_some()
+                                || TvParser::has_flat_episode_address(file))
+                            .then(|| {
+                                EpisodeAddress::from_path_with_season(
+                                    file,
+                                    default_season,
+                                )
+                            })
+                            .flatten();
+                            if anime
+                                && matches!(
+                                    usual,
+                                    None | Some(
+                                        EpisodeAddress::Absolute { .. }
+                                    )
+                                )
+                            {
+                                crate::domain::scan::catalog::profile_address(
+                                    file,
+                                    default_season,
+                                )
+                                .or(usual)
+                            } else {
+                                usual
+                            }
                         }
                     });
                     let Some(address) = address else {

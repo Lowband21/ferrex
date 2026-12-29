@@ -13,6 +13,40 @@ pub use ferrex_model::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod video_selection;
+pub use ferrex_model::MediaID as CollectionVideoId;
+pub use video_selection::*;
+/// Accept only native collection kinds, never synthetic provider identities.
+pub fn collection_video_id(kind: &str, id: Uuid) -> Option<CollectionVideoId> {
+    use ferrex_model::{EpisodeID, MediaID, MovieID, SeasonID, SeriesID};
+    if id.is_nil() {
+        return None;
+    }
+    Some(match kind {
+        "movie" | "film.movie" => MediaID::Movie(MovieID(id)),
+        "series" | "tv.series" => MediaID::Series(SeriesID(id)),
+        "season" | "tv.season" => MediaID::Season(SeasonID(id)),
+        "episode" | "tv.episode" => MediaID::Episode(EpisodeID(id)),
+        _ => return None,
+    })
+}
+mod corrections;
+pub use corrections::*;
+mod discovery;
+pub use discovery::*;
+mod queues;
+pub use queues::*;
+mod scrobble;
+pub use scrobble::*;
+mod exchange;
+pub use exchange::*;
+mod playlists;
+pub use playlists::*;
+mod offline;
+pub use offline::*;
+mod notes;
+pub use notes::*;
+
 /// Required on every catalog operation, including resource requests.
 pub const VERSION_HEADER: &str = "x-ferrex-catalog-version";
 pub const VERSION: &str = "1";
@@ -35,6 +69,13 @@ pub struct Summary {
     pub revision: i64,
     pub available: bool,
     pub cover_revision: Option<i64>,
+    /// Compact display context for a song or release, scoped to this library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byline: Option<String>,
+    /// Previous episode when two neighboring regular-season files have
+    /// a numbering gap. Never a link to another library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_from: Option<ItemId>,
 }
 
 impl Summary {
@@ -47,6 +88,10 @@ impl Summary {
 #[serde(deny_unknown_fields)]
 pub struct Cursor {
     pub library: LibraryId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<CatalogFilter>,
     pub revision: i64,
     pub after: ItemId,
 }
@@ -55,16 +100,78 @@ pub struct Cursor {
 #[serde(deny_unknown_fields)]
 pub struct PageRequest {
     pub library: LibraryId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<CatalogFilter>,
     pub limit: u16,
     pub cursor: Option<Cursor>,
+}
+
+/// A query belongs to one authorized library and a stable snapshot.
+/// Keep the original unfiltered request compatible with older clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogFilter {
+    pub view: String,
+    pub query: String,
+}
+
+impl CatalogFilter {
+    /// Named filters return existing titles and a short list of matches.
+    /// Music genres have their own ordered children in the catalog.
+    pub fn is_topic(&self, anime: bool) -> bool {
+        match self.view.as_str() {
+            "genres" | "studios" | "cast" | "staff" | "languages"
+            | "subtitles" | "premieres" | "formats" => anime,
+            "composers" | "conductors" | "performers" | "works" | "labels"
+            | "codecs" => !anime,
+            "years" => true,
+            _ => false,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        if self.view == "radio" {
+            return self
+                .query
+                .parse::<uuid::Uuid>()
+                .is_ok_and(|id| !id.is_nil());
+        }
+        self.query.len() <= 256
+            && !self.query.chars().any(char::is_control)
+            && (self.is_topic(true)
+                || self.is_topic(false)
+                || matches!(
+                    self.view.as_str(),
+                    "all"
+                        | "library"
+                        | "albums"
+                        | "artists"
+                        | "genres"
+                        | "folders"
+                        | "songs"
+                        | "videos"
+                        | "series"
+                        | "franchises"
+                        | "films"
+                        | "episodes"
+                        | "favorites"
+                        | "recent"
+                        | "unplayed"
+                        | "top"
+                        | "rated"
+                        | "resume"
+                ))
+    }
 }
 
 impl PageRequest {
     pub fn valid(&self) -> bool {
         !self.library.0.is_nil()
+            && self.filter.as_ref().is_none_or(CatalogFilter::valid)
             && (1..=PAGE_LIMIT).contains(&self.limit)
             && self.cursor.as_ref().is_none_or(|cursor| {
                 cursor.library == self.library
+                    && cursor.filter == self.filter
                     && cursor.revision >= 0
                     && !cursor.after.0.is_nil()
             })
@@ -76,6 +183,8 @@ pub struct Page {
     pub library: LibraryId,
     pub revision: i64,
     pub entries: Vec<Summary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
     pub next: Option<Cursor>,
 }
 
@@ -301,6 +410,10 @@ pub struct CatalogReply<T> {
 pub struct Directory {
     pub access: super::content_access::ContentAccessSnapshot,
     pub libraries: Vec<CatalogLibrary>,
+    /// Authorized IDs omitted by server feature settings. They already
+    /// occur in the access snapshot, and convey no names or actions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<LibraryId>,
     /// Present when the server supports the scoped owner protocol. A viewing
     /// login has no management capabilities, including on libraries it owns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -344,8 +457,21 @@ pub struct UploadInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeSong {
+    pub role: String,
+    pub song: Summary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Detail {
     pub summary: Summary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<ThemeSong>,
+    /// Ordinary collection ID of the video, never the library-local item UUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_video: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaNotes>,
     pub orderings: Vec<String>,
     pub renditions: Vec<Rendition>,
     pub credits: Vec<Credit>,
@@ -386,6 +512,8 @@ impl ResourceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedPosition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<PlaybackEvidence>,
     pub expected: Scope,
     pub command: SavePosition,
 }
@@ -393,7 +521,16 @@ pub struct ScopedPosition {
 /// Rights offered by the current login. Recheck at execution time.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryControls {
+    /// Legacy private-library action. A normal preset never implies this.
     pub create: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<LibraryFamily>,
+    /// Zero for viewing sessions and servers with downloads disabled.
+    #[serde(default)]
+    pub offline_days: u8,
+    /// A full login may save and reopen an ordered queue.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_queue: bool,
     pub scan: bool,
     pub owned: Vec<LibraryId>,
 }
@@ -410,6 +547,16 @@ pub struct ManageRequest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LibraryAction {
+    Sources {
+        family: LibraryFamily,
+        parent: String,
+        after: Option<String>,
+    },
+    Add {
+        family: LibraryFamily,
+        name: String,
+        roots: Vec<String>,
+    },
     Folders {
         parent: String,
         after: Option<String>,

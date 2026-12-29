@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_listen_deliveries d SET\n                 state=$5,changed_at=clock_timestamp(),\n                 next_try=CASE WHEN $5='ready' THEN clock_timestamp()+interval '5 minutes' ELSE NULL END\n             FROM ferrex.catalog_listening_links l\n             WHERE d.account_id=$1 AND d.library_id=$2 AND l.account_id=d.account_id AND l.library_id=d.library_id\n               AND d.session_id=$3 AND l.destination=$4 AND d.state='sending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bytea",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dc881738832c9c4fec804295ac802498f63b762c94771761a0c7d4386b9f6d5a"
+}

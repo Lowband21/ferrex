@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT min(label) AS \"term!\", lower(label)=lower($3) AS \"exact!\"\n                     FROM ferrex.catalog_visible_topics\n                    WHERE library_id=$1 AND axis=$2\n                      AND ($3='' OR strpos(lower(label),lower($3))>0)\n                    GROUP BY lower(label)\n                    ORDER BY (lower(label)=lower($3)) DESC,count(*) DESC,lower(label) LIMIT 36",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "term!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "exact!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "618c8ab85dc4e8f0d013d2679e81a0503dd82c638e66001322d41dfa9a39f2cc"
+}

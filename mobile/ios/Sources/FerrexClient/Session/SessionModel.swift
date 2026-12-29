@@ -21,6 +21,7 @@ import FerrexPresentationCore
 @MainActor
 @Observable
 public final class SessionModel {
+    let downloads = DeviceDownloads()
     /// The owner's typed state, as last published.
     public private(set) var state: NativeSessionState
     /// The shared lifecycle's view, as last published.

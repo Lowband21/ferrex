@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_offline_permits\n                      WHERE account_id=$1 AND expires_at<now()-interval '30 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7df51c9fe630e8624fce92046df45b7131f00726373737a10ea29108dc7d76b"
+}

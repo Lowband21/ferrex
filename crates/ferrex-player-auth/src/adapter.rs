@@ -58,6 +58,21 @@ impl AuthService for AuthManagerAdapter {
             })
     }
 
+    async fn saved_library(
+        &self,
+        account: Uuid,
+        create_for: Option<Uuid>,
+    ) -> RepositoryResult<Option<Arc<crate::manager::SavedLibrary>>> {
+        self.manager
+            .saved_library(account, create_for)
+            .await
+            .map_err(|e| {
+                RepositoryError::QueryFailed(format!(
+                    "Download storage unavailable: {e}"
+                ))
+            })
+    }
+
     async fn load_from_keychain(&self) -> RepositoryResult<Option<StoredAuth>> {
         match self.manager.load_stored_auth().await {
             Ok(result) => Ok(result),

@@ -115,12 +115,14 @@ impl PostgresCollectionRepository {
             // cannot establish authority and are not exposed as source metadata.
             let sentinel = MAX_SOURCE_MEMBERS as i64 + 1;
             let rows = sqlx::query!(r#"SELECT m.item_key,m.media_id,m.media_type::text AS "media_type!"
-                FROM collection_manual_memberships m WHERE m.collection_id=$1 AND CASE m.media_type
+                FROM collection_manual_memberships m WHERE m.collection_id=$1 AND (
+                 EXISTS (SELECT FROM ferrex.catalog_collection_media v WHERE v.id=m.media_id AND v.kind=m.media_type::text
+                           AND v.library_id=ANY($2) AND v.enabled) OR CASE m.media_type
                 WHEN 'movie' THEN EXISTS(SELECT 1 FROM movie_references x WHERE x.id=m.media_id AND x.library_id=ANY($2))
                 WHEN 'series' THEN EXISTS(SELECT 1 FROM series x WHERE x.id=m.media_id AND x.library_id=ANY($2))
                 WHEN 'season' THEN EXISTS(SELECT 1 FROM season_references x JOIN series s ON s.id=x.series_id WHERE x.id=m.media_id AND x.library_id=s.library_id AND s.library_id=ANY($2))
                 WHEN 'episode' THEN EXISTS(SELECT 1 FROM episode_references x JOIN series s ON s.id=x.series_id JOIN media_files f ON f.id=x.file_id WHERE x.id=m.media_id AND f.library_id=s.library_id AND s.library_id=ANY($2))
-                ELSE false END ORDER BY m.position_key,m.id LIMIT $3"#,
+                ELSE false END) ORDER BY m.position_key,m.id LIMIT $3"#,
                 id.0,
                 &libraries,
                 sentinel
@@ -217,7 +219,8 @@ pub(crate) async fn media_on(
           c.available AS "available!",c.runtime,wp.position AS "position?",wp.duration AS "duration?"
           FROM candidates c LEFT JOIN user_watch_progress wp ON wp.user_id=$3 AND wp.media_uuid=c.id AND wp.media_type=c.media_code
           ORDER BY c.kind,c.id"#,ids,&libraries,corpus.account_id()).fetch_all(&mut *connection).await?;
-    rows.into_iter()
+    let mut media = rows
+        .into_iter()
         .map(|r| {
             Ok(ProgrammingMedia {
                 media_id: media_id(&r.kind, r.id)?,
@@ -238,7 +241,21 @@ pub(crate) async fn media_on(
                     .unwrap_or(0),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if media.len() < ids.len() {
+        let known = media
+            .iter()
+            .map(|v| *v.media_id.as_uuid())
+            .collect::<std::collections::HashSet<_>>();
+        let remaining = ids
+            .iter()
+            .copied()
+            .filter(|id| !known.contains(id))
+            .collect::<Vec<_>>();
+        media.extend(super::super::catalog::PostgresCatalogRepository::collection_videos_on(connection,corpus,&remaining)
+            .await?.into_iter().map(|(v,_)|v));
+    }
+    Ok(media)
 }
 fn milliseconds(value: f32) -> u64 {
     (value.max(0.0) as f64 * 1000.0) as u64

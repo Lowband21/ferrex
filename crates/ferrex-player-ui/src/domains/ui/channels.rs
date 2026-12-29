@@ -287,6 +287,10 @@ pub enum ChannelsMessage {
     PersonalDirectory,
     Engine(ferrex_player_playback::channel_mode::ChannelCommand),
     PlayAcknowledged(ChannelPlaybackTicket),
+    LibraryVideoReady(
+        ChannelPlaybackTicket,
+        Option<std::sync::Arc<super::catalog::playback::Programme>>,
+    ),
     MetadataReady(
         ChannelPlaybackTicket,
         Result<
@@ -1250,9 +1254,65 @@ pub fn update(
                 return DomainUpdateResult::task(Task::none());
             }
             playback_metadata::install(state, response.clone());
+            if !playback_metadata::cached(state, &ticket.media_id)
+                && playback_bridge::current_delivery(state, ticket)
+                && let Some(authority) =
+                    crate::common::messages::ContentTaskAuthority::capture(
+                        state,
+                    )
+                && let Ok(connection) =
+                    state.companion_api.catalog_connection(authority.account_id)
+            {
+                let epoch = state.domains.ui.state.channels.epoch;
+                remote_playback::metadata(
+                    &mut state.domains.ui.state.channels,
+                    ticket.directive_id,
+                    true,
+                );
+                let ticket = ticket.clone();
+                return DomainUpdateResult::task(Task::perform(
+                    super::catalog::playback::programme(
+                        connection,
+                        authority,
+                        ticket.media_id,
+                    ),
+                    move |result| {
+                        DomainMessage::Ui(
+                            ChannelsMessage::Scoped(
+                                epoch,
+                                Box::new(ChannelsMessage::LibraryVideoReady(
+                                    ticket.clone(),
+                                    result,
+                                )),
+                            )
+                            .into(),
+                        )
+                    },
+                ));
+            }
             remote_playback::prepare_native(state, ticket);
             let result =
                 playback_bridge::play_acknowledged(state, ticket.clone());
+            remote_playback::native_started(state, ticket.directive_id);
+            return result;
+        }
+        ChannelsMessage::LibraryVideoReady(ticket, response) => {
+            remote_playback::metadata(
+                &mut state.domains.ui.state.channels,
+                ticket.directive_id,
+                false,
+            );
+            if remote_playback::cancelled_ticket(state, ticket)
+                || !playback_bridge::current_delivery(state, ticket)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            remote_playback::prepare_native(state, ticket);
+            let result = playback_bridge::play_library(
+                state,
+                ticket.clone(),
+                response.as_deref(),
+            );
             remote_playback::native_started(state, ticket.directive_id);
             return result;
         }
@@ -1378,6 +1438,7 @@ pub fn update(
         | ChannelsMessage::Programme(_)
         | ChannelsMessage::Engine(_)
         | ChannelsMessage::PlayAcknowledged(_)
+        | ChannelsMessage::LibraryVideoReady(..)
         | ChannelsMessage::OrdinaryReconciled(_) => unreachable!(),
         ChannelsMessage::Open => {
             unreachable!("Open is routed through the shell")

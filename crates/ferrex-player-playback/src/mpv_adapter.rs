@@ -30,6 +30,7 @@ mod companion_controls;
 pub(crate) mod companion_controls;
 mod companion_start;
 mod film;
+mod gapless;
 #[cfg(feature = "mpv")]
 pub(crate) mod silent_preparation;
 
@@ -149,6 +150,7 @@ const OBSERVED_PROPERTIES: &[(&str, MpvFormat)] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingAction {
+    AppendRecording(uuid::Uuid),
     Load,
     Stop,
     Seek,
@@ -318,6 +320,7 @@ pub(crate) struct MpvPlaybackAdapter {
     snapshot: PlaybackSnapshot,
     next_sequence: EventSequence,
     pending: HashMap<MpvRequestId, PendingAction>,
+    gapless: gapless::Handoff,
     companion_outstanding: HashSet<MpvRequestId>,
     companion_seek_requests: HashSet<MpvRequestId>,
     companion_retired_requests: HashSet<MpvRequestId>,
@@ -749,6 +752,7 @@ impl MpvPlaybackAdapter {
             snapshot,
             next_sequence: EventSequence::FIRST,
             pending: HashMap::new(),
+            gapless: Default::default(),
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),
@@ -914,6 +918,7 @@ impl MpvPlaybackAdapter {
             PlaybackCommand::Stop
             | PlaybackCommand::Shutdown
             | PlaybackCommand::Load(_) => {
+                self.gapless = Default::default();
                 self.automatic_release_pause = None;
                 self.automatic_file_loaded = None;
             }
@@ -1075,7 +1080,10 @@ impl MpvPlaybackAdapter {
                     ));
                 }
                 let command = build_external_subtitle_command(&source, select)?;
-                self.redactor.remember_local_values([command[1].as_str()])?;
+                self.redactor.remember_local_values(
+                    std::iter::once(command[1].as_str())
+                        .chain(command.iter().skip(3).map(String::as_str)),
+                )?;
                 let request = self.worker()?.command_async(command);
                 self.track_request(
                     request,
@@ -1566,6 +1574,7 @@ impl MpvPlaybackAdapter {
             source.playback_defaults().cloned(),
         )
         .with_target(self.snapshot.target)
+        .with_dialogue(source.dialogue())
         .with_native_controls()
         .with_intent(source.track_intent().cloned().or_else(|| {
             (preferences.audio_language.is_some() || preferences.subtitle_language.is_some() || preferences.subtitles_disabled).then(|| crate::contract::TrackPreferenceIntent {
@@ -1750,6 +1759,13 @@ impl MpvPlaybackAdapter {
                     return;
                 }
                 let action = self.pending.remove(&reply.id);
+                if let Some(PendingAction::AppendRecording(ticket)) = action {
+                    self.gapless.reply(
+                        ticket,
+                        reply.result.is_ok() && !reply.cancellation_requested,
+                    );
+                    return;
+                }
                 if let Some(PendingAction::PositionSample(sent)) = action {
                     if let Some(position) = reply
                         .result
@@ -1849,6 +1865,9 @@ impl MpvPlaybackAdapter {
                             Some(PendingAction::FilmSubtitles) => {
                                 "load subtitles"
                             }
+                            Some(PendingAction::AppendRecording(_)) => {
+                                "append recording"
+                            }
                             Some(PendingAction::Load) => "load",
                             None => "unknown request",
                         };
@@ -1946,7 +1965,8 @@ impl MpvPlaybackAdapter {
                 if matches!(&other, MpvEvent::StartFile { .. }) {
                     self.film_begins();
                 }
-                let replaced = self.film_replaces(&other);
+                let replaced =
+                    self.audio_boundary(&other) || self.film_replaces(&other);
                 for event in self.mapper.map_event(&other) {
                     if !replaced {
                         self.record(event);
@@ -3057,11 +3077,21 @@ fn build_external_subtitle_command(
     source: &PlaybackFilePath,
     select: bool,
 ) -> Result<Vec<String>, PlaybackError> {
-    Ok(vec![
+    let path = local_path_argument("external subtitle path", source)?;
+    let mut command = vec![
         "sub-add".to_string(),
-        local_path_argument("external subtitle path", source)?,
+        catalog_interval(&path, source.1.as_ref().and_then(|v| v.2)),
         if select { "select" } else { "auto" }.to_string(),
-    ])
+    ];
+    if let Some((title, language, _)) = &source.1 {
+        command.push(validate_extension_text("subtitle name", title, 256)?);
+        command.push(validate_extension_text(
+            "subtitle language",
+            language,
+            32,
+        )?);
+    }
+    Ok(command)
 }
 
 fn build_apply_profile_command(
@@ -3225,8 +3255,30 @@ fn build_load_command_with_preferences(
     }
 
     if source.audio_only() {
-        options.push(("vid".into(), MpvNode::String("no".into())));
+        use crate::contract::MusicGain;
+        // A single decoder clock drives both outputs. The visual branch
+        // never feeds the audio sink and receives no user-supplied filter.
+        if source.spectrum {
+            let graph = "[aid1]asplit=2[ao][samples];[samples]showfreqs=s=1280x540:r=30:mode=bar:ascale=cbrt:fscale=log:win_size=4096:averaging=3:colors=0x40D6C0|0x619BFF,format=yuv420p[vo]";
+            options
+                .push(("lavfi-complex".into(), MpvNode::String(graph.into())));
+        } else {
+            options.push(("vid".into(), MpvNode::String("no".into())));
+            options
+                .push(("gapless-audio".into(), MpvNode::String("weak".into())));
+            options.push((
+                "prefetch-playlist".into(),
+                MpvNode::String("yes".into()),
+            ));
+        }
         options.push(("audio-display".into(), MpvNode::String("no".into())));
+        let mode = match source.music_gain {
+            MusicGain::Off => "no",
+            MusicGain::Track => "track",
+            MusicGain::Album => "album",
+        };
+        options.push(("replaygain".into(), MpvNode::String(mode.into())));
+        options.push(("replaygain-clip".into(), MpvNode::String("no".into())));
     }
     if matches!(source.uri().scheme(), "http" | "https") {
         let mut protocol = PATIENT_HTTP.to_owned();
@@ -3277,11 +3329,34 @@ fn build_load_command_with_preferences(
 
     Ok(MpvNode::Array(vec![
         MpvNode::String("loadfile".to_string()),
-        MpvNode::String(source.uri().as_str().to_string()),
+        MpvNode::String(catalog_video_address(source)),
         MpvNode::String("replace".to_string()),
         MpvNode::Int(-1),
         MpvNode::Map(options),
     ]))
+}
+
+/// A single EDL track gives mpv an episode-relative playback clock,
+/// including seeks, subtitles and EOF. Length-prefix the complete URL so
+/// no punctuation in it can add another source or alter a boundary.
+fn catalog_video_address(source: &PlaybackSource) -> String {
+    catalog_interval(source.uri().as_str(), source.video_interval)
+}
+
+fn catalog_interval(uri: &str, interval: Option<(u64, u64)>) -> String {
+    if let Some((start, duration)) = interval {
+        format!(
+            "edl://%{}%{},start={}.{:03},length={}.{:03}",
+            uri.len(),
+            uri,
+            start / 1000,
+            start % 1000,
+            duration / 1000,
+            duration % 1000
+        )
+    } else {
+        uri.to_owned()
+    }
 }
 
 fn encode_mpv_string_list(values: &[String]) -> String {
@@ -4508,6 +4583,27 @@ mod tests {
     }
 
     #[test]
+    fn catalog_segment_has_episode_relative_seek_and_bounded_length() {
+        let uri = "http://127.0.0.1:9010/copy/a,b;c";
+        let example = PlaybackSource::new(uri.parse().unwrap())
+            .with_video_interval(Some(1_420_001), Some(1_338_090))
+            .with_header("Authorization", "Bearer only-the-header");
+        let command =
+            build_load_command(&example, Duration::from_secs(60)).unwrap();
+        let MpvNode::Array(arguments) = command else {
+            panic!("expected loadfile")
+        };
+        assert_eq!(
+            arguments[1],
+            MpvNode::String(format!(
+                "edl://%{}%{},start=1420.001,length=1338.090",
+                uri.len(),
+                uri
+            ))
+        );
+    }
+
+    #[test]
     fn authenticated_load_uses_per_file_options_and_rejects_injection() {
         let source = PlaybackSource::new(
             "https://ferrex.example/media?id=1&access_token=query-secret"
@@ -4544,6 +4640,23 @@ mod tests {
         };
         assert_eq!(map_str(opts, "vid"), Some("no"));
         assert_eq!(map_str(opts, "audio-display"), Some("no"));
+        assert_eq!(map_str(opts, "lavfi-complex"), None);
+        let visual = source
+            .clone()
+            .with_audio_only(true)
+            .with_listening(crate::contract::MusicGain::Album, true);
+        let MpvNode::Array(graph) =
+            build_load_command(&visual, Duration::ZERO).unwrap()
+        else {
+            panic!()
+        };
+        let graph = node_map(&graph[4]).unwrap();
+        assert_eq!(map_str(graph, "replaygain"), Some("album"));
+        assert_eq!(map_str(graph, "replaygain-clip"), Some("no"));
+        let filter = map_str(graph, "lavfi-complex").unwrap();
+        assert!(filter.starts_with("[aid1]asplit=2[ao][samples]"));
+        assert!(filter.contains("showfreqs=") && filter.ends_with("[vo]"));
+        assert_eq!(map_str(options, "lavfi-complex"), None);
         let headers = map_str(options, "http-header-fields").unwrap();
         assert!(headers.contains("Authorization: Bearer header-secret"));
         assert!(headers.contains("X-Comma: one\\,two"));
