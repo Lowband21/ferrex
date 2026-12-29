@@ -18,7 +18,7 @@ use ferrex_player_auth::{messages::AuthMessage, types::AuthenticationFlow};
 use ferrex_player_ui::domains::{
     player::messages::PlayerMessage,
     ui::{
-        menu::MenuButton, messages::UiMessage, playback_ui::PlaybackMessage,
+        messages::UiMessage, playback_ui::PlaybackMessage,
         shell_ui::UiShellMessage, types::ViewState, windows::WindowKind,
     },
 };

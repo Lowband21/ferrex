@@ -474,7 +474,6 @@ fn art<'a>(
         .display_size(width, height)
         .reduce_motion(settings.reduce_poster_motion)
         .priority(Priority::Visible)
-        .context_menu(false)
         .hover_scale_enabled(false)
         .tight_bounds()
         .into();
@@ -950,7 +949,6 @@ fn episode<'a>(
             Priority::Preload
         })
         .placeholder(Icon::Clapperboard)
-        .context_menu(false)
         .hover_scale_enabled(false)
         .tight_bounds()
         .no_animation()
@@ -1149,7 +1147,6 @@ fn person<'a>(
         })
         .placeholder(Icon::User)
         .initials_for(&card.name)
-        .context_menu(false)
         .hover_scale_enabled(false)
         .tight_bounds()
         .no_animation()

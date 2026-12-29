@@ -16,7 +16,6 @@ use crate::{
             projection::CollectionRows, state::CollectionWorkspace,
         },
         interaction_ui::InteractionMessage,
-        menu::DesktopMenu,
         messages::UiMessage,
         sharing,
         tabs::{
@@ -30,11 +29,11 @@ use crate::{
             wide_images,
         },
         widgets::{
-            image_for::image_for,
+            image_for::ImageFor,
             keyboard_action::{keyboard_action_with_id, media_card},
         },
     },
-    infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
+    infra::shader_widgets::poster::{PosterInstanceKey, PosterOwner},
     state::State,
 };
 use ferrex_core::{
@@ -842,7 +841,8 @@ impl<'a> Page<'a> {
         let uuid = *member.media_id.as_uuid();
         let identity = format!("collection:{id}:{}", member.item_key);
         let instance = PosterInstanceKey::standalone(uuid)
-            .with_item_identity(Some(identity.clone()));
+            .with_owner(PosterOwner::Collection)
+            .with_item_identity(Some(identity));
         let plays = member.action.is_some()
             && matches!(
                 member.media_id,
@@ -858,37 +858,27 @@ impl<'a> Page<'a> {
         };
         // Only what can be played has a menu on its back. Both sides keep the
         // same identity, also when a title is here twice.
-        let menu = plays.then(|| DesktopMenu::new(state, instance.clone()));
-        let mut poster = image_for(uuid)
+        let poster = ImageFor::for_instance(instance.clone())
             .placeholder(member_icon(member.media_id))
             .iid(iid)
-            .context_menu(menu.is_some())
-            .desktop_menu(menu.as_ref().and_then(|menu| menu.selected))
             .skip_request(iid.is_none())
             .request_size(ImageSize::Poster(display.library_poster_quality))
             .display_size(layout.poster_width, layout.poster_height)
             .radius(layout.corner_radius)
-            .item_identity(identity)
             .tight_bounds()
             .priority(priority)
             .hover_scale_enabled(false)
             .with_animation_config(&state.runtime_config.animation_config())
             .reduce_motion(display.reduce_poster_motion)
             .is_hovered(ui.hovered_media_id.as_ref() == Some(&instance));
-        let mut front = true;
-        if let Some(menu) = ui.poster_menu_states.get(&instance) {
-            let face = menu.face_from_angle();
-            front = face == PosterFace::Front;
-            poster = poster.face(face).rotation_y(menu.angle);
-        } else if ui.poster_menu_open.as_ref() == Some(&instance) {
-            front = false;
-            poster = poster
-                .face(PosterFace::Back)
-                .rotation_y(std::f32::consts::PI);
-        }
-        if plays {
-            poster = poster.on_play(opens(true));
-        }
+        let (poster, menu) = if plays {
+            let (poster, menu) =
+                poster.on_play(opens(true)).desktop_poster(state);
+            (poster, Some(menu))
+        } else {
+            (poster, None)
+        };
+        let front = poster.front();
         let artwork = poster.artwork(!state.interface_mode.is_tenfoot());
         // While titles are chosen, the control for it takes this line's place.
         let words = chosen.is_none().then(|| {

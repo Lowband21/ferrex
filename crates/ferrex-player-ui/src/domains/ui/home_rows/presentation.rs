@@ -1,9 +1,20 @@
 //! Presentation/action identity stays available when art or summaries are absent.
+use crate::domains::ui::views::library_surface::ViewMode;
 use ferrex_core::api::types::home::{
     HomeChannelSlot, HomeResponse, HomeRowKind, HomeRowSource, HomeRowState,
 };
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
+
+/// One choice for rendering, artwork demand and menu eligibility. Channel
+/// slots have their own card even when they share the Continue row.
+pub(super) fn desktop_media_mode(kind: HomeRowKind) -> ViewMode {
+    if kind == HomeRowKind::ContinueWatching {
+        ViewMode::Wide
+    } else {
+        ViewMode::Posters
+    }
+}
 
 /// Immutable current-authority source projection, never the saved configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]

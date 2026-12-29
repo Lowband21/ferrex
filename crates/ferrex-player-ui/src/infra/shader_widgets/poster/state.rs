@@ -3,12 +3,24 @@ use iced::Point;
 use std::time::Instant;
 use uuid::Uuid;
 
+/// Which presentation can authorize actions on this occurrence. Widget IDs
+/// are opaque and changing their spelling must never change dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PosterOwner {
+    Local,
+    LibraryGrid,
+    Home,
+    Browse,
+    Collection,
+}
+
 /// Uniquely identifies a poster widget instance in the UI.
 /// A single media item can have multiple PosterInstanceKeys when displayed
 /// in multiple carousels simultaneously (e.g., same movie in "Continue Watching"
 /// and "Recently Added") or repeated within the same rail.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PosterInstanceKey {
+    pub(crate) owner: PosterOwner,
     /// The underlying media UUID (for operations like Play, Details)
     pub media_id: Uuid,
     /// Which carousel this instance belongs to (None for non-carousel contexts)
@@ -21,10 +33,16 @@ pub struct PosterInstanceKey {
 impl PosterInstanceKey {
     pub fn new(media_id: Uuid, carousel_key: Option<CarouselKey>) -> Self {
         Self {
+            owner: PosterOwner::Local,
             media_id,
             carousel_key,
             item_identity: None,
         }
+    }
+
+    pub(crate) fn with_owner(mut self, owner: PosterOwner) -> Self {
+        self.owner = owner;
+        self
     }
 
     /// Attach caller-scoped item identity without changing the media target.
@@ -33,13 +51,15 @@ impl PosterInstanceKey {
         self
     }
 
-    /// Create a key for a poster not in a carousel (detail pages, grids, etc.)
+    /// The local library grid and a detail page can show the same UUID.
+    /// Their menus belong to different widgets even without a carousel.
+    pub fn library_grid(media_id: Uuid) -> Self {
+        Self::standalone(media_id).with_owner(PosterOwner::LibraryGrid)
+    }
+
+    /// Create a key for a poster outside a carousel.
     pub fn standalone(media_id: Uuid) -> Self {
-        Self {
-            media_id,
-            carousel_key: None,
-            item_identity: None,
-        }
+        Self::new(media_id, None)
     }
 }
 

@@ -2,7 +2,7 @@
 use super::*;
 use crate::domains::{
     library::series::{self, SeriesBundle},
-    ui::collection_save,
+    ui::{collection_save, views::library_surface::WideAction},
 };
 use ferrex_core::{
     api::types::discovery::{
@@ -12,13 +12,45 @@ use ferrex_core::{
 };
 use runtime::layout::{self, OccurrenceKey};
 
+/// Remember which control issued the command through asynchronous hydration.
+/// A wide card has no poster to turn back or restore after Save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardAction {
+    Inline(WideAction),
+    Poster(Action),
+}
+
+impl CardAction {
+    fn action(self) -> Action {
+        match self {
+            Self::Poster(action) => action,
+            Self::Inline(WideAction::Play) => Action::Play,
+            Self::Inline(WideAction::Details) => Action::Details,
+            Self::Inline(WideAction::Save) => Action::Save,
+        }
+    }
+
+    fn resolve(
+        self,
+        state: &State,
+        occurrence: &OccurrenceKey,
+    ) -> Option<(MediaID, Option<SeriesID>, Option<f32>)> {
+        let (row, item) = layout::row_item(state, occurrence)?;
+        if matches!(self, Self::Poster(_))
+            != layout::uses_poster_menu(state, row.kind)
+        {
+            return None;
+        }
+        target(item, self.action())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Selection {
     visit: Uuid,
     generation: u64,
     occurrence: OccurrenceKey,
-    poster: PosterInstanceKey,
-    action: Action,
+    command: CardAction,
     authority: ContentTaskAuthority,
     target: MediaID,
     parent_series: Option<SeriesID>,
@@ -120,41 +152,68 @@ fn current(state: &State, selected: &Selection) -> bool {
         && selected.authority.is_current(state)
         && selected.visit == layout::visit(state)
         && selected.generation == layout::generation(state)
-        && selected.poster
-            == layout::poster_key(selected.visit, &selected.occurrence)
-        && layout::occurrence(state, &selected.occurrence)
-            .and_then(|item| target(item, selected.action))
+        && selected.command.resolve(state, &selected.occurrence)
             == Some((
                 selected.target,
                 selected.parent_series,
                 selected.position,
             ))
 }
-/// Rendering captures only current UI/authority qualification, never a request
-/// UUID, hydration or domain action. None means the leaf advertises no command.
-pub fn layout_message(
+
+/// An inline Home command names the exact occurrence and playback target.
+/// It does not need an open menu or the identity of an artwork widget.
+pub fn wide_action(
+    state: &State,
+    key: &OccurrenceKey,
+    action: WideAction,
+) -> Option<UiMessage> {
+    command(state, layout::visit(state), key, CardAction::Inline(action))
+}
+
+pub fn poster_action(
     state: &State,
     visit: Uuid,
-    occurrence: OccurrenceKey,
-    poster: PosterInstanceKey,
+    key: &OccurrenceKey,
     action: Action,
+) -> Option<UiMessage> {
+    command(state, visit, key, CardAction::Poster(action))
+}
+
+impl Message {
+    /// Match a native activation against the button on a particular Home visit.
+    pub fn is_wide_action(
+        &self,
+        visit: Uuid,
+        key: &OccurrenceKey,
+        action: WideAction,
+    ) -> bool {
+        matches!(self, Self::StartLayout(selected) if selected.visit == visit
+            && &selected.occurrence == key && selected.command == CardAction::Inline(action))
+    }
+}
+
+/// Rendering captures only current UI/authority qualification, never a request
+/// UUID, hydration or domain action. None means the leaf advertises no command.
+fn command(
+    state: &State,
+    visit: Uuid,
+    occurrence: &OccurrenceKey,
+    command: CardAction,
 ) -> Option<UiMessage> {
     if !available(state)
         || visit != layout::visit(state)
         || state.domains.ui.state.home_rows.actions.flight.is_some()
-        || poster != layout::poster_key(visit, &occurrence)
     {
         return None;
     }
     let (target, parent_series, position) =
-        target(layout::occurrence(state, &occurrence)?, action)?;
+        command.resolve(state, occurrence)?;
     let selected = Selection {
         visit,
         generation: layout::generation(state),
-        authority: layout::authority(state, &occurrence)?,
-        occurrence,
-        poster,
-        action,
+        authority: layout::authority(state, occurrence)?,
+        occurrence: occurrence.clone(),
+        command,
         target,
         parent_series,
         position,
@@ -173,7 +232,7 @@ pub(super) fn start(
     let Some(authority) = selection.authority.snapshot.clone() else {
         return failure(state);
     };
-    if matches!(selection.action, Action::Connections) {
+    if matches!(selection.command.action(), Action::Connections) {
         use crate::domains::ui::connections;
         let (cover, backdrop) =
             layout::occurrence(state, &selection.occurrence)
@@ -213,7 +272,7 @@ pub(super) fn start(
             let media = item.media.as_ref().ok_or("Title unavailable")?;
             let library =
                 item.library_id.ok_or("Title ownership unavailable")?;
-            let series = match (read.selection.action, media) {
+            let series = match (read.selection.command.action(), media) {
                 (Action::Details, Media::Series(media)) => Some(media.id),
                 (Action::Details, Media::Season(media)) => {
                     Some(media.series_id)
@@ -306,7 +365,7 @@ pub(super) fn loaded(
             state.domains.ui.state.episode_yoke_cache.remove(&id.0);
         }
     }
-    match (read.selection.action, read.selection.target) {
+    match (read.selection.command.action(), read.selection.target) {
         (Action::Details, MediaID::Movie(id)) => shell_ui::update_shell_ui(
             state,
             UiShellMessage::ViewMovieDetails(id),
@@ -331,13 +390,21 @@ pub(super) fn loaded(
             state,
             crate::domains::ui::bulk_watch::Message::Choose(media),
         ),
-        (Action::Save, _) => collection_save::update(
-            state,
-            CollectionSaveMessage::OpenFromPoster(
-                read.selection.occurrence.media_id,
-                read.selection.poster,
-            ),
-        ),
+        (Action::Save, media) => {
+            let command =
+                if matches!(read.selection.command, CardAction::Inline(_)) {
+                    CollectionSaveMessage::Open(media)
+                } else {
+                    CollectionSaveMessage::OpenFromPoster(
+                        media,
+                        layout::poster_key(
+                            read.selection.visit,
+                            &read.selection.occurrence,
+                        ),
+                    )
+                };
+            collection_save::update(state, command)
+        }
         (Action::Play, id) => playback_ui::update_playback_ui(
             state,
             read.selection

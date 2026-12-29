@@ -1,8 +1,9 @@
 //! Bounded server Home projection. Row occurrences never invent a library owner.
 #[cfg(test)]
 pub(crate) mod tests;
-use super::super::presentation::ChannelProjection;
-use crate::infra::shader_widgets::poster::PosterInstanceKey;
+use super::super::presentation::{ChannelProjection, desktop_media_mode};
+use crate::domains::ui::views::library_surface::ViewMode;
+use crate::infra::shader_widgets::poster::{PosterInstanceKey, PosterOwner};
 use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
     state::State,
@@ -283,6 +284,13 @@ pub fn occurrence<'a>(
     state: &'a State,
     key: &OccurrenceKey,
 ) -> Option<&'a DiscoveryItem> {
+    Some(row_item(state, key)?.1)
+}
+
+pub(in crate::domains::ui::home_rows) fn row_item<'a>(
+    state: &'a State,
+    key: &OccurrenceKey,
+) -> Option<(&'a HomeRow, &'a DiscoveryItem)> {
     let snapshot = snapshot(state)?;
     if snapshot.key != key.snapshot {
         return None;
@@ -295,6 +303,7 @@ pub fn occurrence<'a>(
     row.items
         .get(key.ordinal)
         .filter(|item| item.media_id == key.media_id)
+        .map(|item| (row, item))
 }
 pub fn authority(
     state: &State,
@@ -324,11 +333,22 @@ pub fn poster_key(visit: Uuid, key: &OccurrenceKey) -> PosterInstanceKey {
         *key.media_id.as_uuid(),
         Some(super::row_key(&key.row_key)),
     )
+    .with_owner(PosterOwner::Home)
     .with_item_identity(Some(format!(
         "home-layout:{visit}:{}",
         key.presentation_id()
     )))
 }
+/// The controller can turn a Home poster in either layout. On desktop
+/// only a portrait card has a back face.
+pub(in crate::domains::ui::home_rows) fn uses_poster_menu(
+    state: &State,
+    kind: HomeRowKind,
+) -> bool {
+    state.interface_mode.is_tenfoot()
+        || desktop_media_mode(kind) == ViewMode::Posters
+}
+
 pub(crate) fn occurrence_for_poster(
     state: &State,
     poster: &PosterInstanceKey,
@@ -337,14 +357,13 @@ pub(crate) fn occurrence_for_poster(
         return None;
     }
     let snapshot = snapshot(state)?;
-    snapshot
-        .wire()
-        .rows
-        .iter()
-        .filter(|row| !row.hidden)
+    visible_rows(state)
+        .filter(|row| uses_poster_menu(state, row.kind))
         .flat_map(|row| snapshot.occurrences(row))
         .find_map(|(key, _)| {
-            (poster_key(visit(state), &key) == *poster).then_some(key)
+            (key.media_id.as_uuid() == &poster.media_id
+                && poster_key(visit(state), &key) == *poster)
+                .then_some(key)
         })
 }
 pub fn is_preview(state: &State) -> bool {
@@ -638,17 +657,12 @@ pub(crate) fn image_demands(
         let mut requests = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for key in desktop_visible(state) {
-            let Some(item) = occurrence(state, key) else {
+            let Some((row, item)) = row_item(state, key) else {
                 continue;
             };
-            let wide = snapshot(state).is_some_and(|s| {
-                s.wire().rows.iter().any(|r| {
-                    r.row_key == key.row_key
-                        && r.kind == HomeRowKind::ContinueWatching
-                })
-            });
+            let mode = desktop_media_mode(row.kind);
             if let Some(iid) = item.poster_iid {
-                let size = if wide {
+                let size = if mode == ViewMode::Wide {
                     wide_images::poster_size(
                         state,
                         Some(iid),
@@ -668,9 +682,11 @@ pub(crate) fn image_demands(
                     requests.push(request);
                 }
             }
-            if wide && let Some(iid) = item.backdrop_iid {
+            if mode == ViewMode::Wide
+                && let Some(iid) = item.backdrop_iid
+            {
                 let geometry =
-                    super::super::view::layout_card_geometry(state, true);
+                    super::super::view::layout_card_geometry(state, mode);
                 let request = ImageRequest::new(
                     iid,
                     ImageSize::Backdrop(wide_images::backdrop_size(

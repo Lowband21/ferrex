@@ -7,7 +7,7 @@ use crate::{
     domains::{
         metadata::image_service::{FirstDisplayHint, UnifiedImageService},
         ui::{
-            menu::{MenuAppearance, MenuButton},
+            menu::{DesktopMenu, MenuAppearance, MenuButton},
             messages::UiMessage,
             views::virtual_carousel::types::CarouselKey,
         },
@@ -111,7 +111,7 @@ enum RequestMode {
 /// A declarative image widget that integrates with UnifiedImageService
 #[derive(Debug, Clone)]
 pub struct ImageFor {
-    media_id: Uuid,
+    instance: PosterInstanceKey,
     /// TMDB image variant id (`tmdb_image_variants.id`) to request.
     ///
     /// `None` means "no known image" and will render only a placeholder.
@@ -128,13 +128,13 @@ pub struct ImageFor {
     theme_color: Option<Color>,
     is_hovered: bool,
     hover_scale_enabled: bool,
-    context_menu: bool,
     on_play: Option<UiMessage>,
     on_click: Option<UiMessage>,
     progress: Option<f32>,
     progress_color: Option<Color>,
     rotation_y: Option<f32>,
-    face: Option<PosterFace>,
+    // A passive image has no menu face, so it can never get a menu target.
+    menu_face: Option<PosterFace>,
     menu: MenuAppearance,
     // Optimization: Cache to avoid repeated lookups
     cached_data: Option<CachedImageData>,
@@ -142,10 +142,6 @@ pub struct ImageFor {
     // Text rendered below the poster by the shader
     title: Option<String>,
     meta: Option<String>,
-    // Carousel context for unique poster instance identification
-    carousel_key: Option<CarouselKey>,
-    // Caller-scoped identity for duplicate items inside the same rail/carousel.
-    item_identity: Option<String>,
     // Animation configuration snapshot used for config-aware bounds + animations.
     // Keeping this as a value avoids lifetime plumbing and allows per-widget overrides.
     animation_config: Option<AnimationConfig>,
@@ -183,7 +179,7 @@ impl ImageFor {
             return self.into();
         };
         let icon = self.placeholder_icon;
-        let show = self.face != Some(PosterFace::Back)
+        let show = self.front()
             && self.rotation_y.is_none_or(|angle| angle.abs() < 0.001);
         let front = create_shader_from_cached(
             missing_cover(),
@@ -232,9 +228,16 @@ impl ImageFor {
         profiling::function
     )]
     pub fn new(media_id: Uuid) -> Self {
+        Self::for_instance(PosterInstanceKey::standalone(media_id))
+    }
+
+    /// Retain the owner's full occurrence for rendering, hover and commands.
+    /// An instance identifies artwork whether or not it has a menu.
+    pub(crate) fn for_instance(instance: PosterInstanceKey) -> Self {
         use crate::infra::constants::layout::poster;
+        let media_id = instance.media_id;
         Self {
-            media_id,
+            instance,
             iid: None,
             request_size: ImageSize::poster(),
             radius: None,
@@ -250,20 +253,17 @@ impl ImageFor {
             is_hovered: false,
             hover_scale_enabled:
                 crate::infra::constants::layout::animation::POSTER_HOVER_ZOOM,
-            context_menu: true,
             on_play: None,
             on_click: None,
             progress: None,
             progress_color: None,
             rotation_y: None,
-            face: None,
+            menu_face: None,
             menu: Default::default(),
             cached_data: None,
             request_mode: RequestMode::Normal,
             title: None,
             meta: None,
-            carousel_key: None,
-            item_identity: None,
             animation_config: None,
             layout_bounds: PosterLayoutBounds::ReserveEffects,
             shader_text_zone_height: None,
@@ -273,13 +273,6 @@ impl ImageFor {
     /// Set the TMDB image variant id to load.
     pub fn iid(mut self, iid: Option<Uuid>) -> Self {
         self.iid = iid;
-        self
-    }
-
-    /// Disable the poster menu when artwork decorates a separate interaction,
-    /// such as an exact channel occurrence. Ordinary library posters keep it.
-    pub fn context_menu(mut self, enabled: bool) -> Self {
-        self.context_menu = enabled;
         self
     }
 
@@ -503,16 +496,53 @@ impl ImageFor {
         self
     }
 
-    /// Set which face/provider to render
-    pub fn face(mut self, face: PosterFace) -> Self {
-        self.face = Some(face);
+    pub(crate) fn instance(&self) -> &PosterInstanceKey {
+        &self.instance
+    }
+
+    /// Details supplies its own current face. Artwork with no menu owner
+    /// never becomes a pointer target merely by acquiring an image ID.
+    pub(crate) fn menu_face(mut self, face: PosterFace) -> Self {
+        self.menu_face = Some(face);
         self
     }
 
-    pub(crate) fn desktop_menu(mut self, selected: Option<MenuButton>) -> Self {
-        self.menu.selected = selected;
-        self.menu.menu_hint = self.context_menu;
-        self
+    /// Attach pointer input and render the corresponding face together.
+    pub(crate) fn pointer_menu(self, state: &crate::state::State) -> Self {
+        let ui = &state.domains.ui.state;
+        if let Some(menu) = ui.poster_menu_states.get(&self.instance) {
+            self.menu_face(menu.face_from_angle())
+                .rotation_y(menu.angle)
+        } else if ui.poster_menu_open.as_ref() == Some(&self.instance) {
+            self.menu_face(PosterFace::Back)
+                .rotation_y(std::f32::consts::PI)
+        } else {
+            self.menu_face(PosterFace::Front)
+        }
+    }
+
+    /// Bind the hover sign, flip animation, hit targets and keyboard commands
+    /// to the very same occurrence.
+    pub(crate) fn desktop_poster(
+        self,
+        state: &crate::state::State,
+    ) -> (Self, DesktopMenu) {
+        let menu = DesktopMenu::for_poster(state, &self);
+        let mut image = self.pointer_menu(state);
+        image.menu = menu.appearance();
+        (image, menu)
+    }
+
+    pub(crate) fn front(&self) -> bool {
+        self.visible_face() == PosterFace::Front
+    }
+
+    fn visible_face(&self) -> PosterFace {
+        self.menu_face.unwrap_or(PosterFace::Front)
+    }
+
+    fn menu_target(&self) -> Option<PosterInstanceKey> {
+        self.menu_face.map(|_| self.instance.clone())
     }
 
     pub(crate) fn unavailable(
@@ -580,7 +610,7 @@ impl ImageFor {
     /// Set the carousel context for unique poster instance identification.
     /// This is used to differentiate the same media appearing in multiple carousels.
     pub fn carousel_key(mut self, key: CarouselKey) -> Self {
-        self.carousel_key = Some(key);
+        self.instance.carousel_key = Some(key);
         self
     }
 
@@ -592,7 +622,7 @@ impl ImageFor {
     /// detail rail.
     pub fn item_identity(mut self, identity: impl Into<String>) -> Self {
         let identity = identity.into();
-        self.item_identity = if identity.is_empty() {
+        self.instance.item_identity = if identity.is_empty() {
             None
         } else {
             Some(identity)
@@ -616,17 +646,10 @@ pub fn shader_text_zone_height_for_display(poster_height: f32) -> f32 {
 
 fn instance_hash_for(image: &ImageFor) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    image.media_id.hash(&mut hasher);
+    image.instance.hash(&mut hasher);
     image.iid.hash(&mut hasher);
     image.request_size.hash(&mut hasher);
-    image.carousel_key.hash(&mut hasher);
-    image.item_identity.hash(&mut hasher);
     hasher.finish()
-}
-
-fn poster_instance_key(image: &ImageFor) -> PosterInstanceKey {
-    PosterInstanceKey::new(image.media_id, image.carousel_key.clone())
-        .with_item_identity(image.item_identity.clone())
 }
 
 /// Helper function to create an image widget
@@ -637,6 +660,37 @@ pub fn image_for(media_id: Uuid) -> ImageFor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn artwork_identity_alone_never_installs_a_poster_menu() {
+        use crate::domains::ui::{
+            menu::{PosterMenuMessage, poster_menu_update},
+            views::virtual_carousel::types::CarouselKey,
+        };
+        let mut state = crate::state::State::default();
+        state.domains.settings.display.reduce_poster_motion = true;
+        let key = PosterInstanceKey::new(
+            Uuid::from_u128(5),
+            Some(CarouselKey::HomeRow("row".into())),
+        )
+        .with_item_identity(Some("copy".into()));
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::Open(key.clone()),
+        ));
+        for iid in [None, Some(Uuid::from_u128(6))] {
+            let image = ImageFor::for_instance(key.clone())
+                .iid(iid)
+                .is_hovered(true);
+            assert_eq!(image.menu_target(), None);
+            assert!(!image.menu.menu_hint);
+            assert!(image.front());
+            let (poster, _) = image.desktop_poster(&state);
+            assert_eq!(poster.menu_target().as_ref(), Some(&key));
+            assert!(poster.menu.menu_hint);
+            assert!(!poster.front());
+        }
+    }
 
     #[test]
     fn hover_keeps_the_overlay_and_only_scales_by_opt_in() {
@@ -779,7 +833,7 @@ mod tests {
 
         assert_ne!(instance_hash_for(&first), instance_hash_for(&second));
         assert_eq!(
-            poster_instance_key(&first).item_identity.as_deref(),
+            first.instance().item_identity.as_deref(),
             Some("rail-a:item-1")
         );
     }
@@ -949,14 +1003,13 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
         if let Some(image_service) = image_service {
             let Some(request) = request.clone() else {
                 // No iid available; render placeholder only.
-                let instance_key = poster_instance_key(&image);
                 return create_loading_placeholder(
                     bounds,
                     image.radius,
                     image.theme_color,
                     instance_hash,
-                    image.context_menu.then_some(instance_key),
-                    image.face.unwrap_or(PosterFace::Front),
+                    image.menu_target(),
+                    image.visible_face(),
                     image.rotation_y,
                     image.menu,
                     image.layout_bounds,
@@ -987,8 +1040,6 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
 
                     let animation_behavior = image.display_animation(hint);
 
-                    let instance_key = poster_instance_key(&image);
-
                     let mut shader: Poster = apply_layout_bounds(
                         poster(handle, Some(instance_hash))
                             .radius(image.radius),
@@ -998,10 +1049,10 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                     )
                     .is_hovered(image.is_hovered)
                     .hover_scale_enabled(image.hover_scale_enabled)
-                    .face(image.face.unwrap_or(PosterFace::Front))
+                    .face(image.visible_face())
                     .menu_appearance(image.menu);
 
-                    if image.context_menu {
+                    if let Some(instance_key) = image.menu_target() {
                         shader = shader.menu_target(instance_key);
                     }
                     if let Some(color) = image.theme_color {
@@ -1111,14 +1162,13 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                         }
                     }
 
-                    let instance_key = poster_instance_key(&image);
                     create_loading_placeholder(
                         bounds,
                         image.radius,
                         image.theme_color,
                         instance_hash,
-                        image.context_menu.then_some(instance_key),
-                        image.face.unwrap_or(PosterFace::Front),
+                        image.menu_target(),
+                        image.visible_face(),
                         image.rotation_y,
                         image.menu,
                         image.layout_bounds,
@@ -1133,14 +1183,13 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
             }
         } else {
             // Service not initialized, show loading state
-            let instance_key = poster_instance_key(&image);
             create_loading_placeholder(
                 bounds,
                 image.radius,
                 image.theme_color,
                 instance_hash,
-                image.context_menu.then_some(instance_key),
-                image.face.unwrap_or(PosterFace::Front),
+                image.menu_target(),
+                image.visible_face(),
                 image.rotation_y,
                 image.menu,
                 image.layout_bounds,
@@ -1192,7 +1241,6 @@ fn create_shader_from_cached<'a>(
     bounds: AnimatedPosterBounds,
     text_zone_height: f32,
 ) -> Element<'a, UiMessage> {
-    let instance_key = poster_instance_key(image);
     // Check if we should skip atlas upload for VeryFast scrolling
     let mut shader = apply_layout_bounds(
         poster(handle, Some(instance_hash)).radius(image.radius),
@@ -1202,10 +1250,10 @@ fn create_shader_from_cached<'a>(
     )
     .is_hovered(image.is_hovered)
     .hover_scale_enabled(image.hover_scale_enabled)
-    .face(image.face.unwrap_or(PosterFace::Front))
+    .face(image.visible_face())
     .menu_appearance(image.menu);
 
-    if image.context_menu {
+    if let Some(instance_key) = image.menu_target() {
         shader = shader.menu_target(instance_key);
     }
 

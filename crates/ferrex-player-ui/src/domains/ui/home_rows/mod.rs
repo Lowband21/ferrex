@@ -41,7 +41,8 @@ pub fn install_preview_rows(
     runtime::layout::install_preview_rows(state, rows);
 }
 
-pub use runtime::layout::{poster_key, snapshot, visit};
+pub use actions::wide_action;
+pub use runtime::layout::{OccurrenceKey, poster_key, snapshot, visit};
 pub fn card_geometry(
     state: &crate::state::State,
     kind: ferrex_core::api::types::home::HomeRowKind,

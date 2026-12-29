@@ -32,9 +32,6 @@ pub struct PosterMenuState {
 
     /// When the current hold started - used to distinguish click vs hold.
     pub hold_start_time: Option<Instant>,
-
-    /// When a sign turned the poster to its menu.
-    pub(crate) opened_at: Option<Instant>,
 }
 
 impl PosterMenuState {
@@ -47,7 +44,6 @@ impl PosterMenuState {
             last_update: now,
             phase: InteractionPhase::Idle,
             hold_start_time: None,
-            opened_at: None,
         }
     }
 

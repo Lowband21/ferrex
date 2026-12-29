@@ -2,7 +2,9 @@
 //! route, but are admitted before production update by their one-use QA permit.
 use super::super::native_geometry::{self, Observe, Report, Target};
 use super::*;
-use ferrex_player_ui::domains::ui::menu::PosterMenuMessage;
+use ferrex_player_ui::domains::ui::{
+    home_rows, library_ui::LibraryUiMessage, views::library_surface::WideAction,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Purpose {
@@ -12,10 +14,10 @@ pub(super) enum Purpose {
     Return,
 }
 impl Purpose {
-    fn button(self) -> Option<MenuButton> {
+    fn button(self) -> Option<WideAction> {
         match self {
-            Self::Details => Some(MenuButton::Details),
-            Self::Play => Some(MenuButton::Play),
+            Self::Details => Some(WideAction::Details),
+            Self::Play => Some(WideAction::Play),
             _ => None,
         }
     }
@@ -90,6 +92,13 @@ impl Probe {
             self.inputs.continue_media,
             self.inputs.library,
         )?;
+        let action = match purpose.button() {
+            Some(button) => DomainMessage::Ui(
+                home_rows::wide_action(state, &target.occurrence, button)
+                    .ok_or("native Continue action unavailable")?,
+            ),
+            None => DomainMessage::NoOp,
+        };
         self.native_queries += 1;
         let nonce = self.native_queries;
         let operation =
@@ -120,15 +129,7 @@ impl Probe {
                 }
                 // The domain action is returned by this exact native callback,
                 // avoiding another timer or Task::done hop between ACK and action.
-                let action = pending.purpose.button().map(|button| {
-                    DomainMessage::Ui(UiMessage::PosterMenu(
-                        PosterMenuMessage::ButtonClicked(
-                            pending.target.poster.clone(),
-                            button,
-                        ),
-                    ))
-                });
-                action.unwrap_or(DomainMessage::NoOp)
+                action.clone()
             }),
         )
     }
@@ -171,12 +172,15 @@ impl Probe {
         let Some(pending) = self.native_pending.as_mut() else {
             return;
         };
-        if pending.ack.reply.is_none() || pending.purpose.button().is_none() {
+        let Some(button) = pending.purpose.button() else {
+            return;
+        };
+        if pending.ack.reply.is_none() {
             return;
         }
-        let exact = matches!(message, DomainMessage::Ui(UiMessage::PosterMenu(
-            PosterMenuMessage::ButtonClicked(poster, button)))
-            if *poster == pending.target.poster && Some(*button) == pending.purpose.button());
+        let exact = matches!(message, DomainMessage::Ui(UiMessage::Library(
+            LibraryUiMessage::HomeAction(command)))
+            if command.is_wide_action(pending.target.visit, &pending.target.occurrence, button));
         if !exact {
             // A native scroll/resize/input can change widget state before the
             // retained model catches up. Even a same-fingerprint intervening

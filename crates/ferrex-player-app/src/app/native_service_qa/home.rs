@@ -7,15 +7,13 @@ use sha2::{Digest, Sha256};
 
 use ferrex_player_repository::QualifiedMediaQuery;
 use ferrex_player_ui::domains::ui::{
-    home_rows::demand::RowKey,
-    menu::{MenuButton, PosterMenuMessage},
-    messages::UiMessage,
+    home_rows::{self, demand::RowKey},
     shell_ui::Scope,
     tabs::{TabId, TabState},
     types::ViewState,
+    views::library_surface::WideAction,
     views::virtual_carousel::types::CarouselKey,
 };
-use ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey;
 use ferrex_player_ui::{common::messages::DomainMessage, state::State};
 
 pub(crate) const MAX_ROWS: usize = 64;
@@ -57,41 +55,29 @@ pub(crate) fn canonical(
         })
 }
 
-pub(crate) fn poster(
-    state: &State,
-    media: MediaID,
-    library: LibraryId,
-) -> Option<PosterInstanceKey> {
-    let snapshot = ferrex_player_ui::domains::ui::home_rows::snapshot(state)?;
-    let row = snapshot
-        .wire()
-        .rows
-        .iter()
-        .find(|r| r.row_key == "continue_watching")?;
-    let (key, _) = snapshot
-        .occurrences(row)
-        .find(|(_, item)| item.media_id == media)?;
-    let _ = library; // Expected owner is verified by the selected action's hydration.
-    Some(ferrex_player_ui::domains::ui::home_rows::poster_key(
-        ferrex_player_ui::domains::ui::home_rows::visit(state),
-        &key,
-    ))
-}
-
 pub(crate) fn action(
     state: &State,
     media: MediaID,
     library: LibraryId,
-    button: MenuButton,
+    button: WideAction,
 ) -> Result<DomainMessage, String> {
     if observe(state, media, library)?["ready"] != true {
         return Err("current Continue card data is not ready".into());
     }
-    let poster = poster(state, media, library)
-        .ok_or("current Continue poster missing")?;
-    Ok(DomainMessage::Ui(UiMessage::PosterMenu(
-        PosterMenuMessage::ButtonClicked(poster, button),
-    )))
+    let snapshot = home_rows::snapshot(state).ok_or("current Home missing")?;
+    let row = snapshot
+        .wire()
+        .rows
+        .iter()
+        .find(|r| r.row_key == "continue_watching")
+        .ok_or("current Continue row missing")?;
+    let (occurrence, _) = snapshot
+        .occurrences(row)
+        .find(|(_, item)| item.media_id == media)
+        .ok_or("current Continue card missing")?;
+    home_rows::wide_action(state, &occurrence, button)
+        .map(DomainMessage::Ui)
+        .ok_or_else(|| "current Continue action unavailable".into())
 }
 
 /// These are real retained scroll IDs/offsets, copied only for native QA capture.
@@ -125,7 +111,6 @@ pub(crate) fn observe(
     if !is_home {
         return Ok(json!({"ready":false,"is_home":false}));
     }
-    use ferrex_player_ui::domains::ui::home_rows;
     let Some(snapshot) = home_rows::snapshot(state) else {
         return Ok(json!({"ready":false,"is_home":true}));
     };
@@ -183,7 +168,7 @@ pub(crate) fn observe(
             .as_ref()
             .is_some_and(|p| p["constructed"] == true);
     let observation = json!({"ready":ready,"is_home":true,"capability":true,"stamp":format!("{:?}",snapshot.key),"origin":origin,"poster_loaded":poster_loaded,"card_position":card_position,"image_authority_epoch":state.image_service.authority_epoch(),
-        "member":located.map(|(key,item)|json!({"media":item.media_id,"expected_library":library,"poster_instance":home_rows::poster_key(visit,&key).item_identity,"playback_media":item.playback.as_ref().map(|p| { use ferrex_core::api::types::discovery::DiscoveryMediaType; use ferrex_core::player_prelude::{MovieID,SeriesID,SeasonID,EpisodeID}; match p.target_media_type { DiscoveryMediaType::Movie => MediaID::Movie(MovieID(p.target_media_id)), DiscoveryMediaType::Series => MediaID::Series(SeriesID(p.target_media_id)), DiscoveryMediaType::Season => MediaID::Season(SeasonID(p.target_media_id)), DiscoveryMediaType::Episode => MediaID::Episode(EpisodeID(p.target_media_id)) } }),"resume_seconds":item.watch.and_then(|w|w.position_seconds)})),
+        "member":located.map(|(key,item)|json!({"media":item.media_id,"expected_library":library,"occurrence":key.presentation_id(),"playback_media":item.playback.as_ref().map(|p| { use ferrex_core::api::types::discovery::DiscoveryMediaType; use ferrex_core::player_prelude::{MovieID,SeriesID,SeasonID,EpisodeID}; match p.target_media_type { DiscoveryMediaType::Movie => MediaID::Movie(MovieID(p.target_media_id)), DiscoveryMediaType::Series => MediaID::Series(SeriesID(p.target_media_id)), DiscoveryMediaType::Season => MediaID::Season(SeasonID(p.target_media_id)), DiscoveryMediaType::Episode => MediaID::Episode(EpisodeID(p.target_media_id)) } }),"resume_seconds":item.watch.and_then(|w|w.position_seconds)})),
         "summary":member.map(|item|json!({"title":item.title,"year":item.release_year,"poster_iid":item.poster_iid,"backdrop_iid":item.backdrop_iid}))});
     if serde_json::to_vec(&observation)
         .map_err(|_| "QA Home encoding")?

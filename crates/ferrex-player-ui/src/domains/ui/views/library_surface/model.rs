@@ -10,6 +10,14 @@ pub enum ViewMode {
     Wide,
     Posters,
 }
+/// Inline title commands shared by desktop Home and Browse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WideAction {
+    Play,
+    Details,
+    Save,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SurfaceId {
     BrowseAll,

@@ -83,47 +83,150 @@ async fn signed_in() -> crate::state::State {
 }
 
 #[tokio::test]
-async fn a_double_click_on_the_sign_of_a_wide_card_leaves_it_open() {
+async fn desktop_wide_browse_has_only_inline_actions() {
+    use crate::domains::ui::{
+        collection_save::CollectionSaveMessage,
+        library_ui::{
+            LibraryUiMessage,
+            browse_actions::{Action, Message},
+        },
+        messages::UiMessage,
+        views::library,
+    };
+    use ferrex_core::player_prelude::{LibraryId, MediaID, MovieID, SeriesID};
+    use iced::{
+        Event, Point,
+        keyboard::key::Named,
+        mouse::{Button, Event as Mouse},
+    };
+    use uuid::Uuid;
+
+    let state = signed_in().await;
+    let scale = state.domains.ui.state.size_provider.scale;
+    let geometry =
+        SurfaceGeometry::new(ViewMode::Wide, 420. * scale, scale, 0., 0.);
+    for (media_id, play) in [
+        (MediaID::Movie(MovieID(Uuid::from_u128(1))), "Play"),
+        (MediaID::Series(SeriesID(Uuid::from_u128(2))), "Play next"),
+    ] {
+        let media = MediaKey {
+            library_id: LibraryId(Uuid::from_u128(3)),
+            media_id,
+        };
+        let card = LibraryCard {
+            key: ItemKey("example".into()),
+            media: Some(media),
+            title: "Example".into(),
+            metadata: String::new(),
+            synopsis: None,
+            backdrop: None,
+        };
+        let mut ui = iced_test::Simulator::new(library::card(
+            &state,
+            card,
+            geometry,
+            ViewMode::Wide,
+        ));
+        ui.point_at(Point::new(geometry.card_width - 30. * scale, 30. * scale));
+        for button in [Button::Left, Button::Right] {
+            ui.simulate([
+                Event::Mouse(Mouse::ButtonPressed(button)),
+                Event::Mouse(Mouse::ButtonReleased(button)),
+            ]);
+        }
+        for label in [play, "Details", "Save"] {
+            ui.click(label).unwrap();
+            ui.tap_key(Named::ContextMenu);
+            ui.tap_key(Named::Enter);
+        }
+        let actions = ui
+            .into_messages()
+            .filter_map(|message| match message {
+                UiMessage::PosterMenu(_) => {
+                    panic!("wide artwork opened a poster menu")
+                }
+                UiMessage::Library(LibraryUiMessage::BrowseAction(
+                    Message::Start(target, action),
+                )) => {
+                    assert_eq!(target, media);
+                    Some(match action {
+                        Action::Play => "play",
+                        Action::Details => "details",
+                        Action::Save => panic!("unexpected hydration"),
+                    })
+                }
+                UiMessage::CollectionSave(CollectionSaveMessage::Open(
+                    target,
+                )) => {
+                    assert_eq!(target, media_id);
+                    Some("save")
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            ["play", "play", "details", "details", "save", "save"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn desktop_wide_local_library_rejects_the_previous_grids_right_click() {
     use crate::{
         domains::ui::{
             menu::{PosterMenuMessage, poster_menu_update},
-            messages::UiMessage,
+            shell_ui::{Destination, UiShellMessage, update_shell_ui},
         },
-        infra::{
-            constants::menu::DOUBLE_CLICK,
-            shader_widgets::poster::PosterInstanceKey,
-        },
+        infra::shader_widgets::poster::PosterInstanceKey,
     };
+    use ferrex_core::player_prelude::LibraryId;
+    use uuid::Uuid;
+
     let mut state = signed_in().await;
-    let key = PosterInstanceKey::standalone(uuid::Uuid::from_u128(1));
-    let closes = |state: &crate::state::State| {
-        let front = iced::widget::Space::new().width(420.0).height(260.0);
-        let card = view::turnable_wide(
-            state,
-            front.into(),
-            key.clone(),
-            None,
-            SurfaceGeometry::new(ViewMode::Wide, 420.0, 1.0, 0.0, 0.0),
-        );
-        let mut ui = iced_test::Simulator::new(card);
-        ui.click(iced_test::selector::id(format!("wide-turn:{key:?}")))
-            .unwrap();
-        ui.into_messages().any(|message| {
-            matches!(
-                message,
-                UiMessage::PosterMenu(PosterMenuMessage::Close(_))
-            )
-        })
-    };
+    let library = LibraryId(Uuid::new_v4());
+    let surface = SurfaceId::Library(library);
+    state
+        .tab_manager
+        .register_library(library, ferrex_model::LibraryType::Movies);
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(library)),
+    ));
+    retained_mut(&mut state)
+        .preferences
+        .set(surface, ViewMode::Posters);
+    let poster = PosterInstanceKey::library_grid(Uuid::new_v4());
+    let click = PosterMenuMessage::Start(poster.clone());
+    drop(poster_menu_update(&mut state, click.clone()));
+    assert_eq!(
+        state.domains.ui.state.poster_menu_open.as_ref(),
+        Some(&poster)
+    );
+    drop(change_browse_mode(&mut state, surface, ViewMode::Wide));
+    assert_eq!(retained(&state).preferences.mode(surface), ViewMode::Wide);
+    drop(poster_menu_update(&mut state, click));
+    assert!(state.domains.ui.state.poster_menu_open.is_none());
+    assert!(state.domains.ui.state.poster_menu_states.is_empty());
+
+    // The same title in a detached search window has its own live poster.
+    drop(change_browse_mode(&mut state, surface, ViewMode::Posters));
+    let search = PosterInstanceKey::standalone(poster.media_id)
+        .with_item_identity(Some("search-result".into()));
+    state.domains.ui.state.hovered_media_id = Some(search.clone());
     drop(poster_menu_update(
         &mut state,
-        PosterMenuMessage::Open(key.clone()),
+        PosterMenuMessage::Open(search.clone()),
     ));
-    assert!(!closes(&state));
-    let menu = state.domains.ui.state.poster_menu_states.get_mut(&key);
-    menu.unwrap().opened_at =
-        std::time::Instant::now().checked_sub(DOUBLE_CLICK);
-    assert!(closes(&state));
+    drop(change_browse_mode(&mut state, surface, ViewMode::Wide));
+    drop(poster_menu_update(
+        &mut state,
+        PosterMenuMessage::Start(poster),
+    ));
+    let ui = &state.domains.ui.state;
+    assert_eq!(ui.poster_menu_open.as_ref(), Some(&search));
+    assert_eq!(ui.hovered_media_id.as_ref(), Some(&search));
+    assert!(ui.poster_menu_states.contains_key(&search));
 }
 
 #[tokio::test]

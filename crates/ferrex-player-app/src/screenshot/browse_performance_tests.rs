@@ -360,9 +360,7 @@ fn combined_browse_catalogue_scale_profile() {
             // without scrolling. Alternate hover and viewport sizes; retain the
             // real native widget cache exactly as the runtime does.
             state.domains.ui.state.hovered_media_id = (i % 2 == 0).then(|| {
-                ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey::new(
-                    first, None,
-                )
+                ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey::library_grid(first)
             });
             drop(crate::update::update(
                 &mut state,

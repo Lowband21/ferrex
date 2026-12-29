@@ -111,12 +111,18 @@ pub(crate) fn change_browse_mode(
     use crate::domains::ui::tabs::{TabId, TabState};
     use ferrex_core::player_prelude::{MediaID, MovieID, SeriesID};
     use iced::widget::{operation::scroll_to, scrollable::AbsoluteOffset};
-    if !matches!(id, SurfaceId::BrowseAll | SurfaceId::Library(_)) {
-        retained_mut(state).preferences.set(id, mode);
-        return iced::Task::none();
-    }
     let old_mode = retained(state).preferences.mode(id);
     if old_mode == mode {
+        return iced::Task::none();
+    }
+    if !state.interface_mode.is_tenfoot()
+        && old_mode == ViewMode::Posters
+        && current_surface(state) == Some(id)
+    {
+        crate::domains::ui::menu::update::leave_grid(state, id);
+    }
+    if !matches!(id, SurfaceId::BrowseAll | SurfaceId::Library(_)) {
+        retained_mut(state).preferences.set(id, mode);
         return iced::Task::none();
     }
     if let Some(task) = cursor::reflow(state, id, mode) {

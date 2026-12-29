@@ -286,7 +286,7 @@ fn browse_modes_and_scopes_scale_profile() {
                     let size =
                         Size::new(if i % 2 == 0 { 1440. } else { 1400. }, 900.);
                     set_viewport(&mut state, id, size, 0.);
-                    state.domains.ui.state.hovered_media_id = (i%2==0).then(||ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey::new(accepted[0],None));
+                    state.domains.ui.state.hovered_media_id = (i%2==0).then(||ferrex_player_ui::infra::shader_widgets::poster::PosterInstanceKey::library_grid(accepted[0]));
                     // Production frame reducer; no timer-only substitute view.
                     drop(crate::update::update(
                         &mut state,

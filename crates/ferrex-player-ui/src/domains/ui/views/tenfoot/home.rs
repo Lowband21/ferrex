@@ -1397,13 +1397,7 @@ fn layout_action_message(
     else {
         return None;
     };
-    actions::layout_message(
-        state,
-        *visit,
-        occurrence.clone(),
-        layout_poster_key(*visit, occurrence),
-        action,
-    )
+    actions::poster_action(state, *visit, occurrence, action)
 }
 
 fn layout_can_turn(state: &State, focus: &LayoutFocusId) -> bool {

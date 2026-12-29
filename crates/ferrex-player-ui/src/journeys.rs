@@ -357,12 +357,12 @@ impl App {
     }
 
     fn press(&mut self, from: StartFrom) {
-        let poster = |state: &State| {
+        let occurrence = |state: &State| {
             let here = layout::visit(state);
             let shown = layout::snapshot(state).unwrap();
             let key =
                 shown.occurrences(&shown.wire().rows[0]).nth(2).unwrap().0;
-            (here, layout::poster_key(here, &key), key)
+            (here, key)
         };
         let message = match from {
             StartFrom::EpisodePage => {
@@ -384,18 +384,13 @@ impl App {
                 PlaybackMessage::PlaySeriesNextEpisode(SERIES).into()
             }
             StartFrom::HomeCard => {
-                let (here, poster, key) = poster(&self.state);
-                actions::layout_message(
-                    &self.state,
-                    here,
-                    key,
-                    poster,
-                    Action::Play,
-                )
-                .expect("Home offers Play")
+                let (here, key) = occurrence(&self.state);
+                actions::poster_action(&self.state, here, &key, Action::Play)
+                    .expect("Home offers Play")
             }
             StartFrom::HomeMenu => {
-                let (_, poster, _) = poster(&self.state);
+                let (here, key) = occurrence(&self.state);
+                let poster = layout::poster_key(here, &key);
                 self.send(DomainMessage::Ui(UiMessage::PosterMenu(
                     PosterMenuMessage::Open(poster.clone()),
                 )));

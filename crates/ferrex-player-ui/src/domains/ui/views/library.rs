@@ -19,7 +19,7 @@ use crate::{
 use ferrex_player_kit::{Icon, action, empty, failed, framed};
 use iced::{
     Element, Length,
-    widget::{column, container, row},
+    widget::{column, container},
 };
 
 /// A verified empty response differs from a missing index or an account
@@ -261,9 +261,7 @@ pub(crate) fn card_with_priority<'a>(
     priority: ferrex_core::player_prelude::Priority,
     sweep: Option<Sweep>,
 ) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
-    use crate::domains::ui::{
-        collection_save::CollectionSaveMessage, views::grid,
-    };
+    use crate::domains::ui::views::grid;
     let Some(media) = card.media else {
         return iced::widget::text(card.title).into();
     };
@@ -312,43 +310,7 @@ pub(crate) fn card_with_priority<'a>(
             _ => iced::widget::text("Unavailable").into(),
         };
     }
-    use crate::domains::ui::library_ui::{
-        LibraryUiMessage,
-        browse_actions::{Action, Message},
-    };
-    let details =
-        LibraryUiMessage::BrowseAction(Message::Start(media, Action::Details));
-    let play =
-        LibraryUiMessage::BrowseAction(Message::Start(media, Action::Play));
-    let action = |name: &str, label: &'static str, primary, message| {
-        view::wide_action(
-            state,
-            format!(
-                "browse-action:{}:{:?}:{name}",
-                media.library_id, media.media_id
-            ),
-            label,
-            primary,
-            message,
-        )
-    };
-    let play_label = if matches!(media.media_id, MediaID::Series(_)) {
-        "Play next"
-    } else {
-        "Play"
-    };
-    let actions = row![
-        action("play", play_label, true, play.into()),
-        action("details", "Details", false, details.into()),
-        action(
-            "save",
-            "Save",
-            false,
-            CollectionSaveMessage::Open(media.media_id).into()
-        )
-    ]
-    .spacing(state.domains.ui.state.size_provider.scale(8.))
-    .wrap();
+    let actions = browse_wide_actions(state, media);
     // visible_card has already installed the current qualified yoke. Read only
     // the image IID; decoding a full model here would copy cast/details again.
     let poster = library_surface::card_summaries::lookup(
@@ -378,24 +340,44 @@ pub(crate) fn card_with_priority<'a>(
         _ => None,
     });
     let content = view::wide_card_with_poster_priority(
-        state,
-        card,
-        geometry,
-        poster,
-        priority,
-        actions.into(),
-        sweep,
-    );
-    let content = view::turnable_wide(
-        state,
-        content,
-        crate::domains::ui::library_ui::browse_actions::wide_poster_key(media),
-        poster,
-        geometry,
+        state, card, geometry, poster, priority, actions, sweep,
     );
     let kit = &state.domains.ui.state.size_provider.kit();
     let chosen = is_selected(state, media.media_id);
     framed(kit, chosen, view::corner(state), content)
+}
+
+pub(crate) fn browse_wide_actions(
+    state: &State,
+    media: MediaKey,
+) -> Element<'_, UiMessage> {
+    use crate::domains::ui::collection_save::CollectionSaveMessage;
+    use crate::domains::ui::library_ui::{
+        LibraryUiMessage,
+        browse_actions::{Action, Message},
+    };
+    let play_label = if matches!(media.media_id, MediaID::Series(_)) {
+        "Play next"
+    } else {
+        "Play"
+    };
+    view::wide_actions(state, play_label, |action| {
+        let start = |kind| {
+            LibraryUiMessage::BrowseAction(Message::Start(media, kind)).into()
+        };
+        let (name, message) = match action {
+            WideAction::Play => ("play", start(Action::Play)),
+            WideAction::Details => ("details", start(Action::Details)),
+            WideAction::Save => {
+                ("save", CollectionSaveMessage::Open(media.media_id).into())
+            }
+        };
+        let id = format!(
+            "browse-action:{}:{:?}:{name}",
+            media.library_id, media.media_id
+        );
+        Some((id, message))
+    })
 }
 
 fn library_results(state: &State) -> Element<'_, UiMessage> {

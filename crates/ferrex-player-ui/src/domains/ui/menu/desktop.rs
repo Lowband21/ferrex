@@ -2,20 +2,25 @@
 //! the occurrence on screen, including duplicates in different Home rails.
 use super::{MenuButton, PosterMenuMessage};
 use crate::{
-    domains::ui::messages::UiMessage,
-    infra::shader_widgets::poster::PosterInstanceKey, state::State,
+    domains::ui::{messages::UiMessage, widgets::image_for::ImageFor},
+    infra::shader_widgets::poster::PosterInstanceKey,
+    state::State,
 };
 use iced::keyboard::{Event, Key, Modifiers, key::Named};
 
 pub(crate) struct DesktopMenu {
     key: PosterInstanceKey,
     open: bool,
-    pub(crate) selected: Option<MenuButton>,
+    selected: Option<MenuButton>,
     unavailable: super::Unavailable,
 }
 
 impl DesktopMenu {
-    pub(crate) fn new(state: &State, key: PosterInstanceKey) -> Self {
+    pub(crate) fn for_poster(state: &State, poster: &ImageFor) -> Self {
+        Self::new(state, poster.instance().clone())
+    }
+
+    fn new(state: &State, key: PosterInstanceKey) -> Self {
         let ui = &state.domains.ui.state;
         let open = ui.poster_menu_open.as_ref() == Some(&key);
         let selected = ui
@@ -28,6 +33,15 @@ impl DesktopMenu {
             key,
             open,
             selected,
+        }
+    }
+
+    pub(crate) fn appearance(&self) -> super::MenuAppearance {
+        super::MenuAppearance {
+            menu_hint: true,
+            selected: self.selected,
+            unavailable: self.unavailable,
+            ..Default::default()
         }
     }
 

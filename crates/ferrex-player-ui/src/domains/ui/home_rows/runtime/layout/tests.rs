@@ -451,14 +451,8 @@ async fn completion_home_http_projection_preserves_occurrences_supplied_art_and_
     );
     assert!(state.domains.ui.state.repo_accessor.get(&movie).is_err());
     let visit = visit(&state);
-    let play = actions::layout_message(
-        &state,
-        visit,
-        series_key.clone(),
-        poster_key(visit, &series_key),
-        Action::Play,
-    )
-    .unwrap();
+    let play = actions::poster_action(&state, visit, &series_key, Action::Play)
+        .unwrap();
     // Isolate the exact intent fence: keep wire revisions/visit/generation and
     // media occurrence unchanged while current progress discloses another target.
     mutate_projection(&mut state, |wire| {
@@ -483,15 +477,8 @@ async fn completion_home_http_projection_preserves_occurrences_supplied_art_and_
         !state.domains.ui.state.home_rows.actions.has_pending_read(),
         "a same-key changed playback target must refuse the captured click rather than retarget it"
     );
-    let visual = poster_key(visit, &key);
-    let message = actions::layout_message(
-        &state,
-        visit,
-        key.clone(),
-        visual,
-        Action::Details,
-    )
-    .unwrap();
+    let message =
+        actions::poster_action(&state, visit, &key, Action::Details).unwrap();
     revoke(&mut state);
     let crate::domains::ui::messages::UiMessage::Library(
         crate::domains::ui::library_ui::LibraryUiMessage::HomeAction(message),
@@ -529,6 +516,209 @@ async fn completion_home_http_projection_preserves_occurrences_supplied_art_and_
         state.image_service.get_next_request().is_none(),
         "retired authority cannot request art or advertise actions"
     );
+}
+
+async fn desktop_home_pair(
+    routes: Vec<ResponseRoute>,
+) -> (Box<State>, std::thread::JoinHandle<()>) {
+    use crate::domains::ui::{tabs::TabId, windows::WindowKind};
+    fixture_before_home_read(
+        |wire| {
+            disclose_movie_play(wire);
+            wire.rows.truncate(1);
+            wire.rows[0].items.truncate(1);
+            let mut posters = wire.rows[0].clone();
+            posters.position = 1;
+            wire.rows.push(posters);
+            let first = &mut wire.rows[0];
+            first.row_key = "continue_watching".into();
+            first.kind = HomeRowKind::ContinueWatching;
+            first.collection_id = None;
+        },
+        routes,
+        |state| {
+            state
+                .windows
+                .set(WindowKind::Main, iced::window::Id::unique());
+            state.window_size = iced::Size::new(1440., 1080.);
+            state.interface_mode = crate::state::InterfaceMode::Desktop;
+            state.tab_manager.get_or_create_tab(TabId::Home);
+            state.tab_manager.set_active_tab(TabId::Home);
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn desktop_wide_save_requires_the_same_layout_and_returns_to_home() {
+    use crate::domains::ui::{
+        collection_save::{self, CollectionSaveMessage},
+        update::update_ui,
+        views::library_surface::WideAction,
+    };
+    let film = MediaID::Movie(MovieID(Uuid::from_u128(7)));
+    let (mut state, server) =
+        desktop_home_pair(vec![reference_route(film, movie_reference())]).await;
+    let home = snapshot(&state).unwrap();
+    let wide = home.occurrences(&home.wire().rows[0]).next().unwrap().0;
+    let action = actions::wide_action(&state, &wide, WideAction::Save).unwrap();
+    // Keep visit, ordinal and title identical. A replacement portrait must
+    // not accept a message from the former layout.
+    mutate_projection(&mut state, |wire| {
+        wire.rows[0].kind = HomeRowKind::Collection
+    });
+    drop(update_ui(&mut state, action));
+    assert!(!state.domains.ui.state.home_rows.actions.has_pending_read());
+    mutate_projection(&mut state, |wire| {
+        wire.rows[0].kind = HomeRowKind::ContinueWatching;
+        wire.rows[0].items[0].playback = None;
+    });
+    assert!(actions::wide_action(&state, &wide, WideAction::Play).is_none());
+    let caller = state.domains.ui.state.navigation.caller();
+    let save = actions::wide_action(&state, &wide, WideAction::Save).unwrap();
+    let read = update_ui(&mut state, save).task;
+    drop(finish_hydration(&mut state, read).await);
+    server.join().unwrap();
+    let ui = &state.domains.ui.state;
+    assert!(ui.collection_save.visible);
+    assert_eq!(ui.collection_save.media_id(), Some(film));
+    drop(collection_save::update(
+        &mut state,
+        CollectionSaveMessage::Dismiss,
+    ));
+    let ui = &state.domains.ui.state;
+    assert_eq!(ui.navigation.caller(), caller);
+    assert_eq!(ui.scope, Scope::Home);
+    assert!(ui.poster_menu_open.is_none());
+    assert!(ui.poster_menu_states.is_empty());
+}
+
+/// One film in two rails must have exactly one desktop poster menu.
+#[tokio::test]
+async fn desktop_wide_continue_uses_buttons_even_when_the_film_has_a_poster() {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage,
+        menu::{self, PosterMenuMessage},
+        messages::UiMessage,
+        views::{library, library_surface::WideAction},
+    };
+    use iced::{
+        Event, Point,
+        keyboard::key::Named,
+        mouse::{Button, Event as Mouse},
+    };
+    use iced_test::{Simulator, selector::id};
+    let (mut state, server) = desktop_home_pair(vec![]).await;
+    server.join().unwrap();
+
+    let home = snapshot(&state).unwrap();
+    let first = |row| home.occurrences(row).next().unwrap().0;
+    let wide = first(&home.wire().rows[0]);
+    let portrait = first(&home.wire().rows[1]);
+    let here = visit(&state);
+    let poster = poster_key(here, &portrait);
+    assert_eq!(wide.media_id, portrait.media_id);
+    assert!(
+        actions::poster_action(&state, here, &wide, Action::Play).is_none()
+    );
+    assert!(
+        actions::wide_action(&state, &portrait, WideAction::Play).is_none()
+    );
+    let mut ui = Simulator::with_size(
+        iced::Settings::default(),
+        state.window_size,
+        library::view_library(&state),
+    );
+    let bounds = ui.find(id(desktop_slot_id(&wide))).unwrap().bounds();
+    let scale = state.domains.ui.state.scaled_layout.scale;
+    // The former menu position and the small, decorative poster under the title.
+    for point in [
+        Point::new(
+            bounds.x + bounds.width - 30. * scale,
+            bounds.y + 30. * scale,
+        ),
+        Point::new(
+            bounds.x + 50. * scale,
+            bounds.y + 0.41 * bounds.width + 22. * scale,
+        ),
+    ] {
+        ui.point_at(point);
+        for button in [Button::Left, Button::Right] {
+            ui.simulate([
+                Event::Mouse(Mouse::ButtonPressed(button)),
+                Event::Mouse(Mouse::ButtonReleased(button)),
+            ]);
+        }
+    }
+    let buttons = [WideAction::Play, WideAction::Details, WideAction::Save];
+    for button in buttons {
+        ui.click(id(format!(
+            "desktop-home-action:{}:{button:?}",
+            wide.presentation_id()
+        )))
+        .unwrap();
+        ui.tap_key(Named::ContextMenu);
+        ui.tap_key(Named::Enter);
+    }
+    let bounds = ui.find(id(desktop_slot_id(&portrait))).unwrap().bounds();
+    ui.point_at(Point::new(bounds.center_x(), bounds.y + 60. * scale));
+    ui.simulate([
+        Event::Mouse(Mouse::ButtonPressed(Button::Right)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Right)),
+    ]);
+    ui.tap_key(Named::ContextMenu);
+    let mut commands = Vec::new();
+    let mut menus = Vec::new();
+    for message in ui.into_messages() {
+        match message {
+            UiMessage::Library(LibraryUiMessage::HomeAction(command)) => {
+                commands.push(command)
+            }
+            UiMessage::PosterMenu(event) => menus.push(event),
+            _ => {}
+        }
+    }
+    assert_eq!(commands.len(), 6);
+    for (pair, button) in commands.chunks_exact(2).zip(buttons) {
+        assert!(
+            pair.iter()
+                .all(|command| command.is_wide_action(here, &wide, button))
+        );
+    }
+    assert!(
+        matches!(menus.as_slice(), [
+            PosterMenuMessage::Start(a),
+            PosterMenuMessage::End(b),
+            PosterMenuMessage::Open(c),
+        ] if a == &poster && b == &poster && c == &poster),
+        "{menus:?}"
+    );
+
+    drop(menu::poster_menu_update(
+        &mut state,
+        PosterMenuMessage::Open(poster.clone()),
+    ));
+    let stale = poster_key(here, &wide);
+    for event in [
+        PosterMenuMessage::Open(stale.clone()),
+        PosterMenuMessage::Start(stale.clone()),
+    ] {
+        drop(menu::poster_menu_update(&mut state, event));
+        assert_eq!(
+            state.domains.ui.state.poster_menu_open.as_ref(),
+            Some(&poster)
+        );
+        assert!(
+            !state
+                .domains
+                .ui
+                .state
+                .poster_menu_states
+                .contains_key(&stale)
+        );
+    }
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    assert_eq!(occurrence_for_poster(&state, &stale), Some(wide));
 }
 
 /// The small poster of a wide card hangs down beside the title. A title of one
@@ -1540,8 +1730,8 @@ async fn home_invalidations_during_a_read_coalesce_into_one_follow_up() {
 }
 
 /// Six visible rows of forty supplied occurrences. Row 0 is Continue Watching
-/// with admitted exact Play targets so the wide/primary/secondary/menu paths
-/// run; the remaining rows are ordinary collection rails.
+/// with admitted Play targets for the inline controls. The remaining rows
+/// are ordinary collection rails with poster menus.
 pub(crate) fn six_by_forty(wire: &mut HomeResponse) {
     use ferrex_core::api::types::discovery::DiscoveryPlaybackAction;
     let template = wire.rows[0].clone();
@@ -2232,14 +2422,8 @@ async fn resumed_from_home(
         .unwrap()
         .0;
     let here = visit(&state);
-    let click = actions::layout_message(
-        &state,
-        here,
-        key.clone(),
-        poster_key(here, &key),
-        Action::Play,
-    )
-    .expect("Home offers Play");
+    let click = actions::poster_action(&state, here, &key, Action::Play)
+        .expect("Home offers Play");
     let task = crate::domains::ui::update::update_ui(&mut state, click).task;
     drop(finish_hydration(&mut state, task).await);
     assert!(state.domains.ui.state.navigation.playing());

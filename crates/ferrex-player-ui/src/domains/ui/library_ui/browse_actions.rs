@@ -14,6 +14,7 @@ use crate::{
             views::library_surface::{self, MediaKey, ViewMode},
         },
     },
+    infra::shader_widgets::poster::{PosterInstanceKey, PosterOwner},
     state::State,
 };
 use ferrex_core::player_prelude::MediaID;
@@ -102,93 +103,59 @@ fn accepted(state: &State, key: MediaKey) -> Option<Uuid> {
         _ => None,
     }
 }
-pub(crate) fn wide_poster_key(
-    media: MediaKey,
-) -> crate::infra::shader_widgets::poster::PosterInstanceKey {
-    crate::infra::shader_widgets::poster::PosterInstanceKey::standalone(
-        *media.media_id.as_uuid(),
-    )
-    .with_item_identity(Some(format!(
-        "browse:wide:{}:{:?}",
-        media.library_id, media.media_id
-    )))
+
+/// The same library-qualified occurrence identifies a Browse poster for
+/// pointer input, keyboard focus, the controller and Save's return point.
+pub fn poster_key(media: MediaKey) -> PosterInstanceKey {
+    PosterInstanceKey::standalone(*media.media_id.as_uuid())
+        .with_owner(PosterOwner::Browse)
+        .with_item_identity(Some(format!(
+            "browse:{}:{:?}",
+            media.library_id, media.media_id
+        )))
 }
 
-/// A menu can outlive a filter, library or mode change. Match the whole
-/// typed poster identity against the current server index before dispatch.
-pub(crate) fn poster_message(
+/// Desktop only binds a Browse menu to an indexed portrait. Recheck the
+/// surface, owner and summary on dispatch in case the grid has changed.
+pub(crate) fn desktop_poster(
     state: &State,
-    poster: &crate::infra::shader_widgets::poster::PosterInstanceKey,
-    button: crate::domains::ui::menu::MenuButton,
-) -> Option<crate::domains::ui::messages::UiMessage> {
-    use crate::domains::ui::{
-        bulk_watch,
-        menu::MenuButton,
-        views::{
-            library_surface::{SurfaceId, card_summaries},
-            tenfoot::browse,
-        },
-    };
-    if !matches!(state.domains.ui.state.view, ViewState::Library) {
+    poster: &PosterInstanceKey,
+) -> Option<MediaKey> {
+    use library_surface::{SurfaceId, card_summaries};
+    if state.interface_mode.is_tenfoot()
+        || !matches!(state.domains.ui.state.view, ViewState::Library)
+        || !card_summaries::indexed_browse(state)
+    {
         return None;
     }
-    let surface = match state.domains.ui.state.scope {
-        Scope::BrowseAll => SurfaceId::BrowseAll,
-        Scope::Library(id) => SurfaceId::Library(id),
+    let surface = library_surface::current_surface(state)?;
+    if library_surface::retained(state).preferences.mode(surface)
+        != ViewMode::Posters
+    {
+        return None;
+    }
+    let index = match surface {
+        SurfaceId::BrowseAll => &all_libraries::applied(state)?.index,
+        SurfaceId::Library(id) => &scoped_indices::applied(state, id)?.index,
         _ => return None,
     };
-    let mode = library_surface::retained(state).preferences.mode(surface);
-    let media = if card_summaries::indexed_browse(state) {
-        let index = match surface {
-            SurfaceId::BrowseAll => &all_libraries::applied(state)?.index,
-            SurfaceId::Library(id) => {
-                &scoped_indices::applied(state, id)?.index
-            }
-            _ => return None,
-        };
-        let media =
-            index.groups().into_iter().flatten().copied().find(|key| {
-                key.media_id.as_uuid() == &poster.media_id
-                    && match mode {
-                        ViewMode::Wide => wide_poster_key(*key) == *poster,
-                        ViewMode::Posters => {
-                            browse::poster_key(*key) == *poster
-                        }
-                    }
-            })?;
-        let card = card_summaries::lookup(
-            state,
-            media.media_id,
-            Some(media.library_id),
-        )?;
-        if card.library_id != Some(media.library_id) || card.summary.is_none() {
-            return None;
-        }
-        media
-    } else {
-        // Wide local library cards have a typed key but no server index.
-        use ferrex_core::player_prelude::{MovieID, SeriesID};
-        let SurfaceId::Library(library_id) = surface else {
-            return None;
-        };
-        if mode != ViewMode::Wide {
-            return None;
-        }
-        [
-            MediaID::Movie(MovieID(poster.media_id)),
-            MediaID::Series(SeriesID(poster.media_id)),
-        ]
-        .into_iter()
-        .map(|media_id| MediaKey {
-            library_id,
-            media_id,
-        })
-        .find(|key| {
-            wide_poster_key(*key) == *poster
-                && accepted(state, *key).is_some()
-                && full(state, *key)
-        })?
-    };
+    let media = index.groups().into_iter().flatten().copied().find(|key| {
+        key.media_id.as_uuid() == &poster.media_id
+            && poster_key(*key) == *poster
+    })?;
+    let card =
+        card_summaries::lookup(state, media.media_id, Some(media.library_id))?;
+    (card.library_id == Some(media.library_id) && card.summary.is_some())
+        .then_some(media)
+}
+
+pub(crate) fn poster_message(
+    state: &State,
+    poster: &PosterInstanceKey,
+    button: crate::domains::ui::menu::MenuButton,
+) -> Option<crate::domains::ui::messages::UiMessage> {
+    use crate::domains::ui::{bulk_watch, menu::MenuButton};
+    let media = desktop_poster(state, poster)?;
     let action = match button {
         MenuButton::Details => Action::Details,
         MenuButton::Play => Action::Play,
@@ -268,7 +235,7 @@ fn dispatch(
     }
     match (key.media_id, action) {
         (MediaID::Movie(_) | MediaID::Series(_), Action::Save) => crate::domains::ui::collection_save::update(state,
-            crate::domains::ui::collection_save::CollectionSaveMessage::OpenFromPoster(key.media_id, crate::domains::ui::views::tenfoot::browse::poster_key(key))),
+            crate::domains::ui::collection_save::CollectionSaveMessage::OpenFromPoster(key.media_id, poster_key(key))),
         (MediaID::Movie(id), Action::Details) => shell_ui::update_shell_ui(
             state,
             UiShellMessage::ViewMovieDetails(id),
@@ -340,8 +307,21 @@ pub(crate) fn update(
                 accepted,
                 media,
                 action,
-                mode: library_surface::retained(state).preferences.mode(if state.domains.ui.state.scope == Scope::BrowseAll { library_surface::SurfaceId::BrowseAll } else {library_surface::SurfaceId::Library(media.library_id)}),
-                origin: matches!(action,Action::Save).then(||crate::domains::ui::collection_save::capture_origin(state,Some(crate::domains::ui::views::tenfoot::browse::poster_key(media)))).flatten(),
+                mode: library_surface::retained(state).preferences.mode(
+                    if state.domains.ui.state.scope == Scope::BrowseAll {
+                        library_surface::SurfaceId::BrowseAll
+                    } else {
+                        library_surface::SurfaceId::Library(media.library_id)
+                    },
+                ),
+                origin: matches!(action, Action::Save)
+                    .then(|| {
+                        crate::domains::ui::collection_save::capture_origin(
+                            state,
+                            Some(poster_key(media)),
+                        )
+                    })
+                    .flatten(),
             };
             let read =
                 state.api_service.hydrate_media_references(request.clone());
@@ -452,9 +432,7 @@ pub(crate) fn update(
                 crate::domains::ui::collection_save::open_prepared(
                     state,
                     flight.media.media_id,
-                    crate::domains::ui::views::tenfoot::browse::poster_key(
-                        flight.media,
-                    ),
+                    poster_key(flight.media),
                     flight.origin,
                 )
             } else {

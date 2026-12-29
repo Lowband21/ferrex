@@ -7,6 +7,7 @@ use super::components::{
 };
 use super::content_width;
 use crate::domains::ui::catalog;
+pub use crate::domains::ui::library_ui::browse_actions::poster_key;
 use crate::{
     common::{
         focus::{FocusRect, SpatialAction},
@@ -649,11 +650,6 @@ pub fn media_at(
     index: usize,
 ) -> Option<MediaKey> {
     titles(state, id)?.get(id, index)
-}
-pub fn poster_key(media: MediaKey) -> PosterInstanceKey {
-    PosterInstanceKey::standalone(*media.media_id.as_uuid()).with_item_identity(
-        Some(format!("browse:{}:{:?}", media.library_id, media.media_id)),
-    )
 }
 fn media_focus(
     media: MediaKey,

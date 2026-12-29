@@ -4,14 +4,14 @@
 #[ignore = "explicit isolated real server, private credentials and native renderer required"]
 fn native_catalog_index_cold_details_save_and_return() {
     use crate::app::native_service_qa::{home, inputs::Inputs};
-    use ferrex_player_auth::messages::AuthMessage;
-    use ferrex_player_ui::domains::ui::library_ui::all_libraries;
-    use ferrex_player_ui::domains::ui::menu::MenuButton;
-    use ferrex_player_ui::domains::ui::views::library_surface::card_summaries;
-    use ferrex_player_repository::QualifiedMediaQuery;
     use collections::CollectionsMessage as C;
     use ferrex_core::api::types::collections::CollectionId;
     use ferrex_core::player_prelude::{SortBy, UiGenre};
+    use ferrex_player_auth::messages::AuthMessage;
+    use ferrex_player_repository::QualifiedMediaQuery;
+    use ferrex_player_ui::domains::ui::library_ui::all_libraries;
+    use ferrex_player_ui::domains::ui::views::library_surface::WideAction;
+    use ferrex_player_ui::domains::ui::views::library_surface::card_summaries;
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -182,7 +182,7 @@ fn native_catalog_index_cold_details_save_and_return() {
         JourneyMessage::HomeAction {
             media: continue_media,
             library,
-            button: MenuButton::Details,
+            button: WideAction::Details,
         },
     );
     until(

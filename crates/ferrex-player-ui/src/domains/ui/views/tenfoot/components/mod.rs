@@ -10,11 +10,11 @@ use crate::{
         messages::UiMessage,
         views::components::primitives::{ControlRole, couch_choice},
         widgets::{
-            image_for,
+            image_for::ImageFor,
             keyboard_action::{couch_action, couch_cover},
         },
     },
-    infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
+    infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
@@ -381,7 +381,6 @@ fn poster_presentation<'a>(
     } else {
         None
     };
-    let menu = state.domains.ui.state.poster_menu_states.get(&card.key);
     let open =
         state.domains.ui.state.poster_menu_open.as_ref() == Some(&card.key);
     let menu_key = card.key.clone();
@@ -403,14 +402,7 @@ fn poster_presentation<'a>(
         unavailable =
             unavailable.without(crate::domains::ui::menu::MenuButton::Watched);
     }
-    let (face, rotation) = if let Some(menu) = menu {
-        (menu.face_from_angle(), Some(menu.angle))
-    } else if open {
-        (PosterFace::Back, Some(std::f32::consts::PI))
-    } else {
-        (PosterFace::Front, None)
-    };
-    let mut poster = image_for(*card.media.as_uuid())
+    let mut poster = ImageFor::for_instance(card.key)
         .iid(card.iid)
         .skip_request(card.skip_request || card.iid.is_none())
         .request_size(ImageSize::Poster(
@@ -426,25 +418,17 @@ fn poster_presentation<'a>(
         // Tight bounds govern layout, not whether shader captions draw. Leave
         // title/meta unset so they cannot spill into the native caption below.
         .theme_color(tone::canvas())
-        .face(face)
         .reduce_motion(state.domains.settings.display.reduce_poster_motion)
         .selected_menu_button(card.selected_menu.filter(|_| open))
         .unavailable(unavailable)
-        .context_menu(card.context_menu)
         .hover_scale_enabled(false)
         .tight_bounds()
         .on_click(card.primary);
     if play_enabled {
         poster = poster.on_play(card.play);
     }
-    if let Some(key) = card.key.carousel_key {
-        poster = poster.carousel_key(key);
-    }
-    if let Some(identity) = card.key.item_identity {
-        poster = poster.item_identity(identity);
-    }
-    if let Some(rotation) = rotation {
-        poster = poster.rotation_y(rotation);
+    if card.context_menu {
+        poster = poster.pointer_menu(state);
     }
     if let Some(progress) = card.progress {
         poster = poster.progress(progress);

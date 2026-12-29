@@ -509,10 +509,12 @@ async fn home_poster_starts_at_the_selected_occurrence_without_opening_details()
                 MenuButton::Details
             );
         } else {
-            assert_eq!(
-                menu::DesktopMenu::new(&state, key.clone()).selected,
-                Some(MenuButton::Details)
-            );
+            let image =
+                crate::domains::ui::widgets::image_for::ImageFor::for_instance(
+                    key.clone(),
+                );
+            let (_, menu) = image.desktop_poster(&state);
+            assert_eq!(menu.appearance().selected, Some(MenuButton::Details));
         }
         let result = menu::update::poster_menu_update(&mut state, click());
         let p = panel(&state);
@@ -1438,15 +1440,27 @@ async fn apply_reveal(
     }
 }
 
-fn review_posters(state: &State) -> iced::Element<'static, DomainMessage> {
+fn review_posters(state: &mut State) -> iced::Element<'static, DomainMessage> {
     use crate::{
         domains::ui::{
-            menu::{MenuButton, Unavailable},
+            menu::{
+                MenuButton, PosterMenuMessage, Unavailable, poster_menu_update,
+            },
             widgets::image_for,
         },
-        infra::shader_widgets::poster::PosterFace,
+        infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
     };
     use ferrex_core::player_prelude::ImageSize;
+    let open = PosterInstanceKey::standalone(Uuid::from_u128(31))
+        .with_item_identity(Some("review-1".into()));
+    drop(poster_menu_update(
+        state,
+        PosterMenuMessage::Open(open.clone()),
+    ));
+    drop(poster_menu_update(
+        state,
+        PosterMenuMessage::Select(open, MenuButton::Connections),
+    ));
     let make = |id: usize, height: f32| {
         image_for(Uuid::from_u128(31))
             .iid(Some(Uuid::from_u128(701)))
@@ -1461,14 +1475,11 @@ fn review_posters(state: &State) -> iced::Element<'static, DomainMessage> {
     };
     let action = Some(MenuButton::Connections);
     let posters: iced::Element<'_, UiMessage> = iced::widget::row![
-        make(3, 300.).is_hovered(true).desktop_menu(None),
+        make(3, 300.).is_hovered(true).desktop_poster(state).0,
         detail_art(make(0, 360.).into()),
-        make(1, 300.)
-            .face(PosterFace::Back)
-            .rotation_y(std::f32::consts::PI)
-            .desktop_menu(action),
+        make(1, 300.).desktop_poster(state).0,
         make(2, 360.)
-            .face(PosterFace::Back)
+            .menu_face(PosterFace::Back)
             .rotation_y(std::f32::consts::PI)
             .selected_menu_button(action)
             .unavailable(Unavailable::default().without(MenuButton::Watched))
@@ -1481,41 +1492,37 @@ fn review_posters(state: &State) -> iced::Element<'static, DomainMessage> {
         .into()
 }
 
-fn review_wide(state: &mut State) -> iced::Element<'_, DomainMessage> {
-    use crate::{
-        domains::ui::views::library_surface::{
+fn review_wide(state: &State) -> iced::Element<'_, DomainMessage> {
+    use crate::domains::ui::views::{
+        library::browse_wide_actions,
+        library_surface::{
             ItemKey, LibraryCard, MediaKey, SurfaceGeometry, ViewMode, view,
         },
-        infra::shader_widgets::poster::PosterInstanceKey,
     };
     use ferrex_core::player_prelude::LibraryId;
     use iced::widget::{container, row};
     let geometry = SurfaceGeometry::new(ViewMode::Wide, 420., 1., 0., 0.);
-    let key = |n| PosterInstanceKey::standalone(Uuid::from_u128(n));
-    state.domains.ui.state.poster_menu_open = Some(key(2));
     let make = |n, title: &str| {
+        let media = MediaKey {
+            library_id: LibraryId(Uuid::from_u128(5)),
+            media_id: MediaID::Movie(MovieID(Uuid::from_u128(n))),
+        };
         let card = LibraryCard {
             key: ItemKey(format!("review{n}")),
-            media: Some(MediaKey {
-                library_id: LibraryId(Uuid::from_u128(5)),
-                media_id: MediaID::Movie(MovieID(Uuid::from_u128(n))),
-            }),
+            media: Some(media),
             title: title.into(),
             metadata: "Science fiction".into(),
             synopsis: None,
             backdrop: None,
         };
-        let action = view::wide_action(
-            state,
-            format!("details{n}"),
-            "Details",
-            false,
-            UiMessage::NoOp,
-        );
         let poster = Some(Uuid::from_u128(700 + n));
-        let front =
-            view::wide_card_with_poster(state, card, geometry, poster, action);
-        view::turnable_wide(state, front, key(n), poster, geometry)
+        view::wide_card_with_poster(
+            state,
+            card,
+            geometry,
+            poster,
+            browse_wide_actions(state, media),
+        )
     };
     let cards =
         row![make(1, "Arrival"), make(2, "Blade Runner 2049")].spacing(20.);
@@ -1873,7 +1880,7 @@ async fn connections_native_layout() {
             );
             draw_frame(
                 &mut renderer,
-                review_posters(&state),
+                review_posters(&mut state),
                 Size::new(1090., 420.),
                 Cache::default(),
                 "menu",
@@ -1881,7 +1888,7 @@ async fn connections_native_layout() {
             );
             draw_frame(
                 &mut renderer,
-                review_wide(&mut state),
+                review_wide(&state),
                 Size::new(930., 530.),
                 Cache::default(),
                 "wide",

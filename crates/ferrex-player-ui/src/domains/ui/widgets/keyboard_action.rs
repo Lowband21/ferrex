@@ -19,16 +19,15 @@ use iced::{Color, Element, advanced::widget::Id, keyboard};
 
 /// A desktop command on artwork. It is remembered as the one that opened the
 /// next screen. The existing button is still the only source of pointer
-/// actions. With a menu it also takes the keys of a card's back.
+/// actions. Only a poster card can bind a menu shortcut.
 pub(crate) fn media_action<'a>(
     content: impl Into<Element<'a, UiMessage>>,
     message: UiMessage,
     scale: f32,
     id: impl Into<Id>,
-    menu: Option<DesktopMenu>,
 ) -> Element<'a, UiMessage> {
     let ring = Ring::Inside { corner: 0.0 };
-    artwork_action(content, message, scale, id, ring, binding(menu))
+    artwork_action(content, message, scale, id, ring, binding(None))
 }
 
 /// A card of the desktop, remembered in the same way. Its caption lies flush

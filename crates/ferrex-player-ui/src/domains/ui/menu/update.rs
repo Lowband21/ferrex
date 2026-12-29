@@ -3,14 +3,18 @@ use crate::{
     domains::ui::{
         collection_save::CollectionSaveMessage,
         feedback_ui::{FeedbackMessage, ToastNotification},
+        home_rows::actions as home_actions,
+        library_ui::browse_actions,
         menu::{MenuButton, PosterMenuMessage, PosterMenuState},
         messages::UiMessage,
         playback_ui::PlaybackMessage,
         shell_ui::UiShellMessage,
+        types::ViewState,
+        views::library_surface::{self, SurfaceId, ViewMode},
     },
     infra::{
         constants::menu::MENU_KEEPALIVE_MS,
-        shader_widgets::poster::{PosterFace, PosterInstanceKey},
+        shader_widgets::poster::{PosterFace, PosterInstanceKey, PosterOwner},
     },
     state::State,
 };
@@ -72,6 +76,57 @@ fn poster_action_message(
     }
 }
 
+fn on_grid(owner: PosterOwner, surface: SurfaceId) -> bool {
+    matches!(
+        (owner, surface),
+        (
+            PosterOwner::LibraryGrid | PosterOwner::Browse,
+            SurfaceId::Library(_) | SurfaceId::BrowseAll
+        ) | (PosterOwner::Collection, SurfaceId::Collection(_))
+    )
+}
+
+/// A grid removed by reflow receives neither a final tick nor a pointer exit.
+/// A poster in another window, such as detached search, can remain open.
+pub(crate) fn leave_grid(state: &mut State, surface: SurfaceId) {
+    let ui = &mut state.domains.ui.state;
+    let leaving = |key: &PosterInstanceKey| on_grid(key.owner, surface);
+    if ui.poster_menu_open.as_ref().is_some_and(leaving) {
+        ui.poster_menu_open = None;
+        ui.tenfoot_home.clear_poster_menu_state();
+    }
+    ui.poster_menu_states.retain(|key, _| !leaving(key));
+    if ui.poster_menu_states.is_empty() {
+        ui.poster_anim_active_until = None;
+    }
+    if ui.hovered_media_id.as_ref().is_some_and(leaving) {
+        ui.hovered_media_id = None;
+    }
+}
+
+/// A stale opening event must not replace another poster's menu or
+/// fall through to a lookup by UUID.
+fn prepare_menu(state: &mut State, key: &PosterInstanceKey) -> bool {
+    match key.owner {
+        PosterOwner::Home => home_actions::capture_layout_menu(state, key),
+        _ if state.interface_mode.is_tenfoot() => true,
+        PosterOwner::Browse => {
+            browse_actions::desktop_poster(state, key).is_some()
+        }
+        PosterOwner::LibraryGrid | PosterOwner::Collection => {
+            matches!(
+                state.domains.ui.state.view,
+                ViewState::Library | ViewState::CollectionDetail { .. }
+            ) && library_surface::current_surface(state).is_some_and(|id| {
+                on_grid(key.owner, id)
+                    && library_surface::retained(state).preferences.mode(id)
+                        == ViewMode::Posters
+            })
+        }
+        PosterOwner::Local => true,
+    }
+}
+
 /// Handle a menu button click - close menu and dispatch action
 fn handle_button_click(
     state: &mut State,
@@ -79,31 +134,17 @@ fn handle_button_click(
     button: MenuButton,
     now: Instant,
 ) -> DomainUpdateResult {
-    if button == MenuButton::Connections
-        && state.domains.ui.state.poster_menu_open.as_ref()
-            != Some(&instance_key)
-    {
+    if state.domains.ui.state.poster_menu_open.as_ref() != Some(&instance_key) {
         return DomainUpdateResult::task(Task::none());
     }
-    let layout_home = instance_key
-        .item_identity
-        .as_deref()
-        .is_some_and(|id| id.starts_with("home-layout:"));
-    let layout_command = layout_home
+    let owner = instance_key.owner;
+    let layout_command = (owner == PosterOwner::Home)
         .then(|| {
-            super::super::home_rows::actions::layout_menu_message(
-                state,
-                &instance_key,
-                button,
-            )
+            home_actions::layout_menu_message(state, &instance_key, button)
         })
         .flatten();
     let ui_state = &mut state.domains.ui.state;
-
-    // Close the menu (flip back to front)
-    if ui_state.poster_menu_open.as_ref() == Some(&instance_key) {
-        ui_state.poster_menu_open = None;
-    }
+    ui_state.poster_menu_open = None;
     ui_state.tenfoot_home.clear_poster_menu_state();
     // A route change can suspend this grid before it receives another
     // frame. Its first frame on Back must already show the front.
@@ -120,7 +161,7 @@ fn handle_button_click(
         finish_transition(state, now);
     }
 
-    if layout_home {
+    if owner == PosterOwner::Home {
         return layout_command.map_or_else(
             || DomainUpdateResult::task(Task::none()),
             |message| crate::domains::ui::update::update_ui(state, message),
@@ -155,21 +196,12 @@ fn handle_button_click(
             );
         }
     }
-    if !state.interface_mode.is_tenfoot()
-        && instance_key
-            .item_identity
-            .as_deref()
-            .is_some_and(|id| id.starts_with("browse:"))
-    {
-        return super::super::library_ui::browse_actions::poster_message(
-            state,
-            &instance_key,
-            button,
-        )
-        .map_or_else(
-            || DomainUpdateResult::task(Task::none()),
-            |message| crate::domains::ui::update::update_ui(state, message),
-        );
+    if !state.interface_mode.is_tenfoot() && owner == PosterOwner::Browse {
+        return browse_actions::poster_message(state, &instance_key, button)
+            .map_or_else(
+                || DomainUpdateResult::task(Task::none()),
+                |message| crate::domains::ui::update::update_ui(state, message),
+            );
     }
     let media = resolve_poster_target(instance_key.media_id, |probe| {
         state
@@ -227,27 +259,26 @@ pub fn poster_menu_update(
     state: &mut State,
     menu_msg: PosterMenuMessage,
 ) -> DomainUpdateResult {
-    if let PosterMenuMessage::Open(ref key)
-    | PosterMenuMessage::Start(ref key) = menu_msg
+    if let PosterMenuMessage::Open(key) | PosterMenuMessage::Start(key) =
+        &menu_msg
+        && !prepare_menu(state, key)
     {
-        super::super::home_rows::actions::capture_layout_menu(state, key);
+        return DomainUpdateResult::task(Task::none());
     }
     let ui_state = &mut state.domains.ui.state;
     let now = Instant::now();
 
     match menu_msg {
         PosterMenuMessage::Close(instance_key) => {
-            // Force close target poster
-            let entry = ui_state
-                .poster_menu_states
-                .entry(instance_key.clone())
-                .or_insert_with(|| PosterMenuState::new(now));
-            entry.force_to(now, PosterFace::Front);
-
-            // Clear open menu state
-            if ui_state.poster_menu_open.as_ref() == Some(&instance_key) {
-                ui_state.poster_menu_open = None;
+            if ui_state.poster_menu_open.as_ref() != Some(&instance_key) {
+                return DomainUpdateResult::task(Task::none());
             }
+            if let Some(menu) =
+                ui_state.poster_menu_states.get_mut(&instance_key)
+            {
+                menu.force_to(now, PosterFace::Front);
+            }
+            ui_state.poster_menu_open = None;
             ui_state.tenfoot_home.clear_poster_menu_state();
         }
         PosterMenuMessage::Open(instance_key) => {
@@ -270,7 +301,6 @@ pub fn poster_menu_update(
             if entry.target_face == PosterFace::Front {
                 entry.mark_begin(now);
                 entry.mark_end(now);
-                entry.opened_at = Some(now);
             }
             let unavailable =
                 ui_state.home_rows.actions.unavailable(&instance_key);
@@ -312,11 +342,12 @@ pub fn poster_menu_update(
             ui_state.tenfoot_home.clear_poster_menu_state();
         }
         PosterMenuMessage::End(instance_key) => {
-            if let Some(entry) =
+            let Some(entry) =
                 ui_state.poster_menu_states.get_mut(&instance_key)
-            {
-                entry.mark_end(now);
-            }
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            entry.mark_end(now);
         }
         PosterMenuMessage::Select(key, button) => {
             if !state.interface_mode.is_tenfoot()

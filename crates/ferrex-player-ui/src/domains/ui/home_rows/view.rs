@@ -3,6 +3,7 @@ use super::{ChannelAction, ChannelSlot, channel_card};
 use super::{
     actions::{self, Action},
     geometry,
+    presentation::desktop_media_mode,
     runtime::{self, Message},
 };
 use crate::{
@@ -14,18 +15,15 @@ use crate::{
         tabs::{TabId, TabState},
         theme,
         views::{
-            library_surface::{self, SurfaceGeometry},
+            library_surface::{self, SurfaceGeometry, ViewMode},
             virtual_carousel,
         },
         widgets::{
-            image_for, keyboard_action::keyboard_action_with_id,
+            image_for::ImageFor, keyboard_action::keyboard_action_with_id,
             min_thumb_scrollable,
         },
     },
-    infra::{
-        constants::grid as grid_constants, design_tokens::SurfaceTokens,
-        shader_widgets::poster::PosterFace,
-    },
+    infra::{constants::grid as grid_constants, design_tokens::SurfaceTokens},
     state::State,
 };
 use ferrex_core::{
@@ -172,7 +170,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                                 occurrence,
                                 item,
                                 display,
-                                section.kind == HomeRowKind::ContinueWatching,
+                                desktop_media_mode(section.kind),
                                 geometry,
                             ))
                             .id(runtime::layout::desktop_slot_id(occurrence))
@@ -303,7 +301,7 @@ pub(super) fn row_geometry(
             gap: 16.0 * state.domains.ui.state.scaled_layout.scale,
         };
     }
-    layout_card_geometry(state, kind == HomeRowKind::ContinueWatching)
+    layout_card_geometry(state, desktop_media_mode(kind))
 }
 fn source_channel_card<'a>(
     state: &'a State,
@@ -385,10 +383,10 @@ pub(super) fn rail_inset(state: &State, kind: HomeRowKind) -> f32 {
 /// Existing wide/reflection and portrait geometry, independently of Channels.
 pub(in crate::domains::ui) fn layout_card_geometry(
     state: &State,
-    wide: bool,
+    mode: ViewMode,
 ) -> SurfaceGeometry {
     let layout = &state.domains.ui.state.scaled_layout;
-    if wide {
+    if mode == ViewMode::Wide {
         let scale = layout.scale;
         // Continue cards have a two-line heading, progress and compact actions;
         // unlike discovery cards they do not need a reserved synopsis region.
@@ -423,177 +421,142 @@ fn source_media_card<'a>(
     occurrence: &runtime::layout::OccurrenceKey,
     item: &DiscoveryItem,
     display: CardDisplay,
-    wide: bool,
+    mode: ViewMode,
     geometry: SurfaceGeometry,
 ) -> Element<'a, UiMessage> {
-    let visit = runtime::layout::visit(state);
-    let poster = runtime::layout::poster_key(visit, occurrence);
-    if matches!(display, CardDisplay::Slot)
-        && state.domains.ui.state.poster_menu_open.as_ref() != Some(&poster)
-    {
-        return Space::new()
+    let slot = || {
+        Space::new()
             .width(geometry.card_width)
             .height(geometry.card_height)
-            .into();
+            .into()
+    };
+    match mode {
+        ViewMode::Wide => {
+            if matches!(display, CardDisplay::Slot) {
+                return slot();
+            }
+            continue_card(state, occurrence, item, display, geometry)
+        }
+        ViewMode::Posters => {
+            let poster = runtime::layout::poster_key(
+                runtime::layout::visit(state),
+                occurrence,
+            );
+            if matches!(display, CardDisplay::Slot)
+                && state.domains.ui.state.poster_menu_open.as_ref()
+                    != Some(&poster)
+            {
+                return slot();
+            }
+            poster_card(state, occurrence, item, poster, geometry)
+        }
     }
+}
+
+fn poster_card<'a>(
+    state: &'a State,
+    occurrence: &runtime::layout::OccurrenceKey,
+    item: &DiscoveryItem,
+    poster: crate::infra::shader_widgets::poster::PosterInstanceKey,
+    geometry: SurfaceGeometry,
+) -> Element<'a, UiMessage> {
+    let ui = &state.domains.ui.state;
+    let layout = &ui.scaled_layout;
     let command = |action| {
-        actions::layout_message(
+        actions::poster_action(
             state,
-            visit,
-            occurrence.clone(),
-            poster.clone(),
+            runtime::layout::visit(state),
+            occurrence,
             action,
         )
     };
     let details = command(Action::Details);
-    let play = command(Action::Play);
-    let layout = &state.domains.ui.state.scaled_layout;
-    let hovered =
-        state.domains.ui.state.hovered_media_id.as_ref() == Some(&poster);
-    let (face, rotation) = if let Some(menu) =
-        state.domains.ui.state.poster_menu_states.get(&poster)
+    let mut image = ImageFor::for_instance(poster.clone())
+        .iid(item.poster_iid)
+        .skip_request(true)
+        .request_size(ImageSize::Poster(
+            state.domains.settings.display.library_poster_quality,
+        ))
+        .display_size(layout.poster_width, layout.poster_height)
+        .radius(layout.corner_radius)
+        .with_animation_config(&state.runtime_config.animation_config())
+        .tight_bounds()
+        .placeholder(if matches!(item.media_id, MediaID::Movie(_)) {
+            lucide_icons::Icon::Film
+        } else {
+            lucide_icons::Icon::Tv
+        })
+        .priority(Priority::Visible)
+        .is_hovered(ui.hovered_media_id.as_ref() == Some(&poster))
+        .reduce_motion(state.domains.settings.display.reduce_poster_motion);
+    if let Some(message) = command(Action::Play) {
+        image = image.on_play(message);
+    }
+    if let Some(progress) = item
+        .watch
+        .as_ref()
+        .and_then(|w| w.progress)
+        .filter(|p| p.is_finite())
     {
-        (menu.face_from_angle(), Some(menu.angle))
-    } else if state.domains.ui.state.poster_menu_open.as_ref() == Some(&poster)
-    {
-        (PosterFace::Back, Some(std::f32::consts::PI))
-    } else {
-        (PosterFace::Front, None)
-    };
-    let target = || {
-        Id::from(format!(
+        image = image.progress(progress.clamp(0., 1.));
+    }
+    // A preview can show a turned poster without granting a library action.
+    let (mut image, menu) = image.desktop_poster(state);
+    if let Some(message) = &details {
+        image = image.on_click(message.clone());
+    }
+    let target = details.map(|message| {
+        let id = Id::from(format!(
             "desktop-home-details:{}",
             occurrence.presentation_id()
-        ))
+        ));
+        (id, message, menu)
+    });
+    let artwork = mouse_area(image.artwork(true))
+        .on_enter(InteractionMessage::MediaHovered(poster.clone()).into())
+        .on_exit(InteractionMessage::MediaUnhovered(poster).into());
+    let metadata = item.subtitle.clone().unwrap_or_else(|| {
+        item.release_year
+            .map_or_else(String::new, |year| year.to_string())
+    });
+    let caption = library_surface::card_text::caption(
+        Some(library_surface::card_text::cache(state)),
+        item.title.clone(),
+        metadata,
+        layout.scale,
+    );
+    container(library_surface::card_text::poster(
+        artwork,
+        caption,
+        layout.poster_width,
+        layout.scale,
+        target,
+    ))
+    .padding(ui.size_provider.scale(4.))
+    .center_x(geometry.card_width)
+    .height(geometry.card_height)
+    .into()
+}
+
+fn continue_card<'a>(
+    state: &'a State,
+    occurrence: &runtime::layout::OccurrenceKey,
+    item: &DiscoveryItem,
+    display: CardDisplay,
+    geometry: SurfaceGeometry,
+) -> Element<'a, UiMessage> {
+    let Some(authority) = runtime::layout::artwork_authority(state, occurrence)
+    else {
+        return Space::new().into();
     };
-    let menu =
-        || crate::domains::ui::menu::DesktopMenu::new(state, poster.clone());
-    let portrait = |width, height| {
-        let mut image = image_for(*item.media_id.as_uuid())
-            .iid(item.poster_iid)
-            .skip_request(true)
-            .request_size(ImageSize::Poster(if wide {
-                library_surface::wide_images::poster_size(
-                    state,
-                    item.poster_iid,
-                    layout.scale,
-                )
-            } else {
-                state.domains.settings.display.library_poster_quality
-            }))
-            .display_size(width, height)
-            .radius(layout.corner_radius)
-            .with_animation_config(&state.runtime_config.animation_config())
-            .tight_bounds()
-            .placeholder(if matches!(item.media_id, MediaID::Movie(_)) {
-                lucide_icons::Icon::Film
-            } else {
-                lucide_icons::Icon::Tv
-            })
-            .priority(Priority::Visible)
-            .is_hovered(hovered)
-            .desktop_menu(menu().selected)
-            .unavailable(
-                state
-                    .domains
-                    .ui
-                    .state
-                    .home_rows
-                    .actions
-                    .unavailable(&poster),
-            )
-            .reduce_motion(state.domains.settings.display.reduce_poster_motion)
-            .carousel_key(runtime::row_key(&occurrence.row_key))
-            .item_identity(
-                poster
-                    .item_identity
-                    .clone()
-                    .expect("layout occurrence identity"),
-            )
-            .face(face);
-        if let Some(message) = &details {
-            image = image.on_click(message.clone());
-        }
-        if let Some(message) = &play {
-            image = image.on_play(message.clone());
-        }
-        if let Some(rotation) = rotation {
-            image = image.rotation_y(rotation);
-        }
-        if let Some(progress) = item
-            .watch
-            .as_ref()
-            .and_then(|w| w.progress)
-            .filter(|p| p.is_finite())
-        {
-            image = image.progress(progress.clamp(0.0, 1.0));
-        }
-        let card: Element<'a, UiMessage> =
-            mouse_area(image.artwork(!state.interface_mode.is_tenfoot()))
-                .on_enter(
-                    InteractionMessage::MediaHovered(poster.clone()).into(),
-                )
-                .on_exit(
-                    InteractionMessage::MediaUnhovered(poster.clone()).into(),
-                )
-                .into();
-        if wide && let Some(message) = &details {
-            crate::domains::ui::widgets::keyboard_action::media_card(
-                card,
-                message.clone(),
-                layout.scale,
-                target(),
-                Some(menu()),
-                layout.corner_radius,
-            )
-        } else {
-            card
-        }
-    };
-    if !wide {
-        let sizes = &state.domains.ui.state.size_provider;
-        let metadata = item.subtitle.clone().unwrap_or_else(|| {
-            item.release_year
-                .map_or_else(String::new, |year| year.to_string())
+    let id = occurrence.presentation_id();
+    let controls =
+        library_surface::view::wide_actions(state, "Play", |action| {
+            let message = actions::wide_action(state, occurrence, action)?;
+            Some((format!("desktop-home-action:{id}:{action:?}"), message))
         });
-        let caption = library_surface::card_text::caption(
-            Some(library_surface::card_text::cache(state)),
-            item.title.clone(),
-            metadata,
-            layout.scale,
-        );
-        return container(library_surface::card_text::poster(
-            portrait(layout.poster_width, layout.poster_height),
-            caption,
-            layout.poster_width,
-            layout.scale,
-            details.clone().map(|message| (target(), message, menu())),
-        ))
-        .padding(sizes.scale(4.))
-        .center_x(geometry.card_width)
-        .height(geometry.card_height)
-        .into();
-    }
-    let mut controls = row![].spacing(8.0 * layout.scale);
-    for (label, action, message) in [
-        ("Play", Action::Play, play.clone()),
-        ("Details", Action::Details, details.clone()),
-        ("Save", Action::Save, command(Action::Save)),
-    ] {
-        if let Some(message) = message {
-            controls = controls.push(library_surface::view::wide_action(
-                state,
-                format!(
-                    "desktop-home-action:{}:{action:?}",
-                    occurrence.presentation_id()
-                ),
-                label,
-                matches!(action, Action::Play),
-                message,
-            ));
-        }
-    }
-    let mut reading = column![].spacing(8.0 * layout.scale);
+    let scale = state.domains.ui.state.scaled_layout.scale;
+    let mut reading = column![].spacing(8.0 * scale);
     if let Some(progress) = item
         .watch
         .as_ref()
@@ -603,37 +566,18 @@ fn source_media_card<'a>(
         reading = reading.push(
             iced::widget::progress_bar(0.0..=1.0, progress.clamp(0.0, 1.0))
                 .style(theme::Progress::style())
-                .girth(4.0 * layout.scale),
+                .girth(4.0 * scale),
         );
     }
-    reading = reading.push(controls.wrap());
-    let Some(authority) = runtime::layout::artwork_authority(state, occurrence)
-    else {
-        return Space::new().into();
-    };
-    let wide = library_surface::view::wide_discovery_card(
+    library_surface::view::wide_discovery_card(
         state,
         &authority,
-        &poster
-            .item_identity
-            .clone()
-            .expect("layout occurrence identity"),
+        &id,
         item,
         geometry,
         matches!(display, CardDisplay::Visible).then_some(Priority::Visible),
-        reading.into(),
-    );
-    if details.is_some() && !matches!(item.media_id, MediaID::Season(_)) {
-        library_surface::view::turnable_wide(
-            state,
-            wide,
-            poster,
-            item.poster_iid,
-            geometry,
-        )
-    } else {
-        wide
-    }
+        reading.push(controls).into(),
+    )
 }
 
 fn row_header<'a>(

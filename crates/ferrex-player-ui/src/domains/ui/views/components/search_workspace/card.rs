@@ -16,10 +16,7 @@ use crate::{
     },
     infra::{
         api_types::{ImageSize, Media, Priority},
-        shader_widgets::poster::{
-            PosterInstanceKey,
-            artwork::{ReflectedArtwork, ReflectionAxis},
-        },
+        shader_widgets::poster::artwork::{ReflectedArtwork, ReflectionAxis},
     },
     state::State,
 };
@@ -801,14 +798,9 @@ fn sharp<'a>(
         .tight_bounds()
         .no_animation()
         .hover_scale_enabled(false)
-        .context_menu(!wide)
-        .item_identity(identity.clone());
-    let key =
-        PosterInstanceKey::standalone(id).with_item_identity(Some(identity));
-    if !wide
-        && let Some(menu) = state.domains.ui.state.poster_menu_states.get(&key)
-    {
-        image = image.face(menu.face_from_angle()).rotation_y(menu.angle);
+        .item_identity(identity);
+    if !wide {
+        image = image.pointer_menu(state);
     }
     image
         .artwork(!wide && !state.interface_mode.is_tenfoot())

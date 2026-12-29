@@ -1122,8 +1122,8 @@ async fn cold_individual_order_and_save(mode: ViewMode) {
 #[tokio::test]
 async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
     use crate::domains::ui::{
-        menu::MenuButton,
-        views::{library_surface::SurfaceId, tenfoot::browse},
+        menu::{self, MenuButton, PosterMenuMessage},
+        views::library_surface::SurfaceId,
     };
     let (mut state, server, libraries) = fixture_with_movies(200).await;
     metadata(&mut state, libraries).await;
@@ -1138,8 +1138,7 @@ async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
         drop(apply(&mut state, cards));
     }
     let media = applied(&state).unwrap().index.movies[50];
-    let poster = browse::poster_key(media);
-    let wide = browse_actions::wide_poster_key(media);
+    let poster = browse_actions::poster_key(media);
     let can_explore = |state: &State, poster| {
         matches!(
             browse_actions::poster_message(
@@ -1151,7 +1150,6 @@ async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
         )
     };
     assert!(can_explore(&state, poster.clone()));
-    assert!(!can_explore(&state, wide.clone()));
     for (button, action) in [
         (MenuButton::Details, browse_actions::Action::Details),
         (MenuButton::Play, browse_actions::Action::Play),
@@ -1173,20 +1171,58 @@ async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
     }
     let mut wrong = media;
     wrong.library_id = ferrex_core::player_prelude::LibraryId(Uuid::nil());
-    assert!(!can_explore(&state, browse::poster_key(wrong)));
+    assert!(!can_explore(&state, browse_actions::poster_key(wrong)));
     assert!(
         browse_actions::poster_message(
             &state,
-            &browse::poster_key(wrong),
+            &browse_actions::poster_key(wrong),
             MenuButton::Play
         )
         .is_none()
     );
-    library_surface::retained_mut(&mut state).preferences.browse =
-        ViewMode::Wide;
+    drop(menu::poster_menu_update(
+        &mut state,
+        PosterMenuMessage::Open(poster.clone()),
+    ));
+    assert_eq!(
+        state.domains.ui.state.poster_menu_open.as_ref(),
+        Some(&poster)
+    );
+    drop(library_surface::change_browse_mode(
+        &mut state,
+        SurfaceId::BrowseAll,
+        ViewMode::Wide,
+    ));
+    assert!(state.domains.ui.state.poster_menu_open.is_none());
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .poster_menu_states
+            .contains_key(&poster)
+    );
     assert!(!can_explore(&state, poster.clone()));
-    assert!(can_explore(&state, wide));
-    assert!(!can_explore(&state, browse_actions::wide_poster_key(wrong)));
+    // A queued event from the old widget must not latch an invisible menu.
+    for event in [
+        PosterMenuMessage::Open(poster.clone()),
+        PosterMenuMessage::Start(poster.clone()),
+        PosterMenuMessage::End(poster.clone()),
+        PosterMenuMessage::Close(poster.clone()),
+        PosterMenuMessage::ButtonClicked(poster.clone(), MenuButton::Play),
+    ] {
+        drop(menu::poster_menu_update(&mut state, event));
+        assert!(state.domains.ui.state.poster_menu_open.is_none());
+        assert!(
+            !state
+                .domains
+                .ui
+                .state
+                .poster_menu_states
+                .contains_key(&poster)
+        );
+        assert!(state.domains.ui.state.poster_anim_active_until.is_none());
+    }
     assert!(
         browse_actions::poster_message(&state, &poster, MenuButton::Play)
             .is_none()

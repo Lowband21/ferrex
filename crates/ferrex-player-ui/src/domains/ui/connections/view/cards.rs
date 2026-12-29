@@ -69,7 +69,6 @@ pub(super) fn origin_cover(
             .rotation_y(angle)
             .item_identity(format!("connections-source-{}", p.nonce))
             .priority(Priority::Visible)
-            .context_menu(false)
             .hover_scale_enabled(false)
             .tight_bounds()
             .into(),
@@ -181,7 +180,6 @@ fn poster<'a>(
                 "connections-{}-{}",
                 p.nonce, item.front.start
             ))
-            .context_menu(false)
             .hover_scale_enabled(false)
             .tight_bounds()
             .into()

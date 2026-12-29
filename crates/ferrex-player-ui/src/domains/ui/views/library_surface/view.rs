@@ -9,7 +9,7 @@ use ferrex_core::{
     api::types::discovery::DiscoveryItem,
     player_prelude::{MediaID, Priority},
 };
-use ferrex_player_kit::{on_picture, picture, tone, word};
+use ferrex_player_kit::{picture, tone, word};
 use iced::{
     Element, Length, Size,
     widget::{Space, Stack, button, column, container, row, scrollable},
@@ -21,8 +21,33 @@ pub(crate) fn corner(state: &State) -> f32 {
     state.domains.ui.state.scaled_layout.corner_radius
 }
 
-/// Home and Browse share hierarchy, spacing and keyboard targets. Each
-/// surface still supplies its qualified action and presentation identity.
+/// Desktop Home and Browse have one row of commands. The caller supplies
+/// only the commands available for this occurrence and their focus IDs.
+pub(crate) fn wide_actions<'a>(
+    state: &'a State,
+    play_label: &'static str,
+    command: impl Fn(WideAction) -> Option<(String, UiMessage)>,
+) -> Element<'a, UiMessage> {
+    let mut controls =
+        row![].spacing(state.domains.ui.state.size_provider.scale(8.));
+    for (action, label) in [
+        (WideAction::Play, play_label),
+        (WideAction::Details, "Details"),
+        (WideAction::Save, "Save"),
+    ] {
+        if let Some((id, message)) = command(action) {
+            controls = controls.push(wide_action(
+                state,
+                id,
+                label,
+                action == WideAction::Play,
+                message,
+            ));
+        }
+    }
+    controls.wrap().into()
+}
+
 pub(crate) fn wide_action<'a>(
     state: &'a State,
     id: String,
@@ -33,7 +58,7 @@ pub(crate) fn wide_action<'a>(
     let scale = state.domains.ui.state.size_provider.scale;
     let control = wide_button(state, label, primary).on_press(message.clone());
     crate::domains::ui::widgets::keyboard_action::media_action(
-        control, message, scale, id, None,
+        control, message, scale, id,
     )
 }
 
@@ -69,131 +94,6 @@ pub(crate) fn wide_button<'a>(
     button(content.push(text))
         .padding([sizes.scale(9.), sizes.scale(12.)])
         .style(ControlStyle::desktop(sizes).button(role, Default::default()))
-}
-
-/// A landscape card keeps its playback controls and row height. The corner
-/// lifts a portrait out of the card to display the same menu as the grid.
-pub(crate) fn turnable_wide<'a>(
-    state: &'a State,
-    content: Element<'a, UiMessage>,
-    key: crate::infra::shader_widgets::poster::PosterInstanceKey,
-    poster_iid: Option<uuid::Uuid>,
-    geometry: SurfaceGeometry,
-) -> Element<'a, UiMessage> {
-    use crate::{
-        domains::ui::{
-            menu::{DesktopMenu, PosterMenuMessage},
-            views::components::primitives::hint_tooltip,
-            widgets::{image_for, keyboard_action::media_action},
-        },
-        infra::{
-            constants::menu::DOUBLE_CLICK, shader_widgets::poster::PosterFace,
-        },
-    };
-    use ferrex_core::player_prelude::ImageSize;
-    use iced::widget::{mouse_area, text, tooltip};
-    use lucide_icons::Icon;
-    if state.interface_mode.is_tenfoot() {
-        return content;
-    }
-    let ui = &state.domains.ui.state;
-    let sizes = &ui.size_provider;
-    let scale = sizes.scale;
-    let open = ui.poster_menu_open.as_ref() == Some(&key);
-    let menu = DesktopMenu::new(state, key.clone());
-    let mut stack = Stack::new().push(content);
-    if open {
-        let (face, angle) = ui
-            .poster_menu_states
-            .get(&key)
-            .map_or((PosterFace::Back, std::f32::consts::PI), |menu| {
-                (menu.face_from_angle(), menu.angle)
-            });
-        let height =
-            (geometry.card_height - 22. * scale).clamp(1., 248. * scale);
-        let mut art = image_for(key.media_id)
-            .iid(poster_iid)
-            .skip_request(true)
-            .request_size(ImageSize::Poster(super::wide_images::poster_size(
-                state, poster_iid, scale,
-            )))
-            .display_size(height / 1.5, height)
-            .with_animation_config(&state.runtime_config.animation_config())
-            .reduce_motion(state.domains.settings.display.reduce_poster_motion)
-            .desktop_menu(menu.selected)
-            .unavailable(ui.home_rows.actions.unavailable(&key))
-            .hover_scale_enabled(false)
-            .tight_bounds()
-            .face(face)
-            .rotation_y(angle);
-        if let Some(identity) = &key.item_identity {
-            art = art.item_identity(identity.clone());
-        }
-        if let Some(carousel) = key.carousel_key.clone() {
-            art = art.carousel_key(carousel);
-        }
-        let corner = corner(state);
-        let scrim = container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(tone::canvas().scale_alpha(0.8).into()),
-                border: iced::border::rounded(corner),
-                ..Default::default()
-            });
-        stack = stack
-            .push(mouse_area(scrim).on_press(UiMessage::PosterMenu(
-                PosterMenuMessage::Close(key.clone()),
-            )))
-            .push(container(art).center(Length::Fill));
-    }
-    let (icon, hint, action) = if open {
-        (
-            Icon::X,
-            "Show poster",
-            PosterMenuMessage::Close(key.clone()),
-        )
-    } else {
-        (
-            Icon::Ellipsis,
-            "Title actions",
-            PosterMenuMessage::Open(key.clone()),
-        )
-    };
-    let action = UiMessage::PosterMenu(action);
-    // The cross lies where the sign was. The second press of a double click
-    // must not close what the first one opened.
-    let opened = open
-        .then(|| ui.poster_menu_states.get(&key)?.opened_at)
-        .flatten();
-    let pressed = action.clone();
-    let corner = button(on_picture(&sizes.kit(), icon, hint))
-        .padding(0)
-        .style(theme::Button::MediaCard.style())
-        .on_press_with(move || match opened {
-            Some(at) if at.elapsed() < DOUBLE_CLICK => UiMessage::NoOp,
-            _ => pressed.clone(),
-        });
-    let action = media_action(
-        corner,
-        action,
-        scale,
-        format!("wide-turn:{key:?}"),
-        Some(menu),
-    );
-    let corner = hint_tooltip(
-        action,
-        text(hint).size(14. * scale),
-        tooltip::Position::Bottom,
-        scale,
-    );
-    stack
-        .push(
-            container(corner)
-                .padding(9. * scale)
-                .align_right(Length::Fill),
-        )
-        .into()
 }
 
 pub(crate) fn wide_art_height(geometry: SurfaceGeometry, scale: f32) -> f32 {
@@ -680,7 +580,6 @@ fn wide_card_content<'a>(
             .tight_bounds()
             .no_animation()
             .hover_scale_enabled(false)
-            .context_menu(false)
             .item_identity(card.poster_identity)
             .into()
     } else {

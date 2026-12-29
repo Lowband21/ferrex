@@ -518,7 +518,7 @@ mod service_journey {
         HomeAction {
             media: MediaID,
             library: ferrex_core::player_prelude::LibraryId,
-            button: ferrex_player_ui::domains::ui::menu::MenuButton,
+            button: ferrex_player_ui::domains::ui::views::library_surface::WideAction,
         },
         EvictCollectionCache(
             ferrex_core::api::types::collections::CollectionId,

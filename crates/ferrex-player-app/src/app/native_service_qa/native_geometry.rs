@@ -15,10 +15,10 @@ use ferrex_core::player_prelude::{LibraryId, MediaID};
 use ferrex_player_ui::{
     common::{input_focus, messages::ContentTaskAuthority},
     domains::ui::{
+        home_rows,
         tabs::{TabId, TabState},
         windows::WindowKind,
     },
-    infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
 };
 use std::sync::Arc;
@@ -50,7 +50,8 @@ pub(super) struct Target {
     pub spec: Spec,
     pub main: window::Id,
     pub input_generation: u64,
-    pub poster: PosterInstanceKey,
+    pub occurrence: home_rows::OccurrenceKey,
+    pub visit: uuid::Uuid,
     pub observation: Value,
     render_context: Value,
     authority: ContentTaskAuthority,
@@ -77,8 +78,7 @@ impl Target {
             return Err("native witness Home tab missing".into());
         };
         let snapshot =
-            ferrex_player_ui::domains::ui::home_rows::snapshot(state)
-                .ok_or("native witness Home missing")?;
+            home_rows::snapshot(state).ok_or("native witness Home missing")?;
         let key = home::row();
         let row = snapshot
             .wire()
@@ -99,9 +99,7 @@ impl Target {
             .get(&key.carousel)
             .ok_or("native witness carousel missing")?;
         let layout = &state.domains.ui.state.scaled_layout;
-        let card = ferrex_player_ui::domains::ui::home_rows::card_geometry(
-            state, row.kind,
-        );
+        let card = home_rows::card_geometry(state, row.kind);
         let (width, height) = (card.card_width, card.card_height);
         if !close(width, vc.item_width) {
             return Err(
@@ -128,10 +126,8 @@ impl Target {
             spec,
             main,
             input_generation,
-            poster: ferrex_player_ui::domains::ui::home_rows::poster_key(
-                ferrex_player_ui::domains::ui::home_rows::visit(state),
-                &occurrence,
-            ),
+            occurrence,
+            visit: home_rows::visit(state),
             observation,
             render_context: json!({"window":[state.window_size.width,state.window_size.height],
                 "scale":layout.scale,"fonts":format!("{:?}", state.domains.ui.state.size_provider.font),
@@ -159,7 +155,8 @@ impl Target {
                 self.main == current.main
                     && self.input_generation == current.input_generation
                     && self.spec == current.spec
-                    && self.poster == current.poster
+                    && self.occurrence == current.occurrence
+                    && self.visit == current.visit
                     && self.observation == current.observation
                     && self.render_context == current.render_context
             })

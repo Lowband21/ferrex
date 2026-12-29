@@ -20,6 +20,7 @@ pub use animation::{
     set_hover_transition_ms,
 };
 pub use batch_state::set_text_scale;
+pub(crate) use state::PosterOwner;
 pub use state::{PosterFace, PosterInstanceKey};
 
 use crate::{

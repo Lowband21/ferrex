@@ -14,10 +14,10 @@ use crate::{
         views::{
             grid::macros::parse_hex_color, virtual_carousel::types::CarouselKey,
         },
-        widgets::{image_for, image_for::ImageFor},
+        widgets::image_for::ImageFor,
     },
     infra::shader_widgets::poster::{
-        PosterFace, PosterInstanceKey, animation::AnimationBehavior,
+        PosterInstanceKey, animation::AnimationBehavior,
     },
     state::State,
 };
@@ -50,6 +50,17 @@ use rkyv::option::ArchivedOption;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// The card, its loading state and the hover target use one identity.
+fn reference_key(
+    media: Uuid,
+    carousel: Option<&CarouselKey>,
+) -> PosterInstanceKey {
+    match carousel {
+        Some(key) => PosterInstanceKey::new(media, Some(key.clone())),
+        None => PosterInstanceKey::library_grid(media),
+    }
+}
+
 #[cfg_attr(
     any(
         feature = "profile-with-puffin",
@@ -66,7 +77,7 @@ pub fn create_movie_card<'a>(
     carousel_key: Option<&CarouselKey>,
     state: &'a State,
 ) -> Element<'a, UiMessage> {
-    let instance_key = PosterInstanceKey::new(movie_id, carousel_key.cloned());
+    let instance_key = reference_key(movie_id, carousel_key);
     let is_hovered = hovered_media_id
         .as_ref()
         .map(|key| key == &instance_key)
@@ -104,7 +115,7 @@ pub fn create_series_card<'a>(
     carousel_key: Option<&CarouselKey>,
     state: &'a State,
 ) -> Element<'a, UiMessage> {
-    let instance_key = PosterInstanceKey::new(series_id, carousel_key.cloned());
+    let instance_key = reference_key(series_id, carousel_key);
     let is_hovered = hovered_media_id
         .as_ref()
         .map(|key| key == &instance_key)
@@ -239,10 +250,8 @@ pub fn movie_reference_card_with_layout<'a>(
                             uuid,
                             e
                         );
-                        let instance_key =
-                            PosterInstanceKey::new(uuid, carousel_key.cloned());
-                        let mut placeholder_widget = image_for(
-                            movie_id.to_uuid(),
+                        let placeholder_widget = ImageFor::for_instance(
+                            reference_key(movie_id.to_uuid(), carousel_key),
                         )
                         .request_size(poster_request_size)
                         .display_size(
@@ -262,16 +271,11 @@ pub fn movie_reference_card_with_layout<'a>(
                         .on_click(
                             UiShellMessage::ViewMovieDetails(movie_id).into(),
                         );
-                        if let Some(key) = carousel_key {
-                            placeholder_widget =
-                                placeholder_widget.carousel_key(key.clone());
-                        }
                         return poster_card(
                             state,
                             None,
                             layout,
                             placeholder_widget,
-                            instance_key,
                             UiShellMessage::ViewMovieDetails(movie_id).into(),
                             || ("Loading movie…".into(), String::new()),
                         );
@@ -295,19 +299,23 @@ pub fn movie_reference_card_with_layout<'a>(
     let priority = poster_card_priority(is_hovered, is_visible, carousel_key);
 
     // Create image with watch progress and scroll tier
-    let mut img = image_for(media_id.to_uuid())
-        .iid(poster_iid)
-        .skip_request(poster_iid.is_none())
-        .request_size(poster_request_size)
-        .display_size(scaled_layout.poster_width, scaled_layout.poster_height)
-        .radius(scaled_layout.corner_radius)
-        .animation_behavior(AnimationBehavior::default())
-        .placeholder(lucide_icons::Icon::Film)
-        .priority(priority)
-        .is_hovered(is_hovered)
-        .hover_scale_enabled(false)
-        .on_play(PlaybackMessage::PlayMediaWithId(media_id).into())
-        .on_click(UiShellMessage::ViewMovieDetails(movie_id).into());
+    let mut img =
+        ImageFor::for_instance(reference_key(media_id.to_uuid(), carousel_key))
+            .iid(poster_iid)
+            .skip_request(poster_iid.is_none())
+            .request_size(poster_request_size)
+            .display_size(
+                scaled_layout.poster_width,
+                scaled_layout.poster_height,
+            )
+            .radius(scaled_layout.corner_radius)
+            .animation_behavior(AnimationBehavior::default())
+            .placeholder(lucide_icons::Icon::Film)
+            .priority(priority)
+            .is_hovered(is_hovered)
+            .hover_scale_enabled(false)
+            .on_play(PlaybackMessage::PlayMediaWithId(media_id).into())
+            .on_click(UiShellMessage::ViewMovieDetails(movie_id).into());
 
     // Add theme color if available
     if let Some(theme_color_str) = theme_color {
@@ -346,22 +354,11 @@ pub fn movie_reference_card_with_layout<'a>(
         img = img.progress(progress.as_percentage());
     }
 
-    // Set carousel key for unique instance identification
-    if let Some(key) = carousel_key {
-        img = img.carousel_key(key.clone());
-    }
-
-    // Create instance key for menu state lookup
-    let instance_key =
-        PosterInstanceKey::new(movie_id.to_uuid(), carousel_key.cloned());
-    img = menu_face(state, &instance_key, img);
-
     poster_card(
         state,
         None,
         layout,
         img,
-        instance_key,
         UiShellMessage::ViewMovieDetails(movie_id).into(),
         || {
             (
@@ -440,10 +437,8 @@ pub fn series_reference_card_with_layout<'a>(
                             e
                         );
                         // Fallback placeholder card preserving mouse handlers
-                        let instance_key =
-                            PosterInstanceKey::new(uuid, carousel_key.cloned());
-                        let mut placeholder_widget = image_for(
-                            series_id.to_uuid(),
+                        let placeholder_widget = ImageFor::for_instance(
+                            reference_key(series_id.to_uuid(), carousel_key),
                         )
                         .request_size(poster_request_size)
                         .display_size(
@@ -461,16 +456,11 @@ pub fn series_reference_card_with_layout<'a>(
                         .is_hovered(is_hovered)
                         .hover_scale_enabled(false)
                         .on_click(UiShellMessage::ViewTvShow(series_id).into());
-                        if let Some(key) = carousel_key {
-                            placeholder_widget =
-                                placeholder_widget.carousel_key(key.clone());
-                        }
                         return poster_card(
                             state,
                             None,
                             layout,
                             placeholder_widget,
-                            instance_key,
                             UiShellMessage::ViewTvShow(series_id).into(),
                             || ("Loading series…".into(), String::new()),
                         );
@@ -491,19 +481,22 @@ pub fn series_reference_card_with_layout<'a>(
     let priority = poster_card_priority(is_hovered, is_visible, carousel_key);
 
     // Create image with scroll tier
-    let mut img = image_for(series_id.to_uuid())
-        .iid(poster_iid)
-        .skip_request(poster_iid.is_none())
-        .request_size(poster_request_size)
-        .display_size(scaled_layout.poster_width, scaled_layout.poster_height)
-        .radius(scaled_layout.corner_radius)
-        .animation_behavior(AnimationBehavior::default())
-        .placeholder(lucide_icons::Icon::Tv)
-        .priority(priority)
-        .is_hovered(is_hovered)
-        .hover_scale_enabled(false)
-        .on_play(PlaybackMessage::PlaySeriesNextEpisode(series_id).into())
-        .on_click(UiShellMessage::ViewTvShow(series_id).into());
+    let mut img = ImageFor::for_instance(reference_key(
+        series_id.to_uuid(),
+        carousel_key,
+    ))
+    .iid(poster_iid)
+    .skip_request(poster_iid.is_none())
+    .request_size(poster_request_size)
+    .display_size(scaled_layout.poster_width, scaled_layout.poster_height)
+    .radius(scaled_layout.corner_radius)
+    .animation_behavior(AnimationBehavior::default())
+    .placeholder(lucide_icons::Icon::Tv)
+    .priority(priority)
+    .is_hovered(is_hovered)
+    .hover_scale_enabled(false)
+    .on_play(PlaybackMessage::PlaySeriesNextEpisode(series_id).into())
+    .on_click(UiShellMessage::ViewTvShow(series_id).into());
 
     // Add theme color if available
     if let Some(theme_color_str) = &theme_color {
@@ -535,22 +528,11 @@ pub fn series_reference_card_with_layout<'a>(
         }
     }
 
-    // Set carousel key for unique instance identification
-    if let Some(key) = carousel_key {
-        img = img.carousel_key(key.clone());
-    }
-
-    // Create instance key for menu state lookup
-    let instance_key =
-        PosterInstanceKey::new(series_id.to_uuid(), carousel_key.cloned());
-    img = menu_face(state, &instance_key, img);
-
     poster_card(
         state,
         None,
         layout,
         img,
-        instance_key,
         UiShellMessage::ViewTvShow(series_id).into(),
         || {
             let meta = match (
@@ -673,29 +655,6 @@ pub fn season_reference_card_with_state<'a, Season: MaybeYoked>(
 // NOTE: Removed stale episode card builder that used an outdated image_for API
 */
 
-fn menu_face(
-    state: &State,
-    instance_key: &PosterInstanceKey,
-    mut img: ImageFor,
-) -> ImageFor {
-    let (face, rotation_override) = if let Some(menu_state) =
-        state.domains.ui.state.poster_menu_states.get(instance_key)
-    {
-        (menu_state.face_from_angle(), Some(menu_state.angle))
-    } else if state.domains.ui.state.poster_menu_open.as_ref()
-        == Some(instance_key)
-    {
-        (PosterFace::Back, Some(std::f32::consts::PI))
-    } else {
-        (PosterFace::Front, None)
-    };
-    img = img.face(face);
-    if let Some(rot) = rotation_override {
-        img = img.rotation_y(rot);
-    }
-    img
-}
-
 /// An indexed poster needs only the authorized card. Clicks and the menu
 /// carry a qualified identity into the same preparation path as Wide cards.
 pub(crate) fn summary_poster<'a>(
@@ -705,14 +664,11 @@ pub(crate) fn summary_poster<'a>(
     priority: Priority,
     sweep: Option<super::super::library_surface::cursor::Sweep>,
 ) -> Element<'a, UiMessage> {
-    use crate::domains::ui::{
-        library_ui::{
-            LibraryUiMessage,
-            browse_actions::{Action, Message},
-        },
-        views::tenfoot::browse,
+    use crate::domains::ui::library_ui::{
+        LibraryUiMessage,
+        browse_actions::{Action, Message, poster_key},
     };
-    let key = browse::poster_key(media);
+    let key = poster_key(media);
     let (icon, metadata) = match media.media_id {
         MediaID::Movie(_) => (
             lucide_icons::Icon::Film,
@@ -741,10 +697,7 @@ pub(crate) fn summary_poster<'a>(
             media, kind,
         )))
     };
-    let mut image = image_for(key.media_id)
-        .item_identity(
-            key.item_identity.clone().expect("qualified Browse poster"),
-        )
+    let mut image = ImageFor::for_instance(key.clone())
         .iid(summary.poster_iid)
         .browse_poster()
         .request_size(ImageSize::Poster(
@@ -785,8 +738,7 @@ pub(crate) fn summary_poster<'a>(
             caption: true,
             chosen: is_selected(state, media.media_id),
         },
-        menu_face(state, &key, image),
-        key,
+        image,
         action(Action::Details),
         || (summary.title, metadata),
     )
@@ -799,11 +751,11 @@ fn poster_card<'a>(
     sweep: Option<super::super::library_surface::cursor::Sweep>,
     layout: PosterCardLayout,
     image: ImageFor,
-    instance: PosterInstanceKey,
     open: UiMessage,
     copy: impl FnOnce() -> (String, String),
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::views::library_surface::card_text;
+    let instance = image.instance().clone();
     let image_with_hover = |image: ImageFor| {
         mouse_area(image.artwork(!state.interface_mode.is_tenfoot()))
             .on_enter(InteractionMessage::MediaHovered(instance.clone()).into())
@@ -812,15 +764,16 @@ fn poster_card<'a>(
             )
     };
     if !layout.caption {
-        return image_with_hover(image).into();
+        return image_with_hover(image.pointer_menu(state)).into();
     }
     let (title, metadata) = copy();
     if state.interface_mode.is_tenfoot() {
-        return image_with_hover(image.title(title).meta(metadata)).into();
+        return image_with_hover(
+            image.pointer_menu(state).title(title).meta(metadata),
+        )
+        .into();
     }
-    let menu =
-        crate::domains::ui::menu::DesktopMenu::new(state, instance.clone());
-    let image = image.desktop_menu(menu.selected);
+    let (image, menu) = image.desktop_poster(state);
     let grid = layout.geometry;
     let art = image_with_hover(
         image

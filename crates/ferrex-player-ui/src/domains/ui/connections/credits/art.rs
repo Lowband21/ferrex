@@ -56,7 +56,6 @@ pub(crate) fn poster(
             } else {
                 row.quality
             })
-            .context_menu(false)
             .priority(Priority::Visible)
             .hover_scale_enabled(false)
             .tight_bounds()

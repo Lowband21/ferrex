@@ -1810,7 +1810,6 @@ pub fn view_hero_art(
             crate::domains::ui::connections::Message::Start.into(),
             plan.scale,
             "detail-poster",
-            None,
         );
         hint_tooltip(
             poster,
@@ -2681,8 +2680,7 @@ fn view_action_button(
         button = button.on_press(message.clone());
         if plan.composition != DetailComposition::TenFoot {
             let id = format!("detail-action-{}", action.id);
-            let target =
-                media_action(button, message.clone(), plan.scale, id, None);
+            let target = media_action(button, message.clone(), plan.scale, id);
             if action.id == super::page::CATCH_UP_ID {
                 return hint_tooltip(
                     target,
@@ -3398,7 +3396,6 @@ fn view_media_rail_item(
             play.clone(),
             plan.scale,
             format!("rail-play-{}-{}", rail.stable_key, item.stable_id),
-            None,
         );
         let action = hint_tooltip(
             action,
@@ -3524,7 +3521,7 @@ fn view_artwork(
                 image = image.no_animation();
             }
             if let Some(face) = face {
-                image = image.face(*face);
+                image = image.menu_face(*face);
             }
             if let Some(rotation_y) = rotation_y {
                 image = image.rotation_y(*rotation_y);

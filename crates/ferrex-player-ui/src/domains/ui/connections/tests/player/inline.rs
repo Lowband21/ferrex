@@ -603,7 +603,7 @@ async fn keyboard_and_pointer_act_on_the_film_that_is_still_on_screen() {
     // Moving to the film reveals its ordinary menu. Only the click opens it.
     let hover = stage.point(root(&state), rect.x + 50., rect.y + 64.);
     drop(send(&mut state, hover));
-    // The menu has the same 44-unit hit area as in wide Browse.
+    // Press the 44-unit menu sign on the poster itself.
     let menu = stage.point(
         root(&state),
         rect.x + rect.height * 0.56,

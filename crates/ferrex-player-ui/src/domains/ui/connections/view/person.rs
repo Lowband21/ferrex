@@ -18,7 +18,6 @@ pub(super) fn portrait<'a>(
             .display_size(side, side * 1.5)
             .priority(Priority::Visible)
             .placeholder(Icon::User)
-            .context_menu(false)
             .hover_scale_enabled(false)
             .tight_bounds()
             .no_animation()

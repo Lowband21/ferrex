@@ -371,4 +371,16 @@ async fn a_mark_on_a_poster_does_what_it_shows_and_nothing_else() {
         }
         assert!(state.domains.ui.state.poster_menu_open.is_none());
     }
+    let turn = click(&mut stage, &mut state, id, at).pop().unwrap();
+    drop(update_ui(&mut state, turn.clone()));
+    assert!(state.domains.ui.state.poster_menu_open.is_some());
+    drop(library_surface::change_browse_mode(
+        &mut state,
+        SurfaceId::Collection(id),
+        ViewMode::Wide,
+    ));
+    assert!(state.domains.ui.state.poster_menu_open.is_none());
+    drop(update_ui(&mut state, turn));
+    assert!(state.domains.ui.state.poster_menu_open.is_none());
+    assert!(state.domains.ui.state.poster_menu_states.is_empty());
 }

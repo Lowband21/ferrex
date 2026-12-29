@@ -566,7 +566,6 @@ impl<'a> Context<'a> {
             } else {
                 Icon::Tv
             })
-            .context_menu(false)
             .hover_scale_enabled(false)
             .request_size(ImageSize::Poster(
                 self.root.domains.settings.display.library_poster_quality,

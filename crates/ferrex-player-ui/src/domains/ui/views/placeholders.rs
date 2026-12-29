@@ -128,8 +128,8 @@ impl Preview {
             rails: matches!(page, Page::Home).then(|| {
                 use crate::domains::ui::home_rows::view::layout_card_geometry;
                 (
-                    layout_card_geometry(state, true),
-                    layout_card_geometry(state, false),
+                    layout_card_geometry(state, ViewMode::Wide),
+                    layout_card_geometry(state, ViewMode::Posters),
                 )
             }),
             corner: tokens.card_radius(layout.corner_radius),

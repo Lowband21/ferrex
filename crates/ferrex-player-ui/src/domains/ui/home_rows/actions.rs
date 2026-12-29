@@ -22,10 +22,10 @@ use ferrex_player_api::media_references::{
     ReferenceHydrationRequest, ReferenceHydrationResponse,
 };
 use iced::Task;
-pub use layout_actions::layout_message;
+pub use layout_actions::{poster_action, wide_action};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Details,
     Play,
@@ -54,9 +54,16 @@ struct LayoutMenu {
 
 /// Capture the actual owner-produced commands when the menu opens. A target
 /// changing under the same occurrence cannot turn an old Resume into Next.
-pub fn capture_layout_menu(state: &mut State, poster: &PosterInstanceKey) {
-    let occurrence = runtime::layout::occurrence_for_poster(state, poster);
-    let menu = occurrence.map(|occurrence| LayoutMenu {
+pub fn capture_layout_menu(
+    state: &mut State,
+    poster: &PosterInstanceKey,
+) -> bool {
+    let Some(occurrence) =
+        runtime::layout::occurrence_for_poster(state, poster)
+    else {
+        return false;
+    };
+    let menu = LayoutMenu {
         poster: poster.clone(),
         // Stable shader order is also the pointer/keyboard order.
         messages: [
@@ -67,16 +74,19 @@ pub fn capture_layout_menu(state: &mut State, poster: &PosterInstanceKey) {
             Action::Connections,
         ]
         .map(|action| {
-            layout_message(
+            poster_action(
                 state,
                 runtime::layout::visit(state),
-                occurrence.clone(),
-                poster.clone(),
+                &occurrence,
                 action,
             )
         }),
-    });
-    state.domains.ui.state.home_rows.actions.layout_menu = menu;
+    };
+    if menu.messages.iter().all(Option::is_none) {
+        return false;
+    }
+    state.domains.ui.state.home_rows.actions.layout_menu = Some(menu);
+    true
 }
 
 pub fn layout_menu_message(
