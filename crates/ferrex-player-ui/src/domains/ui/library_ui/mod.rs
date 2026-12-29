@@ -63,6 +63,7 @@ pub enum LibraryUiMessage {
         super::views::library_surface::SurfaceId,
         super::views::library_surface::ViewMode,
     ),
+    Cursor(super::views::library_surface::cursor::Message),
     SurfaceScrolled(
         super::views::library_surface::SurfaceId,
         iced::widget::scrollable::Viewport,
@@ -116,6 +117,7 @@ impl LibraryUiMessage {
             Self::ViewPreferencesLoaded(..) => "UI::ViewPreferencesLoaded",
             Self::ViewPreferencesSaved(..) => "UI::ViewPreferencesSaved",
             Self::SetViewMode(..) => "UI::SetViewMode",
+            Self::Cursor(_) => "UI::LibraryCursor",
             Self::SurfaceScrolled(..) => "UI::SurfaceScrolled",
             Self::SetSortBy(_) => "UI::SetSortBy",
             Self::SetSortOrder(_) => "UI::SetSortOrder",
@@ -168,6 +170,7 @@ impl std::fmt::Debug for LibraryUiMessage {
                 write!(f, "UI::ViewPreferencesSaved")
             }
             Self::SetViewMode(..) => write!(f, "UI::SetViewMode"),
+            Self::Cursor(_) => write!(f, "UI::LibraryCursor"),
             Self::SurfaceScrolled(..) => write!(f, "UI::SurfaceScrolled"),
             Self::SetSortBy(sort) => write!(f, "UI::SetSortBy({sort:?})"),
             Self::SetSortOrder(order) => {

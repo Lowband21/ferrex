@@ -319,7 +319,7 @@ fn estimate_scroll_metrics_from_layout_node(
     }
 }
 
-fn hidden_inner_scrollbar_style(
+pub(crate) fn hidden_inner_scrollbar_style(
     _theme: &Theme,
     _status: scrollable::Status,
 ) -> scrollable::Style {

@@ -1,4 +1,5 @@
-use super::model::*;
+use super::{cursor, model::*};
+use crate::domains::ui::widgets::min_thumb_scrollable::hidden_inner_scrollbar_style;
 use crate::{
     common::messages::ContentTaskAuthority,
     domains::ui::{messages::UiMessage, theme},
@@ -245,10 +246,16 @@ pub(crate) fn surface_indexed_inset<'a, Message: Clone + 'a>(
         retained,
         geometry,
         inset,
-        None,
+        GridWindow::default(),
         render_card,
         on_scroll,
     )
+}
+
+#[derive(Default)]
+pub(crate) struct GridWindow {
+    pub height: Option<f32>,
+    pub grouped: bool,
 }
 
 pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
@@ -256,7 +263,7 @@ pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
     retained: &SurfaceState,
     geometry: SurfaceGeometry,
     inset: f32,
-    window: Option<f32>,
+    window: GridWindow,
     render_card: impl Fn(usize, SurfaceGeometry) -> Element<'a, Message>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
@@ -292,10 +299,10 @@ pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
     content = content.push(Space::new().height(
         total_rows.saturating_sub(end_row) as f32 * geometry.row_height,
     ));
-    scrollable(
+    let scroll = scrollable(
         container(content)
             .padding(iced::Padding::from([
-                if window.is_some() {
+                if window.height.is_some() {
                     0.0
                 } else {
                     SurfaceGeometry::PADDING
@@ -309,9 +316,12 @@ pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
     ))
     .id(retained.scroll_id.clone())
     .on_scroll(on_scroll)
-    .height(window.map_or(Length::Fill, Length::Fixed))
-    .style(theme::Scrollable::style())
-    .into()
+    .height(window.height.map_or(Length::Fill, Length::Fixed));
+    if window.grouped {
+        scroll.style(hidden_inner_scrollbar_style).into()
+    } else {
+        scroll.style(theme::Scrollable::style()).into()
+    }
 }
 
 /// Owners supply authorized data and action widgets; this primitive only renders.
@@ -340,6 +350,7 @@ pub fn wide_card_with_poster<'a>(
         poster_iid,
         ferrex_core::player_prelude::Priority::Visible,
         actions,
+        None,
     )
 }
 pub(crate) fn wide_card_with_poster_priority<'a>(
@@ -349,11 +360,13 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     poster_iid: Option<uuid::Uuid>,
     priority: ferrex_core::player_prelude::Priority,
     actions: Element<'a, UiMessage>,
+    sweep: Option<cursor::Sweep>,
 ) -> Element<'a, UiMessage> {
     let poster_identity = format!("library-wide:{}", card.key.0);
     wide_card_content(
         state,
         WideCardContent {
+            sweep,
             natural_height: false,
             reflection_key: card.key.0,
             poster_identity,
@@ -394,6 +407,7 @@ pub(crate) fn wide_discovery_card<'a>(
     wide_card_content(
         state,
         WideCardContent {
+            sweep: None,
             natural_height: state.interface_mode.is_tenfoot(),
             reflection_key: identity.clone(),
             poster_identity: identity,
@@ -450,6 +464,7 @@ fn continue_metadata(item: &DiscoveryItem) -> String {
 
 /// Render inputs only. These keys never establish catalogue or library identity.
 struct WideCardContent {
+    sweep: Option<cursor::Sweep>,
     // Home owns measured row heights; grid callers retain fixed geometry.
     natural_height: bool,
     reflection_key: String,
@@ -585,12 +600,15 @@ fn wide_card_content<'a>(
         // What follows a short title stays clear of the poster.
         Space::new().height(poster_height - above - inner),
         column![
-            card_text(
-                card.title.clone(),
-                22.0 * scale,
-                2,
-                primary,
-                Treatment::Heading
+            cursor::title(
+                card_text(
+                    card.title.clone(),
+                    22.0 * scale,
+                    2,
+                    primary,
+                    Treatment::Heading
+                ),
+                card.sweep
             ),
             card_text(
                 card.metadata.clone(),
@@ -626,7 +644,11 @@ fn wide_card_content<'a>(
         }))
         .push(actions);
     let content = column![
-        Space::new().height(art_height),
+        cursor::artwork(
+            Space::new().width(Length::Fill).height(art_height).into(),
+            card.sweep,
+            corner
+        ),
         container(reading)
             .padding(inner)
             .width(Length::Fill)
@@ -778,6 +800,7 @@ pub fn sections_indexed_inset<'a, Message: Clone + 'a>(
 }
 
 pub(crate) struct SectionHeading {
+    pub(crate) grouped: bool,
     pub(crate) art_inset: f32,
     pub(crate) title_size: f32,
 }
@@ -857,7 +880,7 @@ pub(crate) fn aligned_sections<'a, Message: Clone + 'a>(
         );
         top += rows as f32 * geometry.row_height;
     }
-    scrollable(
+    let scroll = scrollable(
         container(content)
             .padding(iced::Padding::from([SurfaceGeometry::PADDING, inset]))
             .width(Length::Fill),
@@ -867,8 +890,12 @@ pub(crate) fn aligned_sections<'a, Message: Clone + 'a>(
     ))
     .id(retained.scroll_id.clone())
     .on_scroll(on_scroll)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    if heading.is_some_and(|h| h.grouped) {
+        scroll.style(hidden_inner_scrollbar_style).into()
+    } else {
+        scroll.into()
+    }
 }
 
 fn text<'a>(

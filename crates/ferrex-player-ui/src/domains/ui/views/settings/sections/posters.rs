@@ -31,8 +31,9 @@ pub(in super::super) fn posters<'a>(
         send(DisplayMessage::SetReducePosterMotion(on))
     })
     .id("display-reduce-poster-motion");
-    let still = setting(kit, "Reduce poster motion", still)
-        .help("Posters appear and turn at once, without fading or flipping.");
+    let still = setting(kit, "Reduce poster motion", still).help(
+        "Posters appear and turn instantly. Browse highlights stay still.",
+    );
     let undo = (now.reduce_poster_motion != usual.reduce_poster_motion)
         .then_some(DisplayMessage::SetReducePosterMotion(false));
     let still = changed(still, undo.map(send));

@@ -26,7 +26,7 @@ use crate::{
         tabs::{TabId, TabState},
         views::library_surface::{
             self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId,
-            ViewMode, index::BrowseIndex,
+            ViewMode, cursor, index::BrowseIndex,
         },
     },
     infra::shader_widgets::poster::PosterInstanceKey,
@@ -583,7 +583,7 @@ fn fit_geometry(
     grid
 }
 
-fn grid_window_height(height: f32, row_height: f32) -> f32 {
+pub(crate) fn grid_window_height(height: f32, row_height: f32) -> f32 {
     ((height / row_height).floor().max(1.0) * row_height).min(height)
 }
 
@@ -698,6 +698,7 @@ fn media_card<'a>(
     media: MediaKey,
     mut geometry: SurfaceGeometry,
     mode: ViewMode,
+    sweep: Option<cursor::Sweep>,
 ) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     geometry.card_width = (geometry.card_width - 8.0 * scale).max(1.0);
@@ -809,11 +810,19 @@ fn media_card<'a>(
         .width(Length::Fill);
         let primary = container(
             row![
-                make_poster(
-                    48.0 * scale,
-                    (72.0 * scale).min((primary_height - 8.0 * scale).max(1.0))
+                cursor::artwork(
+                    make_poster(
+                        48.0 * scale,
+                        (72.0 * scale)
+                            .min((primary_height - 8.0 * scale).max(1.0))
+                    ),
+                    sweep,
+                    library_surface::view::corner(state)
                 ),
-                title,
+                cursor::title(
+                    title.into(),
+                    sweep.filter(|_| mode == ViewMode::Wide)
+                ),
             ]
             .spacing(12.0 * scale)
             .align_y(iced::Alignment::Center),
@@ -871,6 +880,7 @@ fn media_card<'a>(
             iid,
             Priority::Visible,
             actions.into(),
+            sweep,
         );
         let wide: Element<'a, UiMessage> =
             mouse_area(wide).on_press(details.clone()).into();
@@ -892,9 +902,13 @@ fn media_card<'a>(
                 - 8.0 * scale)
                 .max(1.0);
             let art_width = geometry.card_width.min(art_height / 1.5);
-            container(make_poster(art_width, art_width * 1.5))
-                .center_x(geometry.card_width)
-                .height(geometry.card_height)
+            container(cursor::artwork(
+                make_poster(art_width, art_width * 1.5),
+                sweep,
+                library_surface::view::corner(state),
+            ))
+            .center_x(geometry.card_width)
+            .height(geometry.card_height)
         }
         .into()
     };
@@ -1277,23 +1291,40 @@ fn content(state: &State) -> Element<'_, UiMessage> {
                 grid_window_height(bounds.height, grid.row_height)
             }
             .max(1.0);
-            library_surface::view::surface_indexed_window(
+            let whole_rows = !constrained(state);
+            let cursor = cursor::View::new(
+                state,
+                surface_id,
+                grid,
+                retained.viewport_height,
+                whole_rows,
+            );
+            let content = library_surface::view::surface_indexed_window(
                 count,
                 &retained,
                 grid,
                 inset,
-                (!constrained(state)).then_some(retained.viewport_height),
+                library_surface::view::GridWindow {
+                    height: whole_rows.then_some(retained.viewport_height),
+                    grouped: cursor.is_some(),
+                },
                 |index, geometry| {
                     media_at(state, id, index).map_or_else(
                         || Space::new().into(),
-                        |media| media_card(state, media, geometry, mode),
+                        |media| {
+                            media_card(
+                                state,
+                                media,
+                                geometry,
+                                mode,
+                                cursor.map(|c| c.sweep(index)),
+                            )
+                        },
                     )
                 },
-                move |viewport| {
-                    LibraryUiMessage::SurfaceScrolled(surface_id, viewport)
-                        .into()
-                },
-            )
+                cursor::View::listener(cursor, surface_id),
+            );
+            cursor::View::overlay(cursor, content)
         })
         .into(),
     };
@@ -1660,6 +1691,7 @@ pub fn scene(state: &State) -> Scene {
             ),
             media_action(media, Action::Details),
         );
+        target.browse_position = Some(index);
         target.subject = Some(Subject::Browse(media));
         target.menu = Some(menu(media));
         target.scroll = Some((top, geometry.card_height));
@@ -1712,6 +1744,82 @@ fn toolbar_targets(state: &State) -> Vec<Target> {
         }
     }
     targets
+}
+
+fn cursor_view(state: &State, id: LibraryId) -> Option<cursor::View<'_>> {
+    let surface = SurfaceId::Library(id);
+    let mode = library_surface::retained(state).preferences.mode(surface);
+    let grid = geometry(state, mode, content_width(state));
+    let mut height = viewport_height(state);
+    let whole_rows = !constrained(state);
+    if whole_rows {
+        height = grid_window_height(height, grid.row_height);
+    }
+    cursor::View::new(state, surface, grid, height, whole_rows)
+}
+
+pub(super) fn cursor_follow(state: &mut State, id: LibraryId, position: usize) {
+    let Some(view) = cursor_view(state, id) else {
+        return;
+    };
+    let ordinal = view.at(position);
+    let target = view.target();
+    cursor::follow(state, target, ordinal, false, false);
+}
+
+/// The row's last action yields Right to the edge. While the edge owns the
+/// remote, Center returns to Details without invoking the card's action.
+pub(super) fn cursor_input(
+    state: &mut State,
+    id: LibraryId,
+    action: SpatialAction,
+    current: &Target,
+) -> Option<Task<DomainMessage>> {
+    use crate::common::focus::SpatialDirection::*;
+    let view = cursor_view(state, id)?;
+    let Some(position) = current.browse_position else {
+        if view.remote() {
+            library_surface::retained_mut(state).cursor = None;
+        }
+        return None;
+    };
+    let target = view.target();
+    if !view.remote() {
+        if action != SpatialAction::Move(Right) || !current.horizontal_ends?.1 {
+            return None;
+        }
+        let ordinal = view.at(position);
+        cursor::follow(state, target, ordinal, true, true);
+        return Some(Task::none());
+    }
+    let (ordinal, stay) = match action {
+        SpatialAction::Move(Up) => (view.nudge(false), true),
+        SpatialAction::Move(Down) => (view.nudge(true), true),
+        SpatialAction::Move(Right) => return Some(Task::none()),
+        SpatialAction::Move(Left)
+        | SpatialAction::Activate
+        | SpatialAction::Back => (view.stop, false),
+        SpatialAction::Search | SpatialAction::Menu => {
+            library_surface::retained_mut(state).cursor = None;
+            return None;
+        }
+    };
+    let (media, scroll) = cursor::jump(state, target, ordinal, stay)?;
+    let key = media_focus(media, "details");
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_library
+        .focus
+        .focus(key.clone());
+    library_surface::retained_mut(state)
+        .surface_mut(SurfaceId::Library(id))
+        .focused = Some(BrowseIndex::key(media));
+    Some(Task::batch([
+        scroll,
+        input_focus::main(nav::widget_id(&key)),
+    ]))
 }
 
 pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
@@ -1790,6 +1898,7 @@ mod scene_tests {
         let grant = authority.snapshot.clone().unwrap();
         let count = keys.len();
         let applied = AppliedIndex {
+            sort_groups: vec![],
             authority,
             request: uuid::Uuid::new_v4(),
             filters: all_libraries::draft_spec(state),
@@ -2033,6 +2142,136 @@ mod scene_tests {
                 state.domains.ui.state.tenfoot_library.focus.focused(),
                 Some(&nav::key("browse-controls", expected, "activate"))
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn cursor_on_one_long_run_seeks_members_and_steps_by_row() {
+        let (mut state, id) = fixture().await;
+        resize(&mut state, 1440., 900., 1.);
+        install_scoped(
+            &mut state,
+            id,
+            (0..100).map(|i| movie(id, i)).collect(),
+        );
+        let surface = SurfaceId::Library(id);
+        let retained = library_surface::retained_mut(&mut state);
+        let index = Arc::get_mut(retained.scoped_indices.get_mut(&id).unwrap())
+            .unwrap();
+        index.sort_groups = vec![cursor::Group {
+            start: 0,
+            count: 100,
+            label: "Never".into(),
+            series: false,
+        }];
+        let target = cursor_view(&state, id).unwrap().target();
+        let (title, task) =
+            cursor::jump(&mut state, target, 50, false).unwrap();
+        drop(task);
+        assert_eq!(title, movie(id, 50));
+        let view = cursor_view(&state, id).unwrap();
+        assert_eq!((view.active, view.stop, view.last()), (0, 50, 99));
+        let mode = library_surface::retained(&state).preferences.mode(surface);
+        assert_eq!(
+            view.nudge(true),
+            50 + geometry(&state, mode, content_width(&state)).columns
+        );
+        assert!(cursor::jump(&mut state, target, 100, false).is_none());
+    }
+
+    #[tokio::test]
+    async fn cursor_jumps_over_unloaded_rows_and_returns_to_a_real_card() {
+        use crate::common::focus::SpatialDirection::*;
+        use cursor::Group;
+        let (mut state, id) = fixture().await;
+        resize(&mut state, 1440., 900., 1.);
+        let surface = SurfaceId::Library(id);
+        for mode in [ViewMode::Posters, ViewMode::Wide] {
+            install_scoped(
+                &mut state,
+                id,
+                (0..100).map(|i| movie(id, i)).collect(),
+            );
+            let retained = library_surface::retained_mut(&mut state);
+            retained.preferences.set(surface, mode);
+            let index =
+                Arc::get_mut(retained.scoped_indices.get_mut(&id).unwrap())
+                    .unwrap();
+            index.sort_groups = vec![
+                Group {
+                    start: 0,
+                    count: 56,
+                    label: "A".into(),
+                    series: false,
+                },
+                Group {
+                    start: 56,
+                    count: 43,
+                    label: "M".into(),
+                    series: false,
+                },
+                Group {
+                    start: 99,
+                    count: 1,
+                    label: "Z".into(),
+                    series: false,
+                },
+            ];
+            let columns = geometry(&state, mode, content_width(&state)).columns;
+            drop(input(&mut state, SpatialAction::Move(Down)));
+            let edge = media_focus(movie(id, columns - 1), "details");
+            assert!(state.domains.ui.state.tenfoot_library.focus.focus(edge));
+            drop(input(&mut state, SpatialAction::Move(Right)));
+            assert!(cursor_view(&state, id).unwrap().remote());
+            drop(input(&mut state, SpatialAction::Move(Down)));
+            let view = cursor_view(&state, id).unwrap();
+            assert_eq!(view.active, 1);
+            assert!(view.pulse(55).is_none());
+            assert!(view.pulse(56).is_some());
+            assert!(view.pulse(99).is_none());
+            let stale = view.target();
+            assert!(
+                library_surface::retained(&state).surfaces[&surface].scroll_y
+                    > 0.
+            );
+            drop(input(&mut state, SpatialAction::Move(Down)));
+            drop(input(&mut state, SpatialAction::Activate));
+            let cursor = cursor_view(&state, id).unwrap();
+            assert_eq!(cursor.active, 2);
+            assert!(!cursor.remote());
+            assert_eq!(
+                state.domains.ui.state.tenfoot_library.focus.focused(),
+                Some(&media_focus(movie(id, 99), "details"))
+            );
+            let next = if mode == ViewMode::Wide {
+                ViewMode::Posters
+            } else {
+                ViewMode::Wide
+            };
+            drop(library_surface::change_browse_mode(
+                &mut state, surface, next,
+            ));
+            assert_eq!(
+                library_surface::retained(&state).surfaces[&surface].anchor,
+                Some(BrowseIndex::key(movie(id, 99)))
+            );
+            assert_eq!(cursor_view(&state, id).unwrap().active, 2);
+            drop(library_surface::change_browse_mode(
+                &mut state, surface, mode,
+            ));
+            let before =
+                library_surface::retained(&state).surfaces[&surface].scroll_y;
+            install_scoped(
+                &mut state,
+                id,
+                (0..10).map(|i| movie(id, i)).collect(),
+            );
+            assert!(cursor::jump(&mut state, stale, 0, false).is_none());
+            assert_eq!(
+                library_surface::retained(&state).surfaces[&surface].scroll_y,
+                before
+            );
+            assert!(cursor_view(&state, id).is_none());
         }
     }
 

@@ -118,6 +118,7 @@ pub enum PreferenceLoadState {
 }
 #[derive(Debug, Default)]
 pub struct LibrarySurfaces {
+    pub(crate) cursor: Option<super::cursor::Selection>,
     /// Last concrete Browse choice; each tab retains its own query and scroll.
     pub browse_library: Option<LibraryId>,
     pub browse_actions:

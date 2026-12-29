@@ -268,6 +268,7 @@ pub fn movie_reference_card_with_layout<'a>(
                         }
                         return poster_card(
                             state,
+                            None,
                             layout,
                             placeholder_widget,
                             instance_key,
@@ -357,6 +358,7 @@ pub fn movie_reference_card_with_layout<'a>(
 
     poster_card(
         state,
+        None,
         layout,
         img,
         instance_key,
@@ -465,6 +467,7 @@ pub fn series_reference_card_with_layout<'a>(
                         }
                         return poster_card(
                             state,
+                            None,
                             layout,
                             placeholder_widget,
                             instance_key,
@@ -544,6 +547,7 @@ pub fn series_reference_card_with_layout<'a>(
 
     poster_card(
         state,
+        None,
         layout,
         img,
         instance_key,
@@ -699,6 +703,7 @@ pub(crate) fn summary_poster<'a>(
     media: crate::domains::ui::views::library_surface::MediaKey,
     summary: ferrex_core::api::types::media_cards::MediaCardSummary,
     priority: Priority,
+    sweep: Option<super::super::library_surface::cursor::Sweep>,
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::{
         library_ui::{
@@ -774,6 +779,7 @@ pub(crate) fn summary_poster<'a>(
     }
     poster_card(
         state,
+        sweep,
         PosterCardLayout {
             geometry: grid,
             caption: true,
@@ -790,6 +796,7 @@ pub(crate) fn summary_poster<'a>(
 /// actionable even while the poster image is still loading.
 fn poster_card<'a>(
     state: &'a State,
+    sweep: Option<super::super::library_surface::cursor::Sweep>,
     layout: PosterCardLayout,
     image: ImageFor,
     instance: PosterInstanceKey,
@@ -822,6 +829,11 @@ fn poster_card<'a>(
             .reduce_motion(state.domains.settings.display.reduce_poster_motion),
     );
     let kit = &state.domains.ui.state.size_provider.kit();
+    let art = super::super::library_surface::cursor::artwork(
+        art.into(),
+        sweep,
+        grid.corner_radius,
+    );
     let art = framed(kit, layout.chosen, grid.corner_radius, art);
     // Movie and series IDs can coincide on an All grid. Indexed cards
     // already carry the library and typed media ID used for menu actions.

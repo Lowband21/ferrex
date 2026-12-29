@@ -38,6 +38,7 @@ pub struct AppliedIndex {
     pub normalized_query: Option<CollectionBrowseQuery>,
     pub observation: Option<BrowseCollectionObservation>,
     pub index: BrowseIndex,
+    pub sort_groups: Vec<library_surface::cursor::Group>,
 }
 #[derive(Debug)]
 pub struct BrowseAllState {
@@ -481,6 +482,7 @@ pub(crate) fn validate(
     }
     let [movies, series] = partitions;
     Ok(AppliedIndex {
+        sort_groups: library_surface::cursor::project(&response),
         authority: authority.clone(),
         request: response.request_id,
         filters: filters.clone(),

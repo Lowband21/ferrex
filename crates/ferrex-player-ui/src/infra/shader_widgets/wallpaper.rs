@@ -8,7 +8,7 @@ use ferrex_design::{
 };
 use ferrex_player_kit::tokens;
 use iced::{
-    Element, Length, Rectangle,
+    Color, Element, Length, Rectangle, Renderer,
     advanced::graphics::Viewport,
     mouse, wgpu,
     widget::shader::{Pipeline, Primitive, Program},
@@ -32,6 +32,7 @@ pub fn wallpaper<'a, Message: 'a>(
         canvas: color(palette.canvas, shows),
         seen: [1.0; 4],
         paints: paints(palette),
+        ..Look::zeroed()
     };
     iced::widget::shader(Painting { wallpaper, look })
         .width(Length::Fill)
@@ -68,6 +69,55 @@ struct Look {
     canvas: [f32; 4],
     seen: [f32; 4],
     paints: Paints,
+    // Only the small, translucent treatment uses these. It shares the
+    // existing wallpaper texture, palette and sampler, including on a change
+    // of wallpaper while the user is browsing.
+    accent: [f32; 4],
+    fold: [f32; 4],
+}
+
+/// A borrowed sample of the wallpaper already in view. No decoding,
+/// recoloring on the CPU or separate texture upload when the edge opens.
+#[derive(Clone, Copy)]
+pub(crate) struct Swatch<'a> {
+    pub wallpaper: &'a Arc<Wallpaper>,
+    pub shows: f32,
+}
+
+pub(crate) struct Ripple {
+    pub accent: Color,
+    pub width: f32,
+    pub neck: f32,
+    pub position: f32,
+    pub phase: f32,
+}
+
+impl Swatch<'_> {
+    pub(crate) fn draw(
+        self,
+        renderer: &mut Renderer,
+        bounds: Rectangle,
+        ripple: Ripple,
+    ) {
+        use iced_wgpu::primitive::Renderer as _;
+        let palette = tokens::palette();
+        let Color { r, g, b, a } = ripple.accent;
+        let look = Look {
+            canvas: color(palette.panel, self.shows),
+            seen: [1.; 4],
+            paints: paints(palette),
+            accent: [r, g, b, a],
+            fold: [ripple.width, ripple.neck, ripple.position, ripple.phase],
+        };
+        renderer.draw_primitive(
+            bounds,
+            Painted {
+                wallpaper: self.wallpaper.clone(),
+                look,
+                place: AtomicUsize::new(usize::MAX),
+            },
+        );
+    }
 }
 
 struct Painting {
@@ -102,6 +152,7 @@ type Name = (u32, usize);
 /// What it takes to paint wallpapers.
 struct Easel {
     pipeline: wgpu::RenderPipeline,
+    ripple: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Whether the target takes linear light.
@@ -190,7 +241,7 @@ impl Pipeline for Easel {
                 bind_group_layouts: &[&layout],
                 push_constant_ranges: &[],
             });
-        let pipeline =
+        let build = |fragment: &'static str, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Wallpaper"),
                 layout: Some(&pipeline_layout),
@@ -202,8 +253,12 @@ impl Pipeline for Easel {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(format.into())],
+                    entry_point: Some(fragment),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
@@ -211,9 +266,11 @@ impl Pipeline for Easel {
                 multisample: wgpu::MultisampleState::default(),
                 multiview: None,
                 cache: None,
-            });
+            })
+        };
         Self {
-            pipeline,
+            pipeline: build("fs_main", None),
+            ripple: build("fs_ripple", Some(wgpu::BlendState::ALPHA_BLENDING)),
             layout,
             sampler,
             linear: format.is_srgb()
@@ -344,7 +401,11 @@ impl Primitive for Painted {
     fn draw(&self, easel: &Easel, pass: &mut wgpu::RenderPass<'_>) -> bool {
         let place = self.place.load(Ordering::Relaxed);
         if let Some(place) = easel.places.get(place) {
-            pass.set_pipeline(&easel.pipeline);
+            pass.set_pipeline(if self.look.fold[0] > 0. {
+                &easel.ripple
+            } else {
+                &easel.pipeline
+            });
             pass.set_bind_group(0, &place.group, &[]);
             pass.draw(0..3, 0..1);
         }

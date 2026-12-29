@@ -49,18 +49,35 @@ fn unavailable_card(
         .into()
 }
 
-pub fn visible_card<'a>(
+pub(crate) fn visible_card<'a>(
     state: &'a State,
     grant: &ContentAccessReceipt,
     media: MediaKey,
     geometry: SurfaceGeometry,
     mode: ViewMode,
     priority: ferrex_core::player_prelude::Priority,
+    cursor: Option<(super::cursor::View<'_>, usize)>,
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::library_ui::LibraryUiMessage;
-    let missing =
-        || unavailable_card(state, media, geometry, "Title unavailable", None);
-    if mode == ViewMode::Wide || super::card_summaries::indexed_browse(state) {
+    let sweep = cursor.map(|(c, position)| c.sweep(position));
+    let decorate = |placeholder| {
+        super::cursor::artwork(placeholder, sweep, super::view::corner(state))
+    };
+    let missing = || {
+        decorate(unavailable_card(
+            state,
+            media,
+            geometry,
+            "Title unavailable",
+            None,
+        ))
+    };
+    // Qualified summaries can also be projected from a local record. Keep
+    // the same card identity throughout the pulse, including during warmup.
+    if mode == ViewMode::Wide
+        || cursor.is_some()
+        || super::card_summaries::indexed_browse(state)
+    {
         if let Some(card) = super::card_summaries::lookup(
             state,
             media.media_id,
@@ -74,7 +91,7 @@ pub fn visible_card<'a>(
             };
             if mode == ViewMode::Posters {
                 return super::super::grid::summary_poster(
-                    state, media, summary, priority,
+                    state, media, summary, priority, sweep,
                 );
             }
             return super::super::library::card_with_priority(
@@ -97,11 +114,12 @@ pub fn visible_card<'a>(
                 geometry,
                 mode,
                 priority,
+                sweep,
             );
         }
         let error = super::card_summaries::capability_error(state)
             .or_else(|| super::card_summaries::error(state));
-        return if error.is_some() {
+        return decorate(if error.is_some() {
             unavailable_card(
                 state,
                 media,
@@ -113,7 +131,7 @@ pub fn visible_card<'a>(
             )
         } else {
             super::super::placeholders::card(state, mode, geometry)
-        };
+        });
     }
     let access = &state.domains.ui.state.repo_accessor;
     let record = access
@@ -214,6 +232,6 @@ pub fn visible_card<'a>(
         _ => return missing(),
     }
     super::super::library::card_with_priority(
-        state, card, geometry, mode, priority,
+        state, card, geometry, mode, priority, sweep,
     )
 }

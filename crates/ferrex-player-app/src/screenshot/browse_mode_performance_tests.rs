@@ -483,6 +483,7 @@ fn tenfoot_scene_profile(titles: usize) -> serde_json::Value {
     assert_eq!(movies.len(), titles);
     // Accepted server-owned scoped order, as the scoped index reducer installs.
     let scoped = AppliedIndex {
+        sort_groups: vec![],
         authority: all.authority.clone(),
         request: uuid::Uuid::new_v4(),
         filters: all.filters.clone(),

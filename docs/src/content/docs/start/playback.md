@@ -10,6 +10,33 @@ To pick up a film, open **Continue Watching** on Home. To find something new, br
 
 On desktop, Android and iPhone, [open Connections](/start/connections/) to find other work by the cast or compare two picks.
 
+## Jump through a library
+
+Scroll a long list of movies or series to see the current group and its title count at the right edge. Smaller labels show the groups just before and after it. Only groups with matches appear.
+
+Labels follow the sort order you chose.
+
+| Sort | Jump to |
+| --- | --- |
+| Title | A first letter, a number under **0–9**, or another symbol under **#** |
+| Release Year | A year |
+| Date Added, File Created, Last Watched | A calendar month in UTC. **Never** finds unwatched titles |
+| Runtime | A 15-minute range, or **240+ min** for titles four hours and longer |
+| Rating | Half-point ranges |
+| Parental Rating | A certification such as **PG-13** |
+| Popularity, File Size, Bitrate | A range of scores, sizes or bitrates |
+| Resolution | A picture height such as **1080p+** |
+
+- **Mouse** — Hover over the scrollbar to unfold the labels. Drag the grip, click a label or use the wheel over the bar to move between groups. Scroll over the grid to keep moving smoothly through titles.
+- **Phone** — Drag along the right edge or tap a nearby label.
+- **Desktop keyboard** — Use **Tab** or **Shift+Tab** to focus the track. Use **↑** and **↓** to move between groups or **Home** and **End** to reach either end.
+- **Phone screen reader** — Find the “Jump by” control and adjust its value to hear the next group and title count.
+- **TV** — Move right past the last action in a row. Use **Up** or **Down** to find a group, then **Left** or **OK** to focus its first title.
+
+Look for the brief outline on matching covers. In **Wide**, the title also lights up underneath. If just one group fills several screens, drag through the titles in that group.
+
+On desktop, the scrollbar opens into the group label. A ripple travels through it using your current background. Turn on **Reduce poster motion** to keep the texture and highlights still. To hide the texture, set **How much it shows** to **0%** under **Appearance → Background**.
+
 ## Play or resume
 
 Open a movie, or choose a season and episode. Choose **Play** for a new title, **Resume** to continue or **Start over** to watch from the beginning.

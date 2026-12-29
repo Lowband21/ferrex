@@ -60,6 +60,7 @@ async fn fixture(count: usize) -> State {
         .collect();
     (&mut super::super::retained_mut(&mut state).browse_all).applied =
         Some(Arc::new(all_libraries::AppliedIndex {
+            sort_groups: vec![],
             authority,
             request: Uuid::new_v4(),
             filters: all_libraries::draft_spec(&state),

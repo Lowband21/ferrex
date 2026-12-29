@@ -139,6 +139,9 @@ pub fn update_library_ui(
             let sequence=crate::domains::ui::views::library_surface::preferences::next_write();
             DomainUpdateResult::task(Task::batch([scroll,Task::perform(crate::domains::ui::views::library_surface::preferences::save(folder,preferences,sequence), move|result|crate::common::messages::DomainMessage::Ui(LibraryUiMessage::ViewPreferencesSaved(generation,result).into()))]))
         }
+        LibraryUiMessage::Cursor(message) => DomainUpdateResult::task(
+            crate::domains::ui::views::library_surface::cursor::update(state, message),
+        ),
         LibraryUiMessage::SurfaceScrolled(id, viewport) => {
             crate::domains::ui::views::library_surface::retained_mut(state)
                 .surface_mut(id)

@@ -1168,6 +1168,7 @@ mod tail_tests {
             .collect();
         super::super::retained_mut(&mut state).browse_all.applied =
             Some(Arc::new(all_libraries::AppliedIndex {
+                sort_groups: vec![],
                 authority,
                 request: Uuid::new_v4(),
                 filters: all_libraries::draft_spec(&state),

@@ -1026,6 +1026,7 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
         media_id: MediaID::Movie(MovieID(uuid::Uuid::from_u128(7))),
     };
     let applied = all_libraries::AppliedIndex {
+        sort_groups: vec![],
         authority,
         request: uuid::Uuid::new_v4(),
         filters: all_libraries::draft_spec(&state),

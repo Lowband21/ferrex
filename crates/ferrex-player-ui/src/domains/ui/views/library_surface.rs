@@ -3,6 +3,7 @@ pub mod card_summaries;
 pub(crate) mod card_text;
 pub mod catalogue;
 pub mod catalogue_bootstrap;
+pub mod cursor;
 pub mod index;
 pub mod model;
 pub(crate) mod preferences;
@@ -117,6 +118,9 @@ pub(crate) fn change_browse_mode(
     let old_mode = retained(state).preferences.mode(id);
     if old_mode == mode {
         return iced::Task::none();
+    }
+    if let Some(task) = cursor::reflow(state, id, mode) {
+        return task;
     }
     if id == SurfaceId::BrowseAll {
         return change_all_libraries_mode(state, mode);

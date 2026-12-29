@@ -1728,6 +1728,9 @@ mod browse_performance_tests;
 mod browse_control_row_tests;
 
 #[cfg(test)]
+mod browse_cursor_tests;
+
+#[cfg(test)]
 mod browse_mode_performance_tests;
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::library_filter_panel::library_filter_panel;
+use super::library_surface::cursor::{Sweep, View as Cursor};
 use crate::{
     domains::ui::{
         bulk_watch::is_selected,
@@ -267,6 +268,7 @@ pub fn card<'a>(
         geometry,
         mode,
         ferrex_core::player_prelude::Priority::Visible,
+        None,
     )
 }
 pub(crate) fn card_with_priority<'a>(
@@ -275,6 +277,7 @@ pub(crate) fn card_with_priority<'a>(
     geometry: SurfaceGeometry,
     mode: ViewMode,
     priority: ferrex_core::player_prelude::Priority,
+    sweep: Option<Sweep>,
 ) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
     use crate::domains::ui::{
         collection_save::CollectionSaveMessage, views::grid,
@@ -399,6 +402,7 @@ pub(crate) fn card_with_priority<'a>(
         poster,
         priority,
         actions.into(),
+        sweep,
     );
     let content = view::turnable_wide(
         state,
@@ -498,11 +502,16 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
                 .get(&id)
                 .unwrap_or(&default);
             let geometry = geometry(state, mode, size.width);
-            library_surface::view::surface_indexed_inset(
+            let cursor = Cursor::new(state, id, geometry, size.height, false);
+            let grid = library_surface::view::surface_indexed_window(
                 count,
                 retained,
                 geometry,
                 desktop_content_inset(state),
+                library_surface::view::GridWindow {
+                    height: None,
+                    grouped: cursor.is_some(),
+                },
                 |index, g| {
                     let media =
                         scoped.map(|keys| keys[index]).unwrap_or_else(|| {
@@ -540,10 +549,12 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
                             index / g.columns,
                             0.0,
                         ),
+                        cursor.map(|c| (c, index)),
                     )
                 },
-                move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
-            )
+                Cursor::listener(cursor, id),
+            );
+            Cursor::overlay(cursor, grid)
         })
         .into()
     }
@@ -646,7 +657,10 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             .as_ref()
             .expect("applied index has verified authority");
         let layout = &state.domains.ui.state.scaled_layout;
+        let geometry = geometry(state, mode, size.width);
+        let cursor = Cursor::new(state, id, geometry, size.height, false);
         let heading = library_surface::view::SectionHeading {
+            grouped: cursor.is_some(),
             art_inset: if mode == ViewMode::Posters {
                 ((layout.container_width - layout.poster_width) * 0.5).max(0.)
             } else {
@@ -657,7 +671,7 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
         let grid = library_surface::view::aligned_sections(
             &[("Movies", groups[0].len()), ("Series", groups[1].len())],
             retained,
-            geometry(state, mode, size.width),
+            geometry,
             desktop_content_inset(state),
             Some(heading),
             |group, index, g| {
@@ -683,10 +697,18 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                                 }
                         },
                     ),
+                    cursor.map(|c| {
+                        (
+                            c,
+                            index
+                                + if group == 0 { 0 } else { groups[0].len() },
+                        )
+                    }),
                 )
             },
-            move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
+            Cursor::listener(cursor, id),
         );
+        let grid = Cursor::overlay(cursor, grid);
         // The grid keeps its place, and with it how far it is scrolled.
         let mut notice = column![];
         if all_libraries::retained(state).error.is_some() {

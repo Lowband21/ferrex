@@ -83,6 +83,8 @@ pub struct Target {
     pub node: SpatialFocusable<SemanticFocusKey>,
     pub action: UiMessage,
     pub subject: Option<Subject>,
+    /// Grid position before the extra Wide card actions are added.
+    pub browse_position: Option<usize>,
     pub menu: Option<MenuActions>,
     pub item: Option<ItemKey>,
     /// Bounds in the scroll surface's content coordinates.
@@ -103,6 +105,7 @@ impl Target {
             node: SpatialFocusable::new(key, rect),
             action,
             subject: None,
+            browse_position: None,
             menu: None,
             item: None,
             scroll: None,
@@ -343,6 +346,15 @@ pub fn input(
         .focus
         .focused()
         .cloned();
+    if !modal
+        && let Some(SurfaceId::Library(id)) = scene.surface
+        && let Some(current) =
+            targets.iter().find(|t| Some(&t.node.id) == before.as_ref())
+        && let Some(task) =
+            super::super::browse::cursor_input(state, id, action, current)
+    {
+        return DomainUpdateResult::task(task);
+    }
     match action {
         SpatialAction::Back => {
             let message = menu
@@ -487,6 +499,14 @@ pub fn input(
                 };
         }
         if let Some(target) = targets.iter().find(|t| t.node.id == key) {
+            if !modal
+                && before.as_ref() != Some(&key)
+                && matches!(action, SpatialAction::Move(_))
+                && let Some(SurfaceId::Library(id)) = scene.surface
+                && let Some(position) = target.browse_position
+            {
+                super::super::browse::cursor_follow(state, id, position);
+            }
             return DomainUpdateResult::task(follow(
                 state,
                 scene.surface,

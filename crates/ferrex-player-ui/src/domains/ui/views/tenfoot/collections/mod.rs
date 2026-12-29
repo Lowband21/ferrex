@@ -833,6 +833,7 @@ fn member_card<'a>(
             iid,
             Priority::Visible,
             actions,
+            None,
         );
         let wide: Element<'a, UiMessage> = if actionable(member) {
             mouse_area(wide).on_press(details.clone()).into()

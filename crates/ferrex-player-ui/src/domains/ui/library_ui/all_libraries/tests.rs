@@ -122,6 +122,36 @@ pub(super) fn response(state: &State) -> AllLibraryIndicesResponse {
         observation: Some(observation),
     }
 }
+#[tokio::test]
+async fn cursor_keeps_the_same_initial_distinct_across_partition_boundaries() {
+    let mut state = state().await;
+    drop(reconcile(&mut state));
+    let mut answer = response(&state);
+    answer.sort_groups = vec![
+        CatalogSortGroup {
+            start: 0,
+            label: "A".into(),
+        },
+        CatalogSortGroup {
+            start: 2,
+            label: "C".into(),
+        },
+    ];
+    // A legacy unsorted permutation must not attach a false run to a card.
+    assert!(library_surface::cursor::project(&answer).is_empty());
+    answer.movies = vec![0, 2];
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    drop(loaded(&mut state, answer.request_id, authority, Ok(answer)));
+    let groups = &applied(&state).unwrap().sort_groups;
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| (g.label.as_str(), g.start, g.count, g.series))
+            .collect::<Vec<_>>(),
+        [("A", 0, 1, false), ("C", 1, 1, false), ("A", 2, 1, true)]
+    );
+}
+
 fn install(state: &mut State) {
     drop(reconcile(state));
     let response = response(state);
