@@ -54,7 +54,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -82,8 +81,8 @@ import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
-private val EditorLine = Color(0xFF294049)
-private val EditorField = Color(0xC6102129)
+private val EditorLine get() = ModernBrowseTheme.CardLine
+private val EditorField get() = ModernBrowseTheme.Drawer.copy(alpha = 0xC6 / 255f)
 private fun editorScopeKey(state: LibraryBrowseControlsState) = state.collection?.let {
     "collection:${it.collectionId}:${it.mediaType?.routeValue ?: "catalog"}"
 } ?: state.library?.id

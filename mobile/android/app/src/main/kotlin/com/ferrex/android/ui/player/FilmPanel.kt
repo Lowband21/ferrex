@@ -59,7 +59,7 @@ import kotlinx.coroutines.delay
 internal enum class FilmPanel { Quality, Details }
 
 /** What the connection does not carry. */
-private val Beyond = Color(0xFF8D9A9D)
+private val Beyond get() = ModernBrowseTheme.Unseen
 
 /** What the line leaves for Auto in front of it. */
 private val AutoWidth = 72.dp

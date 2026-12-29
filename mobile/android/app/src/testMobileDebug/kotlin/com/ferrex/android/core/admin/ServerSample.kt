@@ -73,6 +73,19 @@ internal object ServerSample {
     fun answer(data: String) = MockResponse().setBody("""{"status":"success","data":$data}""")
     fun refusal(status: Int, message: String) = MockResponse().setResponseCode(status)
         .setBody("""{"error":{"message":"$message","status":$status}}""")
+
+    val administrator = "/users/self/permissions" to
+        { answer("""{"user_id":"self","roles":[{"id":"role","name":"admin"}],"permissions":{"libraries:scan":true}}""") }
+
+    /** Three people are watching, a scan is under way, and two things need somebody. */
+    fun troubled(direct: ServerConfig? = null) = SampleServer(
+        administrator,
+        "/admin/health" to { answer(health) },
+        "/admin/playback" to { answer(playback(anna, ben, clara)) },
+        "/admin/libraries" to { answer(libraries(scan("running"))) },
+        "/admin/jobs" to { answer(jobs) },
+        direct = direct,
+    )
 }
 
 /** A connection that only the app can use, to nobody. */

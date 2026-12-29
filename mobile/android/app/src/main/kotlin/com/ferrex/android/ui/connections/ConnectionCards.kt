@@ -55,7 +55,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as Colors
 import kotlinx.serialization.json.JsonObject
 
 private val Round = RoundedCornerShape(12.dp)
-private val Outline = Colors.Muted.copy(alpha = .18f)
+private val Outline get() = Colors.Muted.copy(alpha = .18f)
 
 /** Controls retain the same position, hit area and contrast when focus changes. */
 @Composable

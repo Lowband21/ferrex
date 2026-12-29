@@ -16,6 +16,7 @@ import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.image.MediaArtImageSnapshot
 import com.ferrex.android.core.mediaart.MediaArtObject
 import com.ferrex.android.core.theaterplate.TheaterPlateColor
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** A cold/unprojected card and a referenced-but-pending/failed/revoked image are not absence. */
 internal fun phoneWideBackdropIsAbsent(
@@ -37,7 +38,7 @@ internal fun phoneWidePosterSeedArgb(
 
 /** Approved052 uses the existing dark stage mapping; no usable current seed stays neutral. */
 internal fun phoneWideMissingBackdropColor(seedArgb: Int?): Color {
-    if (seedArgb == null) return Color(0xFF111B23)
+    if (seedArgb == null) return ModernBrowseTheme.Card
     val wash = TheaterPlateColor.rgb(
         (seedArgb ushr 16) and 0xFF,
         (seedArgb ushr 8) and 0xFF,

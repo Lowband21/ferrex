@@ -107,7 +107,7 @@ internal fun platformLabel(platform: String) = when (platform) {
             if (playing != null) {
                 val progress = playing.positionUs?.let { position -> playing.durationUs?.takeIf { it > 0 }?.let { (position.toFloat() / it).coerceIn(0f, 1f) } }
                 if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = T.Teal, trackColor = T.Muted.copy(alpha = .18f), drawStopIndicator = {})
+                    color = T.Progress, trackColor = T.Muted.copy(alpha = .18f), drawStopIndicator = {})
                 else HorizontalDivider(color = T.Teal.copy(alpha = .25f))
                 Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).then(drag).clickable(role = Role.Button, onClick = onExpand)
                     .semantics { contentDescription = "Now Playing on ${playing.device}: ${playing.title}. Swipe up for controls" }

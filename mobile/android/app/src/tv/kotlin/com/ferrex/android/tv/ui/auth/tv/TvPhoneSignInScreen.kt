@@ -86,7 +86,7 @@ fun TvPhoneSignInScreen(
                     TvFocusableButton(label = action.label, onClick = { onAction(action.action) }, enabled = actionsEnabled,
                         focusRequester = if (index == 0) firstFocus else null,
                         style = if (index == 0 && !presentation.showCode) TvFocusableStyle.Primary else TvFocusableStyle.Secondary,
-                        containerColor = if (index == 0 && !presentation.showCode) androidx.compose.ui.graphics.Color(0xFF285E68) else ModernBrowseTheme.DetailsAction,
+                        containerColor = if (index == 0 && !presentation.showCode) ModernBrowseTheme.SignIn else ModernBrowseTheme.DetailsAction,
                         contentColor = ModernBrowseTheme.Text, modifier = Modifier.widthIn(max = 560.dp),
                         testTag = "tv-auth-${action.action.name}")
                 }

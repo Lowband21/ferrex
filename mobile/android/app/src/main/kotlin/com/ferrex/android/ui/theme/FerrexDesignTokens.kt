@@ -1,7 +1,6 @@
 package com.ferrex.android.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.theme.generated.FerrexTokens as Tokens
@@ -135,35 +134,35 @@ private fun Dp.finiteDpValue(): Float = value.takeIf { it.isFinite() && it > 0f 
  * recovery, cache, stale/offline, and error states do not drift between device classes.
  */
 object FerrexDesignTokens {
-    /** Approved dark slate / cyan / violet palette for active Android chrome and Compose surfaces. */
+    /** Approved dark slate / cyan / violet palette for active Android chrome and Compose surfaces, in the colors of the [Look]. */
     object Palette {
-        val SlateBlack = Color(Tokens.ColorSlateBlack)
-        val SlateCanvas get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorBackground, Color(Tokens.ColorBackground))
-        val SlatePanel get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorSurface, Color(Tokens.ColorSurface))
-        val SlateSurface = Color(Tokens.ColorSlateSurface)
-        val SlateElevated = Color(Tokens.ColorSlateElevated)
-        val SlateLine = Color(Tokens.ColorSlateLine)
-        val TextPrimary get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorTextPrimary, Color(Tokens.ColorTextPrimary))
-        val TextSecondary get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorTextSecondary, Color(Tokens.ColorTextSecondary))
-        val TextMuted = Color(Tokens.ColorTextMuted)
+        val SlateBlack get() = Look.colors[ColorToken.SlateBlack]
+        val SlateCanvas get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorBackground, Look.colors[ColorToken.Background])
+        val SlatePanel get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorSurface, Look.colors[ColorToken.Surface])
+        val SlateSurface get() = Look.colors[ColorToken.SlateSurface]
+        val SlateElevated get() = Look.colors[ColorToken.SlateElevated]
+        val SlateLine get() = Look.colors[ColorToken.SlateLine]
+        val TextPrimary get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorTextPrimary, Look.colors[ColorToken.TextPrimary])
+        val TextSecondary get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorTextSecondary, Look.colors[ColorToken.TextSecondary])
+        val TextMuted get() = Look.colors[ColorToken.TextMuted]
 
-        val SignalCyan get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorAccent, Color(Tokens.ColorAccent))
-        val SignalCyanDim = Color(Tokens.ColorSignalCyanDim)
-        val SignalBlue = Color(Tokens.ColorSignalBlue)
-        val PrivateViolet = Color(Tokens.ColorPrivateViolet)
-        val PrivateVioletDim = Color(Tokens.ColorPrivateVioletDim)
+        val SignalCyan get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorAccent, Look.colors[ColorToken.Accent])
+        val SignalCyanDim get() = Look.colors[ColorToken.SignalCyanDim]
+        val SignalBlue get() = Look.colors[ColorToken.SignalBlue]
+        val PrivateViolet get() = Look.colors[ColorToken.PrivateViolet]
+        val PrivateVioletDim get() = Look.colors[ColorToken.PrivateVioletDim]
 
-        val Success = Color(Tokens.ColorStatusSuccess)
-        val Warning = Color(Tokens.ColorStatusWarning)
-        val Error = Color(Tokens.ColorStatusError)
-        val ErrorDim = Color(Tokens.ColorStatusErrorDim)
+        val Success get() = Look.colors[ColorToken.StatusSuccess]
+        val Warning get() = Look.colors[ColorToken.StatusWarning]
+        val Error get() = Look.colors[ColorToken.StatusError]
+        val ErrorDim get() = Look.colors[ColorToken.StatusErrorDim]
         val Cache get() = PrivateViolet
         val Offline get() = TextMuted
 
-        val PosterScrim = Color(Tokens.ColorPosterScrim)
-        val PosterFallback = Color(Tokens.ColorPosterFallback)
-        val FocusWash = Color(Tokens.ColorWashFocus)
-        val VioletWash = Color(Tokens.ColorWashViolet)
+        val PosterScrim get() = Look.colors[ColorToken.PosterScrim]
+        val PosterFallback get() = Look.colors[ColorToken.PosterFallback]
+        val FocusWash get() = Look.colors[ColorToken.WashFocus]
+        val VioletWash get() = Look.colors[ColorToken.WashViolet]
     }
 
     /** Spacing scale used by primary phone surfaces and TV focus components. */

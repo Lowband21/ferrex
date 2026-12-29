@@ -109,7 +109,7 @@ data class TheaterPlateColor(
         )
     }
 
-    fun stageWash(): TheaterPlateColor = scale(0.24f).mix(DefaultStage, 0.35f)
+    fun stageWash(ground: TheaterPlateColor = DefaultStage): TheaterPlateColor = scale(0.24f).mix(ground, 0.35f)
 
     companion object {
         val DefaultStage: TheaterPlateColor = TheaterPlateColor(18, 20, 24)
@@ -170,6 +170,8 @@ data class TheaterPlateSourceContext(
     val posterColor: TheaterPlateColor? = null,
     val themeColor: TheaterPlateColor? = null,
     val defaultColor: TheaterPlateColor = TheaterPlateColor.DefaultStage,
+    /** What a stage without a picture is washed toward. */
+    val ground: TheaterPlateColor = TheaterPlateColor.DefaultStage,
 ) {
     companion object {
         fun backdrop(

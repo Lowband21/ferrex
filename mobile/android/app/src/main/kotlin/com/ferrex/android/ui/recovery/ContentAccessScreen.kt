@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -20,6 +19,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.appearance.SelectedBackgroundPage
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.presentation.core.ConnectionView
 
@@ -33,11 +33,7 @@ fun ContentAccessScreen(
     tv: Boolean = false,
     actions: @Composable () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-    ) {
+    SelectedBackgroundPage {
         Box(
             modifier = Modifier
                 .fillMaxSize()

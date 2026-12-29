@@ -1650,7 +1650,7 @@ private fun PlaybackProgressStrip(position: Long, duration: Long) {
                 modifier = Modifier
                     .fillMaxHeight()
                     .fillMaxWidth(progress)
-                    .background(MaterialTheme.colorScheme.primary, FerrexDesignTokens.Shapes.Pill),
+                    .background(T.Progress, FerrexDesignTokens.Shapes.Pill),
             )
         }
         Spacer(Modifier.height(FerrexDesignTokens.Space.Sm))

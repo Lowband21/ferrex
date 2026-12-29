@@ -13,6 +13,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ferrex.android.ui.player.PlaybackSessionViewModel
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.ferrex.android.core.appearance.WindowInLook
+import com.ferrex.android.core.appearance.awaitLook
 import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
 import com.ferrex.android.core.diagnostics.AndroidDisplayDiagnostics
 import com.ferrex.android.tv.navigation.TvFerrexNavGraph
@@ -33,6 +35,7 @@ class TvMainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        awaitLook((application as FerrexDiagnosticsApplication).look)
         if (intent?.action == FerrexPlaybackService.ACTION_OPEN_PLAYBACK) playbackOpen++
         val dependencies = this.dependencies
         val connectedPlayback = dependencies.connectedPlayback()
@@ -81,6 +84,7 @@ class TvMainActivity : ComponentActivity() {
         })[com.ferrex.android.tv.navigation.TvShellNavigation::class.java]
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
+            WindowInLook(window)
             FerrexTheme(tv = true) {
                 TvFerrexNavGraph(
                     authManager = dependencies.authManager,

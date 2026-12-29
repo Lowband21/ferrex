@@ -291,7 +291,7 @@ private fun TvBrowseQueryDialogContent(
                     focus.requestFinished(target)
                 }
                 Surface(color = ModernBrowseTheme.Drawer, shape = RoundedCornerShape(4.dp),
-                    border = BorderStroke(1.dp, Color(0xFF293C44)),
+                    border = BorderStroke(1.dp, ModernBrowseTheme.CardLine),
                     modifier = Modifier.width(420.dp).height(456.dp).testTag(FerrexQaTags.Tv.surface(surfaceKey))) {
                     Column(Modifier.padding(16.dp).onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) false
@@ -341,7 +341,7 @@ private fun TvBrowseQueryDialogContent(
                                 }
                             }
                         }
-                        HorizontalDivider(color = Color(0xFF293C44))
+                        HorizontalDivider(color = ModernBrowseTheme.CardLine)
                         Row(Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(start = 5.dp, end = 5.dp, top = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             footer.forEachIndexed { index, action ->
@@ -366,7 +366,7 @@ private fun TvBrowseQueryDialogContent(
 private fun QueryChoice(action: QueryAction, requester: FocusRequester, surfaceKey: String, onFocused: () -> Unit) {
     Column(Modifier.drawWithContent {
         drawContent()
-        if (action.key == "direction") drawLine(Color(0xFF293C44),
+        if (action.key == "direction") drawLine(ModernBrowseTheme.CardLine,
             Offset(8.dp.toPx(), size.height + 7.dp.toPx()), Offset(size.width - 8.dp.toPx(), size.height + 7.dp.toPx()), 1.dp.toPx())
     }) {
         TvCompactButton(action.label, action.onSelect, modifier = Modifier.fillMaxWidth().semantics {

@@ -296,7 +296,7 @@ private fun Directory(
                             TvCompactText("Resume at ${channelTime(it)}", TvCompactTextRole.Control, color = ModernBrowseTheme.Teal)
                         }
                         definition.place?.fraction?.let { position ->
-                            LinearProgressIndicator(progress = { position }, color = ModernBrowseTheme.Teal,
+                            LinearProgressIndicator(progress = { position }, color = ModernBrowseTheme.Progress,
                                 trackColor = ModernBrowseTheme.DetailsAction, modifier = Modifier.fillMaxWidth(.85f))
                         }
                     }
@@ -406,7 +406,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                             item.durationMs?.takeIf { it > 0 }?.let {
                                 val left = (it - item.positionMs).coerceAtLeast(0)
                                 LinearProgressIndicator(progress = { (item.positionMs.toFloat() / it).coerceIn(0f, 1f) },
-                                    color = ModernBrowseTheme.Teal, trackColor = ModernBrowseTheme.DetailsAction, modifier = Modifier.fillMaxWidth())
+                                    color = ModernBrowseTheme.Progress, trackColor = ModernBrowseTheme.DetailsAction, modifier = Modifier.fillMaxWidth())
                                 TvCompactText("${left / 60_000 + if (left % 60_000 > 0) 1 else 0} min left", TvCompactTextRole.Metadata)
                             }
                             Spacer(Modifier.height(12.dp))

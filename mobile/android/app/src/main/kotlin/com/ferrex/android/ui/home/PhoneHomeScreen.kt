@@ -1555,11 +1555,8 @@ internal fun PhoneHomeScreen(
         com.ferrex.android.ui.companion.PhoneRemotePlayerHost(companionRoot.strip.takeIf { !playerVisible },
             companionRoot.nowPlaying && !playerVisible,
             { companionRoot.content(androidx.compose.foundation.layout.PaddingValues()) }) {
-        SelectedBackgroundHost(
-            enabled = !playerVisible && selectedDetailRoute == null &&
-                (collectionState.inspection != null || selectedDestination in setOf(
-                    PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections)),
-        ) {
+        // The player and the pages of titles have pictures of their own.
+        SelectedBackgroundHost(enabled = !playerVisible && selectedDetailRoute == null) {
         if (
             playerVisible && playbackSession != null &&
             playbackTicketTransport != null &&

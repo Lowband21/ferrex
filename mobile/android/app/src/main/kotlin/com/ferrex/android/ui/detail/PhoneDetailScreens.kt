@@ -59,6 +59,7 @@ import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.Look
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 
 @Composable
@@ -184,7 +185,7 @@ internal fun PhoneDetailScreen(
                 val viewport = remember(maxWidth, maxHeight) {
                     TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value)
                 }
-                val stagePresentation = remember(page, imageResolutions, viewport) {
+                val stagePresentation = remember(page, imageResolutions, viewport, Look.colors) {
                     DetailTheaterPlateStagePresenter.stage(
                         page = page,
                         imageResolutions = imageResolutions,

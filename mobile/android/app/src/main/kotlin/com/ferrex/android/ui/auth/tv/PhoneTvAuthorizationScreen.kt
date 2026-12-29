@@ -12,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.ImeAction
@@ -180,7 +179,7 @@ private fun phoneFailure(failure: TvFailure?): String = when (failure) {
     else -> "Check your connection and try again."
 }
 
-/** Shared published background and existing Inter/button primitives; no feature-owned image worker. */
+/** The picture behind the pages with the existing Inter/button primitives. */
 @Composable
 internal fun TvAuthorizationSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme.copy(primary = ModernBrowseTheme.Teal, onPrimary = ModernBrowseTheme.Canvas,
@@ -192,7 +191,7 @@ internal fun TvAuthorizationSurface(modifier: Modifier = Modifier, content: @Com
         ModernBrowseTypography {
             CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text) {
                 Box(modifier.fillMaxSize().background(ModernBrowseTheme.Canvas), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
-                    SelectedBackgroundHost(enabled = !LocalInspectionMode.current) {
+                    SelectedBackgroundHost(enabled = true) {
                         Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) { content() }
                     }
                 }

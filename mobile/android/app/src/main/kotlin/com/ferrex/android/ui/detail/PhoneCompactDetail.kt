@@ -23,7 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -384,7 +383,7 @@ private fun PhoneDetailRail(
                     shape = RoundedCornerShape(10.dp), color = ModernBrowseTheme.Drawer.copy(alpha = .84f),
                     shadowElevation = 2.dp, border = BorderStroke(
                         if (chosen || item.selected) 2.dp else 1.dp,
-                        when { chosen -> MaterialTheme.colorScheme.primary; item.selected -> ModernBrowseTheme.Teal; else -> Color(0xFF293C44) }),
+                        when { chosen -> MaterialTheme.colorScheme.primary; item.selected -> ModernBrowseTheme.Teal; else -> ModernBrowseTheme.CardLine }),
                 ) {
                     Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
@@ -402,7 +401,7 @@ private fun PhoneDetailRail(
                         item.progress?.let { progress ->
                             LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth().height(3.dp).semantics { contentDescription = view.progressLabel ?: "${item.title} progress" },
-                                color = ModernBrowseTheme.Teal, trackColor = Color(0xFF293C44))
+                                color = ModernBrowseTheme.Progress, trackColor = ModernBrowseTheme.CardLine)
                         }
                         if (showProgressSlot && item.progress == null) Spacer(Modifier.height(3.dp))
                     }

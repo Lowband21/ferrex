@@ -3,7 +3,6 @@ package com.ferrex.android.ui.collections
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -26,6 +25,7 @@ import com.ferrex.android.core.mediaart.*
 import com.ferrex.android.ui.components.*
 import com.ferrex.android.ui.home.*
 import com.ferrex.android.ui.library.PhoneBrowseQueryPresentation
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Inline collection context in the reused Library; it owns no request or operation state. */
 @Composable
@@ -180,7 +180,7 @@ internal fun PhoneCollectionMemberEditLibrary(
             HorizontalDivider(color = PhoneMediaColors.Line)
             PhoneCollectionLibraryContext(feature)
             if (selected != null) {
-                Column(Modifier.fillMaxWidth().background(Color(0xFF193339)).padding(horizontal = 8.dp)) {
+                Column(Modifier.fillMaxWidth().background(ModernBrowseTheme.DetailsAction).padding(horizontal = 8.dp)) {
                     val selectedItem = original[selected]
                     val selectedAddition = plan.additions.firstOrNull { it.clientKey == selected }?.mediaId?.let(stagedFor)
                     Text(if (selectedItem?.availability == "restricted") "Unavailable title" else selectedItem?.title ?: selectedAddition?.title ?: "Selected title",
@@ -235,7 +235,7 @@ internal fun PhoneCollectionMemberEditLibrary(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().background(Color(0xFF10232B)).padding(vertical = 8.dp),
+            Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 TextButton(enabled = !feature.authoring.busy, onClick = feature.onCancelMembers, modifier = Modifier.weight(1f)) { Text("Cancel") }
                 TextButton(enabled = actionsCurrent() && draft.undoPlans.isNotEmpty(),

@@ -187,7 +187,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun CompanionSlider(value: Float, onValueChange: (Float) -> Unit, enabled: Boolean,
     onValueChangeFinished: () -> Unit, modifier: Modifier = Modifier) {
-    val active = if (enabled) T.Teal else T.Muted.copy(alpha = .4f)
+    val active = if (enabled) T.Progress else T.Muted.copy(alpha = .4f)
     val inactive = T.Muted.copy(alpha = if (enabled) .22f else .12f)
     Slider(value, onValueChange, modifier.heightIn(min = 48.dp), enabled = enabled,
         onValueChangeFinished = onValueChangeFinished,

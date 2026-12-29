@@ -35,7 +35,7 @@ import org.robolectric.shadows.ShadowDialog
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, television: Boolean = true,
-    content: @Composable () -> Unit) : AutoCloseable {
+    content: @Composable () -> Unit) : OpenPage {
     private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     private val clock = BroadcastFrameClock()
     private val dispatcher = StandardTestDispatcher()
@@ -68,7 +68,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         return dialogStack.lastOrNull()
     }
 
-    fun settle() = advanceFrames(FRAMES)
+    override fun settle() = advanceFrames(FRAMES)
 
     /** Draw a particular point in an animation using the same layout and frame clock. */
     fun advanceFrames(count: Int) {
@@ -182,6 +182,8 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     /** Sample the final frame, including any clipping applied after layout. */
     fun pixel(x: Int, y: Int): Int = screen.getPixel(x, y)
+
+    override fun shot(): Bitmap = screen.copy(Bitmap.Config.ARGB_8888, false)
 
     /** Writes what the television shows when FERREX_TV_CAPTURE_DIR names a folder. */
     fun picture(name: String) {

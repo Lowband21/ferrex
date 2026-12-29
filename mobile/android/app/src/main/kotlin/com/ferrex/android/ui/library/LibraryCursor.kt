@@ -31,7 +31,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -145,7 +144,7 @@ internal fun Modifier.librarySweep(underline: Boolean = false): Modifier {
         val x = size.width * (1.7f * t - .35f)
         val tint = ModernBrowseTheme.Teal
         val brush = Brush.linearGradient(
-            listOf(tint.copy(alpha = .62f), tint, Color.White, tint, tint.copy(alpha = .62f)),
+            listOf(tint.copy(alpha = .62f), tint, ModernBrowseTheme.Text, tint, tint.copy(alpha = .62f)),
             Offset(x - size.width * .28f, size.height * .45f),
             Offset(x + size.width * .28f, size.height * .55f),
         )
@@ -341,7 +340,7 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
             val b = Offset(x, cy + half)
             val width = if (cursor.expanded) 6.dp else 4.dp
             if (cursor.expanded) drawLine(tint.copy(alpha = .18f), a, b, 12.dp.toPx(), cap = StrokeCap.Round)
-            drawLine(if (cursor.remote) Color.White else tint, a, b, width.toPx(), cap = StrokeCap.Round)
+            drawLine(if (cursor.remote) ModernBrowseTheme.Text else tint, a, b, width.toPx(), cap = StrokeCap.Round)
         }
     }
 }

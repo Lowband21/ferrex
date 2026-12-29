@@ -139,7 +139,6 @@ android {
     sourceSets {
         getByName("main") {
             java.srcDirs("src/main/java", "src/main/kotlin")
-            assets.srcDir(rootProject.file("../../crates/ferrex-design/assets/background"))
         }
         getByName("test") {
             resources.srcDir(rootProject.file("../../fixtures"))
@@ -147,8 +146,6 @@ android {
             // ferrex-client-core's server-rendered corpus, read in place by the client-core parity tests.
             resources.srcDir(rootProject.file("../../crates/ferrex-client-core/fixtures"))
             resources.srcDir(rootProject.file("../../design/tokens"))
-            resources.srcDir(rootProject.file("../../crates/ferrex-design/tests/test-data/background"))
-            resources.srcDir(rootProject.file("../../crates/ferrex-design/assets/background"))
         }
         getByName("tv") {
             java.srcDirs("src/tv/kotlin")

@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** A lettermark for channels without custom art. Its adjacent label supplies the full accessible name. */
 @Composable
@@ -36,7 +37,7 @@ internal fun ChannelCover(title: String, modifier: Modifier, status: String? = n
     Spacer(modifier.clip(RoundedCornerShape(6.dp)).clearAndSetSemantics {
         if (status != null) stateDescription = status
     }.drawWithCache {
-        val ground = Brush.linearGradient(listOf(Color(0xFF13212C), ink.copy(alpha = .38f)))
+        val ground = Brush.linearGradient(listOf(ModernBrowseTheme.Card, ink.copy(alpha = .38f)))
         val center = Offset(size.width * 1.04f, size.height * .8f)
         val fontSize = (size.minDimension * .35f).coerceIn(12.dp.toPx(), 38.dp.toPx()).toSp()
         val letters = measurer.measure(initials, style = TextStyle(fontSize = fontSize,

@@ -28,7 +28,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.heading
@@ -39,11 +38,16 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 
 internal object ChannelPhoneColors {
-    val Canvas = Color(0xFF0A1117); val Surface = Color(0xFF14232A); val Raised = Color(0xFF22343B)
-    val Text = Color(0xFFF2F2EB); val Muted = Color(0xFFB3C0C2); val Accent = Color(0xFF85C6C8)
+    val Canvas get() = ModernBrowseTheme.Canvas
+    val Surface get() = ModernBrowseTheme.Panel
+    val Raised get() = ModernBrowseTheme.Raised
+    val Text get() = ModernBrowseTheme.Text
+    val Muted get() = ModernBrowseTheme.Muted
+    val Accent get() = ModernBrowseTheme.Teal
 }
 @Composable
 internal fun PhoneChannelTheme(content: @Composable () -> Unit) {
@@ -227,7 +231,7 @@ internal fun ChannelProgress(position: Long, duration: Long?) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (total != null && position > 0) {
             LinearProgressIndicator(progress = { (position.toFloat() / total).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(4.dp), trackColor = ChannelPhoneColors.Raised)
+                modifier = Modifier.fillMaxWidth().height(4.dp), color = ModernBrowseTheme.Progress, trackColor = ChannelPhoneColors.Raised)
         }
         if (position > 0 || remaining != null) Text(listOfNotNull(channelTime(position).takeIf { position > 0 },
             remaining?.let { "${(it / 60_000) + if (it % 60_000 > 0) 1 else 0} min" + if (position > 0) " left" else "" }).joinToString(" · "),

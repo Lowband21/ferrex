@@ -50,10 +50,11 @@ class ShippedTokensTest {
     private fun assertDp(name: String, actual: Dp, tokens: Map<String, JsonObject> = mobile) = assertEquals(name, dp(tokens, name), actual.value, 0f)
     private fun assertNumber(name: String, actual: Float) = assertEquals(name, number(mobile, name), actual, 0f)
 
-    @Test
-    fun paletteAndBrowseColorsMatchTheShippedBundle() {
+    /** Every color token as the pages read it. */
+    private fun colors(): List<Pair<String, Color>> {
         val p = FerrexDesignTokens.Palette
-        listOf(
+        val b = ModernBrowseTheme
+        return listOf(
             "color.slate.black" to p.SlateBlack, "color.background" to p.SlateCanvas, "color.surface" to p.SlatePanel,
             "color.slate.surface" to p.SlateSurface, "color.slate.elevated" to p.SlateElevated, "color.slate.line" to p.SlateLine,
             "color.text.primary" to p.TextPrimary, "color.text.secondary" to p.TextSecondary, "color.text.muted" to p.TextMuted,
@@ -62,10 +63,38 @@ class ShippedTokensTest {
             "color.status.success" to p.Success, "color.status.warning" to p.Warning, "color.status.error" to p.Error,
             "color.status.error_dim" to p.ErrorDim, "color.poster.scrim" to p.PosterScrim, "color.poster.fallback" to p.PosterFallback,
             "color.wash.focus" to p.FocusWash, "color.wash.violet" to p.VioletWash,
-            "color.browse.canvas" to ModernBrowseTheme.Canvas, "color.browse.drawer" to ModernBrowseTheme.Drawer,
-            "color.browse.text" to ModernBrowseTheme.Text, "color.browse.muted" to ModernBrowseTheme.Muted,
-            "color.browse.play_action" to ModernBrowseTheme.PlayAction, "color.browse.details_action" to ModernBrowseTheme.DetailsAction,
-        ).forEach { (name, actual) -> assertColor(name, actual) }
+            "color.browse.canvas" to b.Canvas, "color.browse.drawer" to b.Drawer, "color.browse.text" to b.Text, "color.browse.muted" to b.Muted,
+            "color.browse.play_action" to b.PlayAction, "color.browse.on_play_action" to b.OnPlayAction,
+            "color.browse.details_action" to b.DetailsAction, "color.browse.progress" to b.Progress, "color.browse.track" to b.Track,
+            "color.browse.card" to b.Card, "color.browse.card_line" to b.CardLine, "color.browse.badge_line" to b.BadgeLine,
+            "color.browse.panel" to b.Panel, "color.browse.raised" to b.Raised, "color.browse.line" to b.Line, "color.browse.unseen" to b.Unseen,
+            "color.browse.sign_in" to b.SignIn, "color.browse.header" to b.Header, "color.browse.header_cell" to b.HeaderCell,
+            "color.browse.header_chosen" to b.HeaderChosen, "color.browse.header_context" to b.HeaderContext,
+            "color.browse.header_rule" to b.HeaderRule,
+        )
+    }
+
+    @Test
+    fun everyColorMatchesTheShippedBundle() {
+        val shown = colors()
+        for (tokens in listOf(mobile, tv)) {
+            val names = tokens.filterValues { it.getValue("\$type").jsonPrimitive.content == "color" }.keys
+            assertEquals(names, shown.map { it.first }.toSet())
+            for ((name, actual) in shown) assertColor(name, actual, tokens)
+        }
+        assertEquals(shown.toMap(), ColorToken.entries.associate { it.key to it.shipped })
+    }
+
+    @Test
+    fun everyColorFollowsTheLook() {
+        try {
+            for (look in listOf(SampleLook.Violet, SampleLook.Warm)) {
+                Look.colors = look.colors
+                assertEquals("$look", ColorToken.entries.associate { it.key to look.colors[it] }, colors().toMap())
+            }
+        } finally {
+            Look.colors = LookColors.Shipped
+        }
     }
 
     @Test

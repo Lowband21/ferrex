@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
+import com.ferrex.android.core.appearance.pageGround
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -129,7 +130,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
         val recovery: @Composable () -> Unit = {
             if (state.status == ChannelFeatureStatus.Unsupported) Text("Channels aren’t available on this server.", color = ChannelPhoneColors.Muted)
         }
-        Surface(modifier.fillMaxSize(), color = ChannelPhoneColors.Canvas) {
+        Surface(modifier.fillMaxSize(), color = pageGround(), contentColor = MaterialTheme.colorScheme.onBackground) {
             when {
                 model.authoring != null -> AndroidChannelEditor(feature, model, library, authorList, artwork, onLibraryRequested, recovery)
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {

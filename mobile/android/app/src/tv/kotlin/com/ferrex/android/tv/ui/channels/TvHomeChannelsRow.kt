@@ -128,7 +128,7 @@ private fun TvHomeChannelCard(row: String, id: String, card: ChannelHomeCardPres
     val textHeight = with(density) { 102.sp.toDp() }.coerceAtLeast(102.dp)
     val textWidth = with(density) { 80.sp.toDp() }.coerceAtLeast(80.dp)
     Surface(Modifier.width(58.dp + textWidth).height(122.dp + textHeight).testTag("tv-home-channel:$id"), shape = RoundedCornerShape(4.dp),
-        color = Color(0xFF111B23), border = BorderStroke(1.dp, Color(0xFF293C44))) {
+        color = ModernBrowseTheme.Card, border = BorderStroke(1.dp, ModernBrowseTheme.CardLine)) {
         Column(Modifier.fillMaxSize()) {
             TvFocusableSurface(onClick = onOpen, semanticLabel = semantic, enabled = actions?.onOpen != null,
                 focusRequester = openFocus, onFocused = { onFocused("$id:open") }, compact = true,
@@ -164,9 +164,9 @@ private fun TvHomeChannelCard(row: String, id: String, card: ChannelHomeCardPres
                 actions?.play?.let { play -> TvCompactButton(play.label, onPlay, enabled = play.enabled,
                     role = TvActionRole.Primary, focusRequester = playFocus, onFocused = { onFocused("$id:play") },
                     testTag = "tv-home-channel:$id:play", contentDescription = "${play.label} $title",
-                    containerColor = Color(0xFFB77A53)) {
-                    Canvas(Modifier.size(12.dp)) { drawPath(Path().apply {moveTo(size.width*.25f,size.height*.1f);lineTo(size.width*.9f,size.height*.5f);lineTo(size.width*.25f,size.height*.9f);close()},Color(0xFFF2F2EB)) }
-                    Spacer(Modifier.width(6.dp)); ChannelText(play.label, 12, 16)
+                    containerColor = ModernBrowseTheme.PlayAction) {
+                    Canvas(Modifier.size(12.dp)) { drawPath(Path().apply {moveTo(size.width*.25f,size.height*.1f);lineTo(size.width*.9f,size.height*.5f);lineTo(size.width*.25f,size.height*.9f);close()},ModernBrowseTheme.OnPlayAction) }
+                    Spacer(Modifier.width(6.dp)); ChannelText(play.label, 12, 16, color = ModernBrowseTheme.OnPlayAction)
                 } }
             }
         }

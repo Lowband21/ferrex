@@ -115,7 +115,7 @@ class TheaterPlateAnalyzer(
     fun analyzeMissingBackdrop(context: TheaterPlateSourceContext): TheaterPlateAnalysis {
         val (sourceKind, seed) = context.fallbackSeed()
         val fallbackContext = context.copy(source = TheaterPlateImageSource.fallback(sourceKind))
-        val stage = seed.stageWash()
+        val stage = seed.stageWash(context.ground)
         val downsample = TheaterPlateDownsample.solid(seed.mix(stage, 0.45f), 8, 5)
         val metrics = calculateMetrics(downsample, localLumaColumns, localLumaRows)
         val palette = TheaterPlatePalette(

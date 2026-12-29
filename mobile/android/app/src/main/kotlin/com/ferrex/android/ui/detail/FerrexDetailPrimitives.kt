@@ -94,7 +94,12 @@ import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTreatment
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
+import com.ferrex.android.ui.theaterplate.stageColor
+import com.ferrex.android.ui.theaterplate.stageGround
+import com.ferrex.android.ui.theaterplate.stageTone
+import com.ferrex.android.ui.theme.ColorToken
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Input mode for the shared detail primitives. The same [DetailPageModel] drives both variants. */
 enum class DetailSurfaceInteractionMode(
@@ -264,6 +269,7 @@ object DetailTheaterPlateStagePresenter {
             },
             viewport = viewport,
             defaultColor = page.kind.detailStageDefaultColor(),
+            ground = stageGround(),
         )
         return DetailTheaterPlateStagePresentation(
             stableKey = page.stableKey,
@@ -1516,7 +1522,7 @@ private fun DetailProgressBar(progress: Float, label: String) {
             modifier = Modifier
                 .fillMaxWidth(coerced)
                 .height(6.dp)
-                .background(FerrexDesignTokens.Palette.SignalCyan, FerrexDesignTokens.Shapes.Pill),
+                .background(ModernBrowseTheme.Progress, FerrexDesignTokens.Shapes.Pill),
         )
     }
 }
@@ -1582,11 +1588,11 @@ private fun detailStageContentPadding(interactionMode: DetailSurfaceInteractionM
 )
 
 private fun DetailPageKind.detailStageDefaultColor(): TheaterPlateColor = when (this) {
-    DetailPageKind.Movie -> TheaterPlateColor.rgb(15, 23, 42)
-    DetailPageKind.Series -> TheaterPlateColor.rgb(23, 37, 84)
-    DetailPageKind.Season -> TheaterPlateColor.rgb(30, 27, 75)
-    DetailPageKind.Episode -> TheaterPlateColor.rgb(22, 78, 99)
-    DetailPageKind.MissingDetail -> TheaterPlateColor.rgb(31, 41, 55)
+    DetailPageKind.Movie -> stageTone(TheaterPlateColor.rgb(15, 23, 42), near = ColorToken.SlateSurface)
+    DetailPageKind.Series -> stageTone(TheaterPlateColor.rgb(23, 37, 84), near = ColorToken.SlateElevated)
+    DetailPageKind.Season -> stageTone(TheaterPlateColor.rgb(30, 27, 75), near = ColorToken.PrivateVioletDim)
+    DetailPageKind.Episode -> stageColor(ColorToken.SignalCyanDim)
+    DetailPageKind.MissingDetail -> stageTone(TheaterPlateColor.rgb(31, 41, 55), near = ColorToken.SlateElevated)
 }
 
 private val DetailPageKind.label: String get() = when (this) {

@@ -2,16 +2,14 @@ package com.ferrex.android.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.ExperimentalTextApi
 import com.ferrex.android.R
-import com.ferrex.android.ui.theme.generated.FerrexTokens as Tokens
 
-/** Shared approved Inter/teal identity; copper is reserved for explicit playback actions. */
+/** Shared approved Inter/teal identity in the colors of the [Look]; copper is reserved for explicit playback actions. */
 @OptIn(ExperimentalTextApi::class)
 object ModernBrowseTheme {
     // The resource-font overload without variationSettings registers labels only.
@@ -25,14 +23,33 @@ object ModernBrowseTheme {
         inter(FontWeight.SemiBold),
         inter(FontWeight.Bold),
     )
-    val Canvas = Color(Tokens.ColorBrowseCanvas)
-    val Drawer = Color(Tokens.ColorBrowseDrawer)
-    val Text = Color(Tokens.ColorBrowseText)
-    val Muted = Color(Tokens.ColorBrowseMuted)
+    val Canvas get() = Look.colors[ColorToken.BrowseCanvas]
+    val Drawer get() = Look.colors[ColorToken.BrowseDrawer]
+    val Text get() = Look.colors[ColorToken.BrowseText]
+    val Muted get() = Look.colors[ColorToken.BrowseMuted]
     val Teal get() = FerrexDesignTokens.Palette.SignalCyan
-    val PlayAction = Color(Tokens.ColorBrowsePlayAction)
-    val DetailsAction = Color(Tokens.ColorBrowseDetailsAction)
-    val Copper = PlayAction // Compatibility alias for the approved044 Play role.
+    val PlayAction get() = Look.colors[ColorToken.BrowsePlayAction]
+    val OnPlayAction get() = Look.colors[ColorToken.BrowseOnPlayAction]
+    val DetailsAction get() = Look.colors[ColorToken.BrowseDetailsAction]
+    val Copper get() = PlayAction // Compatibility alias for the approved044 Play role.
+
+    /** How much and how far: progress bars and sliders. [Teal] is for what is chosen, focused or a link. */
+    val Progress get() = Look.colors[ColorToken.BrowseProgress]
+    val Track get() = Look.colors[ColorToken.BrowseTrack]
+
+    val Card get() = Look.colors[ColorToken.BrowseCard]
+    val CardLine get() = Look.colors[ColorToken.BrowseCardLine]
+    val BadgeLine get() = Look.colors[ColorToken.BrowseBadgeLine]
+    val Panel get() = Look.colors[ColorToken.BrowsePanel]
+    val Raised get() = Look.colors[ColorToken.BrowseRaised]
+    val Line get() = Look.colors[ColorToken.BrowseLine]
+    val Unseen get() = Look.colors[ColorToken.BrowseUnseen]
+    val SignIn get() = Look.colors[ColorToken.BrowseSignIn]
+    val Header get() = Look.colors[ColorToken.BrowseHeader]
+    val HeaderCell get() = Look.colors[ColorToken.BrowseHeaderCell]
+    val HeaderChosen get() = Look.colors[ColorToken.BrowseHeaderChosen]
+    val HeaderContext get() = Look.colors[ColorToken.BrowseHeaderContext]
+    val HeaderRule get() = Look.colors[ColorToken.BrowseHeaderRule]
 }
 
 @Composable

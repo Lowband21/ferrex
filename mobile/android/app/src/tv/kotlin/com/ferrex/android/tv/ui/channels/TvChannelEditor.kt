@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
+import com.ferrex.android.core.appearance.pageGround
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.image.*
 import com.ferrex.android.tv.ui.*
@@ -108,7 +109,7 @@ internal fun TvChannelEditor(
         }
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
             PhoneChannelTheme {
-                Surface(Modifier.fillMaxSize(), color = ChannelPhoneColors.Canvas) {
+                Surface(Modifier.fillMaxSize(), color = pageGround(), contentColor = ChannelPhoneColors.Text) {
                     ChannelStateNotice(p.model, p.state.sending, { p.actions.reload() }, { p.actions.retryPending() }, null)
                     AndroidChannelEditor(feature, p.model, library, list, artwork, syncLibrary, status = {}, active = manager::active)
                 }

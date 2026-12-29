@@ -253,7 +253,7 @@ fun FerrexMobileMediaCard(
  * Keep its identity legible even when the TV layout has a single caption line. */
 @Composable
 internal fun ChannelArtworkLabel(modifier: Modifier = Modifier) {
-    Text("Channel", modifier.padding(6.dp).background(Color(0xDE0A1117), RoundedCornerShape(4.dp))
+    Text("Channel", modifier.padding(6.dp).background(ModernBrowseTheme.Canvas.copy(alpha = 0xDE / 255f), RoundedCornerShape(4.dp))
         .padding(horizontal = 6.dp, vertical = 2.dp),
         color = ModernBrowseTheme.Text, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
 }
@@ -395,8 +395,8 @@ fun FerrexMobileWideMediaCard(
     val posterSeedArgb = phoneWidePosterSeedArgb(poster, posterResolution, displayedPosterUrl, posterImageState?.snapshot)
     Surface(
         modifier = modifier.fillMaxWidth().then(if (testTag == null) Modifier else Modifier.testTag(testTag)),
-        color = Color(0xFF111B23), contentColor = PhoneMediaColors.Primary,
-        shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, Color(0xFF293C44)),
+        color = ModernBrowseTheme.Card, contentColor = PhoneMediaColors.Primary,
+        shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, ModernBrowseTheme.CardLine),
     ) {
         Column {
             BoxWithConstraints(Modifier.fillMaxWidth().height(148.dp).librarySweep()) {
@@ -422,7 +422,7 @@ fun FerrexMobileWideMediaCard(
                             .graphicsLayer { scaleY = -1f; alpha = .42f }.blur(18.dp),
                     )
                 }
-                Box(Modifier.matchParentSize().background(Color(0xB80A1117)))
+                Box(Modifier.matchParentSize().background(ModernBrowseTheme.Canvas.copy(alpha = 0xB8 / 255f)))
                 Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp)) {
                     Row(modifier = Modifier.heightIn(min = 74.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
                         // Measure beyond the64dp slot from its top, then overlap20dp above the seam.
@@ -468,7 +468,7 @@ fun FerrexMobileWideMediaCard(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MobileMediaCardAction("Play", "▶", ModernBrowseTheme.PlayAction, "Play $title", onPlay, ModernBrowseTheme.Canvas)
-                        MobileMediaCardAction("Details", "ⓘ", Color(0xFF1B343C), "Details for $title", onDetails)
+                        MobileMediaCardAction("Details", "ⓘ", ModernBrowseTheme.DetailsAction, "Details for $title", onDetails)
                     }
                 }
             }
@@ -486,7 +486,7 @@ private fun MobileMediaCardAction(label: String, icon: String, color: Color, des
     ) {
         Row(
             modifier = Modifier.heightIn(min = 34.dp).background(color.copy(alpha = if (onClick == null) .4f else 1f), RoundedCornerShape(2.dp))
-                .border(1.dp, Color(0xFF52656B), RoundedCornerShape(2.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                .border(1.dp, ModernBrowseTheme.BadgeLine, RoundedCornerShape(2.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Canvas(Modifier.size(16.dp)) {
@@ -603,8 +603,8 @@ private fun MobileMediaArtwork(
 
 @Composable
 internal fun MobileMediaProgressBar(progress: Float, label: String, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(2.dp).background(Color(0xFF33464B)).semantics { contentDescription = label }) {
-        Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.dp).background(PhoneMediaColors.Accent))
+    Box(modifier.fillMaxWidth().height(2.dp).background(ModernBrowseTheme.Track).semantics { contentDescription = label }) {
+        Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.dp).background(ModernBrowseTheme.Progress))
     }
 }
 
@@ -618,8 +618,8 @@ private fun BrowseMediaPresentation.identityLine(): String? = buildList {
 
 /** Shared modern text/accent palette, with the approved043 divider color. */
 internal object PhoneMediaColors {
-    val Primary = ModernBrowseTheme.Text
-    val Secondary = ModernBrowseTheme.Muted
-    val Accent = ModernBrowseTheme.Teal
-    val Line = Color(0xFF30454B)
+    val Primary get() = ModernBrowseTheme.Text
+    val Secondary get() = ModernBrowseTheme.Muted
+    val Accent get() = ModernBrowseTheme.Teal
+    val Line get() = ModernBrowseTheme.Line
 }

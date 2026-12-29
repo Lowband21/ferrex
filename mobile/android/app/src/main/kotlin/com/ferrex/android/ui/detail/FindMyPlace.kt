@@ -145,7 +145,7 @@ internal fun PlaceScreen(session: StoryPlaceSession, tv: Boolean) {
     LaunchedEffect(session, focused) {
         if (!focused && session.scanning) session.toggleScan()
     }
-    Column(Modifier.fillMaxSize().background(Color(0xFF091116)).safeDrawingPadding().placeRemote(session, tv)
+    Column(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas).safeDrawingPadding().placeRemote(session, tv)
         .padding(horizontal = if (tv) 36.dp else 12.dp).testTag("place:screen")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Find my place", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleLarge,
@@ -187,14 +187,14 @@ private fun PlaceStill(session: StoryPlaceSession, modifier: Modifier) {
             Image(bitmap = frame.image, contentDescription = "Silent preview", contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().testTag("place:still"))
             Text(label, Modifier.align(Alignment.TopStart).padding(8.dp)
-                .background(Color(0xCE091116), MaterialTheme.shapes.small).padding(horizontal = 10.dp, vertical = 5.dp),
+                .background(ModernBrowseTheme.Canvas.copy(alpha = 0xCE / 255f), MaterialTheme.shapes.small).padding(horizontal = 10.dp, vertical = 5.dp),
                 color = Color.White, style = MaterialTheme.typography.labelLarge)
             val progress = if (cursor.episodes) (cursor.title + 1) / count.toFloat()
                 else frame.mark.at / ceiling.toFloat()
             val track = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
             if (session.loading) LinearProgressIndicator(track)
             else Box(track.background(Color.White.copy(alpha = .20f))) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(ModernBrowseTheme.Teal))
+                Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(ModernBrowseTheme.Progress))
             }
         } else if (session.loading) {
             CircularProgressIndicator(Modifier.size(32.dp).semantics { contentDescription = "Loading still" })
@@ -244,7 +244,7 @@ private fun PlaceControls(session: StoryPlaceSession, tv: Boolean, modifier: Mod
         Text(heading, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
             color = Color.White, style = MaterialTheme.typography.titleMedium)
         Text(explanation, Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            color = Color(0xFFB9C9CF), style = MaterialTheme.typography.bodyMedium)
+            color = ModernBrowseTheme.Muted, style = MaterialTheme.typography.bodyMedium)
         when {
             error != null -> {
                 if (session.canRetry) Button(session::retry, primary) { Text("Try again") }

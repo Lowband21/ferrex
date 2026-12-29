@@ -1,27 +1,34 @@
 package com.ferrex.android.ui.connections
 
-import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
 import coil.ImageLoader
 import coil.decode.DataSource
 import coil.request.SuccessResult
+import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.appearance.LocalSelectedBackground
+import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.browse.PhoneShellDestination
+import com.ferrex.android.core.collections.CollectionCaller
+import com.ferrex.android.core.collections.CollectionIdentity
+import com.ferrex.android.core.collections.CollectionInspection
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.collections.CollectionMember
+import com.ferrex.android.core.collections.CollectionOwner
+import com.ferrex.android.core.collections.CollectionSaveState
+import com.ferrex.android.core.collections.CollectionSnapshot
+import com.ferrex.android.core.collections.CollectionSummary
+import com.ferrex.android.core.collections.CollectionVersion
 import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.detail.DetailImageSet
 import com.ferrex.android.core.detail.DetailLoadResult
@@ -37,6 +44,7 @@ import com.ferrex.android.core.watch.ContinueWatchingCard
 import com.ferrex.android.core.watch.ContinueWatchingProgressState
 import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchRepositoryState
+import com.ferrex.android.ui.Covers
 import com.ferrex.android.ui.detail.PhoneDetailScreen
 import com.ferrex.android.ui.home.AuthenticatedPhoneShell
 import com.ferrex.android.ui.home.HomeDestinationContent
@@ -48,7 +56,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.robolectric.RuntimeEnvironment
 
 /** Local films, in the same order for the real Home, Details and Connections views. */
-internal class ConnectionPosters(private val library: String) {
+internal class ConnectionPosters(private val library: String, covers: Covers = Covers.Real) {
     private val films = listOf(
         Triple("arrival", "Arrival", "2016"),
         Triple("blade-runner-2049", "Blade Runner 2049", "2017"),
@@ -82,8 +90,7 @@ internal class ConnectionPosters(private val library: String) {
             val url = chain.request.data as String
             require(images.values.any { it.url == url })
             val file = File("../../../design/assets/curated-cinema-001", url.substringAfter("art/"))
-            val pixels = requireNotNull(BitmapFactory.decodeFile(file.path)) { file.absolutePath }
-            SuccessResult(BitmapDrawable(chain.request.context.resources, pixels), chain.request, DataSource.MEMORY)
+            SuccessResult(BitmapDrawable(chain.request.context.resources, covers.read(file)), chain.request, DataSource.MEMORY)
         }) }.build()
 
     val health = AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null)
@@ -102,6 +109,35 @@ internal class ConnectionPosters(private val library: String) {
         }
         HomeFeatureState(HomeStatus.Ready, "Home", "", rows)
     }
+
+    /** The same evening with three films under way. */
+    val watching = home.copy(rows = listOf(HomeFeatureRow("continue", "Continue watching", "", HomeRowKind.ContinueWatching, HomeRowState.Ready,
+        libraryCards.drop(3).take(3).mapIndexed { index, card ->
+            HomeFeatureCard(card, card.route, ContinueWatchingCard(card.stableKey, card.title, card.subtitle, "${70 - index * 20} min left",
+                .25f * (index + 1), ContinueWatchingProgressState.InProgress, card.imageKey, card.route),
+                playRoute = card.route, playLabel = "Resume")
+        })) + home.rows)
+
+    /** A collection of the first three films. */
+    fun shelf(id: String): CollectionSaveState {
+        val members = cards.mapIndexed { index, card ->
+            val media = CollectionMediaId("movie", card.route.mediaId)
+            CollectionMember(media.itemKey, media, card.title, card.subtitle, index)
+        }
+        return CollectionSaveState(inspection = CollectionInspection("night", id, "After dark",
+            CollectionCaller(null, "collections"), loading = false, snapshot = CollectionSnapshot(id, members, 1)))
+    }
+
+    /** Three collections to choose from. */
+    val shelves = CollectionSaveState(destinations = listOf("After dark", "Slow and quiet", "For a Sunday").mapIndexed { index, title ->
+        CollectionSummary(CollectionIdentity("00000000-0000-4000-8000-00000000003$index"), title, "manual",
+            CollectionOwner("user", "00000000-0000-4000-8000-000000000001"), CollectionVersion(1))
+    })
+
+    /** For pages on which nobody looks for connections. */
+    fun entry(scope: ServerCacheScope) = ConnectionEntry(scope, ConnectionReader(object : MediaSearchTransport {
+        override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("Search")
+    }), 1uL, null, mutableStateMapOf()) { true }
 
     fun session(scope: ServerCacheScope) =
         testSession(scope.canonicalServerUrl, CurrentUser(requireNotNull(scope.userId), "Viewer"))
@@ -147,17 +183,13 @@ internal class ConnectionPosters(private val library: String) {
             coverage = ConnectionCoverage(9, 8, 0, 0, 0, 0, 0), authority = grant)
     }
 
-    // The signed-in shell already supplies a background. Use its base color
-    // without starting the application-owned preference and image workers.
+    /** The signed-in shell puts the picture behind the pages. */
     @Composable
-    fun HomeBackground(content: @Composable () -> Unit) {
-        Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas)) {
-            CompositionLocalProvider(LocalSelectedBackground provides true, content = content)
-        }
-    }
+    fun HomeBackground(content: @Composable () -> Unit) = SelectedBackgroundHost(enabled = true) { content() }
 
     @Composable
-    fun Home(entry: ConnectionEntry, overrides: HomePresentationActions? = null, dialog: Boolean = false) {
+    fun Home(entry: ConnectionEntry, overrides: HomePresentationActions? = null, dialog: Boolean = false,
+        feature: HomeFeatureState = home) {
         val session = remember(entry) { session(entry.scope) }
         val actions = overrides ?: actions(entry) { _, _ -> error("Unexpected front action") }.copy(
             onSave = { _, _, _, _ -> error("Unexpected Save") },
@@ -166,7 +198,7 @@ internal class ConnectionPosters(private val library: String) {
             AuthenticatedPhoneShell(PhoneShellDestination.Home, {}, connection = health, modalVisible = entry.visible || dialog,
                 onManageHome = {}) { padding ->
                 HomeDestinationContent(rememberLazyListState(), padding, session, health, null,
-                    LibraryFreshness.Fresh(libraryCards.size, 1), home, images, true, loader, entry.scope,
+                    LibraryFreshness.Fresh(libraryCards.size, 1), feature, images, true, loader, entry.scope,
                     {}, actions.onDetails, {}, {}, {}, {}, {}, actions)
             }
         }

@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.ui.components.PhonePageColumn
+import com.ferrex.android.core.appearance.pageGround
 import com.ferrex.android.core.home.*
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
@@ -46,7 +47,7 @@ internal fun PhoneHomeManagementScreen(
     PhoneHomeRecoveryContext(recovery)
     if (recovery == null) feature.message?.let { FerrexFeedback("Manage Home", it, kind = FeedbackKind.WarningToast) }
     // Match the bounded phone/tablet workspace policy used by Account.
-    Column(Modifier.fillMaxSize().padding(contentPadding).background(ModernBrowseTheme.Canvas)
+    Column(Modifier.fillMaxSize().padding(contentPadding).background(pageGround())
         .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 800.dp).fillMaxWidth().testTag("phone-home-management")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = feature.onCancel) { Text("Back") }

@@ -474,7 +474,7 @@ private fun Quiet(text: String, modifier: Modifier = Modifier) =
 /** The words beside it say the same. */
 @Composable
 private fun Progress(share: Float) =
-    LinearProgressIndicator({ share }, Modifier.fillMaxWidth().padding(vertical = 4.dp).clearAndSetSemantics {})
+    LinearProgressIndicator({ share }, Modifier.fillMaxWidth().padding(vertical = 4.dp).clearAndSetSemantics {}, color = ModernBrowseTheme.Progress)
 
 /** [about] says what stops, since there can be many of these buttons. */
 @Composable

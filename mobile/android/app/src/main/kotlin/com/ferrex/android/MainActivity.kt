@@ -25,6 +25,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import com.ferrex.android.core.appearance.WindowInLook
+import com.ferrex.android.core.appearance.awaitLook
 import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
 import com.ferrex.android.core.diagnostics.AndroidDisplayDiagnostics
 import com.ferrex.android.navigation.FerrexNavGraph
@@ -76,6 +78,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        awaitLook((application as FerrexDiagnosticsApplication).look)
         applyNativeQaWindow(intent)
         if (intent?.action == FerrexPlaybackService.ACTION_OPEN_PLAYBACK) playbackOpen++
         enableEdgeToEdge(
@@ -105,6 +108,7 @@ class MainActivity : ComponentActivity() {
         })[PlaybackSessionViewModel::class.java]
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
+            WindowInLook(window)
             val host = connectedPlayback.host
             LaunchedEffect(host) {
                 merge(host.updates, host.controlChanges, snapshotFlow { host.presentationVisit })

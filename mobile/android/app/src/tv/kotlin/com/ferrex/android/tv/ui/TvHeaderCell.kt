@@ -33,14 +33,16 @@ internal val TvBrowseControlsHeight = 34.dp
 
 /** The rule spans the flexible non-clickable region as well as the cells. */
 internal fun Modifier.tvHeaderRow(contextual: Boolean = false): Modifier =
-    background(if (contextual) Color(0xFF0D171E) else Color(0xFF111D25)).drawWithContent {
+    background(headerGround(contextual)).drawWithContent {
         drawContent()
         // Resolve alpha against the row, never against each selected/focused cell.
-        val background = if (contextual) Color(0xFF0D171E) else Color(0xFF111D25)
+        val background = headerGround(contextual)
         val thickness = 1.dp.roundToPx().toFloat().coerceAtLeast(1f)
         drawRect(ModernBrowseTheme.Muted.copy(alpha = .24f).compositeOver(background),
             Offset(0f, size.height - thickness), Size(size.width, thickness))
     }
+
+private fun headerGround(contextual: Boolean) = if (contextual) ModernBrowseTheme.HeaderContext else ModernBrowseTheme.HeaderCell
 
 /** An entire rectangular header cell is the hit target; focus stays inside its dividers. */
 @Composable
@@ -86,7 +88,7 @@ internal fun TvHeaderCell(
             selected = false,
             presentation = TvControlPresentation.Compact.copy(minHeight = 0.dp, contentPadding = PaddingValues(horizontal = if (iconOnly) 0.dp else 14.dp)),
             containerShape = RectangleShape,
-            containerColor = if (layoutChoice && selected) Color(0xFF2B4852) else if (focused || selected) ModernBrowseTheme.Teal.copy(alpha = .12f) else Color.Transparent,
+            containerColor = if (layoutChoice && selected) ModernBrowseTheme.HeaderChosen else if (focused || selected) ModernBrowseTheme.Teal.copy(alpha = .12f) else Color.Transparent,
             contentColor = tint,
             showFocusDecoration = false,
             testTag = testTag,

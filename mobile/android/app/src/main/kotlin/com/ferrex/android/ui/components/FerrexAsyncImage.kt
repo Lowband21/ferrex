@@ -25,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -55,6 +54,7 @@ import com.ferrex.android.core.mediaart.MediaArtObject
 import com.ferrex.android.core.mediaart.MediaArtRequest
 import com.ferrex.android.core.mediaart.MediaArtVisualState
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 typealias FerrexImageFallback = MediaArtFallback
 
@@ -191,11 +191,11 @@ private fun Modifier.mediaArtGrounding(
 /** The caller supplies an explicitly missing poster slot; this component never resolves an image. */
 @Composable
 fun FerrexCompactMissingPoster(modifier: Modifier = Modifier, contentDescription: String? = null) {
-    Box(modifier.clip(RoundedCornerShape(2.dp)).background(Color(0xFF102129)).semantics {
+    Box(modifier.clip(RoundedCornerShape(2.dp)).background(ModernBrowseTheme.Drawer).semantics {
         stateDescription = "Missing artwork"
         this.contentDescription = contentDescription ?: "Missing poster"
     }, contentAlignment = Alignment.Center) {
-        BrowseIcon("image", size = 20.dp, tint = Color(0xFFB3C0C2))
+        BrowseIcon("image", size = 20.dp, tint = ModernBrowseTheme.Muted)
     }
 }
 
@@ -207,13 +207,13 @@ fun FerrexCompactTvMissingPoster(modifier: Modifier = Modifier, contentDescripti
 
 @Composable
 private fun CompactMissingPoster(label: String, inset: Dp, modifier: Modifier, contentDescription: String?) {
-    Box(modifier.clip(RoundedCornerShape(2.dp)).background(Color(0xFF102129)).semantics {
+    Box(modifier.clip(RoundedCornerShape(2.dp)).background(ModernBrowseTheme.Drawer).semantics {
         stateDescription = "Missing artwork"
         contentDescription?.let { this.contentDescription = it }
     }, contentAlignment = Alignment.Center) {
         Text(label, modifier = Modifier.padding(inset),
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
-            color = Color(0xFFB3C0C2), textAlign = TextAlign.Center, maxLines = 2)
+            color = ModernBrowseTheme.Muted, textAlign = TextAlign.Center, maxLines = 2)
     }
 }
 

@@ -13,9 +13,13 @@ import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.FerrexApiClient
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
+import com.ferrex.android.core.appearance.LookKeeper
+import com.ferrex.android.core.appearance.LookSession
+import com.ferrex.android.core.appearance.OkHttpLookTransport
 import com.ferrex.android.core.auth.AuthDurabilityCoordinator
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.connection.ConnectionHost
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.collections.CollectionCredentials
@@ -58,12 +62,14 @@ import com.ferrex.android.navigation.RouteRestoreBinding
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 internal class AndroidAuthDependencies(
     applicationContext: Context,
     deviceName: String,
+    private val look: LookKeeper,
 ) : AndroidSessionServices {
     private val context = applicationContext.applicationContext
     val serverConfig = ServerConfig()
@@ -394,6 +400,10 @@ internal class AndroidAuthDependencies(
         }
     }
 
+    private fun lookSession(session: SignedInSession?) =
+        session?.let { LookSession(it.serverUrl, it.user.id, it.sessionKey, confirmed = it.online) }
+    private val lookTransport = OkHttpLookTransport(httpClient, authInterceptor) { lookSession(connection.session.value) }
+
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private val reconnectNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = connection.networkAvailable()
@@ -412,6 +422,7 @@ internal class AndroidAuthDependencies(
 
     private val playbackVisibility = com.ferrex.android.core.playback.PlaybackActivityVisibility { visible ->
         connectedPlaybackRoot?.visibilityChanged(visible)
+        look.inFront(visible)
     }
 
     private var started = false
@@ -450,6 +461,9 @@ internal class AndroidAuthDependencies(
                 collectionSaveController.scope(membership)
                 collectionAuthoringController.bind(authoring)
             }
+        }
+        authScope.launch(Dispatchers.Main.immediate) {
+            look.follow(connection.session.map(::lookSession), lookTransport, authInterceptor.credentialRevision)
         }
     }
 

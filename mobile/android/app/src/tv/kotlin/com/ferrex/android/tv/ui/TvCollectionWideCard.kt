@@ -15,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.geometry.Offset
@@ -28,6 +27,7 @@ import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.ui.components.FerrexCompactArtPlaceholder
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Approved 044 Wide card; immutable server/cache content and explicit existing actions only. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -60,9 +60,9 @@ internal fun TvCollectionWideCard(
     var hasFocus by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier.onFocusChanged { hasFocus = it.hasFocus },
-        color = Color(0xFF111B23),
+        color = ModernBrowseTheme.Card,
         shape = RoundedCornerShape(4.dp),
-        border = BorderStroke(1.dp, if (hasFocus) Color(0xFF85C6C8) else Color(0xFF293C44)),
+        border = BorderStroke(1.dp, if (hasFocus) ModernBrowseTheme.Teal else ModernBrowseTheme.CardLine),
     ) {
         TvWideMaterial(card, images, imageLoader, scope, artworkHeight = artworkHeight) {
                 Column(Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp)) {
@@ -92,9 +92,9 @@ internal fun TvCollectionWideCard(
                         TvCompactButton(playLabel, onClick = { onPlay?.invoke() }, enabled = onPlay != null,
                             role = TvActionRole.Primary, focusRequester = playRequester,
                             contentDescription = "$playLabel $semanticTitle", testTag = playTag, onFocused = onPlayFocused,
-                            containerColor = Color(0xFFB77A53).copy(alpha=if(onPlay==null) 0.3f else 1f),
+                            containerColor = ModernBrowseTheme.PlayAction.copy(alpha=if(onPlay==null) 0.3f else 1f),
                             containerShape = RoundedCornerShape(2.dp),
-                            contentColor = Color(0xFFF2F2EB).copy(alpha=if(onPlay==null) 0.38f else 1f)) {
+                            contentColor = ModernBrowseTheme.OnPlayAction.copy(alpha=if(onPlay==null) 0.38f else 1f)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                                 TvCollectionActionIcon(play=true)
                                 TvCompactText(playLabel, TvCompactTextRole.Body, color=LocalContentColor.current)
@@ -102,9 +102,9 @@ internal fun TvCollectionWideCard(
                         }
                         TvCompactButton("Details", onDetails, focusRequester = detailsRequester, enabled = detailsEnabled,
                             contentDescription = "Details for $semanticTitle", testTag = detailsTag, onFocused = onDetailsFocused,
-                            containerColor = Color(0xFF1B343C).copy(alpha=if(detailsEnabled) 1f else 0.3f),
+                            containerColor = ModernBrowseTheme.DetailsAction.copy(alpha=if(detailsEnabled) 1f else 0.3f),
                             containerShape = RoundedCornerShape(2.dp),
-                            contentColor = Color(0xFFF2F2EB).copy(alpha=if(detailsEnabled) 1f else 0.38f)) {
+                            contentColor = ModernBrowseTheme.Text.copy(alpha=if(detailsEnabled) 1f else 0.38f)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                                 TvCollectionActionIcon(play=false)
                                 TvCompactText("Details", TvCompactTextRole.Body, color=LocalContentColor.current)

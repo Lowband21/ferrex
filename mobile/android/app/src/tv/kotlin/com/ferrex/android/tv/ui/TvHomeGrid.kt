@@ -22,7 +22,6 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -484,11 +483,11 @@ internal fun TvBrowseHeader(
                         onFocused = { focusRestorer.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key) },
                         testTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key))
                 }
-                Row(Modifier.background(Color(0xFF081116)).selectableGroup().drawWithContent {
+                Row(Modifier.background(ModernBrowseTheme.Header).selectableGroup().drawWithContent {
                     drawContent()
                     val stroke = 1.dp.roundToPx().toFloat().coerceAtLeast(1f)
-                    drawRect(Color(0xFF33434C), Offset.Zero, Size(stroke, size.height))
-                    drawRect(Color(0xFF33434C), Offset(size.width - stroke, 0f), Size(stroke, size.height))
+                    drawRect(ModernBrowseTheme.HeaderRule, Offset.Zero, Size(stroke, size.height))
+                    drawRect(ModernBrowseTheme.HeaderRule, Offset(size.width - stroke, 0f), Size(stroke, size.height))
                 }) {
                     if (!iconOnly) Text("View", Modifier.width(viewLabelWidth).align(Alignment.CenterVertically).padding(horizontal = 14.dp),
                         style = style, color = ModernBrowseTheme.Muted, maxLines = 1, softWrap = false)
@@ -706,7 +705,7 @@ private fun TvGridControlPanelOverlay(
     TvScaledDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false,
         securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
-        Surface(color=androidx.compose.ui.graphics.Color(0xFF102129)) {
+        Surface(color=ModernBrowseTheme.Drawer) {
         Box(
             modifier = Modifier
                 .width(420.dp)

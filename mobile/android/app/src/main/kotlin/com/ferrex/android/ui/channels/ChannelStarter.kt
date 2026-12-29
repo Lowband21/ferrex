@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** New channels have no title or cover yet. The same choices appear on phone and TV. */
 internal enum class ChannelStarter(val key: String, val title: String, val detail: String, val ink: Color) {
@@ -40,7 +41,7 @@ internal fun StarterArtwork(choice: ChannelStarter, modifier: Modifier) {
         val ink = choice.ink
         val wide = size.width > size.height * 1.5f
         val edge = size.minDimension
-        drawRect(Brush.linearGradient(listOf(Color(0xFF102029), ink.copy(alpha = .32f))))
+        drawRect(Brush.linearGradient(listOf(ModernBrowseTheme.Drawer, ink.copy(alpha = .32f))))
         if (wide) repeat(6) { band ->
             drawCircle(ink.copy(alpha = .64f - .1f * band), edge * (.19f + .14f * band),
                 Offset(size.width * 1.04f, size.height * .8f), style = Stroke(edge * .052f))
@@ -97,8 +98,8 @@ internal fun StarterArtwork(choice: ChannelStarter, modifier: Modifier) {
                     drawRoundRect(ink, Offset(10f, 14f), Size(42f, 30f), CornerRadius(5f), style = stroke)
                     play(29f, 29f)
                     drawCircle(ink, 12f, Offset(46f, 44f))
-                    line(40f, 44f, 52f, 44f, Color(0xFF13212C))
-                    line(46f, 38f, 46f, 50f, Color(0xFF13212C))
+                    line(40f, 44f, 52f, 44f, ModernBrowseTheme.Card)
+                    line(46f, 38f, 46f, 50f, ModernBrowseTheme.Card)
                 }
             }
         }

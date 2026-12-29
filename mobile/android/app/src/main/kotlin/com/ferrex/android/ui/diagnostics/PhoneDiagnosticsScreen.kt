@@ -16,7 +16,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.components.PhonePageColumn
+import com.ferrex.android.core.appearance.SelectedBackgroundPage
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
 import com.ferrex.android.core.diagnostics.AndroidDisplayDiagnostics
 import com.ferrex.android.core.diagnostics.DiagnosticsActionStatus
@@ -170,10 +170,7 @@ fun PhoneDiagnosticsScreen(
 
     DiagnosticsFeedback(panelState.exportStatus)
     DiagnosticsFeedback(panelState.clearStatus)
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
+    SelectedBackgroundPage {
         PhonePageColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 32.dp),
             listModifier = Modifier.testTag(PhoneDiagnosticsPresentation.RootTag),

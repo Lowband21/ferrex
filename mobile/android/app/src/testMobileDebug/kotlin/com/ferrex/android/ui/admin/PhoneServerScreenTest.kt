@@ -5,8 +5,10 @@ import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsProperties
 import com.ferrex.android.core.admin.SampleServer
 import com.ferrex.android.core.admin.ServerSample
+import com.ferrex.android.core.admin.ServerSample.administrator
 import com.ferrex.android.core.admin.ServerSample.answer
 import com.ferrex.android.core.admin.ServerSample.playback
+import com.ferrex.android.core.admin.ServerSample.troubled
 import com.ferrex.android.core.admin.directConnection
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.browse.PhoneShellDestination
@@ -43,22 +45,12 @@ class PhoneServerScreenTest {
     @Before fun before() = TimeZone.setDefault(TimeZone.getTimeZone("GMT+1"))
     @After fun after() = TimeZone.setDefault(zone)
 
-    private val administrator = "/users/self/permissions" to
-        { answer("""{"user_id":"self","roles":[{"id":"role","name":"admin"}],"permissions":{"libraries:scan":true}}""") }
-
     private fun noConsole(server: SampleServer) =
         "The server shows no console at ${server.address}, where settings, backups, people and logs would be. " +
             "It may need an update, or a proxy in front of it may let only the apps through."
 
     private fun server(vararg more: Pair<String, () -> MockResponse>, direct: ServerConfig? = null) =
         SampleServer(administrator, *more, direct = direct)
-    private fun troubled(direct: ServerConfig? = null) = server(
-        "/admin/health" to { answer(ServerSample.health) },
-        "/admin/playback" to { answer(playback(ServerSample.anna, ServerSample.ben, ServerSample.clara)) },
-        "/admin/libraries" to { answer(ServerSample.libraries(ServerSample.scan("running"))) },
-        "/admin/jobs" to { answer(ServerSample.jobs) },
-        direct = direct,
-    )
 
     @Test fun theSignLeadsToTheScreenAndSomebodyIsStoppedAfterAYes() = troubled().use { server ->
         server.answers["/admin/playback/stop"] = {

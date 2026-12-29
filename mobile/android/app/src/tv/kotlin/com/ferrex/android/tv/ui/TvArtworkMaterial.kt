@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -16,6 +15,7 @@ import com.ferrex.android.core.image.*
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.mediaart.*
 import com.ferrex.android.ui.components.*
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** One displayed occurrence, using the existing scoped decode/cache/reducer and exact binding. */
 internal class TvArtworkMaterial(val art: MediaArtObject, val resolution: ImageResolution?,
@@ -40,7 +40,7 @@ internal fun TvArtworkReadingPlane(material: TvArtworkMaterial, modifier: Modifi
     Box(modifier.clipToBounds().background(phoneWideMissingBackdropColor(prepared?.seed?.argb))) {
         if (bitmap != null) {
             Image(bitmap, null, Modifier.matchParentSize().graphicsLayer { scaleY = -1f; alpha = .42f }, contentScale = ContentScale.Crop)
-            Box(Modifier.matchParentSize().background(Color(0xB80A1117)))
+            Box(Modifier.matchParentSize().background(ModernBrowseTheme.Canvas.copy(alpha = 0xB8 / 255f)))
         }
         content()
     }

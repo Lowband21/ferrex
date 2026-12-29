@@ -9,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.appearance.SelectedBackgroundHost
+import com.ferrex.android.core.appearance.pageGround
 import com.ferrex.android.ui.home.*
 import com.ferrex.android.ui.search.PhoneSearchPanel
 import com.ferrex.android.ui.search.PhoneSearchPresentation
@@ -28,7 +30,7 @@ internal fun PhoneApprovedAuthoringDialogs(
 ) {
     val mainVisible by rememberUpdatedState(channelSelection == null && feature.home != null && feature.name == null && !feature.adding)
     if (feature.home != null) PhoneBrowseEditorDialog(onDismissRequest = channelSelection?.onBack ?: feature.home.onCancel) {
-        ModernBrowseTypography {
+        ModernBrowseTypography { SelectedBackgroundHost(enabled = true) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 if (channelSelection != null) PhoneHomeChannelSelectionScreen(channelSelection)
                 else PhoneHomeManagementScreen(feature.home.let { original -> original.copy(
@@ -47,11 +49,11 @@ internal fun PhoneApprovedAuthoringDialogs(
                         onChoose = { if (mainVisible) original.onChoose() },
                         onRemove = original.onRemove?.let { remove -> ({ if (mainVisible) remove() }) }) })
             }
-        }
+        } }
     }
     if (feature.adding) PhoneBrowseEditorDialog(onDismissRequest = feature.cancelAdd) {
-        ModernBrowseTypography {
-            Surface(Modifier.fillMaxSize(), color = ModernBrowseTheme.Canvas, contentColor = ModernBrowseTheme.Text) {
+        ModernBrowseTypography { SelectedBackgroundHost(enabled = true) {
+            Surface(Modifier.fillMaxSize(), color = pageGround(), contentColor = ModernBrowseTheme.Text) {
                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         TextButton(onClick = feature.cancelAdd) { Text("Back") }
@@ -60,7 +62,7 @@ internal fun PhoneApprovedAuthoringDialogs(
                     PhoneSearchPanel(search, Modifier.weight(1f), rowActionLabel = "Add")
                 }
             }
-        }
+        } }
     }
     feature.name?.let { name ->
         ModernBrowseTypography {

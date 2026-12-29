@@ -7,7 +7,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -18,6 +17,7 @@ import com.ferrex.android.core.mediaart.*
 import com.ferrex.android.core.search.PhoneSearchRow
 import com.ferrex.android.core.search.SearchResultRow
 import com.ferrex.android.ui.search.PhoneSearchArtwork
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Opaque to the composition leaf: a source-fenced displayed decode, never a load operation. */
 internal class PhoneSearchRowArtwork internal constructor(
@@ -50,7 +50,7 @@ internal fun PhoneSearchResultMaterial(artwork: PhoneSearchRowArtwork, modifier:
         if (bitmap != null) {
             Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize().graphicsLayer { scaleY = -1f; alpha = .42f })
-            Box(Modifier.matchParentSize().background(Color(0xB80A1117)))
+            Box(Modifier.matchParentSize().background(ModernBrowseTheme.Canvas.copy(alpha = 0xB8 / 255f)))
         }
         content()
     }

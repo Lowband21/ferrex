@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ferrex.android.core.appearance.pageGround
 import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -35,7 +36,7 @@ internal fun PhoneHomeChannelSelectionScreen(
     // Directory/display/summary membership never replaces or prunes the saved configuration.
     val rows = binding.selectedChannelIds + binding.choices.map { it.channelId }.filterNot(selected::contains)
     ModernBrowseTypography {
-        Column(modifier.fillMaxSize().padding(contentPadding).background(ModernBrowseTheme.Canvas)
+        Column(modifier.fillMaxSize().padding(contentPadding).background(pageGround())
             .windowInsetsPadding(WindowInsets.navigationBars).testTag("phone-home-channel-selection")) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {

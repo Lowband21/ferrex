@@ -29,6 +29,7 @@ import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.ui.artwork.EntityArtwork
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.artwork.ChannelCover
 
 /** Register the active source action with the TV shell across form changes. */
@@ -336,7 +337,8 @@ private fun LineupLimit(value: Int, maximum: Int, picks: Int, enabled: Boolean, 
             contentDescription = "Lineup limit"
             stateDescription = titleLimitLabel(value)
         }, valueRange = 1f..maximum.toFloat(), steps = maximum - 2, enabled = enabled,
-            colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
+            colors = SliderDefaults.colors(thumbColor = ModernBrowseTheme.Progress, activeTrackColor = ModernBrowseTheme.Progress,
+                activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
         FilledTonalIconButton({ change(value + 1) }, modifier = Modifier.channelFocus(), enabled = enabled && value < maximum) {
             Text("+", Modifier.clearAndSetSemantics { contentDescription = "Increase lineup limit" },
                 style = MaterialTheme.typography.titleLarge)

@@ -51,14 +51,7 @@ internal abstract class ConnectionsScreenFixture {
     protected val requests = mutableListOf<JsonObject>()
 
     protected val shelfId = "00000000-0000-4000-8000-000000000003"
-    protected fun shelfState(art: ConnectionPosters): CollectionSaveState {
-        val members = art.cards.mapIndexed { index, card ->
-            val id = CollectionMediaId("movie", card.route.mediaId)
-            CollectionMember(id.itemKey, id, card.title, card.subtitle, index)
-        }
-        return CollectionSaveState(inspection = CollectionInspection("night", shelfId, "After dark",
-            CollectionCaller(null, "collections"), loading = false, snapshot = CollectionSnapshot(shelfId, members, 1)))
-    }
+    protected fun shelfState(art: ConnectionPosters) = art.shelf(shelfId)
 
     protected fun show(
         tv: Boolean, cinema: Boolean = false, path: Boolean = false, pair: Boolean = false,

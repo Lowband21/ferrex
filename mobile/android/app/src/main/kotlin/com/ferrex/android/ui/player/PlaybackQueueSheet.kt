@@ -36,6 +36,7 @@ import com.ferrex.android.core.playback.PlaybackQueueArtwork
 import com.ferrex.android.ui.components.RemoteDialogFocus
 import com.ferrex.android.ui.components.PhonePageColumn
 import com.ferrex.android.ui.components.remoteFocusRing
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import com.ferrex.presentation.core.Queue
 import com.ferrex.presentation.core.QueueEntry
@@ -208,7 +209,8 @@ private fun QueueRow(row: QueueEntry, tv: Boolean, image: ImageResolution?, artw
                 val caption = if (number != null && artwork != null && row.imageKey() != null) "$number  ·  $status" else status
                 Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 if (row.isCurrent && row.progressBp != null) LinearProgressIndicator(
-                    progress = { row.progressBp!!.toFloat() / 10_000f }, modifier = Modifier.fillMaxWidth().height(3.dp))
+                    progress = { row.progressBp!!.toFloat() / 10_000f }, modifier = Modifier.fillMaxWidth().height(3.dp),
+                    color = ModernBrowseTheme.Progress)
             }
         }
     }

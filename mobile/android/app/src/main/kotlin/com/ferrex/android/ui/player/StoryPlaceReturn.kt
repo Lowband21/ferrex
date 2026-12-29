@@ -21,6 +21,7 @@ import com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot
 import com.ferrex.android.core.playback.PlayIntentSession
 import com.ferrex.android.core.playback.PlaybackPlayerState
 import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.presentation.core.Authority
 import com.ferrex.presentation.core.Readiness
 
@@ -128,11 +129,12 @@ internal fun StoryReturnButton(action: StoryReturnAction, tv: Boolean, modifier:
         ticket.failed -> "Couldn’t return. Retry ${ticket.position}"
         else -> "Return to ${ticket.position}"
     }
+    val ground = ModernBrowseTheme.Canvas.copy(alpha = 0xEA / 255f)
     Button(
         onClick = action.activate,
         enabled = !ticket.pending,
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xEA0B171E), contentColor = Color.White,
-            disabledContainerColor = Color(0xEA0B171E), disabledContentColor = Color.White),
+        colors = ButtonDefaults.buttonColors(containerColor = ground, contentColor = Color.White,
+            disabledContainerColor = ground, disabledContentColor = Color.White),
         modifier = modifier.heightIn(min = 48.dp).storyFocus(tv).testTag("place:return"),
     ) {
         Text(if (tv && !ticket.pending) "↑  $label" else label)

@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.api.SetupStatus
+import com.ferrex.android.core.appearance.SelectedBackgroundPage
 import com.ferrex.android.core.auth.ConnectResult
 import com.ferrex.android.core.auth.LoginResult
 import com.ferrex.presentation.core.Availability
@@ -302,10 +302,7 @@ fun PhoneRecoverableScreen(
 
 @Composable
 private fun PhoneSurface(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
+    SelectedBackgroundPage {
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier

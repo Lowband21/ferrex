@@ -275,9 +275,8 @@ class RemoteRuntimeIdentityIntegrationTest {
         private val http = OkHttpClient()
         private val durability = AuthDurabilityCoordinator(storage)
         private val api = object : FerrexApi by unexpected<FerrexApi>() {
-            override suspend fun devicePasswordLogin(username: String, password: String, deviceInfo: DeviceInfo,
-                rememberDevice: Boolean, binding: AuthRequestBinding): ApiResult<AuthTokens> = ApiResult.Success(
-                AuthTokens("fixture-token", "fixture-refresh", sessionId = uuid(8), deviceSessionId = uuid(9), userId = user.id))
+            override suspend fun deviceLogin(request: DevicePasswordLoginRequest, binding: AuthRequestBinding): ApiResult<AuthTokens> =
+                ApiResult.Success(AuthTokens("fixture-token", "fixture-refresh", sessionId = uuid(8), deviceSessionId = uuid(9), userId = user.id))
             override suspend fun currentUser(binding: AuthRequestBinding): ApiResult<CurrentUser> = ApiResult.Success(user)
         }
         val auth = AuthManager(api, storage, config, credentials, TokenRefreshAuthenticator(config, credentials),

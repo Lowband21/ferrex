@@ -50,6 +50,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.ferrex.android.core.artwork.*
 import com.ferrex.android.ui.components.RemoteDialogFocus
 import com.ferrex.android.ui.components.remoteFocusRing
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.BackdropImageSize
@@ -86,6 +87,7 @@ private fun ArtworkSlider(
         true
     } else Modifier
     Slider(value, adjust, valueRange = range, enabled = enabled,
+        colors = SliderDefaults.colors(thumbColor = ModernBrowseTheme.Progress, activeTrackColor = ModernBrowseTheme.Progress),
         modifier = arrows.remoteFocusRing(remote).semantics { contentDescription = description })
 }
 

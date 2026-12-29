@@ -104,6 +104,7 @@ fun rememberTheaterPlateResolvedBackdropState(
         fallbackContext.posterColor,
         fallbackContext.themeColor,
         fallbackContext.defaultColor,
+        fallbackContext.ground,
     ) {
         TheaterPlateSourceContext.backdrop(
             request = resolution.key,
@@ -113,6 +114,7 @@ fun rememberTheaterPlateResolvedBackdropState(
             posterColor = fallbackContext.posterColor,
             themeColor = fallbackContext.themeColor,
             defaultColor = fallbackContext.defaultColor,
+            ground = fallbackContext.ground,
         )
     }
     val cacheKey = remember(scope.directoryName, resolution.key.cacheKey, resolution.token, viewport) {

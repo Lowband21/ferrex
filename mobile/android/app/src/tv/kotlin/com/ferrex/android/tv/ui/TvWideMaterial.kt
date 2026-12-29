@@ -38,7 +38,7 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
             if (entry.channelId != null) com.ferrex.android.ui.components.ChannelArtworkLabel(Modifier.align(Alignment.TopStart))
             entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
                 Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
-                    drawRect(ModernBrowseTheme.DetailsAction); drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
+                    drawRect(ModernBrowseTheme.DetailsAction); drawRect(ModernBrowseTheme.Progress, size = size.copy(width = size.width * progress))
                 }
             }
         }

@@ -40,6 +40,7 @@ import com.ferrex.android.core.admin.SampleServer
 import com.ferrex.android.core.admin.ServerSample
 import com.ferrex.android.core.admin.ServerWatch
 import com.ferrex.android.core.api.CurrentUser
+import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.core.connection.testSession
@@ -48,6 +49,8 @@ import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.LibraryFreshness
+import com.ferrex.android.ui.Covers
+import com.ferrex.android.ui.OpenPage
 import com.ferrex.android.ui.artwork.ArtworkUi
 import com.ferrex.android.ui.artwork.LocalArtworkUi
 import com.ferrex.android.ui.home.AuthenticatedPhoneShell
@@ -71,7 +74,8 @@ import org.robolectric.shadows.ShadowDialog
  * the requests of real threads, one frame after the other.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = PhoneShellDestination.AccountServer) : AutoCloseable {
+internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = PhoneShellDestination.AccountServer,
+    covers: Covers = Covers.Real) : OpenPage {
     private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     private val root get() = activity.get().window.decorView
     private val metrics = activity.get().resources.displayMetrics
@@ -100,12 +104,14 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
             var destination by remember { mutableStateOf(start) }
             val watch = rememberServerWatch(session, transport)
             ServerGlance(watch, online = true)
-            Artwork {
+            Artwork(covers) {
                 FerrexTheme {
-                    AuthenticatedPhoneShell(destination, { destination = it }, connection = session.connectionRecoveryUi(),
-                        serverCalls = watch.calls) { padding ->
-                        if (destination == PhoneShellDestination.AccountServer) PhoneAccountWorkspace(session, transport, padding,
-                            {}, {}, {}, {}, {}, {}, null, {}, null, session.connectionRecoveryUi(), LibraryFreshness.Empty)
+                    SelectedBackgroundHost(enabled = true) {
+                        AuthenticatedPhoneShell(destination, { destination = it }, connection = session.connectionRecoveryUi(),
+                            serverCalls = watch.calls) { padding ->
+                            if (destination == PhoneShellDestination.AccountServer) PhoneAccountWorkspace(session, transport, padding,
+                                {}, {}, {}, {}, {}, {}, null, {}, null, session.connectionRecoveryUi(), LibraryFreshness.Empty)
+                        }
                     }
                 }
             }
@@ -121,7 +127,7 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
     private fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
 
-    fun settle() = repeat(6) {
+    override fun settle() = repeat(6) {
         Snapshot.sendApplyNotifications()
         effects.scheduler.runCurrent()
         clock.sendFrame(++frame * 32_000_000L)
@@ -228,6 +234,15 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
         settle()
     }
 
+    override fun shot(): Bitmap {
+        height = metrics.heightPixels
+        rest()
+        return drawn().also {
+            height = everything
+            settle()
+        }
+    }
+
     /** Until the account page has the answer to its own request, and nothing moves any more. */
     fun rest() {
         for (look in 1..1_000) {
@@ -238,9 +253,10 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
         repeat(5) { settle() }
     }
 
+    private fun drawn() = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { draw(Canvas(it)) }
+
     private fun keep(file: File) {
-        val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        draw(Canvas(image))
+        val image = drawn()
         file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
         image.recycle()
     }
@@ -279,14 +295,15 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
 
 /** Pictures that nobody has the rights to: colours of an evening, another one for each film. */
 @Composable
-private fun Artwork(content: @Composable () -> Unit) {
+private fun Artwork(covers: Covers, content: @Composable () -> Unit) {
     val artwork = remember {
         val keys = (1..3).map { ImageRequestKey(ServerSample.id(it), BrowseImageCategory.Backdrop, BackdropImageSize.W300) }
         val loader = ImageLoader.Builder(RuntimeEnvironment.getApplication())
             .dispatcher(Dispatchers.Unconfined).interceptorDispatcher(Dispatchers.Unconfined)
             .components { add(coil.intercept.Interceptor { chain ->
                 val number = (chain.request.data as String).substringAfterLast('/').toInt()
-                SuccessResult(BitmapDrawable(chain.request.context.resources, evening(number)), chain.request, DataSource.MEMORY)
+                val picture = if (covers == Covers.Real) evening(number) else covers.read(File(""))
+                SuccessResult(BitmapDrawable(chain.request.context.resources, picture), chain.request, DataSource.MEMORY)
             }) }.build()
         ArtworkUi(null, keys.withIndex().associate { (at, key) ->
             key to ImageResolution.Ready(key, "https://films.invalid/$at", "token")

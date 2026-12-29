@@ -28,7 +28,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ferrex.android.ui.theme.ColorToken
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
+import com.ferrex.android.ui.theme.Look
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -82,6 +84,9 @@ import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateResolvedBackdrop
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theaterplate.rememberTheaterPlateResolvedBackdropState
+import com.ferrex.android.ui.theaterplate.stageColor
+import com.ferrex.android.ui.theaterplate.stageGround
+import com.ferrex.android.ui.theaterplate.stageTone
 import com.ferrex.android.ui.theaterplate.toTheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.tokens
 
@@ -130,7 +135,7 @@ internal fun HomeDestinationContent(
         val availableHeight = maxHeight
         val viewport = remember(maxWidth, maxHeight) { TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value) }
         val density = FerrexStageDensityFamily.forViewport(viewport)
-        val stageContext = remember(viewport, connectionStatus.online, freshness.label) { homeStageSourceContext(viewport, connectionStatus, freshness) }
+        val stageContext = remember(viewport, connectionStatus.online, freshness.label, Look.colors) { homeStageSourceContext(viewport, connectionStatus, freshness) }
         val candidates = remember(homeFeature) { HomeBackdropModels.candidatesFromCards(homeFeature.cards) }
         val backdropState = remember(candidates, imageResolutions, connectionStatus.online, freshness.label) {
             HomeBackdropModels.resolveStage(candidates, imageResolutions, homeStageHasStaleOrOfflineState(connectionStatus, freshness))
@@ -376,23 +381,24 @@ internal fun homeStageSourceContext(
     source = TheaterPlateImageSource.fallback(TheaterPlateImageSourceKind.GeneratedFallback),
     viewport = viewport,
     themeColor = homeStageSeedColor(connectionStatus, freshness),
-    defaultColor = TheaterPlateColor.DefaultStage,
+    defaultColor = stageGround(),
+    ground = stageGround(),
 )
 
 internal fun homeStageSeedColor(
     connectionStatus: AuthenticatedConnectionUi,
     freshness: LibraryFreshness,
 ): TheaterPlateColor = when {
-    !connectionStatus.online -> TheaterPlateColor.rgb(51, 65, 85)
-    freshness is LibraryFreshness.ErrorRetryable -> TheaterPlateColor.rgb(127, 29, 29)
-    freshness is LibraryFreshness.CorruptRebuilding -> TheaterPlateColor.rgb(49, 46, 129)
-    freshness is LibraryFreshness.SeriesCacheIncomplete && freshness.syncInProgress -> TheaterPlateColor.rgb(56, 189, 248)
+    !connectionStatus.online -> stageColor(ColorToken.SlateLine)
+    freshness is LibraryFreshness.ErrorRetryable -> stageColor(ColorToken.StatusErrorDim)
+    freshness is LibraryFreshness.CorruptRebuilding -> stageColor(ColorToken.PrivateVioletDim)
+    freshness is LibraryFreshness.SeriesCacheIncomplete && freshness.syncInProgress -> stageColor(ColorToken.SignalBlue)
     freshness is LibraryFreshness.StaleOffline ||
-        freshness is LibraryFreshness.SeriesCacheIncomplete && !freshness.paused -> TheaterPlateColor.rgb(71, 85, 105)
-    freshness is LibraryFreshness.Fresh -> TheaterPlateColor.rgb(22, 78, 99)
-    freshness is LibraryFreshness.Syncing -> TheaterPlateColor.rgb(56, 189, 248)
-    LibraryFreshness.Empty == freshness -> TheaterPlateColor.rgb(30, 41, 59)
-    else -> TheaterPlateColor.DefaultStage
+        freshness is LibraryFreshness.SeriesCacheIncomplete && !freshness.paused -> stageTone(TheaterPlateColor.rgb(71, 85, 105), near = ColorToken.SlateLine)
+    freshness is LibraryFreshness.Fresh -> stageColor(ColorToken.SignalCyanDim)
+    freshness is LibraryFreshness.Syncing -> stageColor(ColorToken.SignalBlue)
+    LibraryFreshness.Empty == freshness -> stageColor(ColorToken.PosterFallback)
+    else -> stageGround()
 }
 
 internal fun homeStageHasStaleOrOfflineState(

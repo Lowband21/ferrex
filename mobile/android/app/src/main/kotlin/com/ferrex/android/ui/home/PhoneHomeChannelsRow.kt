@@ -18,7 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -160,8 +159,8 @@ private fun PhoneHomeChannelCard(
         card?.sourceCount == 0 -> "No programmes scheduled"
         else -> "No current programme"
     }
-    Surface(modifier.testTag("phone-home-channel:$id"), color = Color(0xFF111B23),
-        shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, Color(0xFF293C44))) {
+    Surface(modifier.testTag("phone-home-channel:$id"), color = ModernBrowseTheme.Card,
+        shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, ModernBrowseTheme.CardLine)) {
         Column {
             Column(Modifier.fillMaxWidth().clickable(enabled = actions?.onOpen != null, role = Role.Button,
                 onClick = { actions?.onOpen?.invoke() }).semantics {
@@ -206,13 +205,13 @@ private fun PhoneHomeChannelCard(
                         .semantics { contentDescription = "${play.label} $title" }
                         .testTag("phone-home-channel-play:$id"), contentAlignment = Alignment.Center) {
                         Row(Modifier.height(faceHeight).background(ModernBrowseTheme.PlayAction.copy(alpha = if (play.enabled) 1f else .4f), RoundedCornerShape(2.dp))
-                            .border(1.dp, Color(0xFF52656B), RoundedCornerShape(2.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                            .border(1.dp, ModernBrowseTheme.BadgeLine, RoundedCornerShape(2.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                             Canvas(Modifier.size(16.dp)) {
                                 drawPath(Path().apply { moveTo(size.width * .22f, size.height * .12f); lineTo(size.width * .88f, size.height * .5f)
-                                    lineTo(size.width * .22f, size.height * .88f); close() }, ModernBrowseTheme.Text)
+                                    lineTo(size.width * .22f, size.height * .88f); close() }, ModernBrowseTheme.OnPlayAction)
                             }
-                            Text(play.label, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, color = ModernBrowseTheme.Text)
+                            Text(play.label, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, color = ModernBrowseTheme.OnPlayAction)
                         }
                     }
                 }

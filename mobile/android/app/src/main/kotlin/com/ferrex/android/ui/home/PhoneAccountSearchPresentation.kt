@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import com.ferrex.android.core.appearance.LocalSelectedBackground
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.PhoneShellDestination
@@ -29,6 +30,7 @@ import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theaterplate.tokens
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.Look
 
 @Composable
 internal fun SearchDestinationContent(
@@ -57,7 +59,7 @@ internal fun SearchDestinationContent(
         }
         val density = remember(viewport) { FerrexStageDensityFamily.forViewport(viewport) }
         val searchFreshness = LibraryFreshness.Empty
-        val stageContext = remember(viewport, connectionStatus.online) {
+        val stageContext = remember(viewport, connectionStatus.online, Look.colors) {
             homeStageSourceContext(viewport, connectionStatus, searchFreshness)
         }
         val stageAnalysis = remember(analyzer, stageContext) { analyzer.analyzeMissingBackdrop(stageContext) }
@@ -78,6 +80,7 @@ internal fun SearchDestinationContent(
                 .testTag(FerrexQaTags.Phone.Search),
             contentDescription = "Search",
             showStateLabel = false,
+            paintBackground = !LocalSelectedBackground.current,
             contentPadding = if (compactEditing) PaddingValues(horizontal = density.tokens().outerPaddingHorizontal) else null,
         ) {
             PhoneSearchPanel(

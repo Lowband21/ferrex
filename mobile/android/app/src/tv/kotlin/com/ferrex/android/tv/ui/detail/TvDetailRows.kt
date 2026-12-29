@@ -178,7 +178,7 @@ internal fun TvEpisodeRail(row: CouchRow, episodes: List<DetailRailItem>, couch:
                     if (progress >= 1f) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp).background(ModernBrowseTheme.Canvas.copy(alpha = .8f), CircleShape),
                         contentAlignment = Alignment.Center) { BrowseIcon("check", size = 12.dp, tint = ModernBrowseTheme.Teal) }
                     else if (progress > 0f) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(ModernBrowseTheme.Canvas.copy(alpha = .7f))) {
-                        Box(Modifier.fillMaxWidth(progress).height(3.dp).background(ModernBrowseTheme.Teal))
+                        Box(Modifier.fillMaxWidth(progress).height(3.dp).background(ModernBrowseTheme.Progress))
                     }
                 }
                 Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {

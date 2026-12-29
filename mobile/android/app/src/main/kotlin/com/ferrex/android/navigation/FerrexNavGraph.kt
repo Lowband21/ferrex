@@ -12,11 +12,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.ferrex.android.core.appearance.selectedBackground
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.connection.ConnectionHost
@@ -157,7 +159,8 @@ internal fun FerrexNavGraph(
         return
     }
 
-    NavHost(navController = navController, startDestination = FerrexRoutes.LOADING) {
+    // Pages fade into each other here, above one picture that stays as it is.
+    NavHost(navController = navController, startDestination = FerrexRoutes.LOADING, modifier = Modifier.selectedBackground()) {
         composable(FerrexRoutes.LOADING) { PhoneLoadingScreen() }
         composable(FerrexRoutes.SERVER) {
             PhoneServerConnectScreen(

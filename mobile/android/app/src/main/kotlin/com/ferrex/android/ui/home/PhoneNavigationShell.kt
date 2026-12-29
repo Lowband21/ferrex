@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ferrex.android.core.appearance.LocalSelectedBackground
+import com.ferrex.android.core.appearance.pageGround
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.ui.admin.ServerIconSign
@@ -60,7 +60,7 @@ import com.ferrex.android.ui.qa.browseViewportDiagnostics
 // bar keeps 40dp cells: at 37dp its icons felt cramped.
 private val PhoneShellHeaderHeight = 40.dp
 private val PhoneBrowseHeaderHeight = 43.dp
-private val PhoneHeaderDivider = ModernBrowseTheme.Muted.copy(alpha = .24f).compositeOver(ModernBrowseTheme.Canvas)
+private val PhoneHeaderDivider get() = ModernBrowseTheme.Muted.copy(alpha = .24f).compositeOver(ModernBrowseTheme.Canvas)
 private val BrowseLibraryNameSize = 16.sp
 // Line heights of the library name and its count: tight enough for the 43dp bar at font scale 1.
 private val BrowseLibraryNameLine = 20.sp
@@ -185,7 +185,7 @@ internal fun AuthenticatedPhoneShell(
                 }
                 Scaffold(
                     modifier = Modifier.fillMaxSize().browseViewportDiagnostics("phone-root"),
-                    containerColor = if (LocalSelectedBackground.current) Color.Transparent else ModernBrowseTheme.Canvas,
+                    containerColor = pageGround(),
                     contentColor = ModernBrowseTheme.Text,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     bottomBar = { companionStrip?.invoke() },
@@ -379,13 +379,13 @@ private fun PhoneBrowseLibraryPicker(header: PhoneBrowseHeaderPresentation, enab
 @Composable
 private fun PhoneBrowseHeaderControls(header: PhoneBrowseHeaderPresentation, cellWidth: Dp, enabled: Boolean) {
     Row(Modifier.fillMaxHeight().testTag(FerrexQaTags.Phone.LibraryTabs), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.fillMaxHeight().background(Color(0xFF081116)).headerCell().drawWithContent {
+        Row(Modifier.fillMaxHeight().background(ModernBrowseTheme.Header).headerCell().drawWithContent {
             drawContent()
             drawLine(PhoneHeaderDivider, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx())
         }.selectableGroup()) {
             listOf(PhoneLibraryViewMode.Wide, PhoneLibraryViewMode.Posters).forEach { mode ->
                 Box(Modifier.width(cellWidth).fillMaxHeight().drawWithContent {
-                        if (header.layout == mode) drawRect(Color(0xFF2B4852))
+                        if (header.layout == mode) drawRect(ModernBrowseTheme.HeaderChosen)
                         drawContent()
                         if (header.layout == mode) drawRect(ModernBrowseTheme.Teal, Offset(0f, size.height - 3.dp.toPx()), Size(size.width, 3.dp.toPx()))
                     }

@@ -1,6 +1,5 @@
 package com.ferrex.android.core.detail
 
-import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import coil.ImageLoader
 import coil.decode.DataSource
@@ -20,6 +19,7 @@ import com.ferrex.android.core.watch.WatchNextEpisode
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchSeasonStatus
 import com.ferrex.android.core.watch.WatchSeriesStatus
+import com.ferrex.android.ui.Covers
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import org.robolectric.RuntimeEnvironment
@@ -28,14 +28,13 @@ import org.robolectric.RuntimeEnvironment
  * A movie part way through, and a series on its second season with the third episode under way, drawn with
  * the design system's own artwork.
  */
-internal class SampleDetails {
+internal class SampleDetails(covers: Covers = Covers.Real) {
     val scope = verifiedTestScope("https://tv.invalid", "11111111-1111-4111-8111-111111111111", listOf(LIBRARY))
     val loader = ImageLoader.Builder(RuntimeEnvironment.getApplication())
         .dispatcher(Dispatchers.Unconfined).interceptorDispatcher(Dispatchers.Unconfined)
         .components { add(coil.intercept.Interceptor { chain ->
             val file = File(ART, (chain.request.data as String).substringAfter("art/"))
-            SuccessResult(BitmapDrawable(chain.request.context.resources, BitmapFactory.decodeFile(file.path)),
-                chain.request, DataSource.MEMORY)
+            SuccessResult(BitmapDrawable(chain.request.context.resources, covers.read(file)), chain.request, DataSource.MEMORY)
         }) }.build()
 
     val poster = key("poster", BrowseImageCategory.Poster)

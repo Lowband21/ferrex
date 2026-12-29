@@ -337,7 +337,7 @@ private fun StandardTvPosterCardContent(
             entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
                 Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
                     drawRect(ModernBrowseTheme.DetailsAction)
-                    drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
+                    drawRect(ModernBrowseTheme.Progress, size = size.copy(width = size.width * progress))
                 }
             }
         }
@@ -365,7 +365,7 @@ private fun RowTvPosterCardContent(
             entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
                 Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
                     drawRect(ModernBrowseTheme.DetailsAction)
-                    drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
+                    drawRect(ModernBrowseTheme.Progress, size = size.copy(width = size.width * progress))
                 }
             }
         }
