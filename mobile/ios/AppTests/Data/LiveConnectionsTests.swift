@@ -487,6 +487,37 @@ final class LiveConnectionsTests: XCTestCase {
         }
     }
 
+    private func gray(_ image: CGImage, at y: Int) throws -> UInt8 {
+        let sample = try XCTUnwrap(image.cropping(to: CGRect(x: 42, y: y, width: 1, height: 1)))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                              bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return try XCTUnwrap(context.data).load(as: UInt8.self)
+    }
+
+    @MainActor
+    func testCreditGlassTintsOnlyTheBackdropAndRespectsOpaqueRendering() throws {
+        func render(_ background: Color, opaque: Bool) throws -> CGImage {
+            let view = CreditGlass.surface(opaque: opaque)
+                .frame(width: 90, height: 90)
+                .background(background)
+                .overlay { Color.white.frame(width: 24, height: 16) }
+                .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            return try XCTUnwrap(renderer.cgImage)
+        }
+        let dark = try render(.black, opaque: false)
+        let bright = try render(.white, opaque: false)
+        let transmission = try Int(gray(bright, at: 24)) - Int(gray(dark, at: 24))
+        XCTAssertTrue((40...210).contains(transmission))
+        XCTAssertGreaterThan(try gray(dark, at: 45), 250)
+        XCTAssertEqual(try gray(dark, at: 45), try gray(bright, at: 45))
+        XCTAssertEqual(try gray(render(.black, opaque: true), at: 24),
+                       try gray(render(.white, opaque: true), at: 24))
+    }
+
     @MainActor
     func testCreditDrawerRevealsTheTopWithoutShrinkingThePoster() throws {
         let now = Date()
@@ -524,12 +555,7 @@ final class LiveConnectionsTests: XCTestCase {
             return try XCTUnwrap(renderer.cgImage)
         }
         func light(_ image: CGImage, at y: Int) throws -> Bool {
-            let sample = try XCTUnwrap(image.cropping(to: CGRect(x: 42, y: y, width: 1, height: 1)))
-            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
-                                                  bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(),
-                                                  bitmapInfo: CGImageAlphaInfo.none.rawValue))
-            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            return try XCTUnwrap(context.data).load(as: UInt8.self) > 128
+            try gray(image, at: y) > 128
         }
         let half = try render(0.5)
         XCTAssertEqual(half.height, 120)

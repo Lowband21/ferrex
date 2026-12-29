@@ -62,9 +62,14 @@ struct CreditDrawer: ViewModifier {
             .padding(.horizontal, 16)
             .clipped()
             .contentShape(.interaction, Rectangle())
+            .overlay(alignment: .top) {
+                if lift > 0 && height != 0 {
+                    CreditGlass.edge
+                }
+            }
             .overlay(alignment: .bottom) {
                 if lift > 0 && height != 0 {
-                    Rectangle().fill(DetailPalette.line).frame(height: 1)
+                    CreditGlass.foot
                 }
             }
             .padding(.horizontal, -16)
@@ -160,11 +165,17 @@ struct DetailCreditRow: View {
     @State private var headingHeight: CGFloat = 46
     @State private var alignedRevision: UUID?
     @ScaledMetric(relativeTo: .headline) private var titleHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var portraitHeight: CGFloat = 144
+    private static let inset: CGFloat = 16
 
     // scrollTo aligns the same point in the label and in the viewport.
     // Leave the compact title and a small reading gap above the evidence.
     private var clearance: CGFloat {
-        max(44, titleHeight) + 12 + (selected ? min(176, viewport.height * 0.24) : 0)
+        // The portrait, name and role grow with Dynamic Type. Keep room
+        // for both the selected person and the first title on small screens.
+        let limit = viewport.height * (type.isAccessibilitySize ? 0.37 : 0.24)
+        let space = portraitHeight + DetailRailView.creditGap + Self.inset
+        return max(44, titleHeight) + 12 + (selected ? min(space, limit) : 0)
     }
 
     private var anchor: UnitPoint {
@@ -227,21 +238,8 @@ struct DetailCreditRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 16)
-        .background {
-            DetailPalette.raised
-                .overlay {
-                    LinearGradient(colors: [DetailPalette.accent.opacity(0.12), .clear],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                }
-                .overlay(alignment: .top) {
-                    Rectangle().fill(DetailPalette.accent.opacity(selected ? 0.7 : 0.35)).frame(height: 1)
-                }
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(DetailPalette.line).frame(height: 1)
-                }
-                .padding(.horizontal, -16)
-        }
+        .padding(.vertical, Self.inset)
+        .background { CreditGlass().padding(.horizontal, -16) }
         .onChange(of: selectedPage, initial: true) { _, selection in
             guard let selection, source.current else { return }
             alignedRevision = selection.revision
@@ -282,6 +280,10 @@ struct DetailCreditRow: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                        .frame(width: 32, height: 32)
+                        .background(.white.opacity(0.07), in: Circle())
+                        .overlay { Circle().strokeBorder(.white.opacity(0.24), lineWidth: 1) }
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }

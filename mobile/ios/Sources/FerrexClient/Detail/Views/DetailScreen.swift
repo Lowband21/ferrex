@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import FerrexDesign
 import FerrexPresentationCore
 
@@ -49,6 +50,7 @@ struct DetailScreen: View {
     @Environment(\.scenePhase) private var scene
     @State private var credits = DetailCredits()
     @State private var compactHeader = false
+    @State private var creditLight: (ref: DetailImageRef, image: UIImage)?
     let model: DetailPageModel
     let images: (any DetailImageSource)?
     @State private var storyFor: (shown: DetailShownActions, access: DetailStoryAccess)?
@@ -157,8 +159,10 @@ struct DetailScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         if content.hero.backdrop != nil {
                             DetailHeroView(hero: content.hero, title: content.title, images: images,
-                                           ratio: max(16 / 9, viewport.width / max(106, viewport.height * 0.36)))
-                                .padding(.bottom, -48)
+                                           ratio: max(16 / 9, viewport.width / max(106, viewport.height * 0.36))) { ref, image in
+                                creditLight = image.map { (ref: ref, image: $0) }
+                            }
+                            .padding(.bottom, -48)
                         } else {
                             Color.clear.frame(height: 52)
                         }
@@ -257,6 +261,11 @@ struct DetailScreen: View {
                                             detailImages: images, work: content.title, settled: settled)
                         }
                     }
+                }
+            }
+            .background {
+                if let creditLight, creditLight.ref == content.hero.backdrop {
+                    CreditLight(image: creditLight.image).padding(.horizontal, -16)
                 }
             }
         }
@@ -363,9 +372,10 @@ struct DetailHeroView: View {
     let title: String
     let images: (any DetailImageSource)?
     var ratio: CGFloat = 16 / 9
+    var didLoad: ((DetailImageRef, UIImage?) -> Void)? = nil
 
     var body: some View {
-        DetailArtwork(ref: hero.backdrop, label: nil, placeholder: "film", images: images)
+        DetailArtwork(ref: hero.backdrop, label: nil, placeholder: "film", images: images, didLoad: didLoad)
             .frame(maxWidth: .infinity)
             .aspectRatio(ratio, contentMode: .fit)
             .overlay {

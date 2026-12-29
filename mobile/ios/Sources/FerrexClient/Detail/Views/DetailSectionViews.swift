@@ -233,12 +233,22 @@ struct DetailRailView: View {
     var creditSource: DetailCreditSource? = nil
     var attached = false
     @ScaledMetric(relativeTo: .body) private var profileSize: CGFloat = 64
+    @ScaledMetric(relativeTo: .caption) private var twoNameLines: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 148
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            DetailSectionTitle(text: rail.title)
+            if rail.card == .profile {
+                HStack(spacing: 12) {
+                    DetailSectionTitle(text: rail.title).layoutPriority(1)
+                    LinearGradient(colors: [DetailPalette.muted.opacity(0.38), .clear],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(height: 1).accessibilityHidden(true)
+                }
+            } else {
+                DetailSectionTitle(text: rail.title)
+            }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
@@ -274,7 +284,12 @@ struct DetailRailView: View {
                     line.addLine(to: CGPoint(x: item.midX, y: end))
                 }
                 .stroke(DetailPalette.accent, lineWidth: 2)
+                LinearGradient(colors: [.clear, DetailPalette.accent, .clear],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: min(152, 2 * min(item.midX + 16, proxy.size.width + 16 - item.midX)), height: 2)
+                    .position(x: item.midX, y: end)
                 Circle().fill(DetailPalette.accent)
+                    .overlay { Circle().strokeBorder(.white.opacity(0.7), lineWidth: 1) }
                     .frame(width: 7, height: 7)
                     .position(x: item.midX, y: end)
             }
@@ -303,17 +318,18 @@ struct DetailRailView: View {
         case .profile:
             let selected = item.personID != nil && item.id == selectedID
             let diameter = profileSize
-            let profile = VStack(spacing: 6) {
+            let profile = VStack(spacing: 5) {
                 DetailArtwork(ref: item.art, label: nil, placeholder: "person.fill", images: images,
                               initials: ConnectionStyle.initials(item.title))
                     .frame(width: profileSize, height: profileSize)
                     .clipShape(Circle())
-                    .overlay { if selected { Circle().strokeBorder(DetailPalette.accent, lineWidth: 2) } }
+                    .overlay { CreditPortraitRim(selected: selected) }
                 Text(item.title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(selected ? DetailPalette.accent : DetailPalette.text)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
+                    .frame(minHeight: rail.items.count > 1 ? twoNameLines : nil)
                 if let subtitle = item.subtitle {
                     Text(subtitle)
                         .font(.caption2)
