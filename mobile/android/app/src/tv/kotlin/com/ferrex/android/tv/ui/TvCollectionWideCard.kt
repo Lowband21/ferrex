@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.library.librarySweep
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -78,7 +80,7 @@ internal fun TvCollectionWideCard(
                                 shape = RoundedCornerShape(2.dp), compactMissingPoster = detailsEnabled)
                         }
                         Column(Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            TvCompactText(card.title, TvCompactTextRole.WideTitle, maxLines = 2)
+                            TvCompactText(card.title, TvCompactTextRole.WideTitle, Modifier.librarySweep(underline = true), maxLines = 2)
                             TvCompactText(card.subtitle, TvCompactTextRole.Metadata, maxLines = if (compactMetadata) 1 else 2)
                             if (!compactMetadata && !presentation?.genres.isNullOrEmpty()) TvCompactText(presentation!!.genres.joinToString(" · "), TvCompactTextRole.Metadata, maxLines = 1)
                         }

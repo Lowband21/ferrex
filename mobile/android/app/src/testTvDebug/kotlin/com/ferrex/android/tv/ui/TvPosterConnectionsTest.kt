@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.library.LibraryCursor
+
 import android.app.Application
 import android.view.KeyEvent.KEYCODE_BACK
 import android.view.KeyEvent.KEYCODE_DPAD_CENTER
@@ -25,6 +27,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.browse.BrowseSortField
+import com.ferrex.android.core.browse.BrowseSortGroup
+import com.ferrex.android.core.browse.LibraryGroups
 import com.ferrex.android.core.browse.BrowseViewMode
 import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.LibraryMediaCard
@@ -58,6 +63,45 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class TvPosterConnectionsTest {
+    @Test
+    fun cursorComesAfterPlayAndDetailsAndReturnsToTheFirstTitle() {
+        val library = "00000000-0000-4000-8000-000000000002"
+        val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
+        val posters = ConnectionPosters(library)
+        val cards = posters.libraryCards.sortedBy { it.title }
+        val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Title,
+            cards.mapIndexed { i, card -> BrowseSortGroup(i, card.title.take(1)) }.distinctBy { it.label }, cards.size))
+        val cursor = LibraryCursor(groups)
+        val focus = TvFocusRestorer("browse")
+        val grid = LazyGridState()
+        RenderedScreen {
+            FerrexTheme {
+                RememberTvFocusEntry(focus)
+                Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas).padding(22.dp)) {
+                    TvBrowseMediaGrid(cards, BrowseViewMode.Wide, posters.images, posters.loader,
+                        scope, focus, grid, true, onSelect = { error("Opened Details") }, presentation = { null },
+                        onPlay = { error("Played media") }, playable = { true }, playLabel = { "Play" }, cursor = cursor)
+                }
+            }
+        }.use { screen ->
+            assertTrue(screen.focused().orEmpty().startsWith("Play Annihilation"))
+            screen.press(KEYCODE_DPAD_RIGHT)
+            assertTrue(screen.focused().orEmpty().startsWith("Details for Annihilation"))
+            assertFalse(cursor.remote)
+            repeat(10) { if (!cursor.remote) screen.press(KEYCODE_DPAD_RIGHT) }
+            assertTrue(cursor.remote)
+            val target = (cursor.active + 1).coerceAtMost(groups.last)
+            screen.press(KEYCODE_DPAD_DOWN)
+            assertEquals(target, cursor.active)
+            screen.picture("cursor-tv-wide")
+            screen.press(KEYCODE_DPAD_LEFT)
+            assertFalse(cursor.remote)
+            val focused = screen.nodes().single { it.config.getOrNull(SemanticsProperties.Focused) == true }
+            val label = "Details for " + cards[groups.members(target).first].title
+            assertEquals(listOf(label), focused.config[SemanticsProperties.ContentDescription])
+        }
+    }
+
     @Test
     fun wideBrowseCanTurnOverPlayAndReturnToTheSamePlayTarget() {
         val library = "00000000-0000-4000-8000-000000000002"

@@ -12,6 +12,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.geometry.Rect
@@ -62,23 +65,35 @@ internal class PhonePosterConnectionsTest {
         connected: Boolean = true,
         width: Int = 1080,
         keyboard: Boolean = false,
+        grouped: BrowseSortField? = null,
     ): RenderedScreen {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val art = ConnectionPosters(library)
         val session = art.session(scope)
         val cards = art.libraryCards.map { it.copy(route = it.route.copy(sourceSurface = BrowseSourceSurface.LibraryGrid)) }
+            .let { rows ->
+                when (grouped) {
+                    BrowseSortField.Title -> rows.sortedBy { it.title }
+                    BrowseSortField.ReleaseDate -> rows.sortedByDescending { it.subtitle }
+                    else -> rows
+                }
+            }
         val movies = LibraryInfo(library, "Films", LibraryKind.Movies)
         val server = "00000000-0000-4000-8000-000000000003"
         val binding = LibraryIndexBinding(RouteRestoreBinding(
             RouteRestoreIdentity(session.serverUrl, session.user.id, "grid", server),
             session.sessionKey, "local-order", 1, setOf(library)), 1, 1)
-        val capabilities = LibraryIndexCapabilities(true, true, listOf(BrowseSortField.Title), listOf(BrowseFilterField.MediaType), 1000)
-        val order = ResolvedLibraryQueryIndex(binding, movies, LibraryBrowseQuery(), capabilities,
+        val applied = LibraryBrowseQuery().withSelectedSort(grouped ?: BrowseSortField.Title)
+        val capabilities = LibraryIndexCapabilities(true, true, listOf(applied.sort), listOf(BrowseFilterField.MediaType), 1000)
+        val order = ResolvedLibraryQueryIndex(binding, movies, applied, capabilities,
             LibraryIndexStamp(session.user.id, server, 1, 1, 1, 1),
             cards.map { LibraryCatalogEntry(CollectionMediaId("movie", it.route.mediaId), library) },
-            LibraryPartitionCount(cards.size, cards.size), 1)
+            LibraryPartitionCount(cards.size, cards.size), 1,
+            if (grouped == null) emptyList() else cards.mapIndexed { i, card ->
+                BrowseSortGroup(i, if (grouped == BrowseSortField.ReleaseDate) card.subtitle else card.title.take(1))
+            }.distinctBy { it.label })
         val query = PhoneBrowseQueryPresentation(LibraryBrowseControlsState(library = movies,
-            capabilities = capabilities, order = order), order) {}
+            selection = LibraryBrowseSelection(applied), capabilities = capabilities, order = order), order) {}
         val watch = BulkWatchActions(selection, true) { _, _ -> error("A hold must never mark a title watched") }
         return RenderedScreen(width, 2280, television = false) {
             // Robolectric dispatches keys directly to the activity. Supply
@@ -97,18 +112,157 @@ internal class PhonePosterConnectionsTest {
                 art.HomeBackground {
                     CompositionLocalProvider(LocalBulkWatchActions provides watch) {
                         AuthenticatedPhoneShell(PhoneShellDestination.Libraries, {}, connection = art.health) { padding ->
+                            val mode = remember { mutableStateOf(layout) }
+                            val gridState = key(mode.value) { rememberLazyGridState() }
                             LibraryDestinationContent(padding, art.health, HomeLibraryTab.Movies,
                                 emptyList(), emptyList(), listOf(movies), emptyList(), library, null, {}, {},
                                 movies, null, IndexedMovieCards(cards, 0, 0), emptyList(), query, art.images,
-                                true, art.loader, scope, rememberLazyGridState(), LibraryFreshness.Fresh(cards.size, 1), library,
+                                true, art.loader, scope, gridState, LibraryFreshness.Fresh(cards.size, 1), library,
                                 onSelect = { commands.add("Details ${it.title}") }, onSyncSelected = {}, onClearSelected = {},
-                                onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {}, layout = layout,
+                                onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {}, layout = mode.value, onLayout = { mode.value = it },
                                 onPlay = { commands.add("Play ${it.title}") }, onSave = { commands.add("Save ${it.title}") },
                                 onConnections = if (connected) ({ commands.add("Connections ${it.title}") }) else null)
                         }
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun cursorDragNeighborAndAccessibleJumpLeaveBothCardLayoutsActionable() {
+        for (layout in PhoneLibraryViewMode.entries) grid(layout, grouped = BrowseSortField.Title).use { screen ->
+            fun track() = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-cursor" }
+            val bounds = track().boundsInRoot
+            val x = bounds.center.x
+            screen.touch(ACTION_DOWN, x, bounds.top + 30f)
+            screen.advanceFrames(2)
+            screen.touch(ACTION_MOVE, x, bounds.center.y)
+            screen.advanceFrames(3)
+            screen.touch(ACTION_UP, x, bounds.center.y)
+            screen.advanceFrames(14)
+            assertEquals("F, 1 title", track().config[SemanticsProperties.StateDescription])
+            screen.picture("cursor-phone-$layout")
+            screen.tap("library-group-3")
+            assertEquals("S, 2 titles", track().config[SemanticsProperties.StateDescription])
+            assertTrue(track().config[SemanticsActions.SetProgress].action!!.invoke(4f))
+            screen.settle()
+            assertEquals("T, 3 titles", track().config[SemanticsProperties.StateDescription])
+            assertTrue(commands.isEmpty())
+            assertFalse(selection.active)
+            screen.advanceFrames(100)
+            assertNull(screen.says("library-group-4"))
+            val card = screen.card()
+            val y = maxOf(0f, card.top) + 40f
+            screen.touch(ACTION_DOWN, card.center.x, y)
+            screen.advanceFrames(2)
+            screen.touch(ACTION_UP, card.center.x, y)
+            screen.settle()
+            assertTrue(commands.single().startsWith("Details "))
+            commands.clear()
+        }
+    }
+
+    @Test
+    fun cursorKeepsTheSecondPosterOfAMixedRowWhenOpeningWide() {
+        grid(PhoneLibraryViewMode.Posters, grouped = BrowseSortField.Title).use { screen ->
+            fun track() = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-cursor" }
+            val bounds = track().boundsInRoot
+            screen.touch(ACTION_DOWN, bounds.center.x, bounds.center.y)
+            screen.touch(ACTION_UP, bounds.center.x, bounds.center.y)
+            screen.advanceFrames(100)
+            assertNull(screen.says("library-group-2"))
+            assertEquals("F, 1 title", track().config[SemanticsProperties.StateDescription])
+            val wide = screen.nodes().first { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Wide" }
+            }.boundsInRoot.center
+            screen.touch(ACTION_DOWN, wide.x, wide.y)
+            screen.advanceFrames(2)
+            screen.touch(ACTION_UP, wide.x, wide.y)
+            screen.settle()
+            screen.picture("cursor-phone-reflow")
+            // Read the actual hit target. A title can be in the merged
+            // semantics of a precomposed card outside the visible window.
+            val first = screen.card()
+            assertTrue("Expected a full-width card, got $first", first.width > 800f)
+            assertEquals("F, 1 title", track().config[SemanticsProperties.StateDescription])
+            assertTrue(commands.isEmpty())
+            screen.touch(ACTION_DOWN, first.left + 100, first.top + 80)
+            screen.advanceFrames(2)
+            screen.touch(ACTION_UP, first.left + 100, first.top + 80)
+            screen.settle()
+            assertEquals(listOf("Details Fantastic Mr. Fox"), commands)
+        }
+    }
+
+    @Test
+    fun cursorReleasesTheWideCardAfterShowingItsNeighbors() {
+        grid(PhoneLibraryViewMode.Wide, grouped = BrowseSortField.Title).use { screen ->
+            fun track() = screen.nodes().single {
+                it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-cursor"
+            }
+            val edge = track().boundsInRoot
+            val y = edge.top + edge.height * .75f
+            var neighbor = edge.center
+            screen.picture("sweep-0")
+            screen.touch(ACTION_DOWN, edge.center.x, y)
+            screen.advanceFrames(2)
+            screen.touch(ACTION_UP, edge.center.x, y)
+            // Sample the entry and the stroke, then the quiet interval in
+            // which the neighbors can still be selected and the retraction.
+            var previous = 2
+            for (frame in (4..48 step 4) + (76..92 step 4)) {
+                screen.advanceFrames(frame - previous)
+                previous = frame
+                screen.picture("sweep-$frame")
+                if (frame == 48 || frame == 76) {
+                    assertEquals("S, 2 titles", track().config[SemanticsProperties.StateDescription])
+                    assertNotNull(screen.says("library-group-3"))
+                    val label = screen.nodes().single {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-2"
+                    }
+                    assertNotNull(label.config.getOrNull(SemanticsActions.OnClick))
+                    neighbor = label.boundsInRoot.center
+                }
+            }
+            assertNull(screen.says("library-group-3"))
+            assertTrue(commands.isEmpty())
+            // The F button was over the second backdrop. The same physical
+            // point must now open that card, without jumping back to F.
+            screen.touch(ACTION_DOWN, neighbor.x, neighbor.y)
+            screen.advanceFrames(2)
+            screen.touch(ACTION_UP, neighbor.x, neighbor.y)
+            screen.settle()
+            assertEquals(listOf("Details Stalker"), commands)
+        }
+    }
+
+    @Test
+    fun cursorCancelledYearScrubYieldsToAnOrdinarySwipeInDescendingOrder() {
+        grid(PhoneLibraryViewMode.Wide, grouped = BrowseSortField.ReleaseDate).use { screen ->
+            fun track() = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "library-group-cursor" }
+            val bounds = track().boundsInRoot
+            screen.touch(ACTION_DOWN, bounds.center.x, bounds.center.y)
+            screen.advanceFrames(14)
+            screen.touch(ACTION_CANCEL, bounds.center.x, bounds.center.y)
+            screen.advanceFrames(4)
+            assertEquals("2014, 1 title", track().config[SemanticsProperties.StateDescription])
+            screen.picture("cursor-phone-year")
+            // Swipe on the card side. Releasing the system gesture must leave
+            // the grid in charge of the current year, never a frozen choice.
+            val x = bounds.left * .25f
+            val y = bounds.bottom - 20
+            screen.touch(ACTION_DOWN, x, y)
+            for (step in 1..12) {
+                screen.advanceFrames(2)
+                screen.touch(ACTION_MOVE, x, y - step * bounds.height * .075f)
+            }
+            screen.touch(ACTION_UP, x, y - bounds.height * .9f)
+            screen.settle()
+            val year = track().config[SemanticsProperties.StateDescription].take(4).toInt()
+            assertTrue("Still at $year after swiping down the list", year < 2014)
+            assertTrue(commands.isEmpty())
+            assertFalse(selection.active)
         }
     }
 

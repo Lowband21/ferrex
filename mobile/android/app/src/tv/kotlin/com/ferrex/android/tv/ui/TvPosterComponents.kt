@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.library.librarySweep
+
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
 import com.ferrex.android.ui.connections.PosterShape
@@ -394,7 +396,7 @@ private fun DenseTvPosterCardContent(
     // and keeps the column's full width, which the column count sized for a complete details line.
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.then(if (artworkWidth == null) Modifier else Modifier.widthIn(max = artworkWidth))
-            .fillMaxWidth().clip(TvCompactGeometry.artShape)
+            .fillMaxWidth().clip(TvCompactGeometry.artShape).librarySweep()
             .then(if (focused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
             if (posterContent != null) posterContent()
             else if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(

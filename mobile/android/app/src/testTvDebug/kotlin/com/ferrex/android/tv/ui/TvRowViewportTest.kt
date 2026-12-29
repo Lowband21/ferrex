@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.library.LibraryCursor
+
 import android.app.Application
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -33,6 +35,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.browse.BrowseSortField
+import com.ferrex.android.core.browse.BrowseSortGroup
+import com.ferrex.android.core.browse.LibraryGroups
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.BrowseViewMode
@@ -64,6 +69,47 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class TvRowViewportTest {
+    @Test(timeout = 60_000)
+    fun rightEdgeCanReachAnOffscreenGroupAndReturnWithoutOpeningIt() = withScreen(820, 540, 1f) { screen ->
+        val cards = (1..96).map { n ->
+            LibraryMediaCard("movie$n", "Movie $n", "2026", "Movies",
+                MediaRouteArgs(BrowseMediaType.Movie, "movie$n", "movies", BrowseSourceSurface.LibraryGrid),
+                null, null, null)
+        }
+        val scope = ServerCacheScope.from("https://example.test", "test")
+        val focus = TvFocusRestorer("browse")
+        val grid = LazyGridState()
+        val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Title,
+            listOf(BrowseSortGroup(0, "A"), BrowseSortGroup(61, "M"), BrowseSortGroup(95, "Z")), cards.size))
+        val cursor = LibraryCursor(groups)
+        val index = TvBrowseGridIndex(cards)
+        var opened = false
+        screen.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
+                FerrexTheme {
+                    RememberTvFocusEntry(focus)
+                    TvBrowseMediaGrid(cards, BrowseViewMode.Posters, emptyMap(), null,
+                        scope, focus, grid, true, { opened = true }, { null },
+                        null, { false }, { "Play" }, cursor = cursor)
+                }
+            }
+        }
+        screen.settle()
+        repeat(12) { if (!cursor.remote) screen.press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        assertTrue(cursor.remote)
+        screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("M", groups.label(cursor.active))
+        assertTrue(grid.layoutInfo.visibleItemsInfo.any { it.index == 61 })
+        screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertTrue(grid.layoutInfo.visibleItemsInfo.any { it.index == 95 })
+        screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertFalse(cursor.remote)
+        assertFalse(opened)
+        assertEquals(index.items.last().second.renderKey, focus.state.lastTarget(focus.screen)?.item)
+        screen.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertNotEquals(index.items.last().second.renderKey, focus.state.lastTarget(focus.screen)?.item)
+    }
+
     @Test(timeout = 60_000)
     fun browseDpadFitsWholeRowsAndBackRestoresTheScrolledCard() = withScreen(640, 400, 2f) { screen ->
         val cards = (1..32).map { n ->

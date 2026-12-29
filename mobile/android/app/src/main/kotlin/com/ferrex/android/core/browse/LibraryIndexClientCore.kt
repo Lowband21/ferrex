@@ -25,7 +25,7 @@ import java.util.UUID
  * bindings for the index: client-core decodes the capabilities, builds the request and checks its answer, and what
  * leaves here is plain Kotlin. A read crosses once to build its request (from LibraryIndexController, on its caller's
  * dispatcher, once per applied query), then on the transport's decoding dispatcher once to rebuild it, once for the
- * answer and once per window of at most 256 keys (100,000 keys are 391 windows). No Browse, card or composition path
+ * answer, once for the group boundaries and once per window of at most 256 keys (100,000 keys are 391 windows). No Browse, card or composition path
  * crosses it.
  */
 
@@ -132,7 +132,7 @@ internal fun decodeLibraryIndexAnswer(request: LibraryCatalogRequest, status: In
             }, items, LibraryPartitionCounts(
                 LibraryPartitionCount(summary.movies.total.checkedInt(), summary.movies.matched.checkedInt()),
                 LibraryPartitionCount(summary.series.total.checkedInt(), summary.series.matched.checkedInt()),
-            )))
+            ), handle.sortGroups().map { BrowseSortGroup(it.start.toInt(), it.label) }))
         }
     }
 } catch (_: CatalogIndexAnswerException.Mismatch) {

@@ -90,6 +90,7 @@ internal data class LibraryPartitionCounts(val movies: LibraryPartitionCount, va
  */
 internal data class LibraryCatalogIndex(
     val requestId: String, val stamp: LibraryIndexStamp, val items: List<LibraryCatalogEntry>, val counts: LibraryPartitionCounts,
+    val sortGroups: List<BrowseSortGroup> = emptyList(),
 ) {
     /** The check client-core leaves to its caller: the index was read at this session's account, server and grant. */
     fun belongsTo(binding: LibraryIndexBinding): Boolean =
@@ -102,6 +103,7 @@ internal data class ResolvedLibraryQueryIndex(
     val binding: LibraryIndexBinding, val library: LibraryInfo, val query: LibraryBrowseQuery,
     val capabilities: LibraryIndexCapabilities, val stamp: LibraryIndexStamp,
     val items: List<LibraryCatalogEntry>, val counts: LibraryPartitionCount, val generation: Long,
+    val sortGroups: List<BrowseSortGroup> = emptyList(),
 )
 
 internal data class ResolvedLibraryMovieOrder(

@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.ui.library.librarySweep
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,7 +25,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?,
     scope: ServerCacheScope, modifier: Modifier = Modifier, artworkFocused: Boolean = false, artworkHeight: Dp? = null, content: @Composable BoxScope.() -> Unit) {
     Column(modifier) {
-        Box(Modifier.fillMaxWidth().then(if (artworkHeight == null) Modifier.aspectRatio(16f / 9f) else Modifier.height(artworkHeight)).clip(TvCompactGeometry.artShape)
+        Box(Modifier.fillMaxWidth().then(if (artworkHeight == null) Modifier.aspectRatio(16f / 9f) else Modifier.height(artworkHeight)).clip(TvCompactGeometry.artShape).librarySweep()
             .then(if (artworkFocused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
             if (entry.channelBackdrop != null) com.ferrex.android.ui.artwork.ArtworkImage(entry.channelBackdrop,
                 com.ferrex.android.core.artwork.ArtworkSlot.Backdrop, entry.title, Modifier.fillMaxSize(), channelCover = true)

@@ -125,7 +125,7 @@ internal class LibraryIndexController(
         if (read !is LibraryIndexResult.Success) { forgetCapabilities(); return read.failureOnly() }
         val result = if (read.value.belongsTo(binding)) LibraryIndexResult.Success(ResolvedLibraryQueryIndex(binding, library, canonical,
             capability.value, read.value.stamp, read.value.items,
-            if (kind == BrowseMediaType.Movie) read.value.counts.movies else read.value.counts.series, token))
+            if (kind == BrowseMediaType.Movie) read.value.counts.movies else read.value.counts.series, token, read.value.sortGroups))
         else LibraryIndexResult.Failure("Library index query, identity, scope or completeness did not match")
         if (result !is LibraryIndexResult.Success) forgetCapabilities()
         return synchronized(lock) {

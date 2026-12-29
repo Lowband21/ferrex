@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.components
 
+import com.ferrex.android.ui.library.librarySweep
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Path
@@ -228,7 +230,7 @@ fun FerrexMobileMediaCard(
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         if (posterContent != null) posterContent(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-        else MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
+        else MobileMediaArtwork(art, resolution, imageLoader, fallback, title, Modifier.librarySweep())
         cardState.progressFraction?.let { MobileMediaProgressBar(it, cardState.progressLabel ?: "$title progress") }
         Text(
             title, modifier = Modifier.padding(top = 4.dp),
@@ -397,7 +399,7 @@ fun FerrexMobileWideMediaCard(
         shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, Color(0xFF293C44)),
     ) {
         Column {
-            BoxWithConstraints(Modifier.fillMaxWidth().height(148.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().height(148.dp).librarySweep()) {
                 // The source crops within the 148dp window itself. A forced 16:9 backing zooms
                 // wider artwork before the window clips it; match the actual measured window.
                 val windowAspectRatio = constraints.maxWidth.toFloat() / constraints.maxHeight
@@ -434,7 +436,7 @@ fun FerrexMobileWideMediaCard(
                                 imageState = posterImageState)
                         }
                         Column(modifier = Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp),
+                            Text(title, modifier = Modifier.librarySweep(underline = true), style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp),
                                 color = PhoneMediaColors.Primary, minLines = if (alignActionRows) 2 else 1,
                                 maxLines = if (alignActionRows) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                             if (alignActionRows || !metadata.isNullOrBlank()) {

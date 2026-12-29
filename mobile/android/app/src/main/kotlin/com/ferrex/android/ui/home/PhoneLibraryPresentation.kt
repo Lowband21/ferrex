@@ -2,6 +2,10 @@
 
 package com.ferrex.android.ui.home
 
+import androidx.compose.runtime.CompositionLocalProvider
+import com.ferrex.android.ui.library.LocalLibrarySweep
+import com.ferrex.android.ui.library.PhoneLibraryCursor
+import com.ferrex.android.ui.library.rememberLibraryCursor
 import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.ui.connections.PhonePoster
 import com.ferrex.android.ui.connections.PosterShape
@@ -214,6 +218,7 @@ internal fun LibraryDestinationContent(
                         FerrexStageDensityFamily.Compact, Modifier.fillMaxSize(), onSyncSelected, onClearSelected,
                         onChangeServer, onResetConnection, onOpenDiagnostics)
                 } else {
+                    val cursor = rememberLibraryCursor(queryOrder, activeCards.size)
                     PhonePageGrid(
                         showShortcut = seriesMetadataError == null,
                         columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.fillMaxSize(), gridModifier = Modifier.testTag(FerrexQaTags.Phone.LibraryGrid),
@@ -231,33 +236,37 @@ internal fun LibraryDestinationContent(
 
                             val explore = onConnections?.takeUnless { selection?.active == true }
                             val directSelect = select.takeIf { explore == null && selection != null }
-                            PhonePoster(card.title, scope to card.route, explore?.let { links -> { links(card) } },
-                                onDetails = open.takeUnless { compactMenu }, onSave = onSave?.let { save -> { save(card) } },
-                                onSelect = select.takeIf { selection != null },
-                                shape = if (layout == PhoneLibraryViewMode.Wide) PosterShape.Wide else PosterShape.Portrait,
-                            ) { actions ->
-                                if (layout == PhoneLibraryViewMode.Wide) {
-                                    FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
-                                        mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                                        MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
-                                        card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                        onDetails = open, onPlay = onPlay?.takeUnless {selection?.active==true}?.let { play -> { play(card) } },
-                                        modifier = selectedModifier.then(actions).combinedClickable(onClick = open,
-                                            onLongClick = directSelect, onLongClickLabel = directSelect?.let { "Select ${card.title}" }, role = Role.Button),
-                                        availability = if (onPlay == null) "Open Details to choose playback" else null,
-                                        testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1)
-                                } else {
-                                    FerrexMobileMediaCard(card.title, card.subtitle, null,
-                                        mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                                        card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                        layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
-                                        state = MobileMediaCardState(), onClick = open, onLongClick = directSelect,
-                                        modifier = selectedModifier.then(actions),
-                                        testTag = "browse-member-${card.stableKey}")
+                            CompositionLocalProvider(LocalLibrarySweep provides cursor?.member(index)) {
+                                PhonePoster(card.title, scope to card.route, explore?.let { links -> { links(card) } },
+                                    onDetails = open.takeUnless { compactMenu }, onSave = onSave?.let { save -> { save(card) } },
+                                    onSelect = select.takeIf { selection != null },
+                                    shape = if (layout == PhoneLibraryViewMode.Wide) PosterShape.Wide else PosterShape.Portrait,
+                                ) { actions ->
+                                    if (layout == PhoneLibraryViewMode.Wide) {
+                                        FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
+                                            mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                                            MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
+                                            card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                                            onDetails = open, onPlay = onPlay?.takeUnless {selection?.active==true}?.let { play -> { play(card) } },
+                                            modifier = selectedModifier.then(actions).combinedClickable(onClick = open,
+                                                onLongClick = directSelect, onLongClickLabel = directSelect?.let { "Select ${card.title}" }, role = Role.Button),
+                                            availability = if (onPlay == null) "Open Details to choose playback" else null,
+                                            testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1)
+                                    } else {
+                                        FerrexMobileMediaCard(card.title, card.subtitle, null,
+                                            mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                                            card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                                            layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
+                                            state = MobileMediaCardState(), onClick = open, onLongClick = directSelect,
+                                            modifier = selectedModifier.then(actions),
+                                            testTag = "browse-member-${card.stableKey}")
+                                    }
                                 }
                             }
                         }
                     }
+                    if (cursor != null) PhoneLibraryCursor(cursor, gridState,
+                        headerCount = if (shellPanels == null) 1 else 0, columns = columns)
                 }
                 BrowseSummaryStatus(seriesMetadataLoading, seriesMetadataError, onRetryQuery)
             }
