@@ -212,7 +212,7 @@ struct LibraryContent: View {
                         .padding(.top, 8)
                         .accessibilityLabel(model.accessibleSummary)
                     LibraryGrid(cards: page.cards, layout: model.layout, images: store.images,
-                                viewportKey: key, viewports: store.viewports, canExplore: { card in
+                                viewportKey: key, viewports: store.viewports, groupIndex: page.groupIndex, canExplore: { card in
                         guard let route = card.route, model.viewportKey == key else { return false }
                         return model.route(forCard: card.key) == route
                     }, onPlay: playAction) { (card: BrowseCard) in
@@ -221,7 +221,7 @@ struct LibraryContent: View {
                         navigator.openDetail(route, title: card.title, caller: caller,
                                              leaving: store.anchor(for: .libraries))
                     }
-                    .id(key)
+                    .id([key, page.groupIndex?.requestID ?? ""])
                 }
             }
         } else if model.controls.loading {
@@ -254,6 +254,11 @@ struct LibraryGrid: View {
     let images: any BrowseImageSource
     let viewportKey: String
     let viewports: BrowseViewportRetention
+    let groupIndex: LibraryGroupIndex?
+    @State private var cursor: LibraryCursor
+    @State private var scrollable = false
+    @State private var atEnd = false
+    @State private var leadingPosition: Int?
     let canOpen: (BrowseCard) -> Bool
     let canPlay: (BrowseCard) -> Bool
     let canExplore: (@MainActor (BrowseCard) -> Bool)?
@@ -263,7 +268,8 @@ struct LibraryGrid: View {
     @State private var scrolledID: String?
 
     init(cards: [BrowseCard], layout: BrowseLayout, images: any BrowseImageSource, viewportKey: String,
-         viewports: BrowseViewportRetention,
+         viewports: BrowseViewportRetention, groupIndex: LibraryGroupIndex? = nil,
+         cursor: LibraryCursor = LibraryCursor(),
          canOpen: @escaping (BrowseCard) -> Bool = { $0.route != nil },
          canPlay: @escaping (BrowseCard) -> Bool = { $0.route != nil },
          canExplore: (@MainActor (BrowseCard) -> Bool)? = nil,
@@ -274,6 +280,8 @@ struct LibraryGrid: View {
         self.images = images
         self.viewportKey = viewportKey
         self.viewports = viewports
+        self.groupIndex = groupIndex
+        _cursor = State(initialValue: cursor)
         self.canOpen = canOpen
         self.canPlay = canPlay
         self.canExplore = canExplore
@@ -302,23 +310,107 @@ struct LibraryGrid: View {
     }
 
     var body: some View {
+        let hasGroups = groupIndex != nil
         ScrollViewReader { proxy in
-            PageScrollView(proxy) {
+            PageScrollView(proxy, willReturnToTop: cursor.resumeScrolling) {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                     ForEach(cards) { card in
-                        cell(card).id(card.key)
+                        cell(card)
+                            .background {
+                                if let position = groupIndex?.position(of: card.key) {
+                                    GeometryReader { cell in
+                                        let viewport = cell.bounds(of: .scrollView) ?? .zero
+                                        let visible = viewport.maxY > 0 && viewport.minY < cell.size.height
+                                        Color.clear.preference(key: FirstVisibleCard.self, value: visible ? position : nil)
+                                    }
+                                    .allowsHitTesting(false)
+                                }
+                            }
+                            .id(card.key)
                     }
                 }
                 .scrollTargetLayout()
+                .onPreferenceChange(FirstVisibleCard.self) { [position = $leadingPosition] in
+                    position.wrappedValue = $0
+                }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .onGeometryChange(for: GridMeasurement.self) { frame in
+                    GridMeasurement(frame: frame, enabled: hasGroups)
+                } action: { measurement in
+                    let wasScrollable = scrollable
+                    scrollable = measurement.scrollable
+                    atEnd = measurement.atEnd
+                    follow(leadingPosition, moving: wasScrollable && scrollable)
+                }
             }
+            .scrollIndicators(groupIndex == nil ? .automatic : .hidden)
             .scrollPosition(id: $scrolledID, anchor: .top)
-            .onChange(of: scrolledID) { _, id in record(id) }
+            .onChange(of: scrolledID) { _, id in
+                if !hasGroups { record(id) }
+            }
+            .onChange(of: leadingPosition) { previous, position in
+                guard let position, cards.indices.contains(position) else { return }
+                record(cards[position].key)
+                follow(position, moving: previous != nil && scrollable)
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 5).onChanged { _ in
+                cursor.resumeScrolling()
+            }, including: hasGroups ? .all : .subviews)
+            .overlay(alignment: .trailing) {
+                if let groupIndex, scrollable {
+                    LibraryCursorRail(index: groupIndex, cursor: cursor) { target in
+                        let start = groupIndex.position(for: target)
+                        guard cards.indices.contains(start) else { return }
+                        cursor.choose(groupIndex.ordinal(for: target), stop: target)
+                        proxy.scrollTo(cards[start].key, anchor: .top)
+                        viewports.record(BrowseViewport(item: cards[start].key, index: start), for: viewportKey)
+                    }
+                }
+            }
             .onAppear {
                 if let restoreTarget { proxy.scrollTo(restoreTarget, anchor: .top) }
             }
         }
+    }
+
+    /// The position binding is not guaranteed to publish a new ID during
+    /// accessibility or programmatic movement. Only materialized cards
+    /// contribute, and the grid receives a change only at a row boundary.
+    private struct FirstVisibleCard: PreferenceKey {
+        static let defaultValue: Int? = nil
+        static func reduce(value: inout Int?, nextValue: () -> Int?) {
+            if let next = nextValue() { value = min(value ?? next, next) }
+        }
+    }
+
+    private struct GridMeasurement: Equatable {
+        let scrollable: Bool
+        let atEnd: Bool
+        let step: Int
+
+        init(frame: GeometryProxy, enabled: Bool) {
+            let viewport = frame.bounds(of: .scrollView) ?? .zero
+            // Leave Back to top its existing clearance below the last row.
+            scrollable = enabled && viewport.height > 0 && viewport.minY.isFinite
+                && frame.size.height > viewport.height
+            atEnd = scrollable && viewport.maxY >= frame.size.height - 1
+            step = scrollable ? Int(viewport.minY / 12) : 0
+        }
+    }
+
+    private func follow(_ position: Int?, moving: Bool) {
+        guard let groupIndex, let position else { return }
+        let ordinal = atEnd ? groupIndex.groups.count - 1 : groupIndex.group(at: position)
+        let stop = groupIndex.groups.count == 1 ? (atEnd ? groupIndex.stops - 1 : position) : ordinal
+        cursor.follow(ordinal, moving: moving, stop: stop)
+    }
+
+    private func sweep(for card: BrowseCard) -> Date? {
+        guard let groupIndex, let start = cursor.flash, groupIndex.groups.indices.contains(cursor.active),
+              let position = groupIndex.position(of: card.key),
+              groupIndex.groups[cursor.active].members.contains(position) else { return nil }
+        return start
     }
 
     @ViewBuilder
@@ -331,7 +423,7 @@ struct LibraryGrid: View {
 
     @ViewBuilder
     private func posterCell(_ card: BrowseCard) -> some View {
-        let front = BrowsePosterCard(card: card, images: images, open: openAction(card))
+        let front = BrowsePosterCard(card: card, images: images, open: openAction(card), sweep: sweep(for: card))
         if let admitted = exploreAction(card) {
             front.modifier(TurnablePoster(title: card.title, target: card.route, route: .browse(.libraries),
                                           details: openAction(card), cover: card.poster,
@@ -343,7 +435,7 @@ struct LibraryGrid: View {
 
     private func wideCell(_ card: BrowseCard) -> BrowseWideCard {
         BrowseWideCard(card: card, images: images, open: openAction(card), play: playAction(card),
-                       canExplore: exploreAction(card))
+                       canExplore: exploreAction(card), sweep: sweep(for: card))
     }
 
     /// Recheck the exact occurrence when the user acts on the reverse.
@@ -366,7 +458,7 @@ struct LibraryGrid: View {
     }
 
     private func record(_ id: String?) {
-        guard let id, let index = cards.firstIndex(where: { $0.key == id }) else { return }
+        guard !cursor.pinned, let id, let index = groupIndex?.position(of: id) ?? cards.firstIndex(where: { $0.key == id }) else { return }
         viewports.record(BrowseViewport(item: id, index: index), for: viewportKey)
     }
 }

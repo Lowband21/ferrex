@@ -54,7 +54,7 @@ final class LiveLibraryIndexTests: XCTestCase {
     /// One library's index answer: `keys` of `kind` in `library`, in order.
     private func scoped(_ keys: [String], kind: String = "Movie", library: String = CorpusSession.movies,
                         requestID: String? = nil, policy: Int = 7, total: Int? = nil, other: (Int, Int) = (0, 0),
-                        normalized query: String? = nil) -> NativeResponse {
+                        groups: String = "[]", normalized query: String? = nil) -> NativeResponse {
         let items = keys.map { #"{"library_id":"\#(library)","media_id":{"\#(kind)":"\#($0)"}}"# }
         let positions = keys.indices.map(String.init).joined(separator: ",")
         let own = #"{"matched":\#(keys.count),"total":\#(total ?? keys.count)}"#
@@ -62,7 +62,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         let counts = kind == "Movie" ? #"{"movies":\#(own),"series":\#(rest)}"# : #"{"movies":\#(rest),"series":\#(own)}"#
         let partitions = kind == "Movie" ? #""movies":[\#(positions)],"series":[]"# : #""movies":[],"series":[\#(positions)]"#
         let body = #"{"status":"success","data":{"complete":true,"counts":\#(counts),"items":[\#(items.joined(separator: ","))],"#
-            + #"\#(partitions),"normalized_query":\#(query ?? normalized(library, kind: kind.lowercased())),"#
+            + #"\#(partitions),"sort_groups":\#(groups),"normalized_query":\#(query ?? normalized(library, kind: kind.lowercased())),"#
             + #""observation":{"authority":{"corpus_revision":11,"policy_revision":\#(policy),"server_id":"\#(CorpusSession.server)"},"#
             + #""member_count":\#(keys.count),"ordered_membership_hash":"lab-v1:members","query_hash":"lab-v1:query"},"#
             + #""request_id":"\#(requestID ?? self.requestID)","schema_version":1,"#
@@ -367,12 +367,17 @@ final class LiveLibraryIndexTests: XCTestCase {
     @MainActor
     func testTheJoinKeepsEveryPositionOfTheServersOrder() async throws {
         let (fixture, catalog) = await fixture()
-        fixture.json.answer(indexPath, scoped([id(0x101), id(0x999)]))
+        fixture.json.answer(indexPath, scoped([id(0x101), id(0x999)],
+                                               groups: #"[{"start":0,"label":"A"},{"start":1,"label":"M"}]"#))
         let partialResponse = await catalog.query(LibraryBrowseQuery(), in: movies)
         let partial = try XCTUnwrap(page(partialResponse.outcome))
         XCTAssertEqual(partial.counts, LibraryIndexCounts(total: 2, matched: 2))
         XCTAssertEqual(partial.cards.map(\.title), ["Arrival", "Not cached yet"])
         let uncached = partial.cards[1]
+        let index = try XCTUnwrap(partial.groupIndex)
+        XCTAssertEqual(index.requestID, requestID)
+        XCTAssertEqual(index.position(of: uncached.key), 1)
+        XCTAssertEqual(index.groups[index.group(at: 1)].label, "M")
         XCTAssertEqual(uncached.key, "movie:\(CorpusSession.movies):\(id(0x999))")
         XCTAssertEqual(uncached.subtitle, "Movie")
         XCTAssertEqual(uncached.route, BrowseDetailRoute(kind: .movie, media: BrowseID(id(0x999))!, library: movies.id))

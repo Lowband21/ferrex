@@ -1,0 +1,333 @@
+import Observation
+import SwiftUI
+
+/// One admitted order. Construct this on the index reader's dispatcher once,
+/// including positions for the cards whose artwork hasn't arrived.
+struct LibraryGroupIndex: Hashable, Sendable {
+    struct Group: Hashable, Sendable {
+        let label: String
+        let members: Range<Int>
+
+        var countLabel: String { members.count == 1 ? "1 title" : "\(members.count) titles" }
+    }
+
+    let requestID: String
+    let field: BrowseSortField
+    let groups: [Group]
+    private let positions: [String: Int]
+
+    init?(requestID: String, field: BrowseSortField, starts: [(Int, String)], cards: [BrowseCard]) {
+        guard !cards.isEmpty, starts.first?.0 == 0, starts.count <= cards.count else { return nil }
+        var runs: [Group] = []
+        for (i, (start, label)) in starts.enumerated() {
+            let end = i + 1 < starts.count ? starts[i + 1].0 : cards.count
+            guard start >= 0, start < end, end <= cards.count, !label.isEmpty else { return nil }
+            runs.append(Group(label: label, members: start..<end))
+        }
+        var map = [String: Int](minimumCapacity: cards.count)
+        for (index, card) in cards.enumerated() {
+            guard map.updateValue(index, forKey: card.key) == nil else { return nil }
+        }
+        self.requestID = requestID
+        self.positions = map
+        self.field = field
+        groups = runs
+    }
+
+    func position(of key: String) -> Int? { positions[key] }
+
+    func group(at position: Int) -> Int {
+        var low = 0, high = groups.count
+        while low + 1 < high {
+            let mid = (low + high) / 2
+            if groups[mid].members.lowerBound <= position { low = mid } else { high = mid }
+        }
+        return low
+    }
+
+    // A filtered result can be one long run. Keep the edge useful by
+    // seeking through that run without inventing new labels or pulses.
+    var stops: Int { groups.count == 1 ? groups[0].members.count : groups.count }
+    func ordinal(for stop: Int) -> Int { groups.count == 1 ? 0 : stop }
+    func position(for stop: Int) -> Int { groups.count == 1 ? stop : groups[stop].members.lowerBound }
+
+    func destination(_ fraction: CGFloat) -> Int {
+        Int((min(1, max(0, fraction)) * CGFloat(stops - 1)).rounded())
+    }
+}
+
+/// A deliberate jump keeps its exact group even in a mixed row or when
+/// the final row can't reach the top. The next manual scroll takes over.
+@MainActor @Observable
+final class LibraryCursor {
+    private(set) var active = 0
+    private(set) var stop = 0
+    private(set) var expanded = false
+    private(set) var flash: Date?
+    private(set) var activity = 0
+    private(set) var pinned = false
+    var dragging = false
+
+    func follow(_ ordinal: Int, moving: Bool, stop: Int? = nil) {
+        guard !pinned, !dragging else { return }
+        self.stop = stop ?? ordinal
+        if moving { reveal(ordinal) } else { active = ordinal }
+    }
+
+    func choose(_ ordinal: Int, stop: Int? = nil) {
+        self.stop = stop ?? ordinal
+        pinned = true
+        reveal(ordinal, replay: !dragging)
+    }
+
+    func resumeScrolling() { pinned = false }
+
+    private func reveal(_ ordinal: Int, replay: Bool = false) {
+        if replay || !expanded || active != ordinal { flash = Date() }
+        active = ordinal
+        expanded = true
+        activity &+= 1
+    }
+
+    func endFlash() { flash = nil }
+
+    func collapse() {
+        guard !dragging else { return }
+        expanded = false
+        pinned = false
+        flash = nil
+    }
+
+    func endDrag() {
+        dragging = false
+        activity &+= 1
+    }
+}
+
+private extension BrowseSortField {
+    var marker: String? {
+        switch self {
+        case .title: nil
+        case .dateAdded: "calendar.badge.plus"
+        case .createdAt: "doc"
+        case .releaseDate: "calendar"
+        case .lastWatched: "clock.arrow.circlepath"
+        case .rating: "star.fill"
+        case .runtime: "clock"
+        case .popularity: "chart.line.uptrend.xyaxis"
+        case .bitrate: "waveform"
+        case .fileSize: "internaldrive"
+        case .contentRating: "shield"
+        case .resolution: "rectangle.inset.filled"
+        }
+    }
+
+    var panelWidth: CGFloat {
+        switch self {
+        case .title: 96
+        case .releaseDate, .resolution, .contentRating: 122
+        case .dateAdded, .createdAt, .lastWatched: 138
+        case .rating, .popularity: 134
+        case .fileSize, .runtime, .bitrate: 156
+        }
+    }
+}
+
+struct LibraryCursorRail: View {
+    let index: LibraryGroupIndex
+    let cursor: LibraryCursor
+    let jump: (Int) -> Void
+    @GestureState private var touching = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @ScaledMetric private var textScale: CGFloat = 1
+
+    private var ordinal: Int { min(cursor.active, index.groups.count - 1) }
+    private var active: LibraryGroupIndex.Group { index.groups[ordinal] }
+    private var fraction: CGFloat { CGFloat(cursor.stop) / CGFloat(max(1, index.stops - 1)) }
+    private var adjustment: Int { index.groups.count == 1 ? max(index.stops / 20, 1) : 1 }
+    private var spokenValue: String {
+        let group = "\(active.label), \(active.countLabel)"
+        return index.groups.count == 1 ? "\(group), title \(cursor.stop + 1)" : group
+    }
+    private var scale: CGFloat { min(1.45, max(1, textScale)) }
+
+    var body: some View {
+        GeometryReader { box in
+            let height = box.size.height
+            let track = max(1, height - 28)
+            let y = 14 + track * fraction
+            ZStack(alignment: .topTrailing) {
+                if cursor.expanded {
+                    panel(in: box.size, thumb: y)
+                }
+                spine(track: track, y: y)
+                    .frame(width: 26, height: height)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .updating($touching) { _, held, _ in held = true }
+                        .onChanged { value in
+                            let target = index.destination((value.location.y - 14) / track)
+                            if !cursor.dragging || target != cursor.stop { jump(target) }
+                            cursor.dragging = true
+                        }.onEnded { _ in cursor.endDrag() })
+                    // GestureState resets even if the OS cancels a drag.
+                    .onChange(of: touching) { _, held in
+                        if !held && cursor.dragging { cursor.endDrag() }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Jump by \(index.field.label)")
+                    .accessibilityValue(spokenValue)
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: jump(min(index.stops - 1, cursor.stop + adjustment))
+                        case .decrement: jump(max(0, cursor.stop - adjustment))
+                        @unknown default: break
+                        }
+                    }
+                    .accessibilityIdentifier("library-group-cursor")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .animation(reduced ? nil : .easeOut(duration: 0.16), value: cursor.expanded)
+        }
+        .padding(.bottom, 78) // Keep the existing Back to top button clear.
+        .task(id: cursor.flash) {
+            guard cursor.flash != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(720)) } catch { return }
+            cursor.endFlash()
+        }
+        .task(id: cursor.activity) {
+            guard cursor.expanded else { return }
+            do { try await Task.sleep(for: .milliseconds(1250)) } catch { return }
+            cursor.collapse()
+        }
+        .onDisappear {
+            cursor.endDrag()
+            cursor.collapse()
+        }
+    }
+
+    private func spine(track: CGFloat, y: CGFloat) -> some View {
+        let open = cursor.expanded
+        let ticks = min(index.stops, max(2, Int(track / 7)))
+        return Canvas { context, size in
+            let x = size.width - 8
+            context.fill(Path(CGRect(x: x - 0.5, y: 14, width: 1, height: track)),
+                         with: .color(BrowsePalette.muted.opacity(0.32)))
+            for tick in 0..<ticks {
+                let top = 14 + CGFloat(tick) * track / CGFloat(max(1, ticks - 1))
+                let major = tick % 5 == 0 || tick == ticks - 1
+                let length: CGFloat = major ? 6 : 3
+                context.fill(Path(CGRect(x: x - length, y: top, width: length, height: 1)),
+                             with: .color(BrowsePalette.muted.opacity(major ? 0.84 : 0.56)))
+            }
+            let thumb = open ? CGRect(x: x - 3, y: y - 13, width: 6, height: 26)
+                             : CGRect(x: x - 2, y: y - 10, width: 4, height: 20)
+            if open {
+                context.fill(Path(roundedRect: thumb.insetBy(dx: -3, dy: -3), cornerRadius: 6),
+                             with: .color(BrowsePalette.accent.opacity(0.18)))
+            }
+            context.fill(Path(roundedRect: thumb, cornerRadius: 3), with: .color(BrowsePalette.accent))
+        }
+    }
+
+    private func panel(in size: CGSize, thumb: CGFloat) -> some View {
+        let row = 44 * scale
+        let selected = 70 * scale
+        let room = size.height - selected - 10
+        let radius = room >= 4 * row ? 2 : room >= 2 * row ? 1 : 0
+        let shown = max(0, ordinal - radius)...min(index.groups.count - 1, ordinal + radius)
+        let height = CGFloat(shown.count - 1) * row + selected + 10
+        let anchor = CGFloat(ordinal - shown.lowerBound) * row + selected / 2 + 5
+        let outline = RoundedRectangle(cornerRadius: 17)
+        return VStack(spacing: 0) {
+            ForEach(shown, id: \.self) { i in
+                unit(i).frame(height: i == ordinal ? selected : row)
+            }
+        }
+        .padding(5)
+        .frame(width: max(1, min(size.width - 36, index.field.panelWidth * scale)))
+        .background(LinearGradient(colors: [BrowsePalette.drawer.opacity(0.97), BrowsePalette.canvas.opacity(0.94)],
+                                   startPoint: .top, endPoint: .bottom), in: outline)
+        .overlay { outline.strokeBorder(BrowsePalette.muted.opacity(0.36)).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.34), radius: 10, y: 3)
+        .padding(.trailing, 27)
+        .offset(y: max(0, min(size.height - height, thumb - anchor)))
+        .transition(.opacity.combined(with: .scale(scale: 0.82, anchor: UnitPoint(x: 1, y: anchor / height))))
+    }
+
+    private func pointSize(_ label: String, distance: Int) -> CGFloat {
+        let initial = index.field == .title && label.count <= 3
+        if distance == 2 { return initial ? 16 : 13 }
+        if distance == 1 { return initial ? 21 : 15 }
+        if initial { return 31 }
+        return label.count <= 5 ? 22 : label.count <= 8 ? 18 : 16
+    }
+
+    private func unit(_ i: Int) -> some View {
+        let distance = abs(i - ordinal)
+        let selected = i == ordinal
+        let group = index.groups[i]
+        let tint = BrowsePalette.accent
+        return Button { jump(i) } label: {
+            VStack(spacing: 2) {
+                HStack(spacing: 5) {
+                    if selected, let symbol = index.field.marker {
+                        Image(systemName: symbol).font(.system(size: 16 * scale))
+                            .foregroundStyle(tint).accessibilityHidden(true)
+                    }
+                    Text(group.label)
+                        .font(.system(size: pointSize(group.label, distance: distance) * scale,
+                                      weight: selected ? .bold : .medium))
+                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+                }
+                if selected {
+                    Text(group.countLabel).font(.system(size: 12 * scale, weight: .medium))
+                        .foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(distance == 2 ? BrowsePalette.muted : BrowsePalette.text.opacity(selected ? 1 : 0.89))
+            .background {
+                if selected {
+                    let shape = RoundedRectangle(cornerRadius: 12)
+                    shape.fill(LinearGradient(colors: [tint.opacity(0.11), tint.opacity(0.24)],
+                                              startPoint: .leading, endPoint: .trailing))
+                        .overlay { shape.strokeBorder(tint.opacity(0.42)) }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The card's own artwork or title supplies the bounds. Never intercept a
+/// poster hold, play button or VoiceOver action. Only matching views animate.
+struct LibrarySweep: ViewModifier {
+    let start: Date?
+    var underline = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottomLeading) {
+            if let start {
+                TimelineView(.animation(minimumInterval: 1 / 60, paused: reduced)) { tick in
+                    let t = min(1, max(0, tick.date.timeIntervalSince(start) / 0.72))
+                    let x: CGFloat = reduced ? 0.5 : -0.35 + 1.7 * t
+                    let tint = BrowsePalette.accent
+                    let gradient = LinearGradient(colors: [tint.opacity(0.62), tint, .white, tint, tint.opacity(0.62)],
+                        startPoint: UnitPoint(x: x - 0.28, y: 0.45), endPoint: UnitPoint(x: x + 0.28, y: 0.55))
+                    if underline {
+                        Rectangle().fill(gradient).frame(height: 2).offset(y: 2).opacity(reduced ? 1 : min(1, (1 - t) * 2.7))
+                    } else {
+                        RoundedRectangle(cornerRadius: 4).inset(by: 2).strokeBorder(gradient, lineWidth: 2)
+                            .opacity(reduced ? 1 : min(1, (1 - t) * 2.7))
+                    }
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+}
+

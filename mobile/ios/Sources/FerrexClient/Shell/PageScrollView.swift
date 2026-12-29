@@ -19,10 +19,12 @@ enum PageDepth: Equatable {
 struct PageScrollView<Content: View>: View {
     private let reader: ScrollViewProxy?
     private let content: Content
+    private let willReturnToTop: (() -> Void)?
     @State private var depth = PageDepth.nearTop
     @Namespace private var start
 
-    init(_ reader: ScrollViewProxy? = nil, @ViewBuilder content: () -> Content) {
+    init(_ reader: ScrollViewProxy? = nil, willReturnToTop: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.willReturnToTop = willReturnToTop
         self.reader = reader
         self.content = content()
     }
@@ -42,6 +44,7 @@ struct PageScrollView<Content: View>: View {
                 } action: { depth = $0 }
         }
         .modifier(BackToTop(depth: depth) { animated in
+            willReturnToTop?()
             withAnimation(animated ? .easeOut(duration: 0.28) : nil) {
                 proxy.scrollTo(start, anchor: .top)
             }

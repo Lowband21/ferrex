@@ -217,6 +217,7 @@ struct BrowsePosterCard: View {
     let card: BrowseCard
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
+    var sweep: Date? = nil
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
@@ -224,6 +225,7 @@ struct BrowsePosterCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 BrowseArtwork(key: card.poster, images: images)
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .modifier(LibrarySweep(start: sweep))
                     .overlay(alignment: .bottomLeading) {
                         if let badge = card.watch?.badge {
                             Text(badge)
@@ -262,6 +264,7 @@ struct BrowseWideCard: View {
     let open: (@MainActor () -> Void)?
     var play: (@MainActor () -> Void)? = nil
     var canExplore: (@MainActor () -> Bool)? = nil
+    var sweep: Date? = nil
     @ScaledMetric(relativeTo: .headline) private var artWidth: CGFloat = 84
 
     var body: some View {
@@ -292,12 +295,14 @@ struct BrowseWideCard: View {
             HStack(alignment: .top, spacing: 12) {
                 BrowseArtwork(key: card.poster, images: images)
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .modifier(LibrarySweep(start: sweep))
                     .frame(width: min(artWidth, 168))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(card.title)
                         .font(.headline)
                         .foregroundStyle(BrowsePalette.text)
                         .lineLimit(2)
+                        .modifier(LibrarySweep(start: sweep, underline: true))
                     Text(card.facts?.line ?? card.subtitle)
                         .font(.caption)
                         .foregroundStyle(BrowsePalette.muted)

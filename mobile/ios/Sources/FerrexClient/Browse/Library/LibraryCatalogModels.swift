@@ -40,6 +40,8 @@ public struct LibraryQueryPage: Hashable, Sendable {
     public let query: LibraryBrowseQuery
     public let counts: LibraryIndexCounts
     public let cards: [BrowseCard]
+    /// Coherent with this exact order, even while card artwork is missing.
+    var groupIndex: LibraryGroupIndex?
     /// Only a joined live read can authorize a saved-query preview.
     var saveSource: SavedQuerySource?
 

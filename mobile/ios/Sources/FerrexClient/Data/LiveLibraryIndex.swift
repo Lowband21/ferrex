@@ -383,10 +383,14 @@ enum LibraryIndexReading {
         }
         let counts = target.kind == .movie ? summary.movies : summary.series
         let outcome = join(items, target, counts: counts, cache: cache)
-        guard case .success(var page) = outcome, let session, let capture = collectionCapture(index: handle) else {
-            return .joined(outcome)
+        guard case .success(var page) = outcome else { return .joined(outcome) }
+        if !page.cards.isEmpty {
+            page.groupIndex = LibraryGroupIndex(requestID: summary.requestId, field: target.query.sort,
+                starts: handle.sortGroups().map { (Int($0.start), $0.label) }, cards: page.cards)
         }
-        page.saveSource = SavedQuerySource(requestID: request.requestId(), session: session, capture: capture)
+        if let session, let capture = collectionCapture(index: handle) {
+            page.saveSource = SavedQuerySource(requestID: request.requestId(), session: session, capture: capture)
+        }
         return .joined(.success(page))
     }
 

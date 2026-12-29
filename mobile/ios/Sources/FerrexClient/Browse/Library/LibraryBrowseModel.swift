@@ -440,6 +440,7 @@ public final class LibraryBrowseModel {
             }
             controls.selection.applied = applied
             page = LibraryQueryPage(query: applied, counts: answered.counts, cards: answered.cards)
+            page?.groupIndex = answered.groupIndex
         case .unsupported(let message), .failure(let message):
             controls.error = message
         case .preparing:
