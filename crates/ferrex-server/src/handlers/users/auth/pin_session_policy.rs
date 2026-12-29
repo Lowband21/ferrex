@@ -10,6 +10,8 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
             "/api/v1/remote"
                 | v1::users::CURRENT
                 | v1::users::CURRENT_PREFERENCES
+                | v1::users::LOOK
+                | v1::users::LOOK_PICTURE
                 | v1::roles::MY_PERMISSIONS
                 | "/api/v1/users/me/content-access"
                 | v1::catalog::LIBRARIES
@@ -93,8 +95,9 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::auth::LOGOUT
         )
     } else if *method == Method::PUT {
-        // The handler permits only subtitle-mode writes for PIN sessions.
-        route == v1::users::CURRENT_PREFERENCES
+        // Of the preferences, the handler lets PIN sessions write only the
+        // subtitle mode.
+        matches!(route, v1::users::CURRENT_PREFERENCES | v1::users::LOOK)
     } else if *method == Method::DELETE {
         matches!(
             route,
@@ -145,6 +148,14 @@ mod scan_recovery_tests {
             assert!(!permits(&Method::POST, path));
         }
         assert!(!permits(&Method::PUT, v1::catalog::MEMBERSHIP));
+    }
+
+    #[test]
+    fn pin_viewing_has_the_look_of_the_account() {
+        assert!(permits(&Method::GET, v1::users::LOOK));
+        assert!(permits(&Method::GET, v1::users::LOOK_PICTURE));
+        assert!(permits(&Method::PUT, v1::users::LOOK));
+        assert!(!permits(&Method::PUT, v1::users::CURRENT));
     }
 
     #[test]

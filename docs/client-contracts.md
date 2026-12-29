@@ -20,6 +20,9 @@ Native adapters own authenticated transport, credential storage, suspend-inclusi
 | `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>`; its Home part is decoded by `ferrex-client-core` (client data layer) | Current authenticated account |
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
 | `POST /api/v1/users/me/content-access/verify` | JSON snapshot request; JSON `ApiResponse<bool>` | Current authenticated account |
+| `GET /api/v1/users/me/look` | JSON `ApiResponse<AccountLook>`: the [colors and the wallpaper](#the-look-of-an-account) of the account's apps | Current authenticated account, also a viewing session |
+| `PUT /api/v1/users/me/look` | JSON `Choice`; answers like the read | Current authenticated account, also a viewing session |
+| `GET /api/v1/users/me/look/pictures/{name}` | PNG, 1536 x 1024: what is behind the pages | Current authenticated account, also a viewing session |
 | `GET /api/v1/stream/{id}/ticket` | JSON playback credential response; with `transport=cookie_v1`, a renewable native cookie grant | Current session with access to that media |
 | `POST /api/v1/stream/{id}/playback` | JSON `PlaybackRequest` / `ApiResponse<Playback>`: what this device plays, the original or a stream made of it | Current session with access to that media. A 422 carries a sentence for the viewer |
 | `DELETE /api/v1/stream/{id}/playback/{playback}` | The viewer has left; the server ends its work | Session that opened it |
@@ -149,6 +152,40 @@ can stop local work while the server may already have committed the request.
 Discard late answers on expiry, sign-out, a different server or a changed
 authorization. Exclude invite contents, codes, account labels, device names,
 identifiers, raw URLs and transport details from diagnostics and shares.
+
+### The look of an account
+
+Somebody chooses colors and a wallpaper in the desktop app. The server keeps
+them with the account, and every app of the account follows. The apps for
+phones and televisions have no such setting.
+
+`GET /api/v1/users/me/look` answers with three things:
+
+- `chosen` is what somebody chose, or `null`. Only the desktop app needs it.
+- `colors` has every color token of
+  [`shipped.json`](../design/tokens/shipped.json) by its name, as `#RRGGBBAA`.
+  If nobody has chosen anything, these are the shipped values. Ignore a name
+  that the app does not know, and keep the shipped value of one that is
+  missing.
+- `picture` is the name of the picture behind the pages, for
+  `GET /api/v1/users/me/look/pictures/{name}`. It is finished: draw it as it
+  is, large enough to fill the screen. It has a faint grain, which hides the
+  steps between dark tones, so do not store it with loss. Another name is
+  another picture, so keep it under its name. A 404 says that the look has
+  changed. Read it again.
+
+Read the look after sign-in, when the app comes to the front, and every 15
+seconds while it stays there. Keep the latest colors and the picture on the
+device for each account, and use them from the first frame on. An older server
+answers with 404. The app then keeps what it has.
+
+`PUT /api/v1/users/me/look` takes what somebody chose, and how long ago:
+`{"chosen": {…}, "seconds_ago": 0}`. An app that was offline sends it later. The
+choice that was made last counts, whichever comes last. It is in the answer, and
+can be another one than the app has sent.
+
+`ferrex-design` computes the [colors](../crates/ferrex-design/src/look.rs) and
+the [picture](../crates/ferrex-design/src/wallpaper.rs).
 
 ### Native phone link intake
 

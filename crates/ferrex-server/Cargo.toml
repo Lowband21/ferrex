@@ -144,6 +144,7 @@ hyper = { version = "^1.8", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 ferrex-remote-core = { path = "../ferrex-remote-core" }
 ferrex-core = { path = "../ferrex-core" }
+ferrex-design = { workspace = true }
 ferrex-flatbuffers = { path = "../ferrex-flatbuffers" }
 # Backups are ordinary archives.
 flate2.workspace = true

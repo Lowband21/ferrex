@@ -239,6 +239,18 @@ impl<'a> UserService<'a> {
             .map_err(map_admin_error)
     }
 
+    pub async fn set_look(
+        &self,
+        user_id: Uuid,
+        look: serde_json::Value,
+        seconds_ago: u64,
+    ) -> AppResult<serde_json::Value> {
+        self.admin()
+            .set_look(user_id, look, seconds_ago)
+            .await
+            .map_err(map_admin_error)
+    }
+
     pub async fn delete_user(
         &self,
         user_id: Uuid,

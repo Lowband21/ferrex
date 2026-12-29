@@ -624,6 +624,30 @@ impl UserAdministrationService {
         Ok(())
     }
 
+    /// Changes how the apps of an account look, and nothing else. Somebody chose
+    /// it so many seconds ago. If they chose another one later, that one stays.
+    /// Returns the one that counts.
+    pub async fn set_look(
+        &self,
+        user_id: Uuid,
+        look: serde_json::Value,
+        seconds_ago: u64,
+    ) -> Result<serde_json::Value, UserAdminError> {
+        let (_, tx) = self.begin_operation(Some(user_id)).await?;
+        let now = Utc::now().timestamp();
+        let at = now.saturating_sub_unsigned(seconds_ago).max(0);
+        let kept = {
+            let mut guard = tx.lock().await;
+            let connection =
+                &mut **guard.as_mut().expect("active account transaction");
+            // A time in the future came from a clock that was wrong.
+            sqlx::query_scalar!(r#"UPDATE users SET preferences = jsonb_set(preferences, '{look}', CASE WHEN (preferences #>> '{look,at}')::bigint BETWEEN $3::bigint + 1 AND $4::bigint THEN preferences->'look' ELSE $2::jsonb || jsonb_build_object('at', $3::bigint) END, true), updated_at = NOW() WHERE id = $1 RETURNING preferences->'look' AS "look!""#, user_id, look, at, now)
+                .fetch_one(&mut *connection).await.map_err(MediaError::from)?
+        };
+        Self::commit(tx).await?;
+        Ok(kept)
+    }
+
     async fn record(
         tx: &AuthTransaction,
         author: &Author,

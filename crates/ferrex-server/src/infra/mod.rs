@@ -68,6 +68,7 @@ pub mod stuck;
 /// Thumbnail resolution and serving support.
 pub mod thumbnail_service;
 pub mod upkeep;
+pub mod wallpapers;
 pub mod web;
 /// Websocket connection management and event messages.
 pub mod websocket;

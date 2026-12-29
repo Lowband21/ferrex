@@ -35,6 +35,7 @@ pub struct AppContext {
     websocket_manager: Arc<ConnectionManager>,
     remote: crate::infra::remote::RemoteHub,
     companion_live: Arc<crate::infra::companion_live::LiveHub>,
+    painter: crate::infra::wallpapers::Painter,
     auth_facade: Arc<AuthApplicationFacade>,
     auth_crypto: Arc<AuthCrypto>,
     setup_claim_service: Arc<SetupClaimService<dyn SetupClaimsRepository>>,
@@ -80,6 +81,7 @@ impl AppContext {
             companion_live: Arc::new(
                 crate::infra::companion_live::LiveHub::default(),
             ),
+            painter: Default::default(),
             auth_facade,
             auth_crypto,
             setup_claim_service,
@@ -104,6 +106,10 @@ impl AppContext {
 
     pub fn companion_live(&self) -> Arc<crate::infra::companion_live::LiveHub> {
         Arc::clone(&self.companion_live)
+    }
+
+    pub fn painter(&self) -> crate::infra::wallpapers::Painter {
+        self.painter.clone()
     }
 
     pub fn config_handle(&self) -> Arc<Config> {

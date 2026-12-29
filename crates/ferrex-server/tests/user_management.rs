@@ -942,6 +942,157 @@ async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_look_reaches_every_app_of_the_account(pool: PgPool) -> Result<()> {
+    use routes::v1::users::{CURRENT, CURRENT_PREFERENCES, LOOK};
+    let app =
+        build_test_app_with_hooks(pool.clone(), &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (user_id, access, _) =
+        register_user(&server, &state, "looks", "Looks#Pass123").await?;
+    let (_, other, _) =
+        register_user(&server, &state, "plain", "Plain#Pass123").await?;
+    let read = async |access: &str, path: &str| {
+        server
+            .get(path)
+            .add_header("Authorization", bearer(access))
+            .await
+    };
+    let choose = async |look: &Value, ago: u64| {
+        let chosen = server
+            .put(LOOK)
+            .add_header("Authorization", bearer(&access))
+            .json(&json!({"chosen": look, "seconds_ago": ago}))
+            .await;
+        chosen.assert_status_ok();
+        chosen.json::<Value>()["data"].clone()
+    };
+    server
+        .get(LOOK)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+
+    // Nobody has chosen one, so it is the usual one.
+    let usual = read(&access, LOOK).await.json::<Value>()["data"].clone();
+    assert!(usual["chosen"].is_null());
+    assert_eq!(usual["colors"]["color.accent"], "#85C6C8FF");
+
+    // The apps for phones and televisions get other colors and a picture.
+    let violet = json!({
+        "colors": {
+            "seed": {"hue": 300.0, "strength": 60.0, "light": 70.0},
+            "pairing": "Alone",
+            "panels": 150.0,
+        },
+        "wallpaper": 7,
+        "wallpaper_shows": 80.0,
+    });
+    let chosen = choose(&violet, 60).await;
+    assert_eq!(chosen["chosen"], violet);
+    assert_ne!(
+        chosen["colors"]["color.accent"],
+        usual["colors"]["color.accent"]
+    );
+    assert_ne!(chosen["picture"], usual["picture"]);
+    let again = read(&access, LOOK).await.json::<Value>();
+    assert_eq!(again["data"], chosen);
+    // A computer that was offline tells of an older choice only now.
+    let older = choose(&json!({"wallpaper": 9}), 3600).await;
+    assert_eq!(older, chosen);
+    let again = read(&access, LOOK).await.json::<Value>();
+    assert_eq!(again["data"], chosen);
+    let picture = |look: &Value| {
+        format!("{LOOK}/pictures/{}", look["picture"].as_str().unwrap())
+    };
+    let painted = read(&access, &picture(&chosen)).await;
+    painted.assert_status_ok();
+    assert_eq!(painted.header("content-type"), "image/png");
+    let kept = painted.header("cache-control");
+    assert!(kept.to_str()?.contains("immutable"));
+    let painted = image::load_from_memory(painted.as_bytes())?.into_rgb8();
+    assert_eq!(painted.dimensions(), (1536, 1024));
+    let average = |channel: usize| {
+        let all = painted.pixels().map(|point| u64::from(point.0[channel]));
+        all.sum::<u64>() / u64::from(1536_u32 * 1024)
+    };
+    // A picture in violet has more red and blue than green.
+    assert!(average(0) > average(1) && average(2) > average(1));
+
+    // Everybody has a look and a picture of their own.
+    let theirs = read(&other, LOOK).await.json::<Value>();
+    assert_eq!(theirs["data"], usual);
+    read(&other, &picture(&chosen))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    read(&other, &picture(&usual)).await.assert_status_ok();
+    read(&access, &picture(&usual))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+
+    // What makes no sense becomes the nearest one that there is.
+    let strange = json!({"wallpaper_shows": 1e60, "colors": {"panels": -5.0}});
+    let nearest = choose(&strange, 0).await;
+    assert_eq!(nearest["chosen"]["wallpaper_shows"], 50.0);
+    assert_eq!(nearest["chosen"]["colors"]["panels"], 0.0);
+    server
+        .put(LOOK)
+        .add_header("Authorization", bearer(&access))
+        .json(&json!({"chosen": {"colors": {"pairing": "nobody knows"}}}))
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Other preferences stay, and one that only a newer version can read
+    // keeps nobody out.
+    server
+        .put(CURRENT_PREFERENCES)
+        .add_header("Authorization", bearer(&access))
+        .json(&json!({"subtitle_mode": "on"}))
+        .await
+        .assert_status_ok();
+    assert_eq!(choose(&violet, 0).await, chosen);
+    let preferences = read(&access, CURRENT_PREFERENCES).await;
+    assert_eq!(preferences.json::<Value>()["data"]["subtitle_mode"], "on");
+    sqlx::query(
+        "UPDATE users SET preferences = jsonb_set(preferences, '{look}', \
+         '{\"colors\": \"of a newer version\"}') WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&user_id)?)
+    .execute(&pool)
+    .await?;
+    read(&access, CURRENT).await.assert_status_ok();
+    let unreadable = read(&access, LOOK).await.json::<Value>();
+    assert_eq!(unreadable["data"], usual);
+
+    // An account without any preferences keeps the first one as well.
+    sqlx::query("UPDATE users SET preferences = '{}' WHERE id = $1")
+        .bind(Uuid::parse_str(&user_id)?)
+        .execute(&pool)
+        .await?;
+    assert_eq!(choose(&violet, 0).await, chosen);
+    let again = read(&access, LOOK).await.json::<Value>();
+    assert_eq!(again["data"], chosen);
+
+    // The clock of the server was ahead when this one was chosen.
+    sqlx::query(
+        "UPDATE users SET preferences = jsonb_set(preferences, '{look,at}', \
+         '9999999999') WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&user_id)?)
+    .execute(&pool)
+    .await?;
+    let ninth = choose(&json!({"wallpaper": 9}), 60).await;
+    assert_eq!(ninth["chosen"]["wallpaper"], 9);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn preference_update_keeps_a_concurrent_deactivation(
     pool: PgPool,
 ) -> Result<()> {

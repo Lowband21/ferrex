@@ -249,6 +249,11 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::users::CURRENT_PREFERENCES,
             get(auth::user_preferences::get_preferences),
         )
+        .route(
+            v1::users::LOOK,
+            get(auth::look::get_look).put(auth::look::set_look),
+        )
+        .route(v1::users::LOOK_PICTURE, get(auth::look::get_picture))
         // User list endpoint (authenticated)
         .route(
             v1::users::LIST_AUTH,

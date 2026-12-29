@@ -3975,6 +3975,7 @@ dependencies = [
  "ferrex-connect",
  "ferrex-console",
  "ferrex-core",
+ "ferrex-design",
  "ferrex-flatbuffers",
  "ferrex-model",
  "ferrex-remote-core",

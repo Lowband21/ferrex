@@ -4,6 +4,7 @@ pub mod device_handlers;
 pub mod device_validation;
 pub mod handlers;
 mod key;
+pub mod look;
 pub mod middleware;
 pub mod oidc;
 mod pin_session_policy;

@@ -87,8 +87,9 @@ pub struct User {
 /// User preferences and settings
 ///
 /// Stores user-specific configuration options including UI preferences,
-/// playback settings, and feature toggles.
+/// playback settings, and feature toggles. What is missing has its default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UserPreferences {
     /// Whether auto-login is enabled for this user
     pub auto_login_enabled: bool,
@@ -102,6 +103,10 @@ pub struct UserPreferences {
     pub playback_preferences: PlaybackPreferences,
     /// UI customization preferences
     pub ui_preferences: UiPreferences,
+    /// The look of all apps, once somebody has chosen one. Nobody reads it
+    /// here, so one from a newer version keeps no one from signing in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<serde_json::Value>,
 }
 
 impl Default for UserPreferences {
@@ -113,6 +118,7 @@ impl Default for UserPreferences {
             subtitle_preferences: SubtitlePreferences::default(),
             playback_preferences: PlaybackPreferences::default(),
             ui_preferences: UiPreferences::default(),
+            look: None,
         }
     }
 }
@@ -126,8 +132,9 @@ pub enum ThemePreference {
     System, // Follow system theme
 }
 
-/// Subtitle display preferences
+/// Subtitle display preferences. What is missing has its default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SubtitlePreferences {
     /// Missing on legacy profiles. False in the old flag meant default-off,
     /// not an explicit refusal of foreign-language subtitles.
@@ -370,6 +377,17 @@ mod tests {
             SubtitleMode::Off
         );
         assert!(serde_json::from_str::<SubtitleMode>("\"invalid\"").is_err());
+    }
+
+    #[test]
+    fn a_look_stays_as_it_came() {
+        let mut profile =
+            serde_json::to_value(UserPreferences::default()).unwrap();
+        assert!(profile.get("look").is_none());
+        profile["look"] = serde_json::json!({"from": ["a newer version", 7]});
+        let read: UserPreferences =
+            serde_json::from_value(profile.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), profile);
     }
 }
 

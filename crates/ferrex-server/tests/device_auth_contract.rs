@@ -199,6 +199,18 @@ async fn assert_pin_viewer_bootstrap(
             .await
             .assert_status(StatusCode::FORBIDDEN);
     }
+    // The colors that somebody chose are there, and can be chosen.
+    for request in [
+        server.get(v1::users::LOOK),
+        server
+            .put(v1::users::LOOK)
+            .json(&json!({"chosen": {"wallpaper": 3}})),
+    ] {
+        request
+            .add_header("Authorization", bearer(token))
+            .await
+            .assert_status_ok();
+    }
     let unchanged: Value = server
         .get(v1::users::CURRENT_PREFERENCES)
         .add_header("Authorization", bearer(token))

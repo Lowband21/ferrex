@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET preferences = jsonb_set(preferences, '{look}', CASE WHEN (preferences #>> '{look,at}')::bigint BETWEEN $3::bigint + 1 AND $4::bigint THEN preferences->'look' ELSE $2::jsonb || jsonb_build_object('at', $3::bigint) END, true), updated_at = NOW() WHERE id = $1 RETURNING preferences->'look' AS \"look!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "look!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4b8d380bb19b5366390004e8e7cd0ce5001d55a72ffca5952eab1f5865ab1a64"
+}

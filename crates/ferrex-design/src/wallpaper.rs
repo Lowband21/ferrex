@@ -582,7 +582,9 @@ impl Wallpaper {
     /// The picture in the colors of a palette, with so much of it in front of
     /// the canvas, from 0 to 1. Each point has its three channels.
     ///
-    /// The player's shader draws the same one, `wallpaper.wgsl`.
+    /// The player's shader draws the same one, `wallpaper.wgsl`, with the same
+    /// grain. Keep it without loss: a JPEG takes the grain away, and one dark
+    /// tone goes to the next in steps.
     pub fn painted(&self, palette: &Palette, share: f32) -> Vec<u8> {
         let paints = palette
             .paints()
@@ -597,15 +599,26 @@ impl Wallpaper {
             let [one, next] = [darker, darker + 1].map(|at| paints[color][at]);
             between(one, next, tone - darker as f32)
         };
-        let point = |point: &[u8]| {
+        let wide = self.wide();
+        let point = |(at, point): (usize, &[u8])| {
             let color = (f32::from(point[1]) - 128.0) / 127.0;
             let other = if color > 0.0 { 1 } else { 2 };
             let [first, other] = [0, other].map(|of| paint(of, point[0]));
             let painted = between(first, other, color.abs().min(1.0));
-            between(canvas, painted, share).map(|at| at.round() as u8)
+            let grain = grain(at % wide, at / wide);
+            between(canvas, painted, share)
+                .map(|tone| (tone + grain).round() as u8)
         };
-        self.points.chunks_exact(2).flat_map(point).collect()
+        let points = self.points.chunks_exact(2).enumerate();
+        points.flat_map(point).collect()
     }
+}
+
+/// How much brighter or darker a point is, from -0.5 to 0.5. It hides the steps
+/// from one dark tone to the next.
+fn grain(x: usize, y: usize) -> f32 {
+    let along = 0.067_110_56 * x as f32 + 0.005_837_15 * y as f32;
+    (52.982_918 * along.fract()).fract() - 0.5
 }
 
 impl fmt::Debug for Wallpaper {
@@ -785,11 +798,21 @@ mod tests {
                 assert!((darker[i]..=lighter[i]).contains(&is), "{point:?}");
                 let middle =
                     (f32::from(is) + f32::from(palette.canvas.0[i])) / 2.0;
-                assert!((f32::from(shown(&half).0[i]) - middle).abs() <= 1.0);
+                assert!((f32::from(shown(&half).0[i]) - middle).abs() <= 1.5);
             }
             bright += shown(&all).luminance();
         }
         assert!(bright > 0.0);
+    }
+
+    #[test]
+    fn grain_keeps_what_is_between_two_tones() {
+        for tone in [10.1, 10.25, 10.5, 10.9] {
+            let points = (0..64 * 64).map(|at| grain(at % 64, at / 64));
+            let all: f32 = points.map(|grain| (tone + grain).round()).sum();
+            assert!((all / (64.0 * 64.0) - tone).abs() < 0.01, "{tone}");
+        }
+        assert!((0..64).all(|at| (10.0 + grain(at, at)).round() == 10.0));
     }
 
     #[test]

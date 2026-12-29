@@ -87,7 +87,7 @@ impl Look {
 
     /// Every color token of the apps for phones and televisions, as
     /// `#RRGGBBAA` under its name in `design/tokens/shipped.json`.
-    pub fn tokens(&self) -> BTreeMap<&'static str, String> {
+    pub fn tokens(&self) -> BTreeMap<String, String> {
         let colors = self.colors.valid();
         let usual = colors == Colors::default();
         let (palette, tint) = (Palette::from(colors), Tint::from(colors));
@@ -115,9 +115,42 @@ impl Look {
         let tokens = SHIPPED.iter().map(|(name, (drawn, alpha))| {
             let Rgb([r, g, b]) = shown(name, *drawn);
             let color = format!("#{r:02X}{g:02X}{b:02X}{alpha:02X}");
-            (name.as_str(), color)
+            (name.clone(), color)
         });
         tokens.collect()
+    }
+}
+
+/// What an app asks the server to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    /// What somebody has chosen.
+    pub chosen: Look,
+    /// How long ago. The one that was chosen last counts, and a computer that
+    /// was offline can tell of its own much later.
+    #[serde(default)]
+    pub seconds_ago: u64,
+}
+
+/// The look of an account, as the server tells it to the apps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountLook {
+    /// What somebody has chosen. Without it, the apps have the usual look.
+    pub chosen: Option<Look>,
+    /// [`Look::tokens`].
+    pub colors: BTreeMap<String, String>,
+    /// [`Look::picture`].
+    pub picture: String,
+}
+
+impl From<Option<Look>> for AccountLook {
+    fn from(chosen: Option<Look>) -> Self {
+        let look = chosen.unwrap_or_default();
+        Self {
+            chosen,
+            colors: look.tokens(),
+            picture: look.picture(),
+        }
     }
 }
 
@@ -212,7 +245,7 @@ mod tests {
         })
     }
 
-    fn color(tokens: &BTreeMap<&'static str, String>, name: &str) -> Rgb {
+    fn color(tokens: &BTreeMap<String, String>, name: &str) -> Rgb {
         Rgb::read(&tokens[name][..7]).unwrap()
     }
 
@@ -222,7 +255,7 @@ mod tests {
         assert!(tokens.len() > 40);
         for (name, (drawn, alpha)) in SHIPPED.iter() {
             assert_eq!(color(&tokens, name), *drawn, "{name}");
-            assert_eq!(tokens[name.as_str()][7..], format!("{alpha:02X}"));
+            assert_eq!(tokens[name][7..], format!("{alpha:02X}"));
         }
         assert_eq!(tokens["color.accent"], "#85C6C8FF");
         assert_eq!(tokens["color.poster.scrim"], "#020617CC");
