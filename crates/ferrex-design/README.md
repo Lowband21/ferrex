@@ -1,6 +1,6 @@
 # Ferrex design tokens and previews
 
-Edit [shipped tokens](../../design/tokens/shipped.json) to change generated Rust, Kotlin or Swift values. [design/tokens.json](../../design/tokens.json) is a separate preview example. The crate also provides the [look](src/look.rs) of all apps of one person, which has [colors](src/palette.rs) and a [wallpaper](src/wallpaper.rs), and the [background generation](src/background/) that the Android app was ported from.
+Edit [shipped tokens](../../design/tokens/shipped.json) to change generated Rust, Kotlin or Swift values. [design/tokens.json](../../design/tokens.json) is a separate preview example. The crate also provides the [look](src/look.rs) of all apps of one person, which has [colors](src/palette.rs) and a [wallpaper](src/wallpaper.rs).
 
 ## Validate and regenerate
 

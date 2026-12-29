@@ -316,16 +316,9 @@
                   "fixtures/pair-agency-001.json"
                 ]
               );
-              # The background kernel and the player's wallpapers embed these
-              # exact reviewed inputs at compile time.
-              backgroundSourceFilter = path: _type: builtins.elem (toString path) (
+              # The wallpapers embed these exact reviewed inputs at compile time.
+              wallpaperSourceFilter = path: _type: builtins.elem (toString path) (
                 map (name: "${sourceRoot}/${name}") [
-                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/source.rgba"
-                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/exp-q16.u32le"
-                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/taper-x-q16.u32le"
-                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/taper-y-q16.u32le"
-                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/trig-q30.i32le"
-                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/manifest.json"
                   "crates/ferrex-design/assets/paintings/teal.jpg"
                   "crates/ferrex-design/assets/paintings/plum.jpg"
                   "crates/ferrex-design/assets/paintings/copper.jpg"
@@ -355,7 +348,7 @@
                   || (ttfFilter path type)
                   || (trialFilmFilter path type)
                   || (playerDesignSourceFilter path type)
-                  || (backgroundSourceFilter path type)
+                  || (wallpaperSourceFilter path type)
                   || (labAssetFilter path type)
                   || toString path == "${sourceRoot}/crates/ferrex-server/src/handlers/users/auth/oidc/sign-in.css"
                   || (craneLib.filterCargoSources path type)

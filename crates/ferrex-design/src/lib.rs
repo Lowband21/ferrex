@@ -9,7 +9,6 @@ use std::{
     path::Path,
 };
 
-pub mod background;
 pub mod codegen;
 pub mod look;
 pub mod palette;

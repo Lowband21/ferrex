@@ -8,7 +8,4 @@ came with it, which name the tool and the time.
 
 Wallpapers are made from gray JPEG copies of all three, in
 `crates/ferrex-design/assets/paintings`. A gray there is as bright as the
-color was. The Android app uses `teal.png` for its background.
-`crates/ferrex-design/tools/source_flow_assets.py` turns it into the tables under
-`crates/ferrex-design/assets/background/source-flow-fixed-v1`, whose manifest
-records its SHA-256.
+color was.
