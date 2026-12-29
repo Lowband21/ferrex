@@ -223,7 +223,8 @@ fn build_movie_detail_model(
     }
 
     let credits = crate::domains::ui::connections::credits::row(state);
-    let cast = movie_cast_members(movie_details, credits);
+    let painted = crate::domains::ui::connections::credits::portrait_row(state);
+    let cast = movie_cast_members(movie_details, credits, painted);
     if !cast.is_empty() {
         model.sections.push(DetailSection::Cast(DetailCastSection {
             title: "Cast".to_string(),
@@ -517,6 +518,7 @@ fn movie_technical_section(
 fn movie_cast_members(
     movie_details: &EnhancedMovieDetails,
     credits: Option<&crate::domains::ui::connections::credits::Row>,
+    painted: Option<&crate::domains::ui::connections::credits::Row>,
 ) -> Vec<DetailCastMember> {
     movie_details
         .cast
@@ -557,7 +559,7 @@ fn movie_cast_members(
                         row.pick_at(actor.id, SectionKind::Cast, index)
                     })
                     .map(Into::into),
-                selected: credits.is_some_and(|row| {
+                selected: painted.is_some_and(|row| {
                     row.chosen_at(actor.id, SectionKind::Cast, index)
                 }),
                 id: format!("cast:{index}:{}", actor.id),

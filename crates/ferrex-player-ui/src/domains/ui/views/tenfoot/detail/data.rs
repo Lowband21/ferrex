@@ -318,6 +318,18 @@ pub(super) struct Rail {
 }
 
 impl Rail {
+    pub(super) fn films(
+        credit: &crate::domains::ui::connections::credits::Row,
+    ) -> Self {
+        Self {
+            kind: SectionKind::Recommendations,
+            title: None,
+            selected: Some(credit.tv_index(0)),
+            subject: Some(MediaKey(credit.ticket)),
+            cards: Cards::Films(Box::new(credit.clone())),
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         match &self.cards {
             Cards::Episodes(cards) => cards.len(),
@@ -411,16 +423,7 @@ impl Page {
                     .position(|rail| matches!(rail.cards, Cards::People(_)))
                     .unwrap_or(page.rails.len())
             };
-            page.rails.insert(
-                at,
-                Rail {
-                    kind: SectionKind::Recommendations,
-                    title: None,
-                    selected: Some(credit.tv_index(0)),
-                    subject: Some(MediaKey(credit.ticket)),
-                    cards: Cards::Films(Box::new(credit.clone())),
-                },
-            );
+            page.rails.insert(at, Rail::films(credit));
         }
         page
     }

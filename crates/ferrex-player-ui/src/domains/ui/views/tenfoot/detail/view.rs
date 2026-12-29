@@ -288,20 +288,51 @@ pub(crate) fn view_with_reports<'a>(
     if let Some(seasons) = &page.seasons {
         rows = rows.push(season_tabs(&draw, seasons));
     }
+    // Group the watch-bar suggestion with the first people rail. Both slots
+    // keep their place as the single focusable rail moves. The retracting
+    // band is painted here, outside the remote's navigation order.
+    let retiring = credits::retiring(state);
     let mut rails = page.rails.iter().peekable();
+    let mut title = None;
+    let mut first = true;
     while let Some(rail) = rails.next() {
         let item = rail_row(&draw, rail);
-        if matches!(rail.cards, Cards::People(_))
-            && rail.selected.is_some()
-            && let Some(films) =
-                rails.next_if(|r| matches!(r.cards, Cards::Films(_)))
-        {
-            rows = rows.push(
-                column![item, rail_row(&draw, films)].width(Length::Fill),
-            );
+        if matches!(rail.cards, Cards::Films(_)) {
+            title = Some(item);
+            continue;
+        }
+        if matches!(rail.cards, Cards::People(_)) {
+            let mut group = Column::new().width(Length::Fill);
+            if first {
+                first = false;
+                let mut slot = Column::new().width(Length::Fill);
+                if let Some(band) = title.take() {
+                    slot = slot.push(band);
+                } else if let Some(row) =
+                    retiring.filter(|r| r.position().is_none())
+                {
+                    slot = slot.push(rail_row(&draw, &Rail::films(row)));
+                }
+                group = group.push(slot);
+            }
+            group = group.push(item);
+            if rail.selected.is_some()
+                && let Some(films) =
+                    rails.next_if(|r| matches!(r.cards, Cards::Films(_)))
+            {
+                group = group.push(rail_row(&draw, films));
+            } else if let Some(row) = retiring.filter(|r| {
+                r.position().is_some_and(|(kind, _)| kind == rail.kind)
+            }) {
+                group = group.push(rail_row(&draw, &Rail::films(row)));
+            }
+            rows = rows.push(group);
         } else {
             rows = rows.push(item);
         }
+    }
+    if let Some(item) = title {
+        rows = rows.push(item);
     }
     if page.has_about() {
         rows = rows.push(about(&draw, &page));
@@ -849,9 +880,10 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                 width,
             ),
             Cards::People(people) => {
-                let selected = credits::row(draw.state).is_some_and(|r| {
-                    r.chosen_at(people[index].tmdb, rail.kind, index)
-                });
+                let selected =
+                    credits::portrait_row(draw.state).is_some_and(|r| {
+                        r.chosen_at(people[index].tmdb, rail.kind, index)
+                    });
                 person(
                     draw,
                     &people[index],
@@ -894,7 +926,17 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
     } else {
         content.into()
     };
-    container(body).id(row_id(at)).width(Length::Fill).into()
+    let row = container(body).id(row_id(at)).width(Length::Fill).into();
+    if let Cards::Films(credit) = &rail.cards {
+        let row = if credit.person().is_none() {
+            column![row, iced::widget::Space::new().height(m.px(18.0))].into()
+        } else {
+            row
+        };
+        credits::drawer::reveal(credit, row, m.unit)
+    } else {
+        row
+    }
 }
 
 /// A picture with its focus ring over it, so the text under it never shifts.

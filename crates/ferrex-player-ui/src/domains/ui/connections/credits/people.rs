@@ -267,9 +267,10 @@ impl Row {
         } else {
             self.visible().then_some(self)
         };
+        let painted = visit.and_then(Visit::portrait_row);
         model.credits = Some(Desktop {
             title: title.map(|r| Box::new(r.clone())),
-            person: selected.then(|| Box::new(self.clone())),
+            person: painted.map(|r| Box::new(r.clone())),
             // Give back any extra space at the foot as the viewer scrolls up.
             minimum_scroll: visit.map_or(0., |v| {
                 v.minimum_scroll.min(
@@ -318,7 +319,8 @@ impl Row {
                             alt: format!("{} profile", p.name),
                         },
                         on_press: command.map(Into::into),
-                        selected: self.chosen_at(p.id, kind, p.index),
+                        selected: painted
+                            .is_some_and(|r| r.chosen_at(p.id, kind, p.index)),
                     }
                 })
                 .collect::<Vec<_>>();

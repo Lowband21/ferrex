@@ -352,21 +352,7 @@ pub(crate) fn rail(
     if credit.person().is_none() {
         return band;
     }
-    let ticket = credit.ticket;
-    crate::domains::ui::views::tenfoot::components::measure::observe_height(
-        band,
-        ticket.to_string(),
-        0.,
-        move |height| {
-            Some(
-                Message::Credit(Event {
-                    ticket,
-                    action: Action::BandHeight(height),
-                })
-                .into(),
-            )
-        },
-    )
+    drawer::reveal(credit, band, s)
 }
 
 fn film_face(

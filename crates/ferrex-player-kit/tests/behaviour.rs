@@ -2151,6 +2151,24 @@ fn a_button_drawn_elsewhere_shows_its_ring_for_the_keyboard_only() {
 }
 
 #[test]
+fn a_keyboard_action_keeps_the_caption_tooltip_on_its_content() {
+    let view = || -> Element<'static, Said> {
+        let caption = iced::widget::tooltip(
+            "Film",
+            "The complete title",
+            iced::widget::tooltip::Position::Bottom,
+        );
+        keyboard_action_with_id(caption, Said::Inner, 1.0, "film")
+    };
+    let mut stage = Stage::new(240., 100.);
+    let rest = stage.draw(view());
+    stage.point(view(), 8., 8.);
+    assert!(stage.draw(view()) != rest);
+    stage.point(view(), 200., 80.);
+    assert!(stage.draw(view()) == rest);
+}
+
+#[test]
 fn a_chosen_card_keeps_the_keyboard_and_has_its_frame_above_it() {
     let view = |chosen: bool| -> Element<'static, Said> {
         let kit = kit();

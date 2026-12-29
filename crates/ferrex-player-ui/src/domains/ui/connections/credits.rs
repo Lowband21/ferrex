@@ -7,6 +7,7 @@ use crate::domains::ui::views::{
 use ferrex_core::player_prelude::{Media, MediaOps};
 
 pub(crate) mod art;
+pub(crate) mod drawer;
 mod people;
 mod picks;
 pub(crate) mod stage;
@@ -36,7 +37,7 @@ enum Action {
     Explore(usize),
     Tick(Instant),
     Scrolled(f32),
-    BandHeight(f32),
+    BandHeight(f32, bool),
     Revealed(bool, RevealMeasurement),
     PortraitVisible(RevealMeasurement),
 }
@@ -79,6 +80,8 @@ struct Visit {
     // On desktop the suggestion by Play stays interactive while a person's
     // films are open below. TV has a single focus-driven row.
     suggestion: Option<Row>,
+    // Paint only. It owns neither the active ticket nor a focus target.
+    retiring: Option<Row>,
     started: bool,
     follow: bool,
     // Preserve the clicked position if an expanded row shrinks near the end of the page.
@@ -133,6 +136,7 @@ pub(crate) struct Row {
     pub(super) profile: Option<ConnectionProfile>,
     pub(crate) team: Vec<ConnectionFact>,
     phase: Phase,
+    drawer: drawer::Motion,
     band_height: f32,
     horizontal: f32,
     hovered: Option<usize>,
@@ -164,6 +168,7 @@ impl Row {
             team: vec![],
             phase: Phase::Loading,
             films: vec![],
+            drawer: drawer::Motion::Still,
             band_height: 0.,
             horizontal: 0.,
             hovered: None,
@@ -379,7 +384,24 @@ pub(crate) fn row(state: &State) -> Option<&Row> {
     Some(&current(state)?.row)
 }
 
+pub(crate) fn retiring(state: &State) -> Option<&Row> {
+    current(state)?.retiring.as_ref()
+}
+
+pub(crate) fn portrait_row(state: &State) -> Option<&Row> {
+    let visit = current(state)?;
+    visit.portrait_row()
+}
+
 impl Visit {
+    fn portrait_row(&self) -> Option<&Row> {
+        if self.row.person().is_some() {
+            Some(&self.row)
+        } else {
+            self.retiring.as_ref().filter(|r| r.person().is_some())
+        }
+    }
+
     fn visible_suggestion(&self, state: &State) -> Option<&Row> {
         self.suggestion
             .as_ref()
@@ -397,11 +419,13 @@ impl Visit {
         // Expanding a lower group also removes the old person's films
         // above the pointer. Compensate for their measured height once.
         let removed = self
-            .row
-            .portrait
-            .zip(next)
-            .filter(|(old, next)| old.above(*next))
-            .map_or(0., |_| self.row.band_height);
+            .portrait_row()
+            .filter(|row| {
+                row.portrait
+                    .zip(next)
+                    .is_some_and(|(old, next)| old.above(next))
+            })
+            .map_or(0., |row| row.band_height);
         self.minimum_scroll = (y - removed).max(0.);
         if self.minimum_scroll == y {
             return Task::none();
@@ -455,34 +479,62 @@ impl Visit {
         } else if let Some(suggestion) = &mut self.suggestion {
             suggestion.reset_interaction();
         }
-        if wanted.is_none()
-            && desktop
+        // A reversal can reuse a result that is still on this page. Give
+        // it a fresh ticket so commands from the outgoing strip stay inert.
+        let resume = self.retiring.take().filter(|r| {
+            wanted.is_some() && r.portrait == wanted && r.phase == Phase::Ready
+        });
+        let mut next = if let Some(mut old) = resume {
+            old.reset_interaction();
+            old
+        } else if desktop
+            && wanted.is_none()
             && let Some(title) = self.suggestion.take()
         {
-            self.row = title;
-            return anchor;
+            title
+        } else {
+            Row::new(
+                state,
+                wanted,
+                self.row.people.clone(),
+                self.row.work.clone(),
+            )
+        };
+        let animate = !state.domains.settings.display.reduce_poster_motion;
+        if animate && (wanted.is_some() || !desktop) {
+            next.drawer = drawer::Motion::Open;
         }
-        let next = Row::new(
-            state,
-            wanted,
-            self.row.people.clone(),
-            self.row.work.clone(),
-        );
         let mut previous = std::mem::replace(&mut self.row, next);
-        if desktop && wanted.is_none() {
-            // The viewer picked someone before a suggestion appeared. A
-            // fresh read on Clear would insert a new row above the click.
-            // Restore the empty slot for the rest of this visit.
-            self.row.phase = Phase::Empty;
-            return anchor;
-        }
-        if desktop
+        // A click on another group has already compensated its old height.
+        // TV also retracts the suggestion at the watch bar on the way out.
+        if animate
+            && previous.visible()
+            && ((wanted.is_none() && previous.person().is_some())
+                || (!desktop
+                    && previous.person().is_none()
+                    && wanted.is_some()))
+        {
+            previous.drawer = drawer::Motion::Close;
+            self.retiring = Some(previous);
+        } else if desktop
             && previous.person().is_none()
             && previous.visible()
             && wanted.is_some()
         {
             previous.reset_interaction();
             self.suggestion = Some(previous);
+        }
+        if desktop && wanted.is_none() {
+            // The viewer picked someone before a suggestion appeared. A
+            // fresh read on Clear would insert a new row above the click.
+            // Restore the empty slot for the rest of this visit.
+            if !self.row.visible() {
+                self.row.phase = Phase::Empty;
+            }
+            return anchor;
+        }
+        if self.row.phase != Phase::Loading {
+            return anchor;
         }
         Task::batch([anchor, self.row.read(state, self.bookmark.origin)])
     }
@@ -620,6 +672,7 @@ impl Shelf {
             bookmark,
             row,
             suggestion,
+            retiring: None,
             started,
             follow,
             minimum_scroll: 0.,
@@ -762,7 +815,9 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
             row.accept(state, mark.origin, data);
             // The saved page offset is meaningful only once the upper
             // suggestion and the selected person have both been laid out.
-            if other.is_none_or(|r| r.phase != Phase::Loading) {
+            if row.drawer != drawer::Motion::Open
+                && other.is_none_or(|r| r.phase != Phase::Loading)
+            {
                 let target = mark.reveal.take();
                 if visit.follow {
                     let saved_title =
@@ -787,6 +842,16 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 }
             }
         }
+        Message::Credit(Event {
+            ticket,
+            action: Action::BandHeight(h, _),
+        }) if visit.retiring.as_ref().is_some_and(|r| r.ticket == ticket) => {
+            if h <= 0. {
+                visit.retiring = None;
+            } else if let Some(old) = &mut visit.retiring {
+                old.band_height = h;
+            }
+        }
         Message::Credit(Event { ticket, action }) if ticket == row.ticket => {
             match action {
                 Action::Begin if !visit.started => {
@@ -798,8 +863,20 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 {
                     task = row.tick(state, start)
                 }
-                Action::BandHeight(h) if h.is_finite() && h > 0. => {
-                    row.band_height = h
+                Action::BandHeight(h, settled) if h.is_finite() && h >= 0. => {
+                    row.band_height = h;
+                    // A keyboard reveal needs the finished page height. A
+                    // manual move in the meantime still cancels the reveal.
+                    if settled
+                        && row.drawer == drawer::Motion::Open
+                        && row.phase != Phase::Loading
+                    {
+                        row.drawer = drawer::Motion::Still;
+                        if visit.follow && !panel && row.visible() {
+                            focus = Some((false, 0, None));
+                            task = row.measure_portrait(state, mark.origin);
+                        }
+                    }
                 }
                 _ if panel
                     || (suggestion && state.interface_mode.is_tenfoot()) => {}

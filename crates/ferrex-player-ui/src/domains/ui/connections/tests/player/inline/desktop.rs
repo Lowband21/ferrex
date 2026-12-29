@@ -3,6 +3,115 @@
 use super::*;
 use crate::testing::stage::Stage;
 
+/// The stage clock lets us inspect real intermediate layouts without sleeps.
+#[tokio::test]
+async fn a_credit_drawer_reverses_at_its_moving_edge_and_retires_the_old_controls()
+ {
+    let (mut state, server) = fixture_transport(
+        |_| {},
+        vec![
+            route(automatic(), titles(false)),
+            route(person(), portrait_reply(false)),
+        ],
+    )
+    .await;
+    let size = Size::new(1440., 2100.);
+    setup(&mut state, InterfaceMode::Desktop, size);
+    state.domains.settings.display.reduce_poster_motion = false;
+    let ready = read(&mut state).await;
+    drop(update(&mut state, ready));
+    let mut stage = Stage::new(size.width, size.height);
+    let top = Id::from("rail-cast-cast:2:13");
+    let lower = Id::from("rail-crew-Crew:0:15");
+    let before = stage.find(root(&state), top.clone()).unwrap();
+    let below = stage.find(root(&state), lower.clone()).unwrap();
+    let frame = |stage: &mut Stage, state: &mut State, ms| {
+        for elapsed in [ms, 0] {
+            for event in stage.wait(root(state), elapsed) {
+                if let DomainMessage::Ui(UiMessage::Connections(m)) = event {
+                    drop(update(state, m));
+                }
+            }
+        }
+        assert_eq!(stage.find(root(state), top.clone()), Some(before));
+        stage.find(root(state), lower.clone()).unwrap().y - below.y
+    };
+    let tap = |state: &mut State| {
+        let choose = credits::pointer_action(
+            row(state).pick(PERSON as u64).unwrap().into(),
+        );
+        let UiMessage::Connections(event) = choose else {
+            unreachable!()
+        };
+        update(state, event).task
+    };
+    let reply = output(tap(&mut state)).await;
+    assert_eq!(frame(&mut stage, &mut state, 0), 0.);
+    let pending = frame(&mut stage, &mut state, 48);
+    assert!(pending > 0.);
+    drop(update(&mut state, reply));
+    assert_eq!(frame(&mut stage, &mut state, 0), pending);
+    let middle = frame(&mut stage, &mut state, 52);
+    let target = row(&state).target(0);
+    let poster = stage.find(root(&state), target.clone()).unwrap();
+    let full = frame(&mut stage, &mut state, 240);
+    let shown = stage.find(root(&state), target.clone()).unwrap();
+    assert!(pending < middle && middle < full);
+    assert_eq!(poster.size(), shown.size());
+    let stale = row(&state).press(0);
+    drop(tap(&mut state));
+    assert_eq!(frame(&mut stage, &mut state, 0), full);
+    assert!(stage.find(root(&state), target.clone()).is_none());
+    assert!(
+        iced_runtime::task::into_stream(update(&mut state, stale).task)
+            .is_none()
+    );
+    let part = frame(&mut stage, &mut state, 90);
+    assert!(0. < part && part < full);
+    assert!(iced_runtime::task::into_stream(tap(&mut state)).is_none());
+    assert_ne!(row(&state).target(0), target);
+    assert_eq!(frame(&mut stage, &mut state, 0), part);
+    let rising = frame(&mut stage, &mut state, 36);
+    assert!(part < rising && rising < full);
+    drop(tap(&mut state));
+    assert_eq!(frame(&mut stage, &mut state, 0), rising);
+    assert_eq!(frame(&mut stage, &mut state, 195), 0.);
+    assert!(credits::retiring(&state).is_none());
+    assert_eq!(row(&state).title, "Wes Anderson");
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn closing_a_loading_drawer_ignores_the_reply_even_before_the_first_frame()
+ {
+    let (mut state, server) =
+        fixture_transport(|_| {}, vec![route(person(), portrait_reply(false))])
+            .await;
+    let size = Size::new(1120., 1300.);
+    setup(&mut state, InterfaceMode::Desktop, size);
+    state.domains.settings.display.reduce_poster_motion = false;
+    drop(synchronize(&mut state));
+    let mut stage = Stage::new(size.width, size.height);
+    let pick = row(&state).pick(PERSON as u64).unwrap();
+    let late = output(update(&mut state, pick).task).await;
+    for e in stage.point(root(&state), 120., 140.) {
+        if let DomainMessage::Ui(UiMessage::Connections(m)) = e {
+            drop(update(&mut state, m));
+        }
+    }
+    let clear = row(&state).pick(PERSON as u64).unwrap();
+    drop(update(&mut state, clear));
+    drop(update(&mut state, late));
+    for e in stage.wait(root(&state), 16) {
+        if let DomainMessage::Ui(UiMessage::Connections(m)) = e {
+            drop(update(&mut state, m));
+        }
+    }
+    assert!(!row(&state).visible());
+    assert!(credits::retiring(&state).is_none());
+    server.join().unwrap();
+}
+
 #[tokio::test]
 async fn desktop_pointer_leaves_the_portrait_and_film_under_the_cursor() {
     let (mut state, server) = fixture_transport(
@@ -175,6 +284,16 @@ async fn wrapped_titles_and_episode_stills_share_the_cover_and_caption_lines() {
 #[tokio::test]
 async fn switching_from_cast_to_crew_anchors_the_pressed_portrait_at_the_end_of_the_page()
  {
+    switch_at_page_end(false).await;
+}
+
+#[tokio::test]
+async fn switching_to_crew_midway_through_the_cast_drawer_keeps_the_clicked_job_still()
+ {
+    switch_at_page_end(true).await;
+}
+
+async fn switch_at_page_end(animate: bool) {
     let mut director = titles(true);
     director.title = "Wes Anderson".into();
     director.groups[0].items.truncate(2);
@@ -190,6 +309,7 @@ async fn switching_from_cast_to_crew_anchors_the_pressed_portrait_at_the_end_of_
     .await;
     let size = Size::new(1120., 770.);
     setup(&mut state, InterfaceMode::Desktop, size);
+    state.domains.settings.display.reduce_poster_motion = !animate;
     let ready = read(&mut state).await;
     drop(update(&mut state, ready));
     let mut stage = Stage::new(size.width, size.height);
@@ -201,6 +321,7 @@ async fn switching_from_cast_to_crew_anchors_the_pressed_portrait_at_the_end_of_
         for e in stage
             .wait(root(&state), 16)
             .into_iter()
+            .chain(stage.wait(root(&state), 55))
             .chain(stage.point(root(&state), 12., 140.))
             .chain(stage.wheel(root(&state), 300.))
         {

@@ -431,6 +431,32 @@ impl<Message: Clone + 'static>
             renderer,
         )
     }
+
+    // Share the content's layout node here too. A focused artwork tile
+    // can contain a caption whose tooltip extends beyond the tile.
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<
+        iced::advanced::overlay::Element<
+            'b,
+            Message,
+            iced::Theme,
+            iced::Renderer,
+        >,
+    > {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 /// An opt-in native horizontal row whose child state follows stable identities.
