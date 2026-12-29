@@ -9,6 +9,17 @@ pub(super) fn response(
     for_seed(grant, &seeded_media())
 }
 
+// Match the server's title order before computing the fixture's
+// membership proof. The cards still carry their full display titles.
+fn title_key(title: &str) -> &str {
+    title
+        .strip_prefix("the")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim_start)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(title)
+}
+
 pub(super) fn for_seed(
     grant: &ferrex_core::domain::content_access::ContentAccessSnapshot,
     seed: &SeededLibraryState,
@@ -35,7 +46,7 @@ pub(super) fn for_seed(
             )
         }))
         .collect::<Vec<_>>();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.sort_by(|a, b| title_key(&a.0).cmp(title_key(&b.0)));
     let items = entries
         .into_iter()
         .map(|(_, entry)| entry)

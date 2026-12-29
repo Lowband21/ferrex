@@ -337,6 +337,87 @@ fn grip_tracks_the_pointer_without_reseeking_within_a_group() {
 }
 
 #[test]
+fn the_whole_open_tab_can_grab_and_keep_its_vertical_offset() {
+    let groups = groups();
+    let mut track = fixture(&groups, 2);
+    track.0.reduced = true;
+    let bounds = Rectangle::new(Point::new(20., 90.), Size::new(640., 480.));
+    let panel = Panel::new(track.0, bounds, None);
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release =
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    for at in [
+        Point::new(panel.grip() - 20., panel.thumb - 19.),
+        Point::new(panel.row(2).center_x(), panel.thumb + 23.),
+    ] {
+        let mut input = Input {
+            hover: true,
+            ..Input::default()
+        };
+        assert_eq!(
+            send(&track, &mut input, press.clone(), at),
+            (true, Some(2))
+        );
+        let held = Panel::new(track.0, bounds, input.drag);
+        assert_eq!(
+            held.thumb, panel.thumb,
+            "pressing off center must not shift the handle"
+        );
+        let position = Point::new(24., at.y + 30.);
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+        assert_eq!(send(&track, &mut input, moved, position), (true, None));
+        let held = Panel::new(track.0, bounds, input.drag);
+        assert!((held.thumb - panel.thumb - 30.).abs() < 0.01);
+        // A child may mask the cursor position while the held pointer moves
+        // across the grid. Keep using the coordinates on the mouse event.
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        track.handle(
+            &mut input,
+            &Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(20., 569.),
+            }),
+            bounds,
+            mouse::Cursor::Unavailable,
+            &mut shell,
+            &bounds,
+        );
+        assert!(shell.is_event_captured());
+        assert_eq!(input.drag.unwrap().stop, 4);
+        assert_eq!(
+            send(&track, &mut input, release.clone(), position),
+            (true, None)
+        );
+        assert!(!input.pressed && input.drag.is_none());
+    }
+}
+
+#[test]
+fn a_press_at_either_edge_of_the_open_label_still_reaches_both_ends() {
+    let groups = groups();
+    let mut track = fixture(&groups, 2);
+    track.0.reduced = true;
+    let bounds = Rectangle::new(Point::new(20., 90.), Size::new(640., 480.));
+    let panel = Panel::new(track.0, bounds, None);
+    for offset in [-34., 34.] {
+        let at = Point::new(panel.row(2).center_x(), panel.thumb + offset);
+        let mut input = Input {
+            hover: true,
+            ..Input::default()
+        };
+        let press =
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        assert_eq!(send(&track, &mut input, press, at), (true, Some(2)));
+        for (y, expected) in [(at.y, 0.5), (91., 0.), (569., 1.), (at.y, 0.5)] {
+            let position = Point::new(24., y);
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+            assert!(send(&track, &mut input, moved, position).0);
+            assert!((input.drag.unwrap().fraction - expected).abs() < 0.0001);
+        }
+    }
+}
+
+#[test]
 fn collapsed_sides_never_intercept_the_artwork() {
     let groups = groups();
     let track = fixture(&groups, 2);
@@ -455,8 +536,10 @@ async fn native_cursor_wallpaper_ripple_settles_and_respects_reduced_motion() {
         group.label = format!("{min}–{} min", min + 14);
     }
     let entered = Instant::now();
-    let size = Size::new(436, 600);
-    let mut render = |ms, reduced, paper, title: bool| {
+    let size_at = |scale: f32| {
+        Size::new((218. * scale).round() as u32, (300. * scale).round() as u32)
+    };
+    let mut at_scale = |ms, reduced, paper, title: bool, scale: f32| {
         let mut track = fixture(if title { &initials } else { &groups }, 2);
         let view = &mut track.0;
         view.accent = state.domains.ui.state.size_provider.kit().mark();
@@ -500,11 +583,49 @@ async fn native_cursor_wallpaper_ripple_settles_and_respects_reduced_motion() {
         );
         <Renderer as Headless>::screenshot(
             &mut renderer,
-            size,
-            2.,
+            size_at(scale),
+            scale,
             Color::from_rgb8(10, 17, 23),
         )
     };
+    for scale in [1., 1.25, 1.5, 2.] {
+        let size = size_at(scale);
+        let pixels = at_scale(408, false, Some(swatch), false, scale);
+        if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            image::save_buffer_with_format(
+                std::path::PathBuf::from(dir)
+                    .join(format!("edge-{}.png", (scale * 100.) as u32)),
+                &pixels,
+                size.width,
+                size.height,
+                image::ColorType::Rgba8,
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        }
+        // Read the outside edge of the left corners before reaching the fill
+        // or the wallpaper. A hard stroke switches straight from background
+        // to the same opaque color, even in a high-resolution screenshot.
+        let left = (60. * scale) as usize;
+        let mut coverage = std::collections::BTreeSet::new();
+        for (y, row) in pixels.chunks_exact(size.width as usize * 4).enumerate()
+        {
+            let distance = (y as f32 / scale - 150.).abs();
+            if (18.0..35.0).contains(&distance)
+                && let Some(px) =
+                    row.chunks_exact(4).take(left).find(|px| px[1] > row[1] + 2)
+            {
+                coverage.insert(px[1]);
+            }
+        }
+        assert!(
+            coverage.len() > 5,
+            "hard tab edge at {scale}×: {coverage:?}"
+        );
+    }
+    let size = size_at(2.);
+    let mut render =
+        |ms, reduced, paper, title| at_scale(ms, reduced, paper, title, 2.);
     let rest = render(720, false, Some(swatch), false);
     if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
         let frames = (0..=720)

@@ -63,11 +63,20 @@ impl operation::Focusable for Input {
 struct Drag {
     fraction: f32,
     stop: usize,
+    grab: Option<Grab>,
+}
+
+#[derive(Clone, Copy)]
+struct Grab {
+    pointer: f32,
+    thumb: f32,
 }
 
 struct Panel {
     wings: Option<[f32; 2]>,
     track: Rectangle,
+    start: f32,
+    travel: f32,
     body: Rectangle,
     first: usize,
     end: usize,
@@ -106,9 +115,13 @@ impl Panel {
             || view.stop as f32 / view.last().max(1) as f32,
             |d| d.fraction,
         );
-        let thumb =
-            track.y + 14. * scale + (track.height - 28. * scale) * fraction;
         let desktop = !view.target.order.tenfoot;
+        // Use one travel range for picking, ticks and drawing. Reserve room
+        // for the open handle at both ends even while it's folded.
+        let inset = if desktop { 25. } else { 14. } * scale;
+        let start = track.y + inset;
+        let travel = (track.height - 2. * inset).max(1.);
+        let thumb = start + travel * fraction;
         let radius =
             |space: f32| (((space / scale - 40.) / 44.) as usize).min(2);
         let center = if desktop {
@@ -147,6 +160,8 @@ impl Panel {
         Self {
             wings: desktop.then_some([near, far]),
             track,
+            start,
+            travel,
             body,
             first,
             end,
@@ -158,6 +173,13 @@ impl Panel {
 
     fn grip(&self) -> f32 {
         self.track.center_x() + 2. * self.scale
+    }
+
+    fn over_grip(&self, at: Point) -> bool {
+        self.wings.is_some()
+            && at.x >= self.grip() - 22. * self.scale
+            && at.x <= self.track.x + self.track.width
+            && (at.y - self.thumb).abs() <= 27. * self.scale
     }
 
     fn row(&self, i: usize) -> Rectangle {
@@ -206,12 +228,35 @@ impl Panel {
     }
 
     fn destination(&self, y: f32, last: usize) -> Drag {
-        let fraction = (y - self.track.y - 14. * self.scale)
-            / (self.track.height - 28. * self.scale).max(1.);
-        let fraction = fraction.clamp(0., 1.);
+        let fraction = ((y - self.start) / self.travel).clamp(0., 1.);
         Drag {
             fraction,
             stop: (fraction * last as f32).round() as usize,
+            grab: None,
+        }
+    }
+
+    fn drag(&self, y: f32, grab: Option<Grab>, last: usize) -> Drag {
+        let Some(origin) = grab else {
+            return self.destination(y, last);
+        };
+        // Keep the pointer's offset on the handle. A press near the very
+        // top or bottom of the wider label can leave less pointer travel
+        // than thumb travel. In that direction alone, scale the distance so
+        // the final pixel in the window still reaches the end of the list.
+        let delta = y - origin.pointer;
+        let (room, distance) = if delta < 0. {
+            (origin.pointer - self.track.y, origin.thumb - self.start)
+        } else {
+            (
+                self.track.y + self.track.height - origin.pointer,
+                self.start + self.travel - origin.thumb,
+            )
+        };
+        let factor = (distance / (room - 1.).max(1.)).max(1.);
+        Drag {
+            grab,
+            ..self.destination(origin.thumb + delta * factor, last)
         }
     }
 }
@@ -351,10 +396,19 @@ impl Track<'_> {
                 touch::Event::FingerPressed { position, .. }
                 | touch::Event::FingerMoved { position, .. },
             ) => Some(*position),
+            // A poster overlay can mask the widget cursor. A held mouse
+            // still reports window coordinates across the entire grid.
+            Event::Mouse(mouse::Event::CursorMoved { position })
+                if input.drag.is_some() =>
+            {
+                Some(*position)
+            }
             _ => cursor.position(),
         };
-        let on_track =
-            at.is_some_and(|p| viewport.contains(p) && panel.track.contains(p));
+        let on_track = at.is_some_and(|p| {
+            viewport.contains(p)
+                && (panel.track.contains(p) || panel.over_grip(p))
+        });
         // Invisible labels must stop taking clicks during retraction.
         let threshold = if panel.wings.is_some() {
             LABEL_START
@@ -390,8 +444,16 @@ impl Track<'_> {
                 };
                 input.pressed = true;
                 input.finger = finger;
-                if on_track {
-                    let drag = panel.destination(at.y, last);
+                let grabbed = panel.over_grip(at)
+                    || (panel.wings.is_some()
+                        && on_body
+                        && panel.hit(at) == Some(panel.active));
+                if on_track || grabbed {
+                    let grab = grabbed.then_some(Grab {
+                        pointer: at.y,
+                        thumb: panel.thumb,
+                    });
+                    let drag = panel.drag(at.y, grab, last);
                     input.drag = Some(drag);
                     self.send(drag.stop, shell);
                 } else if let Some(ordinal) = panel.hit(at) {
@@ -403,9 +465,9 @@ impl Track<'_> {
             Event::Mouse(mouse::Event::CursorMoved { .. })
             | Event::Touch(touch::Event::FingerMoved { .. }) => {
                 if let Some(old) = input.drag
-                    && let Some(point) = at.or_else(|| cursor.land().position())
+                    && let Some(point) = at
                 {
-                    let drag = panel.destination(point.y, last);
+                    let drag = panel.drag(point.y, old.grab, last);
                     input.drag = Some(drag);
                     if old.stop != drag.stop {
                         self.send(drag.stop, shell);
@@ -581,7 +643,14 @@ impl Widget<UiMessage, Theme, Renderer> for Track<'_> {
         let panel = Panel::new(self.0, layout.bounds(), input.drag);
         if input.drag.is_some() {
             mouse::Interaction::Grabbing
-        } else if cursor.is_over(panel.track) {
+        } else if cursor.is_over(panel.track)
+            || cursor.position().is_some_and(|p| {
+                panel.over_grip(p)
+                    || (input.hover
+                        && panel.wings.is_some()
+                        && panel.hit(p) == Some(panel.active))
+            })
+        {
             mouse::Interaction::Grab
         } else if input.hover
             && cursor.position().is_some_and(|p| panel.contains(p))

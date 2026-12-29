@@ -3678,6 +3678,7 @@ dependencies = [
  "iced_test",
  "image",
  "lucide-icons",
+ "lyon_path",
  "serde",
  "serde_json",
 ]

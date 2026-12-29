@@ -12,6 +12,36 @@ use std::f32::consts::TAU;
 /// How far an edge fades, in logical pixels.
 const FEATHER: f32 = 1.0;
 
+/// Draw a curved outline with coverage at both edges, including in windows
+/// that render the canvas without multisampling. Use the very same path as
+/// the fill so the two stay together during scaling and animation.
+pub fn stroke_path(
+    renderer: &mut Renderer,
+    clip: Rectangle,
+    path: &iced::widget::canvas::Path,
+    width: f32,
+    color: Color,
+) {
+    use lyon_path::{PathEvent, iterator::PathIterator};
+    let mut outline = Shape::default();
+    let mut points = Vec::new();
+    for event in path.raw().iter().flattened(0.04) {
+        match event {
+            PathEvent::Begin { at } => points.push(Point::new(at.x, at.y)),
+            PathEvent::Line { to, .. } => points.push(Point::new(to.x, to.y)),
+            PathEvent::End { first, close, .. } => {
+                if close && points.first() != points.last() {
+                    points.push(Point::new(first.x, first.y));
+                }
+                outline.line(&points, width, color);
+                points.clear();
+            }
+            _ => unreachable!("flattened paths have no curves"),
+        }
+    }
+    outline.draw(renderer, clip);
+}
+
 /// Triangles of one drawing.
 #[derive(Debug, Default)]
 pub(crate) struct Shape {
@@ -43,9 +73,21 @@ impl Shape {
         let (inner, outer) = (half - FEATHER / 2.0, half + FEATHER / 2.0);
         let clear = Color { a: 0.0, ..color };
         let mut before: Option<[u32; 4]> = None;
+        // The duplicated endpoint of a loop needs the same join on both
+        // sides. Two independent caps leave a notch at the seam.
+        let last = points.len() - 1;
+        let closed = last > 2 && points[0] == points[last];
         for (index, point) in points.iter().enumerate() {
-            let from = points[index.saturating_sub(1)];
-            let to = points[(index + 1).min(points.len() - 1)];
+            let from = if closed && index == 0 {
+                points[last - 1]
+            } else {
+                points[index.saturating_sub(1)]
+            };
+            let to = if closed && index == last {
+                points[1]
+            } else {
+                points[(index + 1).min(last)]
+            };
             let across = across(from, *point, to);
             let row = [
                 self.vertex(*point - across * outer, clear),
@@ -260,6 +302,23 @@ mod tests {
         shape.line(&[Point::ORIGIN], 1.6, Color::WHITE);
         shape.area(&[Point::ORIGIN], 10.0, Color::WHITE);
         assert!(shape.indices.is_empty());
+    }
+
+    #[test]
+    fn the_join_on_a_closed_line_meets_on_both_edges() {
+        let mut shape = Shape::default();
+        shape.line(
+            &[
+                Point::ORIGIN,
+                Point::new(4., 0.),
+                Point::new(4., 5.),
+                Point::ORIGIN,
+            ],
+            1.25,
+            Color::WHITE,
+        );
+        let vertices: Vec<_> = shape.corners().collect();
+        assert_eq!(vertices[..4], vertices[vertices.len() - 4..]);
     }
 
     #[test]

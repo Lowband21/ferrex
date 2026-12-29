@@ -58,8 +58,8 @@ impl Track<'_> {
         let view = self.0;
         let scale = panel.scale;
         let x = panel.grip();
-        let y = panel.track.y + 14. * scale;
-        let length = (panel.track.height - 28. * scale).max(1.);
+        let y = panel.start;
+        let length = panel.travel;
         let ticks =
             (view.last() + 1).min(((length / (7. * scale)) as usize).max(2));
         let now = input.frame.unwrap_or_else(std::time::Instant::now);
@@ -94,6 +94,15 @@ impl Track<'_> {
                 y + length * n as f32 / ticks.saturating_sub(1).max(1) as f32;
             let major = n % 5 == 0 || n == ticks - 1;
             let tick = if major { 6. } else { 3. } * scale;
+            // The unfolded rows have their own marks. Fade the underlying
+            // ticks as the contour reaches them, including at the two tips.
+            let mut opacity = if major { 0.84 } else { 0.56 };
+            if panel.wings.is_some() {
+                let dy = (y - panel.body.center_y()).abs();
+                let gap = dy - panel.body.height / 2.;
+                let overlap = (1. - gap / (6. * scale)).clamp(0., 1.);
+                opacity *= 1. - alpha * overlap;
+            }
             quad(
                 renderer,
                 Rectangle {
@@ -104,7 +113,7 @@ impl Track<'_> {
                 },
                 0.,
                 Color {
-                    a: if major { 0.84 } else { 0.56 },
+                    a: opacity,
                     ..word::soft()
                 },
             );
@@ -151,8 +160,14 @@ impl Track<'_> {
         // Iced batches the canvas separately. Keep the grip, hover targets
         // and text together on a layer above both the contour and wallpaper.
         let foreground = |renderer: &mut Renderer| {
-            let width = (4. + 2. * alpha) * scale;
-            let height = (20. + 6. * alpha) * scale;
+            let (width, height) = if desktop {
+                (8. + 4. * alpha, 36. + 8. * alpha)
+            } else {
+                (4. + 2. * alpha, 20. + 6. * alpha)
+            };
+            let width = width * scale;
+            let height = height * scale;
+            let radius = width / (2. * scale);
             let thumb = Rectangle {
                 x: x - width / 2.,
                 y: panel.thumb - height / 2.,
@@ -168,7 +183,7 @@ impl Track<'_> {
                         width: width + 6. * scale,
                         height: height + 6. * scale,
                     },
-                    6.,
+                    radius + 3.,
                     tint(Color {
                         a: 0.18,
                         ..view.accent
@@ -178,7 +193,7 @@ impl Track<'_> {
             quad(
                 renderer,
                 thumb,
-                3.,
+                radius,
                 if focused {
                     word::text()
                 } else {

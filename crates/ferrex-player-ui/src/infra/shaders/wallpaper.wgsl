@@ -102,7 +102,18 @@ fn fs_ripple(point: Point) -> @location(0) vec4f {
     let warp = vec2f(0.65 * bend - 10.0 * crest, 6.0 * weave + 3.0 * crest);
     let place = vec2f(0.73, 0.16 + 0.68 * progress) +
         (vec2f(-p.x, p.y) + warp) * vec2f(0.0021, 0.00315);
-    let source = textureSample(wallpaper, between, place).rg;
+
+    // The moving crest can fit several texels into a screen pixel. Filter
+    // across that pixel's warped footprint so fine grain doesn't sparkle.
+    let dx = dpdx(place);
+    let dy = dpdy(place);
+    let a = 0.375 * dx + 0.125 * dy;
+    let b = 0.125 * dx - 0.375 * dy;
+    let source = 0.25 * (
+        textureSample(wallpaper, between, place - a).rg +
+        textureSample(wallpaper, between, place + a).rg +
+        textureSample(wallpaper, between, place - b).rg +
+        textureSample(wallpaper, between, place + b).rg);
 
     // Keep the strongest contrast near the grip, away from the count.
     let margin = smoothstep(0.58, 1.0, point.place.x);

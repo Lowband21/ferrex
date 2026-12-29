@@ -30,6 +30,7 @@ iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features 
 lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git", features = [
   "iced",
 ] }
+lyon_path = "1.0"
 serde.workspace = true
 
 [dev-dependencies]

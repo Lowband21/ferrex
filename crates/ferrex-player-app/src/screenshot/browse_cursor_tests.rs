@@ -174,6 +174,83 @@ fn native_sort_cursor_shares_wheel_and_keyboard_input_with_the_grid() {
     }
 }
 
+/// Rebuild the actual virtual grid across a long drag. The retained track
+/// must continue to scrub even over the first column in another section.
+#[test]
+#[ignore = "native renderer and isolated XDG required"]
+fn native_sort_cursor_holds_the_mouse_over_the_far_side_of_the_grid() {
+    use ferrex_player_ui::domains::ui::{
+        library_ui::LibraryUiMessage, messages::UiMessage,
+        views::library_surface::cursor::Message, windows::WindowKind,
+    };
+    use iced_test::{
+        core::{clipboard, mouse, renderer::Headless},
+        runtime::{UserInterface, user_interface},
+    };
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let mut renderer = executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.),
+        None,
+    ))
+    .unwrap();
+    for mode in [ViewMode::Wide, ViewMode::Posters] {
+        let mut state = runtime_grid(mode);
+        let window = window::Id::unique();
+        state.windows.set(WindowKind::Main, window);
+        let last =
+            all_libraries::applied(&state).unwrap().sort_groups.len() - 1;
+        let mut cache = user_interface::Cache::default();
+        let start = iced::Point::new(1431., 325.);
+        let left = iced::Point::new(12., 892.);
+        let card = iced::Point::new(125., 288.);
+        let moved = |position| mouse::Event::CursorMoved { position };
+        let mut stops = vec![];
+        for (position, event) in [
+            (start, mouse::Event::ButtonPressed(mouse::Button::Left)),
+            (left, moved(left)),
+            (card, moved(card)),
+            (card, mouse::Event::ButtonReleased(mouse::Button::Left)),
+            (left, moved(left)),
+        ] {
+            let mut ui = UserInterface::build(
+                crate::view::view(&state, window),
+                state.window_size,
+                cache,
+                &mut renderer,
+            );
+            let mut messages = vec![];
+            let _ = ui.update(
+                &[iced::Event::Mouse(event)],
+                mouse::Cursor::Available(position),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            cache = ui.into_cache();
+            for message in messages {
+                if let DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::Cursor(Message::Choose(_, stop)),
+                )) = &message
+                {
+                    stops.push(*stop);
+                }
+                drop(crate::update::update(&mut state, message));
+            }
+            assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        }
+        assert_eq!(
+            stops.len(),
+            3,
+            "only the press and two held moves seek: {stops:?}"
+        );
+        assert_eq!(stops[1], last);
+        assert!(stops[2] < last / 2);
+    }
+}
+
 /// Exercise the actual Widget -> message -> virtual grid path. The last movie
 /// row and first series row deliberately have different occupancies.
 #[test]
@@ -230,8 +307,9 @@ fn native_sort_cursor_reaches_both_sections_in_both_layouts() {
     }
 }
 
-/// The prepared title order crosses the row boundary between Spirited Away
-/// and Stalker. Clicking S must not open whichever poster is under the panel.
+/// The Fall and Fantastic Mr. Fox share a row with a different initial.
+/// Clicking F from G must land on the exact first match and leave whichever
+/// poster is under the unfolded thumb alone.
 #[test]
 #[ignore = "native renderer and isolated XDG required"]
 fn native_sort_cursor_selects_a_neighbor_over_loaded_artwork() {
@@ -301,14 +379,21 @@ fn native_sort_cursor_selects_a_neighbor_over_loaded_artwork() {
                 },
             ))
             .unwrap();
-        response.sort_groups =
-            [(0, "A"), (2, "B"), (3, "F"), (4, "S"), (6, "T")]
-                .into_iter()
-                .map(|(start, label)| CatalogSortGroup {
-                    start,
-                    label: label.into(),
-                })
-                .collect();
+        response.sort_groups = [
+            (0, "A"),
+            (2, "B"),
+            (3, "F"),
+            (5, "G"),
+            (6, "L"),
+            (7, "S"),
+            (9, "T"),
+        ]
+        .into_iter()
+        .map(|(start, label)| CatalogSortGroup {
+            start,
+            label: label.into(),
+        })
+        .collect();
         let authority = ContentTaskAuthority::capture(&state).unwrap();
         drop(all_libraries::loaded(
             &mut state,
@@ -317,7 +402,7 @@ fn native_sort_cursor_selects_a_neighbor_over_loaded_artwork() {
             Ok(response),
         ));
         let order = all_libraries::applied(&state).unwrap();
-        let expected = BrowseIndex::key(order.index.movies[4]);
+        let expected = BrowseIndex::key(order.index.movies[3]);
         select_over_artwork(
             &mut state,
             &output.join(format!("cursor-title-{name}.png")),
@@ -370,7 +455,7 @@ fn select_over_artwork(state: &mut State, output: &Path) {
 
     for next in [
         Some(Point::new(1432., 514.)),
-        Some(Point::new(1392., 571.)),
+        Some(Point::new(1392., 457.)),
         None,
     ] {
         let mut ui = UserInterface::build(

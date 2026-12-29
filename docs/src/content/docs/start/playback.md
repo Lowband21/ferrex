@@ -27,7 +27,7 @@ Labels follow the sort order you chose.
 | Popularity, File Size, Bitrate | A range of scores, sizes or bitrates |
 | Resolution | A picture height such as **1080p+** |
 
-- **Mouse** — Hover over the scrollbar to unfold the labels. Drag the grip, click a label or use the wheel over the bar to move between groups. Scroll over the grid to keep moving smoothly through titles.
+- **Mouse** — Hover over the scrollbar to unfold the labels. Drag the grip or the large label up or down. Keep the button down to continue dragging anywhere in the window. Click a smaller label or use the wheel over the bar to step between groups. Use the wheel over the grid to scroll smoothly.
 - **Phone** — Swipe through the grid to move the slim grip. While the list moves, the current group appears in the toolbar if there’s room. Drag the grip to open the picker, then release or tap a nearby label to jump. Swiping the grid again clears the picker.
 - **Desktop keyboard** — Use **Tab** or **Shift+Tab** to focus the track. Use **↑** and **↓** to move between groups or **Home** and **End** to reach either end.
 - **Phone screen reader** — Find the “Jump by” control and adjust its value to hear the next group and title count.

@@ -2,7 +2,7 @@
 //! relative to the selected row so the two sides can share a contour.
 use super::Panel;
 use crate::infra::shader_widgets::wallpaper::{Ripple, Swatch};
-use ferrex_player_kit::{color::mix, tone};
+use ferrex_player_kit::{color::mix, paint, tone};
 use iced::{
     Color, Point, Rectangle, Renderer, Size, Vector,
     advanced::{Renderer as _, graphics::geometry::Renderer as _},
@@ -35,14 +35,24 @@ impl Panel {
                 self.thumb - origin.y + (y - dy) * sy * s,
             )
         };
-        let mut frame = Frame::new(
-            renderer,
-            Size::new(self.body.width + 12. * s, self.body.height),
-        );
-        let line = |color: Color, width: f32| {
-            Stroke::default()
-                .with_color(color.scale_alpha(alpha))
-                .with_width(width * s)
+        let size = Size::new(self.body.width + 12. * s, self.body.height);
+        // Composite each contour immediately after its fill. The selected
+        // tab hides the joins where the two side curves tuck underneath it.
+        let draw = |renderer: &mut Renderer,
+                    frame: Frame,
+                    path: &Path,
+                    color: Color,
+                    width: f32| {
+            renderer.with_translation(origin, |renderer| {
+                renderer.draw_geometry(frame.into_geometry());
+                paint::stroke_path(
+                    renderer,
+                    Rectangle::new(Point::ORIGIN, size),
+                    path,
+                    width * s,
+                    color.scale_alpha(alpha),
+                );
+            });
         };
         let surface = tone::panel();
         // Let the outer edge give slightly after the wave reaches it. The
@@ -91,22 +101,25 @@ impl Panel {
                 .add_stop(0., wash(0.074 + 0.065 * crest(0.1)))
                 .add_stop(0.48, wash(0.044 + 0.041 * crest(0.23)))
                 .add_stop(1., wash(0.028 + 0.027 * crest(0.37)));
+            let mut frame = Frame::new(renderer, size);
             frame.fill(&wing, side);
-            frame.stroke(
-                &wing,
-                line(
-                    mix(tone::seam_strong(), accent, 0.31 + 0.23 * crest(0.24))
-                        .scale_alpha(((alpha - 0.55) / 0.45).clamp(0., 1.)),
-                    1.,
-                ),
-            );
             for i in 0..count {
                 let y = 22. + 44. * i as f32;
                 frame.stroke(
                     &Path::line(p(7., y), p(0., y)),
-                    line(accent, 1.25),
+                    Stroke::default()
+                        .with_color(accent.scale_alpha(alpha))
+                        .with_width(1.25 * s),
                 );
             }
+            draw(
+                renderer,
+                frame,
+                &wing,
+                mix(tone::seam_strong(), accent, 0.31 + 0.23 * crest(0.24))
+                    .scale_alpha(((alpha - 0.55) / 0.45).clamp(0., 1.)),
+                1.,
+            );
         }
 
         // The grip may reach the end before the text can. Curve the neck
@@ -139,11 +152,15 @@ impl Panel {
             .add_stop(0., shade(0.17))
             .add_stop(0.74, shade(0.26))
             .add_stop(1., shade(0.54));
+        let mut frame = Frame::new(renderer, size);
         frame.fill(&tab, gradient);
-        frame.stroke(&tab, line(accent, if focused { 2. } else { 1.2 }));
-        renderer.with_translation(origin, |renderer| {
-            renderer.draw_geometry(frame.into_geometry())
-        });
+        draw(
+            renderer,
+            frame,
+            &tab,
+            accent,
+            if focused { 2. } else { 1.2 },
+        );
 
         if let Some(paper) = paper {
             let corner = point(-width, -35.) + origin;

@@ -3,6 +3,7 @@
 //! picture of a title or a person, see [`crate::picture::corner`].
 
 use crate::color::{mix, veil};
+pub use crate::mesh::stroke_path;
 use crate::tokens::{Kit, tone};
 use iced::advanced::{Renderer as _, renderer};
 use iced::{
