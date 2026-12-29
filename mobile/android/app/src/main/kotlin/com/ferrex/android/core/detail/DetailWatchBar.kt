@@ -56,7 +56,7 @@ internal sealed interface WatchBarTarget {
     data class Extra(val extra: WatchBarExtra) : WatchBarTarget
 }
 
-/** A control outside the page's Rust actions: Save, the episode's season, Play on, Follow. */
+/** A control outside the page's Rust actions: Save, the season, playback or Story tools. */
 internal class WatchBarExtra(
     val control: BarControl,
     val label: String,
@@ -123,4 +123,6 @@ internal val BarIcon.browseIcon: String
         BarIcon.SEASON -> "episodes"
         BarIcon.DEVICES -> "devices"
         BarIcon.FOLLOW -> "channels"
+        BarIcon.PREVIEW -> "image"
+        BarIcon.REMINDER -> "story"
     }

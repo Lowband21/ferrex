@@ -15,9 +15,9 @@ import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.StoryConnection
 import com.ferrex.android.core.playback.StoryPlace
 import com.ferrex.android.core.playback.StoryPlaces
+import com.ferrex.android.core.playback.StoryPreviewExpired
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -42,6 +42,7 @@ internal class PlacePicture(
     val link: StoryConnection,
     val row: StoryPlaces,
     val image: ImageBitmap,
+    val nearInput: Boolean = false,
 ) {
     val mark get() = row.marks[cursor.mark]
     fun move(next: PlaceCursor) = PlacePicture(next, title, link, row, image)
@@ -69,7 +70,17 @@ internal class StoryPlaceSession(
     private var job: Job? = null
     private var generation = 0
     private var retry: (() -> Unit)? = null
-    private var warm: Pair<PlaceCursor, Deferred<PlacePicture?>>? = null
+    // One read in flight. The next three steps can be ready while the
+    // viewer is deciding, including during the explanation. Backtracking
+    // and switching from episode openings to moments reuse the same JPEG.
+    private data class Key(val title: Int, val mark: Int)
+    private val PlaceCursor.key get() = Key(title, mark)
+    private val pictures = linkedMapOf<Key, PlacePicture>()
+    private class Read(val cursor: PlaceCursor) {
+        var show: PlaceCursor? = null
+        var job: Job? = null
+    }
+    private var warm: Read? = null
     private var previous: PlacePicture? = null
     var showing by mutableStateOf<PlacePicture?>(null)
         private set
@@ -85,6 +96,19 @@ internal class StoryPlaceSession(
         private set
     val canRetry get() = retry != null
     val next get() = showing?.let { it.cursor.step(plan.titles.lastIndex, it.row.marks.lastIndex) }
+    // Only offer an episode jump when we know its upper bound. "Play
+    // next" at a fresh episode is deliberately outside this search.
+    val resumeEpisode: String? get() {
+        val cursor = showing?.cursor ?: return null
+        if (limit == null || cursor.title == plan.titles.lastIndex || cursor.confirm) return null
+        return plan.titles.last().label
+    }
+    val startingHint: String? get() = when {
+        showing?.nearInput == true -> "Near the last time you used the controls. Go earlier if you need to."
+        showing?.cursor == plan.first && resumeEpisode != null ->
+            "Resume is in $resumeEpisode. We started earlier in case autoplay kept going."
+        else -> null
+    }
     val nextEpisode get() = showing?.cursor?.let {
         if (it.episodes || it.confirm || next != null || it.title == plan.titles.lastIndex) null
         else PlaceCursor(it.title + 1)
@@ -95,6 +119,7 @@ internal class StoryPlaceSession(
 
     private fun cancelLoad() {
         generation++
+        warm?.show = null
         job?.cancel()
         job = null
         loading = false
@@ -107,6 +132,7 @@ internal class StoryPlaceSession(
         scanning = false
         clearWarm()
         root = null
+        pictures.clear()
         previous = null
         showing = null
         retry = null
@@ -146,6 +172,8 @@ internal class StoryPlaceSession(
                 anchored(index, requireNotNull(anchor))
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (expired: StoryPreviewExpired) {
+                throw expired
             } catch (_: Exception) { null }
             display(first ?: picture(plan.first))
         }
@@ -158,9 +186,9 @@ internal class StoryPlaceSession(
         val title = plan.titles[index]
         val link = host.connection(title.route) ?: return null
         val row = link.places(limitFor(index))
-        val cursor = PlaceCursor(index).withAnchor(anchor, row)
-            ?: plan.first.takeIf { it.title == index } ?: return null
-        return fetch(cursor, title, link, row)
+        val near = PlaceCursor(index).withAnchor(anchor, row)
+        val cursor = near ?: plan.first.takeIf { it.title == index } ?: return null
+        return fetch(cursor, title, link, row, nearInput = near != null && cursor.mark > 0)
     }
 
     private fun limitFor(index: Int) = limit.takeIf { index == plan.titles.lastIndex }
@@ -168,18 +196,25 @@ internal class StoryPlaceSession(
     private suspend fun picture(cursor: PlaceCursor): PlacePicture {
         require(current())
         val title = plan.titles[cursor.title]
-        val loaded = showing?.takeIf { it.cursor.title == cursor.title }
+        val loaded = pictures.values.lastOrNull { it.cursor.title == cursor.title }
+            ?: showing?.takeIf { it.cursor.title == cursor.title }
         val link = loaded?.link ?: requireNotNull(host.connection(title.route))
         val row = loaded?.row ?: link.places(limitFor(cursor.title))
         return fetch(cursor, title, link, row)
     }
 
-    private suspend fun fetch(cursor: PlaceCursor, title: PlaceTitle, link: StoryConnection, row: StoryPlaces): PlacePicture {
+    private suspend fun fetch(
+        cursor: PlaceCursor,
+        title: PlaceTitle,
+        link: StoryConnection,
+        row: StoryPlaces,
+        nearInput: Boolean = false,
+    ): PlacePicture {
         require(current() && link.current())
         val bytes = link.still(row.photograph(cursor.mark))
         val image = decodeStill(bytes)
         require(current() && link.current())
-        return PlacePicture(cursor, title, link, row, image)
+        return PlacePicture(cursor, title, link, row, image, nearInput)
     }
 
     private fun request(onRetry: (() -> Unit)? = null, play: Boolean = false, work: suspend () -> Unit) {
@@ -196,7 +231,7 @@ internal class StoryPlaceSession(
                 throw cancelled
             } catch (failure: Exception) {
                 if (op != generation) return@launch
-                if (!current()) close() else {
+                if (!current()) close() else if (failure is StoryPreviewExpired) expired() else {
                     stopScan()
                     retry = onRetry
                     notice = when {
@@ -209,9 +244,29 @@ internal class StoryPlaceSession(
                 if (generation == op) {
                     loading = false
                     starting = false
+                    prepareNext()
                 }
             }
         }
+    }
+
+    private fun expired() {
+        cancelLoad()
+        stopScan()
+        clearWarm()
+        pictures.clear()
+        previous = null
+        showing = null
+        retry = null
+        notice = "This video changed or is no longer available. Reopen the title to check access."
+    }
+
+    internal fun ready(cursor: PlaceCursor) = pictures[cursor.key]?.link?.current?.invoke() == true
+
+    private fun remember(frame: PlacePicture) {
+        pictures.remove(frame.cursor.key)
+        pictures[frame.cursor.key] = frame
+        while (pictures.size > 7) pictures.remove(pictures.keys.first())
     }
 
     private fun display(frame: PlacePicture) {
@@ -219,25 +274,64 @@ internal class StoryPlaceSession(
         if (showing?.cursor?.let { it.mark != frame.cursor.mark || it.title != frame.cursor.title } == true) {
             previous = showing
         }
+        remember(frame)
         showing = frame
-        if (next == null) stopScan()
-        else if (scanning) warmNext()
+        // The last picture stays in scan mode, with the stop target
+        // still under the viewer’s finger. There’s no next timer tick.
+        prepareNext()
     }
 
     private fun clearWarm() {
-        warm?.second?.cancel()
+        val old = warm
         warm = null
+        old?.job?.cancel()
     }
 
-    // Keep at most one future still, only while the viewer is scanning.
-    private fun warmNext() {
-        val cursor = next ?: return
-        clearWarm()
-        warm = cursor to scope.async {
-            try { picture(cursor) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
+    private fun prepareNext() {
+        if (loading || !current() || notice != null) return
+        val frame = showing ?: return
+        for (at in frame.cursor.nearby(plan.titles.lastIndex, frame.row.marks.lastIndex)) {
+            val found = pictures[at.key]
+            if (found == null) {
+                if (warm?.cursor?.key == at.key) return
+                clearWarm()
+                val read = Read(at)
+                warm = read
+                read.job = scope.launch {
+                    try {
+                        val image = picture(at)
+                        if (warm !== read) return@launch
+                        warm = null
+                        if (!current() || !image.link.current()) return@launch close()
+                        val target = read.show
+                        if (target == null) {
+                            remember(image)
+                            prepareNext()
+                        } else {
+                            loading = false
+                            display(image.move(target))
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if (warm !== read) return@launch
+                        warm = null
+                        if (!current()) return@launch close()
+                        if (failure is StoryPreviewExpired) return@launch expired()
+                        // An unavailable future picture doesn't obscure the current one.
+                        read.show?.let { target ->
+                            loading = false
+                            stopScan()
+                            retry = { move(target) }
+                            notice = "Couldn’t load that picture. You’re still at the last preview."
+                        }
+                    }
+                }
+                return
+            }
+            if (!found.link.current()) return expired()
         }
+        clearWarm()
     }
 
     fun toggleScan() {
@@ -246,13 +340,12 @@ internal class StoryPlaceSession(
             if (!starting) cancelLoad()
         } else if (!loading && next != null && current()) {
             scanning = true
-            warmNext()
+            prepareNext()
         }
     }
 
     private fun stopScan() {
         scanning = false
-        clearWarm()
     }
 
     fun advance() {
@@ -279,29 +372,29 @@ internal class StoryPlaceSession(
 
     fun move(cursor: PlaceCursor, keepScanning: Boolean = false) {
         if (loading || !current() || cursor == showing?.cursor && notice == null) return
-        val pending = warm?.takeIf { it.first == cursor }?.second
-        if (pending != null) warm = null
         if (!keepScanning) stopScan()
         retry = null
         notice = null
-        val cached = listOfNotNull(showing, previous).firstOrNull {
-            it.cursor.title == cursor.title && it.cursor.mark == cursor.mark && it.link.current()
-        }
+        val cached = pictures[cursor.key] ?: previous?.takeIf { it.cursor.key == cursor.key }
         if (cached != null) {
-            pending?.cancel()
+            if (!cached.link.current()) return expired()
             display(cached.move(cursor))
             return
         }
-        request(onRetry = { move(cursor) }) {
-            display(pending?.await() ?: picture(cursor))
+        val read = warm
+        if (read != null && read.cursor.key == cursor.key) {
+            read.show = cursor
+            loading = true
+            return
         }
-        // A rapid release can cancel the step before its first instruction.
-        if (pending != null) job?.invokeOnCompletion { pending.cancel() }
+        clearWarm()
+        request(onRetry = { move(cursor) }) { display(picture(cursor)) }
     }
 
     fun play() {
         val frame = showing ?: return
         if (loading || !frame.cursor.confirm || !current() || notice != null) return
+        clearWarm()
         val point = frame.row.point(frame.cursor.mark)
         request(play = true) {
             frame.link.recover(point)

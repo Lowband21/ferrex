@@ -190,30 +190,8 @@ struct DetailScreen: View {
     @ViewBuilder
     private func sections(_ content: DetailContent, source: DetailCreditSource?,
                           page: ScrollViewProxy, viewport: CGSize) -> some View {
-        DetailActionBar(shown: model.actions) { action, shown in
+        DetailActionBar(shown: model.actions, tools: storyTools) { action, shown in
             Task { await model.activate(action, in: shown) }
-        }
-        if let storyFor, storyFor.shown == model.storyActions,
-           storyFor.access.places != nil || (storyFor.access.catchUp && model.catchUp != nil) {
-            VStack(alignment: .leading, spacing: 10) {
-                if let places = storyFor.access.places {
-                    let firstSeriesVisit = content.kind == .series && model.catchUp == nil
-                    let hint = firstSeriesVisit ? "Check episode openings, then look closer with silent previews."
-                        : "Lost your place? Look through silent previews before you play."
-                    storyButton("Find my place", icon: "photo.on.rectangle.angled", hint: hint,
-                                blocker: model.placeBlocker, id: "detail-find-place") {
-                        placeNotice = nil
-                        picker = model.findMyPlace(in: storyFor.shown, access: places)
-                        if picker == nil { placeNotice = "This preview is no longer available. Reopen the title to try again." }
-                    }
-                }
-                if storyFor.access.catchUp, let story = model.catchUp, story.shown == storyFor.shown {
-                    storyButton("Catch me up", icon: "clock.arrow.circlepath", hint: story.hint,
-                                blocker: story.blocker, id: "detail-story-catch-up") {
-                        Task { await model.openStory(in: story.shown) }
-                    }
-                }
-            }
         }
         if let series = model.followSeriesID, let features = store?.features,
            let session = features.session, session.fullAccess {
@@ -295,28 +273,29 @@ struct DetailScreen: View {
         }
     }
 
-    @ViewBuilder
-    private func storyButton(_ title: String, icon: String, hint: String, blocker: String?, id: String,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).frame(width: 24)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                    Text(blocker ?? hint)
-                        .font(.footnote)
-                        .foregroundStyle(DetailPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .foregroundStyle(blocker == nil ? DetailPalette.accent : DetailPalette.muted)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+    // Never add a second row under Play or borrow the selected season's menu.
+    private var storyTools: [DetailMenuTool] {
+        guard let storyFor, storyFor.shown == model.storyActions else { return [] }
+        var tools: [DetailMenuTool] = []
+        if let places = storyFor.access.places {
+            tools.append(DetailMenuTool(
+                id: "detail-find-place", title: "Find my place", symbol: "photo.on.rectangle.angled",
+                hint: "Find where you left off with silent previews.", blocker: model.placeBlocker
+            ) {
+                placeNotice = nil
+                picker = model.findMyPlace(in: storyFor.shown, access: places)
+                if picker == nil { placeNotice = "This preview is no longer available. Reopen the title to try again." }
+            })
         }
-        .multilineTextAlignment(.leading)
-        .buttonStyle(.plain)
-        .disabled(blocker != nil)
-        .accessibilityIdentifier(id)
+        if storyFor.access.catchUp, let story = model.catchUp, story.shown == storyFor.shown {
+            tools.append(DetailMenuTool(
+                id: "detail-story-catch-up", title: "Catch me up", symbol: "clock.arrow.circlepath",
+                hint: story.hint, blocker: story.blocker
+            ) {
+                Task { await model.openStory(in: story.shown) }
+            })
+        }
+        return tools
     }
 
     private var feedback: [FerrexFeedback] {

@@ -307,6 +307,10 @@ impl PlaybackSession {
         )
     }
 
+    pub(crate) fn story_position_ready(&self) -> bool {
+        self.backend.story_position_ready()
+    }
+
     pub(crate) fn park_for_story(&mut self) -> bool {
         if self.story_parent.is_some()
             || !self.backend.snapshot().is_paused()

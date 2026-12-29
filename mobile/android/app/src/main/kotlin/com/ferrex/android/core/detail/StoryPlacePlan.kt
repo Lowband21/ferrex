@@ -176,8 +176,18 @@ internal data class PlaceCursor(
         else -> null
     }
 
+    // One read at a time. After a jump, prepare Earlier as well as
+    // Next. Neither direction can cross a title in a pass through moments.
+    fun nearby(lastTitle: Int, lastMark: Int): List<PlaceCursor> {
+        if (confirm) return emptyList()
+        val next = step(lastTitle, lastMark)
+        val previous = if (episodes || mark > 0) earlier() else null
+        val second = next?.step(lastTitle, lastMark)
+        return listOfNotNull(next, previous, second, second?.step(lastTitle, lastMark))
+    }
+
     fun newHere(): PlaceCursor = when {
-        episodes && title > 0 -> PlaceCursor(title - 1)
+        episodes -> PlaceCursor((title - 1).coerceAtLeast(0))
         else -> PlaceCursor(title, (mark - 1).coerceAtLeast(0), confirm = true, backedUp = mark > 0)
     }
 

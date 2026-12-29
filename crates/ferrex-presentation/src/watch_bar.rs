@@ -37,6 +37,10 @@ pub enum BarControl {
     PlayOn,
     /// Follow the series in a channel, or manage following it.
     Follow,
+    /// Browse silent previews without starting the player.
+    FindPlace,
+    /// Request an earlier reminder in the player.
+    CatchUp,
 }
 
 /// What the bar's page plays.
@@ -89,6 +93,10 @@ pub enum BarIcon {
     Devices,
     /// Channels.
     Follow,
+    /// A still from the video.
+    Preview,
+    /// A replay of earlier moments.
+    Reminder,
 }
 
 /// A control's place, in the order they are drawn. It names the control when
@@ -110,6 +118,8 @@ pub enum BarIcon {
 pub enum BarPlace {
     /// What Play does here.
     Primary,
+    /// A separate group at the top of More, before actions that reset progress.
+    Recovery,
     /// Start over.
     StartOver,
     /// Save to a collection.
@@ -184,6 +194,8 @@ fn icon(control: BarControl) -> BarIcon {
     use DetailActionKind as K;
     match control {
         BarControl::OpenSeason => BarIcon::Season,
+        BarControl::FindPlace => BarIcon::Preview,
+        BarControl::CatchUp => BarIcon::Reminder,
         BarControl::PlayOn => BarIcon::Devices,
         BarControl::Follow => BarIcon::Follow,
         BarControl::Action { kind, .. } => match kind {
@@ -363,6 +375,9 @@ pub fn watch_bar(
                 BarControl::OpenSeason => BarPlace::Season,
                 BarControl::PlayOn => BarPlace::PlayOn,
                 BarControl::Follow => BarPlace::Follow,
+                BarControl::FindPlace | BarControl::CatchUp => {
+                    BarPlace::Recovery
+                }
                 BarControl::Action { kind, .. } => match kind {
                     K::StartOver => BarPlace::StartOver,
                     K::SaveToCollection => BarPlace::Save,
@@ -418,6 +433,39 @@ mod tests {
 
     fn indices(slots: &[BarSlot]) -> Vec<u32> {
         slots.iter().map(|slot| slot.index).collect()
+    }
+
+    #[test]
+    fn silent_previews_and_reminders_share_the_existing_overflow() {
+        let bar = watch_bar(
+            &[
+                action(K::Resume),
+                action(K::SaveToCollection),
+                action(K::MarkWatched),
+                BarControl::FindPlace,
+                BarControl::CatchUp,
+                action(K::StartOver),
+            ],
+            SCOPE,
+            BarRoom::Compact,
+        );
+        assert_eq!(indices(&bar.more), [3, 4, 5]);
+        assert_eq!(bar.more[0].place, BarPlace::Recovery);
+        assert_eq!(bar.more[0].icon, BarIcon::Preview);
+        assert_eq!(bar.more[1].icon, BarIcon::Reminder);
+        assert_eq!(bar.row().last(), Some(&BarPlace::More));
+        let narrow = bar.fit(&BarWidths {
+            controls: vec![180., 48., 48., 0., 0., 0.],
+            more: 48.,
+            gap: 6.,
+            row: 300.,
+        });
+        assert_eq!(indices(&narrow.inline), [2]);
+        assert_eq!(indices(&narrow.more), [3, 4, 5, 1]);
+        assert_eq!(
+            narrow.row(),
+            [BarPlace::Primary, BarPlace::Toggle, BarPlace::More]
+        );
     }
 
     /// A resumable episode with everything on offer reads the same way

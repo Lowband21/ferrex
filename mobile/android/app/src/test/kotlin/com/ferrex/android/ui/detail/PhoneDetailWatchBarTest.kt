@@ -167,9 +167,15 @@ class PhoneDetailWatchBarTest {
     @Test(timeout = 120_000) fun aLaterEpisodeCanStartColdButTheSeriesNeverAssumesPastViewing() {
         offerStory = true
         watch = WatchRepositoryState()
-        visit(sample.series()) { assertNull(says("phone-detail-catch-up")) }
+        visit(sample.series()) {
+            assertNull(says("phone-detail-catch-up"))
+            if (says("phone-detail-more") != null) {
+                tap("phone-detail-more")
+                assertFalse(popupNodes().any { it.label().startsWith("Catch me up") })
+            }
+        }
         visit(sample.episodePage()) {
-            tap("phone-detail-catch-up")
+            choose("phone-detail-more", "Catch me up")
             assertEquals(sample.episodeId(2, 3), catchUp.single().logicalMediaId)
             assertTrue(catchUp.single().startOver)
             assertTrue(played.isEmpty())
@@ -180,19 +186,32 @@ class PhoneDetailWatchBarTest {
     @Test(timeout = 120_000) fun findMyPlaceOnlyReadsOnTapAndAFailedReadLeavesResumeAlone() {
         val page = sample.movie()
         val movie = page.copy(detail = page.detail.copy(fileId = "10000000-0000-4000-8000-000000000001"))
-        visit(movie) { assertNull(says("phone-detail-find-place")) }
+        visit(movie) {
+            assertNull(says("phone-detail-find-place"))
+            tap("phone-detail-more")
+            assertFalse(popupNodes().any { it.label().startsWith("Find my place") })
+        }
         var reads = 0
         places = StoryPlaceHost("visit", null, { reads++; null }, { true }, { route, _ -> played += route })
         offerStory = true
         visit(movie) {
             assertEquals(0, reads)
             assertStarts("Resume · 42:00", says("phone-detail-playback"))
-            assertStarts("Catch me up", says("phone-detail-catch-up"))
-            assertEquals("Find my place", says("phone-detail-find-place"))
-            assertFalse(cut("phone-detail-find-place"))
-            tap("phone-detail-find-place")
+            assertNull(says("phone-detail-catch-up"))
+            assertNull(says("phone-detail-find-place"))
+            assertFalse(cut("phone-detail-playback"))
+            picture("story-phone-detail")
+            tap("phone-detail-more")
+            assertEquals(0, reads)
+            val menu = popupNodes("story-phone-more")
+            assertEquals(1, menu.count { it.label() == "Catch me up" })
+            val tool = menu.single { it.label() == "Find my place" }
+            assertTrue(tool.boundsInRoot.bottom <= menu.single { it.label() == "Clear progress" }.boundsInRoot.top)
+            assertTrue(requireNotNull(tool.config[SemanticsActions.OnClick].action).invoke())
+            settle()
             assertEquals("Try again", says("place:primary"))
-            assertTrue(visible("Preview unavailable"))
+            assertTrue(visible("Use silent previews to find the last moment you remember."))
+            assertTrue(visible("Couldn’t load this moment. Your playback hasn’t moved."))
             tap("place:cancel")
             assertEquals(1, reads)
             assertStarts("Resume · 42:00", says("phone-detail-playback"))
@@ -202,6 +221,45 @@ class PhoneDetailWatchBarTest {
         }
     }
 
+    @Test(timeout = 120_000) fun findMyPlaceUsesTheTitleMenuAndLeavesTheSeasonAndEpisodeControlsAlone() {
+        val series = sample.series() as DetailLoadResult.Series
+        val episodes = series.detail.episodesBySeason.mapValues { (_, rows) ->
+            rows.map { it.copy(fileId = it.id.replaceFirst("44444444", "55555555")) }
+        }
+        val page = series.copy(detail = series.detail.copy(episodesBySeason = episodes))
+        val requests = mutableListOf<PlaybackRouteContract>()
+        places = StoryPlaceHost("visit", null, { requests += it; null }, { true }, { route, _ -> played += route })
+        offerStory = true
+        visit(page) {
+            assertStarts("Resume S2 E3 · 18:24", says("phone-detail-playback"))
+            assertFalse(cut("phone-detail-playback"))
+            assertNull(says("phone-detail-find-place"))
+            assertNull(says("phone-detail-catch-up"))
+            picture("story-series-detail")
+            tap("phone-season-more")
+            assertFalse(popupNodes().any {
+                it.label().startsWith("Find my place") || it.label().startsWith("Catch me up")
+            })
+        }
+        assertTrue(requests.isEmpty())
+        visit(page) {
+            tap("phone-detail-more")
+            val menu = popupNodes("story-series-more")
+            assertTrue(requests.isEmpty())
+            assertTrue(menu.any { it.label() == "Catch me up" })
+            val tool = menu.single { it.label() == "Find my place" }
+            assertTrue(requireNotNull(tool.config[SemanticsActions.OnClick].action).invoke())
+            settle()
+            assertTrue(visible("Use silent previews to find the last moment you remember."))
+            tap("place:cancel")
+            assertStarts("Resume S2 E3 · 18:24", says("phone-detail-playback"))
+        }
+        assertEquals(sample.episodeId(2, 3), requests.single().logicalMediaId)
+        assertTrue(played.isEmpty())
+        assertTrue(catchUp.isEmpty())
+        assertTrue(marked.isEmpty())
+    }
+
     @Test(timeout = 120_000) fun catchUpIsSeparateFromPlayAndUsesTheDisplayedResumeContract() {
         offerStory = true
         var visits = 0
@@ -209,12 +267,12 @@ class PhoneDetailWatchBarTest {
         val titles = listOf(sample.movie(), sample.series(), sample.episodePage())
         for ((index, result) in titles.withIndex()) {
             visit(result) {
-                assertStarts("Catch me up", says("phone-detail-catch-up"))
+                assertNull(says("phone-detail-catch-up"))
                 tap("phone-detail-connection-art")
                 assertEquals(index + 1, visits)
                 assertEquals(index, catchUp.size)
                 assertEquals(index, played.size)
-                tap("phone-detail-catch-up")
+                choose("phone-detail-more", "Catch me up")
                 assertEquals(index + 1, catchUp.size)
                 assertEquals(index, played.size)
                 tap("phone-detail-playback")

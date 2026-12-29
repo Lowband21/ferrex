@@ -176,7 +176,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
     fun nodes(): List<SemanticsNode> = nodes(dialog()?.window?.decorView ?: root)
 
     /** Compose dropdowns attach a popup window, separate from both the activity and its dialogs. */
-    fun popupNodes(): List<SemanticsNode> {
+    fun popupNodes(capture: String? = null): List<SemanticsNode> {
         val global = Class.forName("android.view.WindowManagerGlobal")
         @Suppress("UNCHECKED_CAST")
         val windows = global.getDeclaredField("mViews").apply { isAccessible = true }
@@ -186,6 +186,12 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST))
         panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+        if (capture != null && System.getenv("FERREX_TV_CAPTURE_DIR") != null) {
+            val menu = Bitmap.createBitmap(panel.width, panel.height, Bitmap.Config.ARGB_8888)
+            panel.draw(Canvas(menu))
+            picture(capture, menu)
+            menu.recycle()
+        }
         return nodes(panel)
     }
 
@@ -213,10 +219,12 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
     override fun shot(): Bitmap = screen.copy(Bitmap.Config.ARGB_8888, false)
 
     /** Writes what the television shows when FERREX_TV_CAPTURE_DIR names a folder. */
-    fun picture(name: String) {
+    fun picture(name: String) = picture(name, screen)
+
+    private fun picture(name: String, bitmap: Bitmap) {
         val folder = System.getenv("FERREX_TV_CAPTURE_DIR")?.let(::File) ?: return
         folder.mkdirs()
-        File(folder, "$name.jpg").outputStream().use { screen.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+        File(folder, "$name.jpg").outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
     }
 
     override fun close() {

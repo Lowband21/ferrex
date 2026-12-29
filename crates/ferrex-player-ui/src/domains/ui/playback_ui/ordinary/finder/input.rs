@@ -45,7 +45,7 @@ pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
     })
     .with(picker.id)
     .map(|(id, (window, a))| event(Kind::Key(id, window, a)));
-    if picker.scanning || picker.held.is_some() {
+    if (picker.scanning || picker.held.is_some()) && picker.next().is_some() {
         return Subscription::batch([
             keys,
             iced::time::every(Duration::from_millis(60))

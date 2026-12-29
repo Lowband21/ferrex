@@ -107,8 +107,16 @@ class StoryPlacePlanTest {
         assertEquals(PlaceCursor(1, episodes = true), second)
         val third = requireNotNull(second.step(3, 120))
         assertEquals(PlaceCursor(1), third.newHere())
-        assertEquals(PlaceCursor(0, confirm = true), plan.first.newHere())
+        assertEquals(PlaceCursor(0), plan.first.newHere())
         assertNull(PlaceCursor(3, episodes = true).step(3, 120))
+    }
+
+    @Test fun warmPicturesPrioritizeTheNextAndStayInsideTheActivePass() {
+        assertEquals(listOf(5, 3, 6, 7), PlaceCursor(1, 4).nearby(6, 10).map { it.mark })
+        assertEquals(listOf(1, 2), PlaceCursor(1).nearby(5, 2).map { it.mark })
+        assertTrue(PlaceCursor(1).nearby(5, 0).isEmpty())
+        assertTrue(PlaceCursor(1, 4, confirm = true).nearby(5, 9).isEmpty())
+        assertEquals(listOf(4, 2, 5), PlaceCursor(3, episodes = true).nearby(5, 100).map { it.title })
     }
 
     @Test fun returningStopsAtTheActualResumeAndPlayNextDoesNotExposeAnUnstartedEpisode() = runBlocking {

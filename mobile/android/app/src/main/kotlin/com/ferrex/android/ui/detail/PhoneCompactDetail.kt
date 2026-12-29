@@ -127,9 +127,24 @@ internal fun PhoneCompactDetail(
     val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
     val barWidth = rememberPhoneBarWidth(minOf(maxWidth, PageMaxWidth) - PageInset * 2)
     val current by rememberUpdatedState(composition)
-    val bar = remember(page.actions, page.kind, composition.onSave != null, composition.saveEnabled, composition.secondaryActions, barWidth) {
+    val bar = remember(
+        page.actions, page.kind, composition.onSave != null, composition.saveEnabled,
+        composition.secondaryActions, composition.onFindPlace != null,
+        composition.onCatchUp != null, composition.catchUpReason, barWidth,
+    ) {
         detailWatchBar(page.actions.filterNot { it.kind == DetailPageActionKind.Back }, buildList {
             if (composition.onSave != null) add(WatchBarExtra.save(composition.saveEnabled, null) { current.onSave?.invoke() })
+            // The bar needs these before fitting so it reserves a single More
+            // button even on a first visit with no other overflow actions.
+            if (composition.onFindPlace != null) {
+                add(WatchBarExtra(BarControl.FindPlace, "Find my place", testTag = "phone-detail-find-place") {
+                    current.onFindPlace?.invoke()
+                })
+            }
+            if (composition.onCatchUp != null) {
+                add(WatchBarExtra(BarControl.CatchUp, "Catch me up", composition.catchUpReason == null,
+                    composition.catchUpReason, "phone-detail-catch-up") { current.onCatchUp?.invoke() })
+            }
             composition.secondaryActions.forEach { action -> add(WatchBarExtra(action.control, action.label, action.enabled, testTag = action.testTag, onSelect = action.onAction)) }
         }, page.kind.barScope, BarRoom.COMPACT, barWidth)
     }
@@ -283,25 +298,6 @@ internal fun PhoneCompactDetail(
                     }
                 }
                 PhoneWatchBar(bar, itemTag) { it.select(callbacks.onAction) }
-                if (composition.onFindPlace != null || composition.onCatchUp != null) {
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        composition.onFindPlace?.let { open ->
-                            OutlinedButton(open, Modifier.heightIn(min = 48.dp).testTag("phone-detail-find-place")) {
-                                Text("Find my place")
-                            }
-                        }
-                        composition.onCatchUp?.let { open ->
-                            TextButton(open, Modifier.heightIn(min = 48.dp).testTag("phone-detail-catch-up"),
-                                enabled = composition.catchUpReason == null) { Text("Catch me up") }
-                        }
-                    }
-                    val hint = when {
-                        composition.onCatchUp != null && composition.catchUpReason != null -> composition.catchUpReason
-                        composition.onFindPlace != null -> "Look through silent stills without moving your saved place."
-                        else -> "Revisit earlier scenes before you continue."
-                    }
-                    Text(hint, style = MaterialTheme.typography.bodySmall)
-                }
                 bar.primary?.takeIf { !it.enabled }?.let { Text(it.reason ?: "Playback unavailable", style = MaterialTheme.typography.bodySmall) }
             }
         }

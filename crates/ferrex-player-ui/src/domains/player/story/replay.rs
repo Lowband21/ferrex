@@ -546,6 +546,15 @@ fn story_edit_ends_only_on_a_confirmed_tail_or_elapsed_window() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires linked libmpv and FERREX_TEST_NULL_OUTPUT=1"]
 async fn story_native_eof_and_back_restore_the_original_paused_decoder() {
+    // In this fixture 2 seconds lands on a frame. At 2.4 seconds mpv can
+    // first report the requested offset and then the frame at 2.417.
+    for start_ms in [2_000, 2_400] {
+        check_paused_return(start_ms).await;
+    }
+}
+
+#[cfg(all(test, feature = "mpv"))]
+async fn check_paused_return(start_ms: u64) {
     use ferrex_player_playback::{
         contract::BackendRequest, video::open_playback_session,
     };
@@ -563,7 +572,7 @@ async fn story_native_eof_and_back_restore_the_original_paused_decoder() {
     player.video_opt = Some(
         open_playback_session(
             &file,
-            Duration::from_millis(2_400),
+            Duration::from_millis(start_ms),
             player.playback_generation,
             player.backend_request,
         )
@@ -598,11 +607,12 @@ async fn story_native_eof_and_back_restore_the_original_paused_decoder() {
                 break point;
             }
             assert!(Instant::now() < deadline, "parent failed to pause");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         };
-        let expected = *anchor.get_or_insert(point.position_ms());
-        assert!(expected.abs_diff(point.position_ms()) <= 100);
-        assert!(expected > 1_500);
+        let position = player.playback_snapshot().unwrap().position;
+        let expected = *anchor.get_or_insert(position);
+        assert_eq!(position, expected);
+        assert!(point.position_ms().abs_diff(start_ms) <= 100);
         let generation = player.playback_generation;
         let bytes = std::fs::read(&path).unwrap();
         let length = bytes.len() as u64;
@@ -672,6 +682,7 @@ async fn story_native_eof_and_back_restore_the_original_paused_decoder() {
             let decoder =
                 state.domains.player.state.video_opt.as_ref().unwrap();
             assert_eq!(decoder.native_owner_identity(), owner);
+            assert_eq!(decoder.snapshot().position, expected);
             assert!(decoder.snapshot().is_paused());
             assert!(decoder.story_snapshot().is_none());
             continue;
@@ -683,7 +694,7 @@ async fn story_native_eof_and_back_restore_the_original_paused_decoder() {
             let s = player.playback_snapshot().unwrap();
             assert!(s.is_paused());
             assert_eq!(s.generation, generation);
-            assert!(expected.abs_diff(s.position.as_millis() as u64) <= 100);
+            assert_eq!(s.position, expected);
             let decoder = player.video_opt.as_mut().unwrap();
             let child = decoder.story_snapshot().unwrap();
             assert_ne!(child.generation, generation);
@@ -754,6 +765,7 @@ async fn story_native_eof_and_back_restore_the_original_paused_decoder() {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert_eq!(decoder.snapshot().position, expected);
         let player = &state.domains.player.state;
         assert_eq!(player.playback_attempt, attempt);
         assert_eq!(

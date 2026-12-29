@@ -1,6 +1,49 @@
 use super::*;
 use crate::inspect::{Effort, Stamp, inspect};
+use crate::keyframes::KeyPoint;
 use std::path::Path;
+
+fn table(points: &[u64], start: f64) -> PictureIndex {
+    PictureIndex::new(
+        KeyframeIndex::new(
+            points
+                .iter()
+                .map(|&time_ms| KeyPoint {
+                    time_ms,
+                    offset_kib: 0,
+                })
+                .collect(),
+        ),
+        start,
+    )
+}
+
+#[test]
+fn indexed_pictures_stay_inside_the_moment_on_the_playback_clock() {
+    let shifted = table(&[0, 3_501, 5_001, 15_001, 19_001, 52_000], 3.5009);
+    assert_eq!(shifted.choose(0, 1_000, 3_000), 1_502);
+    // This clock tick could refer to a frame before the desired entrance.
+    assert_eq!(shifted.choose(1_501, 2_501, 3_000), 2_501);
+    // Neither the next chapter nor the resume ceiling may be rounded up.
+    assert_eq!(shifted.choose(0, 1_000, 1_502), 1_000);
+    assert_eq!(shifted.choose(0, 1_000, 1_503), 1_502);
+    assert_eq!(shifted.choose(5_000, 6_000, 11_502), 6_000);
+    assert_eq!(shifted.choose(5_000, 6_000, 11_503), 11_502);
+    // Do not use an opening fade or reach far into a long interval.
+    assert_eq!(shifted.choose(0, 850, 1_100), 850);
+    assert_eq!(shifted.choose(20_000, 21_000, 60_000), 21_000);
+    assert_eq!(PictureIndex::default().choose(0, 1_100, 6_000), 1_100);
+    let early = table(&[0, 3_400], -0.0505);
+    assert_eq!(early.choose(1_000, 2_000, 4_000), 3_452);
+    assert_eq!(early.choose(0, 0, 1), 0);
+    for start in (0..20_000).step_by(37) {
+        for len in [1, 4, 514, 10_000, 47_000] {
+            let preferred = start + 1_500.min(len / 2);
+            let pos = shifted.choose(start, preferred, start + len);
+            assert!((start..start + len).contains(&pos));
+        }
+    }
+}
 
 fn routes() -> Routes {
     Routes::new(Tools::new("ffmpeg", "ffprobe"))
@@ -33,7 +76,7 @@ async fn admission_precedes_io() {
 
 // The cut is a second into the GOP. Display pixels are twice the coded
 // width, and a title on either chapter must never reach the JPEG.
-async fn movie(routes: &Routes, path: &Path) -> Source {
+async fn movie(routes: &Routes, path: &Path, gop: &str) -> Source {
     let meta = path.with_extension("ffmeta");
     std::fs::write(
         &meta,
@@ -55,7 +98,7 @@ async fn movie(routes: &Routes, path: &Path) -> Source {
         .args(["-map", "0:v:0", "-map_chapters", "1"])
         .args(["-metadata", "title=PRIVATE_FILM"])
         .args(["-c:v", "libx264", "-threads:v", "2"])
-        .args(["-g", "100", "-sc_threshold", "0", "-bf", "3"])
+        .args(["-g", gop, "-sc_threshold", "0", "-bf", "3"])
         .arg(local_file(path));
     Tools::output(command, 4096, Duration::from_secs(30))
         .await
@@ -87,7 +130,7 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("film.mkv");
-    let source = movie(&routes, &path).await;
+    let source = movie(&routes, &path, "100").await;
     assert_eq!(chapters(&routes, &source).await.unwrap(), [0, 1000]);
     let opening = still(&routes, &source, 0).await.unwrap();
     let red = still(&routes, &source, 999).await.unwrap();
@@ -103,6 +146,28 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
     assert_eq!(chapters(&routes, &source).await, Err(Error::Changed));
     assert_eq!(still(&routes, &source, 1000).await, Err(Error::Changed));
     assert_eq!(routes.conversions(), 0);
+
+    let path = dir.path().join("cut.mkv");
+    let source = movie(&routes, &path, "25").await;
+    let inspected =
+        inspect(routes.tools(), &path, Effort::Quick).await.unwrap();
+    let index = PictureIndex::new(inspected.keyframes, inspected.facts.start);
+    let at = index.choose(0, 900, 2_000);
+    assert_eq!(at, 1_001);
+    let frame = indexed_still(&routes, &source, at, &index).await.unwrap();
+    let rgb = pixel(&routes, &path, frame).await;
+    assert!(rgb[0] <= 40 && rgb[1] <= 40 && rgb[2] >= 200, "{rgb:?}");
+    // A wrong index must never leak blue from the very next millisecond.
+    let wrong = table(&[998], 0.0);
+    let before = indexed_still(&routes, &source, 999, &wrong).await.unwrap();
+    let rgb = pixel(&routes, &path, before).await;
+    assert!(rgb[0] >= 200 && rgb[1] <= 40 && rgb[2] <= 40, "{rgb:?}");
+    std::fs::write(&path, b"other cut").unwrap();
+    assert_eq!(
+        indexed_still(&routes, &source, at, &index).await,
+        Err(Error::Changed)
+    );
+    assert_eq!(routes.conversions(), 0);
 }
 
 #[tokio::test]
@@ -110,7 +175,7 @@ async fn a_rotated_film_fits_the_same_viewport_and_conversion_limit() {
     use ferrex_model::playback::plan::Quality;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
-    let source = movie(&routes, &dir.path().join("film.mkv")).await;
+    let source = movie(&routes, &dir.path().join("film.mkv"), "100").await;
     let mut media = source.resolve(&routes).await.unwrap();
     media.video.pixel_aspect = None;
     media.video.width = 3840;
@@ -122,4 +187,61 @@ async fn a_rotated_film_fits_the_same_viewport_and_conversion_limit() {
     limits.largest = Quality::P480;
     routes.limit(limits);
     assert_eq!(target(&routes, &media).unwrap().size(), (270, 480));
+}
+
+/// A repeatable cold-process comparison on generated moving pictures.
+/// Report elapsed time rather than asserting a machine-specific threshold.
+#[tokio::test]
+#[ignore = "generates 1080p H.264 and 4K 10-bit HEVC with long GOPs"]
+async fn indexed_preview_latency() {
+    use std::time::Instant;
+    let routes = routes();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, size, codec) in [
+        ("hd.mkv", "1920x1080", "libx264"),
+        ("hd.mp4", "1920x1080", "libx264"),
+        ("uhd.mkv", "3840x2160", "libx265"),
+    ] {
+        let path = dir.path().join(name);
+        let mut command = routes.tools().ffmpeg();
+        command
+            .args(["-v", "error", "-xerror", "-nostdin", "-n"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc2=size={size}:rate=24:d=13"),
+            ])
+            .args(["-c:v", codec, "-preset", "ultrafast", "-threads:v", "4"]);
+        if codec == "libx265" {
+            command.args(["-x265-params", "pools=3:frame-threads=3:keyint=240:min-keyint=240:scenecut=0:log-level=error", "-pix_fmt", "yuv420p10le"]);
+        } else {
+            command.args(["-g", "240", "-sc_threshold", "0", "-bf", "3"]);
+        }
+        command.arg(local_file(&path));
+        Tools::output(command, 4096, Duration::from_secs(120))
+            .await
+            .unwrap();
+        let facts =
+            inspect(routes.tools(), &path, Effort::Quick).await.unwrap();
+        let index = PictureIndex::new(facts.keyframes, facts.facts.start);
+        let source = Source::new(path, facts.stamp).with_facts(facts.facts);
+        let at = index.choose(8_840, 9_840, 13_000);
+        assert!((9_990..=10_010).contains(&at), "{name} at {at}");
+        for pass in 1..=3 {
+            let before = Instant::now();
+            let frame = still(&routes, &source, 9_840).await.unwrap();
+            let exact = before.elapsed();
+            let begin = Instant::now();
+            let fast =
+                indexed_still(&routes, &source, at, &index).await.unwrap();
+            let indexed = begin.elapsed();
+            eprintln!(
+                "{name} pass={pass} exact={exact:?} indexed={indexed:?} at={at} bytes={}/{}",
+                frame.len(),
+                fast.len()
+            );
+        }
+        assert_eq!(routes.conversions(), 0);
+    }
 }

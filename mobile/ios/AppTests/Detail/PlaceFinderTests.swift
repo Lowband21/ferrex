@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import SwiftUI
 import XCTest
 import FerrexPresentationCore
 import FerrexPresentationFfi
@@ -14,6 +15,7 @@ private final class PlaceServer {
     var current = true
     var stale = false
     var missing = false
+    var unavailableStill: UInt64?
     var pausedStill: UInt64?
     var pending: CheckedContinuation<Void, Never>?
     private(set) var limits = [UUID: Int]()
@@ -74,7 +76,7 @@ private final class PlaceServer {
                 XCTAssertEqual(request.maximumResponseBytes, 512 * 1024)
                 let point = try JSONDecoder().decode(StoryPlace.self, from: body)
                 stills.append(point)
-                if missing { return NativeResponse(status: 404) }
+                if missing || point.position_ms == unavailableStill { return NativeResponse(status: 404) }
                 if point.position_ms == pausedStill { await withCheckedContinuation { pending = $0 } }
                 return NativeResponse(status: 200, headers: ["Content-Type": "image/jpeg"], body: image)
             case "api/v1/story/recover":
@@ -96,6 +98,29 @@ private final class PlaceServer {
 final class PlaceFinderTests: XCTestCase {
     private typealias F = DetailFixtures
 
+    func testLookbackCanJumpStraightToTheSavedEpisodeWithoutGoingPastResume() async throws {
+        var watch = F.seriesWatch
+        watch.progress[F.episodeKey(1, 3)] = DetailProgress(positionSeconds: 1_160, durationSeconds: 2_400)
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: watch)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        let server = PlaceServer()
+        let finder = try await server.open(model)
+        defer { finder.close() }
+        finder.reveal()
+        XCTAssertEqual(finder.resumeEpisode, "S1 E3")
+        finder.browseResumeEpisode()
+        try await playerEventually { finder.frame?.cursor.entry == 2 && !finder.loading }
+        XCTAssertEqual(finder.frame?.cursor.mark, 0)
+        XCTAssertEqual(finder.frame?.cursor.pass, .moments)
+        XCTAssertNil(finder.resumeEpisode)
+        let id = try XCTUnwrap(UUID(uuidString: F.episodeFileKey(1, 3)))
+        XCTAssertEqual(server.limits[id], 1_160_000)
+        XCTAssertTrue(server.stills.filter { $0.file_id == id }.allSatisfy { $0.position_ms < 1_160_000 })
+        XCTAssertTrue(server.verified.isEmpty)
+        XCTAssertTrue(harness.playback.requests.isEmpty)
+    }
+
     func testAutoplayLookbackConfirmsOneMomentEarlierAndPreservesOriginalResume() async throws {
         var watch = F.seriesWatch
         watch.progress[F.episodeKey(1, 3)] = DetailProgress(positionSeconds: 1_160, durationSeconds: 2_400)
@@ -110,10 +135,15 @@ final class PlaceFinderTests: XCTestCase {
         XCTAssertEqual(finder.frame?.cursor.entry, 1)
         XCTAssertEqual(finder.frame?.cursor.pass, .moments)
         XCTAssertEqual(server.anchors, 0)
+        try await playerEventually { finder.ready(.init(pass: .moments, entry: 1, mark: 3)) }
+        XCTAssertFalse(finder.revealing)
+        XCTAssertEqual(finder.frame?.cursor.mark, 0)
+        finder.reveal()
+        XCTAssertTrue(finder.revealing)
         for index in 1...3 {
             finder.step()
-            finder.step() // A tap during a fetch must not skip an unseen picture.
-            try await playerEventually { finder.frame?.cursor.mark == index }
+            XCTAssertFalse(finder.loading)
+            XCTAssertEqual(finder.frame?.cursor.mark, index)
         }
         XCTAssertNil(finder.next)
         XCTAssertTrue(finder.nextEpisode)
@@ -130,6 +160,10 @@ final class PlaceFinderTests: XCTestCase {
 
         finder.select()
         finder.select()
+        XCTAssertFalse(finder.committing)
+        XCTAssertTrue(server.verified.isEmpty)
+        finder.play()
+        finder.play()
         try await playerEventually { finder.confirmed != nil }
         XCTAssertEqual(server.verified.count, 1)
         XCTAssertEqual(server.verified.first?.position_ms, 1_351_000)
@@ -241,6 +275,138 @@ final class PlaceFinderTests: XCTestCase {
         }
     }
 
+    func testSliderAndBacktrackingReuseDecodedPicturesAndNeverAdvanceWhileFetching() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)])
+        let model = harness.model(F.movieItem)
+        await model.load()
+        let server = PlaceServer()
+        server.pausedStill = 457_000
+        let finder = try await server.open(model)
+        defer { server.pending?.resume(); finder.close() }
+        try await playerEventually { server.pending != nil }
+        finder.reveal()
+        finder.step()
+        finder.step()
+        XCTAssertTrue(finder.loading)
+        XCTAssertEqual(finder.frame?.cursor.mark, 0)
+        XCTAssertEqual(server.stills.map(\.position_ms), [2_000, 457_000])
+        server.pending?.resume()
+        server.pending = nil
+        try await playerEventually { finder.ready(.init(pass: .moments, entry: 0, mark: 3)) }
+        XCTAssertEqual(finder.frame?.cursor.mark, 1)
+        finder.jump(to: 4)
+        finder.jump(to: -1)
+        XCTAssertEqual(finder.frame?.cursor.mark, 1)
+        finder.jump(to: 3)
+        XCTAssertEqual(finder.frame?.cursor.mark, 3)
+        finder.earlier()
+        finder.earlier()
+        XCTAssertEqual(finder.frame?.cursor.mark, 1)
+        XCTAssertFalse(finder.loading)
+        XCTAssertEqual(server.stills.map(\.position_ms), [2_000, 457_000, 1_353_000, 1_509_000])
+        XCTAssertTrue(server.verified.isEmpty)
+        XCTAssertTrue(harness.playback.requests.isEmpty)
+        finder.close()
+        XCTAssertFalse(finder.revealing)
+        XCTAssertFalse(finder.ready(.init(pass: .moments, entry: 0, mark: 1)))
+    }
+
+    func testRevokedPrefetchAlsoRetiresTheVisiblePicture() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)])
+        let model = harness.model(F.movieItem)
+        await model.load()
+        let server = PlaceServer()
+        server.unavailableStill = 1_353_000
+        let shown = try XCTUnwrap(model.storyActions)
+        let finder = try XCTUnwrap(model.findMyPlace(in: shown, access: try server.access(shown)))
+        defer { finder.close() }
+        finder.open()
+        try await playerEventually { finder.needsRefresh }
+        XCTAssertNil(finder.picture)
+        XCTAssertFalse(finder.ready(.init(pass: .moments, entry: 0)))
+        finder.reveal()
+        XCTAssertFalse(finder.revealing)
+        XCTAssertTrue(server.verified.isEmpty)
+        XCTAssertTrue(harness.playback.requests.isEmpty)
+    }
+
+    func testCompactPhoneKeepsOneTitleBarAndCanScrollLargeInstructionsAndPreviews() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        let model = harness.model(F.movieItem)
+        await model.load()
+        let tools = ["Find my place", "Catch me up"].map { title in
+            DetailMenuTool(id: title, title: title, symbol: "photo", hint: title, blocker: nil) { XCTFail() }
+        }
+        let bar = DetailActionBar(shown: model.actions, tools: tools) { _, _ in XCTFail() }
+        let size = UIHostingController(rootView: bar).sizeThatFits(in: CGSize(width: 320, height: 600))
+        XCTAssertGreaterThanOrEqual(size.height, 44)
+        XCTAssertLessThan(size.height, 80)
+        let server = PlaceServer()
+        let finder = try await server.open(model)
+        let content = PlaceFinderView(finder: finder) { _ in }
+            .environment(\.scenePhase, .active)
+            .environment(\.dynamicTypeSize, .accessibility2)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        let host = UIHostingController(rootView: content)
+        let parent = UIViewController()
+        window.rootViewController = parent
+        window.isHidden = false
+        parent.addChild(host)
+        host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        defer { finder.close(); window.isHidden = true }
+        func panels(_ view: UIView) -> [UIScrollView] {
+            if let scroll = view as? UIScrollView { return [scroll] }
+            return view.subviews.flatMap { panels($0) }
+        }
+        for part in 0..<3 {
+            if part == 1 { finder.reveal() }
+            if part == 2 { finder.select() }
+            for _ in 0..<12 {
+                await Task.yield()
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+            let scroll = try XCTUnwrap(panels(host.view).first)
+            XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+            XCTAssertLessThanOrEqual(scroll.contentSize.width, scroll.bounds.width + 1)
+        }
+        XCTAssertTrue(harness.playback.requests.isEmpty)
+        XCTAssertTrue(server.verified.isEmpty)
+    }
+
+    func testLastScanPictureKeepsTheStopChoiceAndCannotAdvanceIntoAnotherEpisode() async throws {
+        var watch = F.seriesWatch
+        watch.progress[F.episodeKey(1, 3)] = DetailProgress(positionSeconds: 1_160, durationSeconds: 2_400)
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: watch)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        let server = PlaceServer()
+        let finder = try await server.open(model)
+        defer { finder.close() }
+        finder.reveal()
+        try await playerEventually { finder.ready(.init(pass: .moments, entry: 1, mark: 3)) }
+        finder.jump(to: 2)
+        finder.startScanning(immediate: true)
+        XCTAssertTrue(finder.scanning)
+        XCTAssertEqual(finder.frame?.cursor.mark, 3)
+        XCTAssertNil(finder.next)
+        finder.stopScanning()
+        XCTAssertEqual(finder.frame?.cursor.mark, 3)
+        finder.earlier()
+        finder.startScanning(immediate: true)
+        finder.unfamiliar()
+        XCTAssertFalse(finder.scanning)
+        XCTAssertEqual(finder.frame?.cursor.pass, .confirm)
+        XCTAssertEqual(finder.frame?.cursor.mark, 2)
+        XCTAssertEqual(finder.frame?.cursor.entry, 1)
+        XCTAssertTrue(server.verified.isEmpty)
+        XCTAssertEqual(server.stills.count, 4)
+        XCTAssertTrue(harness.playback.requests.isEmpty)
+    }
+
     func testStopDuringSlowScanUsesVisibleFrameAndNeverPlays() async throws {
         let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)])
         let model = harness.model(F.movieItem)
@@ -277,9 +443,10 @@ final class PlaceFinderTests: XCTestCase {
         server.supported = true
         let finder = try await server.open(model)
         defer { finder.close() }
+        finder.reveal()
         finder.select()
         server.stale = true
-        finder.select()
+        finder.play()
         try await playerEventually { finder.notice != nil && !finder.committing }
         XCTAssertNil(finder.confirmed)
         XCTAssertTrue(finder.needsRefresh)
@@ -290,8 +457,9 @@ final class PlaceFinderTests: XCTestCase {
         server.stale = false
         let fresh = try await server.open(model)
         defer { fresh.close() }
+        fresh.reveal()
         fresh.select()
-        fresh.select()
+        fresh.play()
         try await playerEventually { fresh.confirmed != nil }
         server.current = false
         XCTAssertFalse(model.playFromPlace(fresh))

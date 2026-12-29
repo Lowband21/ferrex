@@ -1,11 +1,30 @@
 import Foundation
 import FerrexFoundation
+import FerrexDesign
 import ImageIO
 import Observation
 import UIKit
 
-/// Owns one visit to the silent picker. One displayed image, the last
-/// image for backing up, and one speculative read. Nothing goes to disk.
+private actor PreviewDecoder {
+    /// Check dimensions before decoding. Keep stills out of the artwork
+    /// cache and refuse images larger than this route's small preview.
+    func decode(_ jpeg: Data) throws -> FerrexDecodedImage {
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil), CGImageSourceGetCount(source) == 1,
+              CGImageSourceGetType(source).map({ $0 as String }) == "public.jpeg",
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              (1...960).contains(width), (1...540).contains(height),
+              let image = CGImageSourceCreateImageAtIndex(source, 0,
+                  [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw NativeRequestError.undecodable }
+        return FerrexDecodedImage(cgImage: image)
+    }
+}
+
+/// One silent visit. Decode before the next tap and keep only a few
+/// recent steps, all in memory. Never use the artwork or disk cache.
 @MainActor
 @Observable
 final class PlaceFinder: Identifiable {
@@ -14,7 +33,11 @@ final class PlaceFinder: Identifiable {
     struct Frame: Sendable {
         let cursor: Cursor
         let places: StoryPlaces
-        let jpeg: Data
+        let pixels: FerrexDecodedImage
+        func at(_ cursor: Cursor) -> Frame {
+            Frame(cursor: cursor, places: places, pixels: pixels)
+        }
+
         var mark: StoryPlaces.Mark { places.marks[cursor.mark] }
         var point: StoryPlace { places.point(mark.start_ms) }
 
@@ -34,6 +57,7 @@ final class PlaceFinder: Identifiable {
     private let active: @MainActor () -> Bool
     private(set) var frame: Frame?
     private(set) var picture: UIImage?
+    private(set) var revealing = false
     private(set) var loading = false
     private(set) var scanning = false
     private(set) var committing = false
@@ -45,7 +69,9 @@ final class PlaceFinder: Identifiable {
     private var retry: Cursor?
     private var closed = false
 
-    @ObservationIgnored private var previous: Frame?
+    private let decoder = PreviewDecoder()
+    @ObservationIgnored private var prepared: [Frame] = []
+    @ObservationIgnored private var warming: Task<Void, Never>?
     @ObservationIgnored private var read: Task<Frame, Error>?
     @ObservationIgnored private var prefetch: (Cursor, Task<Frame, Error>)?
     @ObservationIgnored private var transition: Task<Void, Never>?
@@ -77,6 +103,17 @@ final class PlaceFinder: Identifiable {
         return search.next(frame.cursor, count: frame.places.marks.count)
     }
 
+    var resumeEpisode: String? {
+        guard let cursor = frame?.cursor, cursor.pass != .confirm, cursor.entry != search.focus,
+              search.entries[search.focus].limit != nil else { return nil }
+        return search.entries[search.focus].number
+    }
+
+    func browseResumeEpisode() {
+        guard resumeEpisode != nil, !loading, !scanning, !committing, notice == nil else { return }
+        show(Cursor(pass: .moments, entry: search.focus))
+    }
+
     var nextEpisode: Bool {
         guard let frame, frame.cursor.pass == .moments, next == nil else { return false }
         return search.entries.indices.contains(frame.cursor.entry + 1)
@@ -104,10 +141,17 @@ final class PlaceFinder: Identifiable {
         }
     }
 
+    /// Start the first reads on entry, but keep even a prepared picture
+    /// behind the explanation until the viewer chooses to reveal it.
+    func reveal() {
+        if current, !needsRefresh, notice == nil { revealing = true }
+    }
+
     private func fetch(_ cursor: Cursor, anchor: StoryPlace? = nil) -> Task<Frame, Error> {
         let entry = search.entries[cursor.entry]
-        let known = frame?.places.file_id == entry.file ? frame?.places : nil
-        return Task { @MainActor [access] in
+        let known = prepared.last { $0.cursor.entry == cursor.entry }?.places
+        return Task { @MainActor [access, decoder] in
+            try Task.checkCancellation()
             let places: StoryPlaces
             if let known { places = known }
             else { places = try await access.connection.places(entry.file, through: entry.limit) }
@@ -121,22 +165,12 @@ final class PlaceFinder: Identifiable {
             }
             guard places.marks.indices.contains(target.mark) else { throw NativeRequestError.invalidPath }
             let point = places.point(places.marks[target.mark].still_ms)
+            try Task.checkCancellation()
             let jpeg = try await access.connection.still(point)
-            return Frame(cursor: target, places: places, jpeg: jpeg)
+            let pixels = try await decoder.decode(jpeg)
+            try Task.checkCancellation()
+            return Frame(cursor: target, places: places, pixels: pixels)
         }
-    }
-
-    /// Check dimensions before decoding. Keep stills out of the artwork
-    /// cache and refuse images larger than this route's small preview.
-    static func decode(_ jpeg: Data) throws -> UIImage {
-        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil), CGImageSourceGetCount(source) == 1,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              (1...960).contains(width), (1...540).contains(height),
-              let image = CGImageSourceCreateImageAtIndex(source, 0,
-                  [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw NativeRequestError.undecodable }
-        return UIImage(cgImage: image)
     }
 
     private func cancelRead() {
@@ -156,20 +190,22 @@ final class PlaceFinder: Identifiable {
         let token = ticket
         notice = nil
         retry = nil
-        let cached = [frame, previous].compactMap { $0 }.first { $0.matches(cursor) }
-        if let cached, anchor == nil {
-            let same = Frame(cursor: cursor, places: cached.places, jpeg: cached.jpeg)
-            install(same, back: back, anchored: false)
+        if anchor == nil, let cached = prepared.last(where: { $0.matches(cursor) }) {
+            install(cached.at(cursor), back: back, anchored: false)
             return
         }
         let task: Task<Frame, Error>
-        if let prefetched = prefetch, prefetched.0 == cursor {
+        if anchor == nil, let prefetched = prefetch, prefetched.0.entry == cursor.entry,
+           prefetched.0.mark == cursor.mark {
+            // Promote the request in flight. Its completion must have one owner.
             task = prefetched.1
+            warming?.cancel()
+            warming = nil
+            prefetch = nil
         } else {
-            prefetch?.1.cancel()
+            cancelPrefetch()
             task = fetch(cursor, anchor: anchor)
         }
-        prefetch = nil
         read = task
         loading = true
         transition = Task { @MainActor [weak self] in
@@ -182,7 +218,7 @@ final class PlaceFinder: Identifiable {
                     return
                 }
                 let anchored = anchor != nil && result.cursor.mark != 0
-                self.install(result, back: back, anchored: anchored)
+                self.install(anchor == nil ? result.at(cursor) : result, back: back, anchored: anchored)
             } catch {
                 guard let self, !Task.isCancelled, token == self.ticket else { return }
                 if StoryConnection.needsFreshTitle(error) {
@@ -199,22 +235,64 @@ final class PlaceFinder: Identifiable {
     }
 
     private func install(_ update: Frame, back: Bool, anchored: Bool) {
-        guard let decoded = try? Self.decode(update.jpeg) else { failed(update.cursor); return }
-        if frame?.matches(update.cursor) == false { previous = frame }
-        picture = decoded
+        remember(update)
+        picture = UIImage(cgImage: update.pixels.cgImage)
         frame = update
         loading = false
         read = nil
         backedUp = back
         fromAnchor = anchored
+        // At the last picture leave both decisions on screen. Replacing
+        // the stop button while a finger is coming down can lose a tap.
+        if scanning, next != nil { schedule() }
+        prepareNext()
+    }
+
+    private func remember(_ update: Frame) {
+        prepared.removeAll { $0.matches(update.cursor) }
+        prepared.append(update)
+        if prepared.count > 7 { prepared.removeFirst() }
+    }
+
+    func ready(_ cursor: Cursor) -> Bool {
+        prepared.contains { $0.matches(cursor) }
+    }
+
+    private func cancelPrefetch() {
+        warming?.cancel()
+        warming = nil
         prefetch?.1.cancel()
         prefetch = nil
-        if let next {
-            prefetch = (next, fetch(next))
-            if scanning { schedule() }
-        } else {
-            stopScanning()
+    }
+
+    /// A serial look-ahead. Skip pictures already decoded, including
+    /// the same opening when switching from episodes to moments.
+    private func prepareNext() {
+        guard let frame, !loading, current, notice == nil else { return }
+        for to in search.nearby(frame.cursor, count: frame.places.marks.count) where !ready(to) {
+            if prefetch?.0 == to { return }
+            cancelPrefetch()
+            let request = fetch(to)
+            prefetch = (to, request)
+            warming = Task { @MainActor [weak self] in
+                let reply = await request.result
+                guard let self, !Task.isCancelled, self.prefetch?.0 == to else { return }
+                self.prefetch = nil
+                self.warming = nil
+                guard self.current else { self.unavailable(); return }
+                switch reply {
+                case .success(let image):
+                    self.remember(image)
+                    self.prepareNext()
+                case .failure(let error):
+                    // A transient miss can be retried on demand. A revoked
+                    // grant or a replaced file retires all the old pictures.
+                    if StoryConnection.needsFreshTitle(error) { self.unavailable() }
+                }
+            }
+            return
         }
+        cancelPrefetch()
     }
 
     private func failed(_ cursor: Cursor) {
@@ -248,10 +326,30 @@ final class PlaceFinder: Identifiable {
         else if nextEpisode { show(Cursor(pass: .moments, entry: frame.cursor.entry + 1)) }
     }
 
-    func startScanning() {
-        guard current, !scanning, !loading, !committing, notice == nil, next != nil else { return }
+    /// A drag only requests its final mark. Neither the slider nor its
+    /// accessibility adjustment can seek or cross the saved boundary.
+    func jump(to index: Int) {
+        guard let frame, !loading, !scanning, !committing, notice == nil else { return }
+        var cursor = frame.cursor
+        switch cursor.pass {
+        case .episodes where search.entries.indices.contains(index): cursor.entry = index
+        case .moments where frame.places.marks.indices.contains(index): cursor.mark = index
+        default: return
+        }
+        if cursor != frame.cursor { show(cursor) }
+    }
+
+    func browseEpisodes() {
+        guard let cursor = frame?.cursor, cursor.pass == .moments, search.entries.count > 1,
+              !loading, !scanning, !committing else { return }
+        show(Cursor(pass: .episodes, entry: cursor.entry))
+    }
+
+    func startScanning(immediate: Bool = false) {
+        guard current, !scanning, !loading, !committing, notice == nil, let next else { return }
         scanning = true
-        schedule()
+        if immediate { show(next) }
+        else { schedule() }
     }
 
     /// The delay begins only once the new image is visible. A slow fetch
@@ -259,7 +357,7 @@ final class PlaceFinder: Identifiable {
     private func schedule() {
         advance?.cancel()
         advance = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1_200)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(1_000)) } catch { return }
             guard let self, !Task.isCancelled, self.scanning, self.current, let next = self.next else { return }
             self.show(next)
         }
@@ -285,7 +383,7 @@ final class PlaceFinder: Identifiable {
         switch cursor.pass {
         case .episodes: show(Cursor(pass: .moments, entry: cursor.entry))
         case .moments: show(Cursor(pass: .confirm, entry: cursor.entry, mark: cursor.mark))
-        case .confirm: confirm()
+        case .confirm: break // A repeated choice can never commit.
         }
     }
 
@@ -319,8 +417,9 @@ final class PlaceFinder: Identifiable {
 
     /// No cursor movement grants playback or tells Story about a missed
     /// stretch. Only the final Play verifies and commits the chosen point.
-    private func confirm() {
-        guard let frame, frame.cursor.pass == .confirm, !loading, current else { return }
+    func play() {
+        guard revealing, let frame, frame.cursor.pass == .confirm, !loading, !canRetry,
+              !committing, confirmed == nil, current else { return }
         notice = nil
         retry = nil
         let token = ticket
@@ -344,16 +443,16 @@ final class PlaceFinder: Identifiable {
 
     func close() {
         closed = true
+        revealing = false
         stopScanning()
         cancelRead()
         clearPictures()
     }
 
     private func clearPictures() {
-        prefetch?.1.cancel()
-        prefetch = nil
+        cancelPrefetch()
         frame = nil
         picture = nil
-        previous = nil
+        prepared.removeAll()
     }
 }

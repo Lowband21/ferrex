@@ -20,7 +20,7 @@ const BOLD: Font = Font {
 
 pub(crate) fn view(state: &State) -> Option<Element<'_, DomainMessage>> {
     let picker = state.ordinary_playback.finder.as_ref()?;
-    if !picker.offer.current(state) {
+    if !picker.current(state) {
         return None;
     }
     let couch = state.interface_mode.is_tenfoot();
@@ -32,6 +32,9 @@ impl Picker {
         use Action::*;
         if self.committing.is_some() {
             return Vec::new();
+        }
+        if self.welcome && self.failed.is_none() {
+            return vec![Reveal, Close];
         }
         let Some(pic) = self.picture.as_ref() else {
             return if self.failed.is_some_and(|(_, err)| {
@@ -66,21 +69,20 @@ impl Picker {
                 actions.push(Earlier)
             }
             actions.extend([Explore, Play]);
+        } else if self.scanning {
+            actions.extend([Unknown, Scan]);
         } else {
             if pic.earlier().is_some() {
                 actions.push(Earlier)
             }
-            if self.scanning || self.next().is_some() {
-                actions.push(Scan)
-            }
-            actions.push(Unknown);
             if self.next().is_some() {
                 actions.push(Next)
             } else if self.later_episode() {
                 actions.push(NextEpisode)
             }
-            if !self.scanning {
-                actions.push(if pic.loc.episodes { Episode } else { Play })
+            actions.push(if pic.loc.episodes { Episode } else { Play });
+            if self.next().is_some() {
+                actions.push(Scan)
             }
         }
         if !self.other_starts(pic.loc).is_empty() {
@@ -106,26 +108,36 @@ impl Picker {
         if self.review {
             return Action::Play;
         }
-        if choices.contains(&Action::Scan) {
-            return Action::Scan;
-        }
-        if choices.contains(&Action::Unknown) {
-            return Action::Unknown;
+        // Keep the forward action selected at an episode boundary.
+        // A new press is still required to enter the next episode.
+        for action in [Action::Next, Action::NextEpisode, Action::Episode] {
+            if choices.contains(&action) {
+                return action;
+            }
         }
         choices.first().copied().unwrap_or(Action::Close)
     }
+    fn ready_for(&self, action: Action) -> bool {
+        use Action::*;
+        !self.waiting()
+            || matches!(action, Reveal | Unknown | Earlier | More | Close)
+            || (action == Scan && self.scanning)
+    }
+
     pub(super) fn move_focus(&mut self, reverse: bool) {
-        let choices = self.actions();
-        if let Some(index) = choices.iter().position(|a| *a == self.selection())
-        {
-            let n = choices.len();
-            self.focus = Some(
-                choices[if reverse {
-                    (index + n - 1) % n
-                } else {
-                    (index + 1) % n
-                }],
-            );
+        let mut choices = self.actions();
+        if reverse {
+            choices.reverse();
+        }
+        let selected = self.selection();
+        if let Some(index) = choices.iter().position(|a| *a == selected) {
+            self.focus = choices
+                .iter()
+                .cycle()
+                .skip(index + 1)
+                .take(choices.len())
+                .copied()
+                .find(|a| self.ready_for(*a));
         }
     }
 
@@ -133,8 +145,11 @@ impl Picker {
         use Action::*;
         let episodes = self.picture.as_ref().is_some_and(|p| p.loc.episodes);
         match a {
+            Reveal => "Show previews",
+            Scan if self.scanning && self.next().is_none() => "Keep picture",
             Scan if self.scanning => "Pause scan",
-            Scan => "Scan",
+            Scan if short => "Scan",
+            Scan => "Scan ahead",
             Next if short => "Next",
             Next if episodes => "Next episode",
             Next => "Next moment",
@@ -143,8 +158,7 @@ impl Picker {
             Play => "Play from here",
             Unknown => "This is new",
             Explore => "Keep looking",
-            Episode if short => "Look inside",
-            Episode => "Inside this episode",
+            Episode => "Look inside",
             More if self.menu => "Back",
             More if short => "More",
             More => "Start elsewhere",
@@ -174,19 +188,19 @@ impl Picker {
         let s = layout.scale;
         let label = self.label(a, layout.short);
         let chosen = a == self.selection();
-        let plain = matches!(a, More | Close);
-        let enabled = self.committing.is_none()
-            && (!self.waiting()
-                || matches!(a, Unknown | Earlier | More | Close)
-                || (a == Scan && self.scanning));
+        let plain = matches!(a, More | Close | Scan);
+        let enabled = self.actions().contains(&a) && self.ready_for(a);
         let sign = match a {
             Play => Some(Icon::Play),
+            Scan if self.scanning && self.next().is_none() => Some(Icon::Check),
             Scan if self.scanning => Some(Icon::Pause),
             Scan => Some(Icon::FastForward),
             Earlier | PreviousEpisode | PreviousSeason => {
                 Some(Icon::ChevronLeft)
             }
-            Next | NextEpisode | NextSeason => Some(Icon::ChevronRight),
+            Reveal | Next | NextEpisode | NextSeason => {
+                Some(Icon::ChevronRight)
+            }
             Close => Some(Icon::X),
             Retry => Some(Icon::RotateCcw),
             More if !self.menu => Some(Icon::Ellipsis),
@@ -194,8 +208,8 @@ impl Picker {
         }
         .filter(|_| !layout.short || a == Close);
         let mut line = row![].spacing(7. * s).align_y(Alignment::Center);
-        let leading =
-            sign.is_some() && !matches!(a, Next | NextEpisode | NextSeason);
+        let leading = sign.is_some()
+            && !matches!(a, Reveal | Next | NextEpisode | NextSeason);
         if let Some(icon) = sign.filter(|_| leading) {
             line = line.push(icon_text_with_size(icon, s * 17.))
         }
@@ -204,7 +218,10 @@ impl Picker {
             line = line.push(icon_text_with_size(icon, s * 17.))
         }
         let mut item = button(line)
-            .padding([11. * s, if layout.short { 10. * s } else { 16. * s }])
+            .padding([
+                if a == Scan { 5. * s } else { 11. * s },
+                if layout.short { 10. * s } else { 16. * s },
+            ])
             .style(move |_, status| {
                 let hover = matches!(
                     status,
@@ -219,6 +236,8 @@ impl Picker {
                     )
                 } else if hover {
                     (word::text(), tone::canvas())
+                } else if a == Scan {
+                    (Color::TRANSPARENT, theme::accent())
                 } else if plain {
                     (Color::TRANSPARENT, word::soft())
                 } else {
@@ -254,7 +273,7 @@ impl Picker {
             return "Getting the first picture…";
         };
         if self.waiting() {
-            return "Loading the next picture…";
+            return "Loading picture…";
         }
         if self.held.is_some() {
             return "Let go when it looks unfamiliar.";
@@ -266,33 +285,101 @@ impl Picker {
             return "One moment back. Go earlier if you’re unsure.";
         }
         if self.scanning {
-            return "Choose “This is new” at the first picture you don’t remember.";
+            if self.next().is_none() {
+                return "Last picture. Keep it if it’s familiar, or choose “This is new” to go back.";
+            }
+            return if p.loc.episodes {
+                "Choose “This is new” to look inside the previous episode."
+            } else {
+                "Choose “This is new” to review the previous moment."
+            };
         }
         if self.next().is_none() {
             if self.later_episode() {
-                return "End of this episode. Continue only if it’s familiar.";
+                return if short {
+                    "End of episode. Choose Next ep. to continue."
+                } else {
+                    "Last picture in this episode. Choose Next episode to continue."
+                };
             }
             if p.loc.episodes {
                 return "Last available episode. Look inside to find a moment.";
             }
+            if p.earlier().is_none() {
+                return "Only the opening is available. Play here or close to go back.";
+            }
             if self.entry().is_some_and(|e| e.limit.is_some()) {
-                return "Last picture before Resume. Choose this moment or go earlier.";
+                return "Last picture before Resume. Play here or go earlier.";
             }
             return "Last picture. Choose an earlier moment or play here.";
         }
         if p.loc.episodes {
-            if p.loc.episode == 0 {
-                return "One picture per episode. Move forward while they look familiar.";
-            }
-            return "One picture per episode. Choose “This is new” to check the previous episode.";
+            return "Find the last episode you remember, then look inside it.";
+        }
+        if !p.near_input
+            && self.offer.origin.limit.is_some()
+            && p.loc == Location::start(self.catalog.first)
+            && self.later_episode()
+        {
+            return if short {
+                "One episode before Resume in case autoplay continued."
+            } else {
+                "We started one episode before Resume in case autoplay kept going."
+            };
         }
         if short {
-            return "Scan until something looks unfamiliar.";
+            return "Step through the pictures or scan ahead.";
         }
         if couch {
-            return "Scan while it looks familiar. Choose “This is new” to go back one moment.";
+            return "Step with Left and Right, or choose Scan ahead to advance automatically.";
         }
         "Hold → while it looks familiar. Release at the first picture you don’t remember."
+    }
+
+    fn introduction(
+        &self,
+        layout: Layout,
+        couch: bool,
+    ) -> Element<'_, DomainMessage> {
+        let s = layout.scale;
+        let title = if self.catalog.tour {
+            "Which episode looks familiar?"
+        } else {
+            "Where did you leave off?"
+        };
+        let purpose = if self.catalog.tour {
+            "Browse one silent picture per episode, then look inside the last one you remember."
+        } else {
+            "Look through silent pictures to find the last moment you remember."
+        };
+        let how = if couch {
+            "Choose Scan ahead to advance automatically. Select “This is new” at the first unfamiliar picture to go back one."
+        } else {
+            "Use the arrows to step or drag to jump. Hold → to scan. Release at the first unfamiliar picture to go back one."
+        };
+        let mut content = column![
+            text(title).size(if layout.short { 23. * s } else { 30. * s }).font(BOLD).color(word::text()),
+            text(purpose).size(18. * s).color(word::text()),
+            text(how).size(16. * s).color(word::soft()),
+            text("Previews can show something new. Your saved place stays the same until you choose Play.")
+                .size(16. * s).color(word::soft()),
+        ].spacing(if layout.short { 9. * s } else { 16. * s });
+        if let Some((_, fault)) = self.failed {
+            content = content
+                .push(text(fault.copy()).size(16. * s).color(theme::deletes()));
+        }
+        if let Some(action) =
+            self.actions().into_iter().find(|a| *a != Action::Close)
+        {
+            content = content.push(self.button(action, layout));
+        }
+        container(
+            container(content)
+                .max_width(540. * s)
+                .padding([6. * s, 14. * s]),
+        )
+        .center(Fill)
+        .into()
     }
 
     pub(super) fn surface(
@@ -333,6 +420,17 @@ impl Picker {
         }
         let header = container(header).width(Fill).padding([6. * s, pad]);
 
+        if self.welcome {
+            return container(column![
+                header,
+                self.introduction(layout, couch)
+            ])
+            .width(Fill)
+            .height(Fill)
+            .style(|_| tone::canvas().into())
+            .into();
+        }
+
         let mut screen = Stack::new().width(Fill).height(Fill);
         if let Some(pic) = &self.picture {
             screen = screen.push(
@@ -370,6 +468,8 @@ impl Picker {
 
         let mut details = row![].align_y(Alignment::Center).spacing(12. * s);
         let mut fraction = 0.;
+        let mut timeline = None;
+        let mut jump = None;
         if let (Some(pic), Some(e)) = (self.picture.as_ref(), self.entry()) {
             let position = pic.point().position_ms;
             let label = if pic.loc.episodes {
@@ -381,7 +481,7 @@ impl Picker {
                 .push(text(label).size(21. * s).font(BOLD).color(word::text()));
             if !short {
                 let source = if pic.near_input {
-                    "Near your last input"
+                    "Near your last control change"
                 } else if pic.loc.episodes {
                     "By episode"
                 } else if self.review && self.available() && !self.menu {
@@ -403,26 +503,41 @@ impl Picker {
             } else {
                 (pic.loc.index, pic.map.marks.len())
             };
-            fraction = if pic.loc.episodes {
-                (i + 1) as f32 / n as f32
-            } else {
-                position as f32
-                    / e.limit
-                        .unwrap_or(pic.map.duration_ms)
-                        .min(pic.map.duration_ms)
-                        .max(1) as f32
-            };
+            if !couch && n > 1 && self.jump(i).is_some() {
+                let selected = self.scrub.unwrap_or(pic.loc);
+                let index = if selected.episodes {
+                    selected.episode
+                } else {
+                    selected.index
+                };
+                timeline = Some((index, n));
+                if self.scrub.is_some() {
+                    let dest = if selected.episodes {
+                        self.catalog.entries[index].number().unwrap_or_default()
+                    } else {
+                        e.at(pic.map.marks[index].start_ms)
+                    };
+                    jump = Some(format!("Jump to {dest}"));
+                }
+            }
+            // The progress bar and the draggable track use the same
+            // scale. Pausing at a long chapter must not move the thumb.
+            fraction = i as f32 / n.saturating_sub(1).max(1) as f32;
+            details = details.push(Space::new().width(Fill).height(33. * s));
             if !narrow {
                 let count = if pic.loc.episodes {
                     "Episode"
                 } else {
                     "Picture"
                 };
-                details = details.push(Space::new().width(Fill)).push(
+                details = details.push(
                     text(format!("{count} {} of {n}", i + 1))
                         .color(word::soft())
                         .size(15. * s),
                 )
+            }
+            if self.actions().contains(&Action::Scan) {
+                details = details.push(self.button(Action::Scan, layout));
             }
         }
         let marker = (fraction * 1000.).round().clamp(1., 999.) as u16;
@@ -435,26 +550,86 @@ impl Picker {
                 .style(|_| tone::raised().into())
         ]
         .width(Fill);
-        let note = text(self.guidance(couch, short)).size(17. * s).color(
-            if self.failed.is_some() && !self.menu {
-                theme::deletes()
-            } else {
-                word::soft()
-            },
-        );
-        // Keep “This is new” under the pointer from the first picture
-        // through the last. Scanning changes the number and width of
-        // adjacent buttons. Play is always on the right and never takes
-        // the stop button’s place, even on a double click.
+        // The slider indexes actual available previews. Only release
+        // requests a new image. A drag never writes a playback position.
+        let rail: Element<'_, DomainMessage> = match timeline {
+            Some((i, n)) => {
+                let id = self.id;
+                container(
+                    iced::widget::slider(
+                        0..=(n - 1) as u32,
+                        i as u32,
+                        move |value| {
+                            event(Kind::Press(
+                                id,
+                                Action::Scrub(value as usize),
+                            ))
+                        },
+                    )
+                    .style(crate::domains::ui::theme::Slider::style())
+                    .on_release(event(Kind::Press(id, Action::Seek)))
+                    .height(18. * s),
+                )
+                .padding([0., pad])
+                .width(Fill)
+                .into()
+            }
+            None => container(rail)
+                .padding([0., if couch { 0. } else { pad }])
+                .height(if couch { 3. * s } else { 18. * s })
+                .align_y(Alignment::Center)
+                .width(Fill)
+                .into(),
+        };
+        let note = text(
+            jump.unwrap_or_else(|| self.guidance(couch, short).to_owned()),
+        )
+        .size(17. * s)
+        .color(if self.failed.is_some() && !self.menu {
+            theme::deletes()
+        } else {
+            word::soft()
+        });
+        // Stepping, stopping a scan and returning to browse share the
+        // centre. Playback always requires a separate click on the right.
         let mut left = row![].spacing(gap).align_y(Alignment::Center);
         let mut right = row![].spacing(gap).align_y(Alignment::Center);
         let mut middle = None;
         let mut buttons = 0;
-        for a in self.actions() {
-            if a == Action::Close || (a == Action::More && !self.menu) {
+        let mut actions = self.actions();
+        if !self.menu
+            && !self.scanning
+            && !self.review
+            && self.picture.is_some()
+            && self.failed.is_none()
+            && self.committing.is_none()
+        {
+            // Keep the unavailable direction visible, so a second click
+            // on Next at the end cannot land on Play or Look inside.
+            if !actions.contains(&Action::Earlier) {
+                actions.insert(0, Action::Earlier);
+            }
+            if !actions.contains(&Action::Next)
+                && !actions.contains(&Action::NextEpisode)
+            {
+                actions.insert(1, Action::Next);
+            }
+        }
+        for a in actions {
+            if matches!(a, Action::Close | Action::Scan)
+                || (a == Action::More && !self.menu)
+            {
                 continue;
             }
-            if !narrow && matches!(a, Action::Unknown | Action::Explore) {
+            if !self.menu
+                && matches!(
+                    a,
+                    Action::Next
+                        | Action::NextEpisode
+                        | Action::Unknown
+                        | Action::Explore
+                )
+            {
                 middle = Some(self.button(a, layout));
             } else if middle.is_some() || (narrow && buttons >= 3) {
                 right = right.push(self.button(a, layout))
@@ -484,10 +659,18 @@ impl Picker {
         };
         let mut deck = column![details, note, line].spacing(gap);
         if !short && (couch || bounds.height > 620. * s) {
+            let choosing = self.next().is_none()
+                || self.review
+                || self.failed.is_some()
+                || self.committing.is_some();
             let keys = if self.menu && couch {
                 "Left / Right   Choose      ·      OK   Select      ·      Back   Return"
             } else if self.menu {
                 "←  →   Choose      ·      Enter   Select      ·      Esc   Back"
+            } else if choosing && couch {
+                "Up / Down   Choose      ·      OK   Select      ·      Back   Cancel"
+            } else if choosing {
+                "Tab   Choose      ·      Enter   Select      ·      Esc   Cancel"
             } else if couch {
                 "Left / Right   Step      ·      Up / Down   Choose      ·      OK   Select      ·      Back   Cancel"
             } else {

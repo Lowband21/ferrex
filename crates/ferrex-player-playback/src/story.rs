@@ -187,6 +187,10 @@ impl ReturnPoint {
             || snapshot.generation.get() > i64::MAX as u64
             || !snapshot.is_paused()
             || snapshot.last_position_sequence.is_none()
+            || state
+                .video_opt
+                .as_ref()
+                .is_some_and(|video| !video.story_position_ready())
             || !state.ordinary_seek_confirmed(snapshot)
             || snapshot.buffer.buffering
             || state.seeking

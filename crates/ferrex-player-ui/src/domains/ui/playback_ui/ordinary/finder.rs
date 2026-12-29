@@ -21,13 +21,14 @@ use iced::Subscription;
 pub(crate) use input::{spatial, subscription};
 use picture::{Fault, Pending, Picture};
 use std::{
+    collections::VecDeque,
     sync::Arc,
     time::{Duration, Instant},
 };
 pub(crate) use view::view;
 
-const DWELL: Duration = Duration::from_millis(1500);
-const HOLD: Duration = Duration::from_millis(600);
+const DWELL: Duration = Duration::from_secs(1);
+const HOLD: Duration = Duration::from_millis(450);
 
 fn clock(ms: u64) -> String {
     let seconds = ms / 1000;
@@ -50,6 +51,9 @@ struct Location {
     episodes: bool,
 }
 impl Location {
+    fn same_picture(self, other: Self) -> bool {
+        self.episode == other.episode && self.index == other.index
+    }
     fn start(episode: usize) -> Self {
         Self {
             episode,
@@ -89,6 +93,9 @@ fn event(kind: Kind) -> DomainMessage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Reveal,
+    Scrub(usize),
+    Seek,
     Next,
     Earlier,
     Unknown,
@@ -117,8 +124,9 @@ pub(super) struct Picker {
     offer: Offer,
     catalog: Catalog,
     picture: Option<Picture>,
-    earlier: Option<Picture>,
-    ahead: Option<Picture>,
+    welcome: bool,
+    scrub: Option<Location>,
+    prepared: VecDeque<Picture>,
     pending: Option<Pending>,
     failed: Option<(Destination, Fault)>,
     since: Instant,
@@ -137,8 +145,9 @@ impl Picker {
             offer,
             catalog,
             picture: None,
-            earlier: None,
-            ahead: None,
+            welcome: true,
+            scrub: None,
+            prepared: VecDeque::new(),
             pending: None,
             failed: None,
             since: Instant::now(),
@@ -151,7 +160,26 @@ impl Picker {
         }
     }
 
+    fn valid_picture(&self, pic: &Picture, state: &State) -> bool {
+        self.catalog
+            .entries
+            .get(pic.loc.episode)
+            .is_some_and(|entry| {
+                entry.file == pic.map.file_id
+                    && (*entry == self.offer.origin || entry.current(state))
+            })
+    }
+
+    fn current(&self, state: &State) -> bool {
+        self.offer.current(state)
+            && self
+                .picture
+                .as_ref()
+                .is_none_or(|pic| self.valid_picture(pic, state))
+    }
+
     fn stop(&mut self) {
+        self.scrub = None;
         self.scanning = false;
         self.held = None;
         if let Some(p) = self.pending.as_mut()
@@ -231,42 +259,90 @@ impl Picker {
             && !self.waiting()
             && self.committing.is_none()
     }
-    fn step(&mut self, loc: Location) -> Task<DomainMessage> {
-        self.focus = None;
-        self.menu = false;
-        self.failed = None;
-        if self.picture.as_ref().is_some_and(|p| p.loc == loc) {
-            self.stop();
-            return Task::none();
+    // Positions in the slider are actual preview marks. Resolve a drag
+    // against this pass only, never against unplayed episodes or source time.
+    fn jump(&self, index: usize) -> Option<Location> {
+        let pic = self.picture.as_ref()?;
+        if self.welcome
+            || !self.available()
+            || self.menu
+            || self.review
+            || self.scanning
+            || self.held.is_some()
+        {
+            return None;
         }
-        let cached = [&mut self.earlier, &mut self.ahead]
-            .into_iter()
-            .find_map(|slot| slot.take_if(|p| p.loc == loc));
-        if let Some(picture) = cached {
+        if pic.loc.episodes {
+            (index < self.catalog.entries.len())
+                .then_some(Location::tour(index))
+        } else {
+            (index < pic.map.marks.len())
+                .then_some(Location { index, ..pic.loc })
+        }
+    }
+    fn step(&mut self, loc: Location) -> Task<DomainMessage> {
+        if !self.scanning {
+            self.focus = None;
+        }
+        self.menu = false;
+        self.scrub = None;
+        self.failed = None;
+        if let Some(pic) = self.picture.as_mut()
+            && pic.loc.same_picture(loc)
+        {
+            pic.loc = loc;
+            self.stop();
+            return self.prepare();
+        }
+        if let Some(index) =
+            self.prepared.iter().position(|p| p.loc.same_picture(loc))
+            && let Some(mut picture) = self.prepared.remove(index)
+        {
+            picture.loc = loc;
             return self.display(picture);
         }
         self.load(Destination::Here(loc), true)
     }
+
+    // Six neighbors plus the visible picture. All decoded handles die
+    // with the visit. The episode opening is also its first moment.
+    fn remember(&mut self, pic: Picture) {
+        self.prepared.retain(|p| !p.loc.same_picture(pic.loc));
+        self.prepared.push_back(pic);
+        if self.prepared.len() > 6 {
+            self.prepared.pop_front();
+        }
+    }
+
+    fn prepare(&mut self) -> Task<DomainMessage> {
+        if !self.review
+            && self.failed.is_none()
+            && let Some(pic) = &self.picture
+            && let Some(to) = pic
+                .nearby(&self.catalog)
+                .into_iter()
+                .flatten()
+                .find(|&loc| {
+                    !self.prepared.iter().any(|p| p.loc.same_picture(loc))
+                })
+        {
+            return self.load(Destination::Here(to), false);
+        }
+        self.pending = None;
+        Task::none()
+    }
+
     fn display(&mut self, frame: Picture) -> Task<DomainMessage> {
         self.since = Instant::now();
-        self.focus = None;
+        self.scrub = None;
+        // Reading a picture must not move focus off Pause, More or Close.
         self.failed = None;
-        self.pending = None;
-        let next = frame.next(&self.catalog);
-        let old = self.picture.replace(frame);
-        self.earlier = old;
-        self.ahead = None;
-        // Right never rolls out of the current episode in a detail pass.
-        // Leave a held key armed until release, even at the very last mark.
-        if let Some(next) = next {
-            if self.earlier.as_ref().is_some_and(|p| p.loc == next) {
-                self.ahead = self.earlier.take();
-                return Task::none();
-            }
-            return self.load(Destination::Here(next), false);
+        if let Some(old) = self.picture.replace(frame) {
+            self.remember(old)
         }
-        self.scanning = false;
-        Task::none()
+        // Keep the stop control (and a held key) armed on the last
+        // picture. The timer cannot roll into another episode.
+        self.prepare()
     }
     fn unknown(&mut self) -> Task<DomainMessage> {
         self.stop();
@@ -307,10 +383,40 @@ impl Picker {
             return self.press(self.selection(), now);
         }
         if let Action::Focus(reverse) = action {
-            self.stop();
+            // Moving among controls is not a decision about the picture.
+            // In particular, keep Pause in the focus order during a scan.
+            self.held = None;
+            self.scrub = None;
             self.move_focus(reverse);
             return Task::none();
         }
+        if self.welcome && action != Action::Retry {
+            if self.failed.is_none()
+                && matches!(
+                    action,
+                    Action::Reveal | Action::Next | Action::Hold
+                )
+            {
+                self.welcome = false;
+                self.focus = None;
+            }
+            return Task::none();
+        }
+        if let Action::Scrub(index) = action {
+            self.scrub = self.jump(index);
+            return Task::none();
+        }
+        if action == Action::Seek {
+            let target = self.scrub.take();
+            if let Some(loc) = target
+                && self.jump(if loc.episodes { loc.episode } else { loc.index })
+                    == Some(loc)
+            {
+                return self.step(loc);
+            }
+            return Task::none();
+        }
+        self.scrub = None;
         if self.menu {
             match action {
                 Action::Hold | Action::Earlier | Action::Next => {
@@ -363,7 +469,7 @@ impl Picker {
             Action::Explore if self.review && self.available() => {
                 self.review = false;
                 self.focus = None;
-                Task::none()
+                self.prepare()
             }
             Action::Scan => {
                 if self.scanning {
@@ -386,7 +492,11 @@ impl Picker {
                 self.focus = None;
                 Task::none()
             }
-            Action::Play if self.available() && !loc.episodes => self.play(),
+            Action::Play
+                if self.available() && !loc.episodes && !self.scanning =>
+            {
+                self.play()
+            }
             Action::Episode
             | Action::Beginning
             | Action::First
@@ -439,8 +549,7 @@ impl Picker {
         self.menu = false;
         if fault.stale() {
             self.picture = None;
-            self.earlier = None;
-            self.ahead = None;
+            self.prepared.clear();
             self.pending = None;
         }
         self.failed = Some((want, fault));
@@ -456,10 +565,20 @@ impl Picker {
         }
         let pending = self.pending.take().expect("matching read");
         match result {
-            Some(Ok(pic)) if pending.show => self.display(pic),
-            Some(Ok(pic)) => {
-                self.ahead = Some(pic);
-                Task::none()
+            Some(Ok(mut pic)) => {
+                if let Destination::Here(loc) = pending.want {
+                    if !pic.loc.same_picture(loc) {
+                        self.fail(pending.want, Fault::Changed);
+                        return Task::none();
+                    }
+                    pic.loc = loc;
+                }
+                if pending.show {
+                    self.display(pic)
+                } else {
+                    self.remember(pic);
+                    self.prepare()
+                }
             }
             Some(Err(fault)) if fault.stale() => {
                 self.fail(pending.want, fault);
@@ -579,7 +698,7 @@ pub(super) fn synchronize(state: &mut State) {
         .ordinary_playback
         .finder
         .as_ref()
-        .is_some_and(|p| !p.offer.current(state))
+        .is_some_and(|p| !p.current(state))
     {
         state.ordinary_playback.finder = None;
     } else if !focused(state)
@@ -617,7 +736,7 @@ pub(super) fn update(
         .ordinary_playback
         .finder
         .take()
-        .filter(|p| p.offer.current(state))
+        .filter(|p| p.current(state))
     else {
         return idle();
     };
@@ -625,9 +744,7 @@ pub(super) fn update(
         Kind::Read(id, result) => {
             if picker.pending.as_ref().is_some_and(|p| p.id == id)
                 && let Some(Ok(pic)) = &result
-                && !picker.catalog.entries.get(pic.loc.episode).is_some_and(
-                    |e| e.file == pic.map.file_id && e.current(state),
-                )
+                && !picker.valid_picture(pic, state)
             {
                 picker.fail(Destination::Start, Fault::Changed);
                 Task::none()
@@ -689,6 +806,15 @@ pub(super) fn update(
         }
         _ => Task::none(),
     };
+    // A cached opening can refer to another episode that disappeared
+    // while the title was open. Check it before the next draw as well.
+    if let Some(pic) = &picker.picture
+        && !picker.valid_picture(pic, state)
+    {
+        picker.fail(Destination::Start, Fault::Changed);
+        state.ordinary_playback.finder = Some(picker);
+        return idle();
+    }
     state.ordinary_playback.finder = Some(picker);
     super::result(task)
 }

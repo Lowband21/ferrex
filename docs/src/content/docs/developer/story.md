@@ -136,6 +136,11 @@ parent's original running state, audio and subtitle selections.
 
 ### Silent pictures
 
+On phones use the title’s overflow menu. Opening the page or the menu
+doesn’t request previews. Start reading when the viewer chooses **Find
+my place**, and show the instructions before revealing any picture.
+Keep **Cancel** available while loading. A retry stays in the picker.
+
 1. Resolve the primary detail action against the current account, file
    and detail visit. Keep an optional old resume point in memory for this
    viewing. Use only the same library, series and regular episode order.
@@ -152,15 +157,21 @@ parent's original running state, audio and subtitle selections.
    The response has `file_id`, `file_revision`, `duration_ms` and up to
    480 ordered `marks`. A mark has `start_ms`, `still_ms` and a kind of
    `chapter`, `dialogue` or `interval`. Its picture precedes the next
-   mark and the exclusive limit. A timed step makes no claim about
-   where a narrative scene begins.
+   mark and the exclusive limit. The server can select a nearby indexed
+   keyframe in this interval without moving the playback entrance. It
+   uses the file’s existing inspection, checks presentation time and
+   falls back to a precise read if decoding the keyframe misses. A timed
+   step makes no claim about where a narrative scene begins.
 4. For a picture, `POST /still` with `file_id`, `file_revision` and
    `position_ms` set to `still_ms`. Expect raw `image/jpeg`, up to
-   512 KiB and 960 × 540. Keep only a small visit-local buffer. Never
-   put a frame in the artwork cache. Discard late reads on a visit or
-   account change. Advance only after the preceding picture has been
-   visible for its full interval. Stop at episode boundaries during
-   the pass through an episode.
+   512 KiB and 960 × 540. Keep a small memory buffer for this visit.
+   The players decode up to three pictures ahead in order. Reuse an
+   in-flight read on a step and request only the final mark on slider
+   release. Never put a frame in the artwork cache. Discard late reads
+   on a visit or account change. Retire old pictures on a changed file
+   or access refusal, even on a speculative read. During a scan, advance
+   only after the preceding picture has been visible for its full
+   interval. Stop at episode boundaries during a pass through moments.
 5. On the first unfamiliar picture step back one, then await explicit
    confirmation. Only **Play from here** sends `POST /recover` with
    the selected mark’s `start_ms` as `position_ms` and the same file

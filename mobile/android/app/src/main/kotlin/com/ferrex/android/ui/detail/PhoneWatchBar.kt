@@ -104,7 +104,10 @@ internal fun PhoneWatchMenu(items: List<WatchBarItem>, tag: String, itemTag: (Wa
                 Text(season, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
                 HorizontalDivider()
             }
-            items.forEach { item ->
+            items.forEachIndexed { index, item ->
+                if (index > 0 && items[index - 1].place == BarPlace.RECOVERY && item.place != BarPlace.RECOVERY) {
+                    HorizontalDivider()
+                }
                 DropdownMenuItem(
                     text = {
                         Column {

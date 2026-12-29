@@ -1,6 +1,7 @@
 //! Explicit player controls are available without a personal Story history.
 //! They never enroll the viewer or count a preview as watched.
 use super::*;
+use compiler::places::PictureIndex;
 use std::time::Duration;
 
 async fn selected(
@@ -155,7 +156,7 @@ fn media_error(e: compiler::Error) -> AppError {
 async fn source_media(
     state: &AppState,
     cut: &Cut,
-) -> AppResult<(compiler::Source, u64)> {
+) -> AppResult<(compiler::Source, u64, PictureIndex)> {
     let data = state
         .inspector()
         .facts(cut.file(), cut.path())
@@ -163,10 +164,12 @@ async fn source_media(
         .map_err(|_| error(StoryError::Missing))?;
     let duration = duration_ms(data.facts.duration)
         .ok_or_else(|| error(StoryError::Missing))?;
+    let index = PictureIndex::new(data.keyframes, data.facts.start);
     Ok((
         compiler::Source::new(cut.path().to_owned(), cut.stamp())
             .with_facts(data.facts),
         duration,
+        index,
     ))
 }
 
@@ -188,17 +191,21 @@ pub(super) async fn places(
         .context(auth.viewer)
         .ok_or_else(busy)?;
     let cut = selected(&state, &auth, request.file_id).await?;
-    let (source, duration_ms) = source_media(&state, &cut).await?;
+    let (source, duration_ms, index) = source_media(&state, &cut).await?;
     let end = request.limit_ms.unwrap_or(duration_ms).min(duration_ms);
     // Timing is optional. On a slow disk, fall back to plain time marks
     // instead of waiting on a conversion or a library scan. No chapter
     // labels, caption text, synopsis or inference leaves this endpoint.
+    // Episode browsing needs an opening even if reading its subtitle
+    // track would mean demuxing the entire file. Bound both optional
+    // reads together so one episode can fit in a scan step.
+    let timing_budget = Duration::from_millis(400);
     let read = tokio::time::timeout(
-        Duration::from_millis(1400),
+        timing_budget,
         window(&state, &auth, &cut, 0..end, request.language.as_deref()),
     );
     let chapters = tokio::time::timeout(
-        Duration::from_millis(1400),
+        timing_budget,
         compiler::places::chapters(state.playbacks().story_routes(), &source),
     );
     let (read, chapters) = tokio::join!(read, chapters);
@@ -221,7 +228,12 @@ pub(super) async fn places(
         }
         Err(_) => vec![],
     };
-    let marks = story::places(end, &chapters, &cues);
+    let mut marks = story::places(end, &chapters, &cues);
+    let mut until = end;
+    for mark in marks.iter_mut().rev() {
+        mark.still_ms = index.choose(mark.start_ms, mark.still_ms, until);
+        until = mark.start_ms;
+    }
     current(&state, &auth, &cut).await?;
     let places = StoryPlaces {
         file_id: cut.file(),
@@ -242,14 +254,15 @@ pub(super) async fn still(
 ) -> AppResult<Response> {
     let cut = selected(&state, &auth, point.file_id).await?;
     matches(&cut, &point)?;
-    let (source, duration) = source_media(&state, &cut).await?;
+    let (source, duration, index) = source_media(&state, &cut).await?;
     if point.position_ms >= duration {
         return Err(error(StoryError::Invalid));
     }
-    let bytes = compiler::places::still(
+    let bytes = compiler::places::indexed_still(
         state.playbacks().story_routes(),
         &source,
         point.position_ms,
+        &index,
     )
     .await
     .map_err(media_error)?;

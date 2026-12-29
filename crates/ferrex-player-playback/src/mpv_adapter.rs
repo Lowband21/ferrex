@@ -1648,6 +1648,10 @@ impl MpvPlaybackAdapter {
         }
     }
 
+    pub(crate) fn story_position_ready(&self) -> bool {
+        self.mapper.story_position_ready(&self.snapshot)
+    }
+
     pub(crate) fn request_position_sample(&mut self) {
         if self
             .pending
@@ -1970,6 +1974,18 @@ impl MpvPlaybackAdapter {
                 for event in self.mapper.map_event(&other) {
                     if !replaced {
                         self.record(event);
+                    }
+                }
+                if matches!(&other, MpvEvent::PlaybackRestart)
+                    && self.mapper.first_restart.is_none()
+                    && !replaced
+                {
+                    self.mapper.first_restart =
+                        Some((self.next_sequence, std::time::Instant::now()));
+                    // An exact start can leave time-pos unchanged while paused.
+                    // Ask once so we don't have to wait for the viewer to play.
+                    if self.mapper.paused {
+                        self.request_position_sample();
                     }
                 }
                 if matches!(&other, MpvEvent::FileLoaded) {
@@ -2496,6 +2512,7 @@ impl Drop for MpvPlaybackAdapter {
 
 #[derive(Debug, Default)]
 struct MpvEventMapper {
+    first_restart: Option<(EventSequence, std::time::Instant)>,
     paused: bool,
     pause_observed: bool,
     buffering: bool,
@@ -2542,7 +2559,24 @@ struct MpvEventMapper {
 }
 
 impl MpvEventMapper {
+    /// During a paused load mpv can report the requested offset before
+    /// decoding a slightly different frame. Park only an observed frame
+    /// position, since we must return to that exact position after replay.
+    fn story_position_ready(&self, snapshot: &PlaybackSnapshot) -> bool {
+        let Some((first, since)) = self.first_restart else {
+            return false;
+        };
+        snapshot
+            .last_position_sequence
+            .is_some_and(|seq| seq >= first)
+            || snapshot.native_sample.as_ref().is_some_and(|sample| {
+                sample.requested_at >= since
+                    && sample.position == snapshot.position
+            })
+    }
+
     fn reset_for_load(&mut self) {
+        self.first_restart = None;
         self.buffering = false;
         self.paused_for_cache = false;
         self.cache_underrun = false;
@@ -4253,6 +4287,45 @@ mod tests {
     use super::*;
     use crate::contract::{DurationDelta, PlaybackContentFit};
     use ferrex_player_mpv::{MpvEndFile, MpvObservationId};
+
+    #[test]
+    fn story_waits_for_a_frame_after_paused_startup() {
+        let mut mapper = MpvEventMapper::default();
+        let mut snapshot = PlaybackSnapshot::new(
+            SessionGeneration::INITIAL,
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            mpv_capabilities(MpvConfigPolicy::Deterministic),
+        );
+        let requested = Duration::from_millis(2400);
+        let decoded = Duration::from_millis(2417);
+        snapshot.position = requested;
+        snapshot.last_position_sequence = Some(EventSequence::new(39));
+        assert!(!mapper.story_position_ready(&snapshot));
+
+        let before = std::time::Instant::now();
+        let restart = before + Duration::from_millis(1);
+        mapper.first_restart = Some((EventSequence::new(58), restart));
+        let sample =
+            |requested_at, position| crate::contract::NativePositionSample {
+                requested_at,
+                position,
+                sampled_at: requested_at,
+                uncertainty: Duration::ZERO,
+            };
+        snapshot.native_sample = Some(sample(before, requested));
+        assert!(!mapper.story_position_ready(&snapshot));
+        snapshot.native_sample = Some(sample(restart, requested));
+        assert!(mapper.story_position_ready(&snapshot));
+        snapshot.native_sample = Some(sample(restart, decoded));
+        assert!(!mapper.story_position_ready(&snapshot));
+
+        snapshot.native_sample = None;
+        snapshot.position = decoded;
+        snapshot.last_position_sequence = Some(EventSequence::new(58));
+        assert!(mapper.story_position_ready(&snapshot));
+        mapper.reset_for_load();
+        assert!(!mapper.story_position_ready(&snapshot));
+    }
 
     fn property(name: &str, value: Option<MpvNode>) -> MpvPropertyChange {
         MpvPropertyChange {

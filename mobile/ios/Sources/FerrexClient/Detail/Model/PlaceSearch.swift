@@ -108,6 +108,17 @@ struct PlaceSearch: Equatable, Sendable {
         }
     }
 
+    /// Prepare a way back after a jump, without crossing episodes in a
+    /// pass through moments. The next forward step always gets priority.
+    func nearby(_ cursor: Cursor, count: Int) -> [Cursor] {
+        guard cursor.pass != .confirm else { return [] }
+        let first = next(cursor, count: count)
+        let prior = cursor.pass == .episodes || cursor.mark > 0 ? earlier(cursor) : nil
+        let second = first.flatMap { next($0, count: count) }
+        let third = second.flatMap { next($0, count: count) }
+        return [first, prior, second, third].compactMap { $0 }
+    }
+
     /// A manual season jump visits one opening and stops. Search the
     /// already bounded list so a missing episode or season stays absent.
     func adjacentSeason(_ cursor: Cursor, forward: Bool) -> Cursor? {
@@ -125,8 +136,7 @@ struct PlaceSearch: Equatable, Sendable {
         if cursor.pass == .episodes {
             // Check the last familiar episode from the start. Never jump
             // straight to its ending, even when the next opening is new.
-            return cursor.entry == 0 ? Cursor(pass: .confirm, entry: 0)
-                : Cursor(pass: .moments, entry: cursor.entry - 1)
+            return Cursor(pass: .moments, entry: max(0, cursor.entry - 1))
         }
         return Cursor(pass: .confirm, entry: cursor.entry, mark: max(0, cursor.mark - 1))
     }

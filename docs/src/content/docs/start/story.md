@@ -39,28 +39,45 @@ the chosen language.
 
 ## Find my place
 
-Open a movie, series or episode and choose **Find my place**. Check
-**More** if there’s little room beside Play. You’ll see a silent picture
-and its time. The normal **Resume** button still works as before.
+Open a movie, series or episode. On a phone, tap **More (⋯)** in the
+row with Play or Resume, then **Find my place**. On other screens, look
+in the title’s playback actions. Leave **Resume** alone if you think
+autoplay went too far.
 
-1. Move forward one picture at a time, or choose **Scan**. On desktop
-   you can hold **Right**. On a phone you can hold the picture.
-2. At the first unfamiliar picture, release your hold or choose
-   **This is new**. Ferrex steps back one moment. Choose **Earlier** if
-   you’re unsure. You can close at any time without starting the video.
-3. Check the time and choose **Play from here**. The ordinary player
-   takes over. If you had a resume point, you can return to it from
-   the player controls during this viewing.
+Read the short introduction and choose **Show previews** when you’re
+ready. The first pictures load while you read. The pictures are silent
+and can show something you haven’t seen. Close or cancel any time
+before playing to keep your place.
 
-On a new series, start with one opening picture per episode. If the
-third episode looks new, **This is new** takes you inside the second
-episode to find the last part you remember. Pictures can show material
-you haven’t seen. Move slowly and stop when you’re unsure.
+1. Choose **Next moment** or **Earlier** to move one picture at a time.
+   On a phone, you can tap the picture to advance. On a phone or desktop,
+   drag the slider and release to jump to a time or episode.
+2. To scan, hold the picture on a phone or **Right** on a keyboard or
+   Android TV remote. Release at the first unfamiliar picture. Ferrex
+   goes back one moment for you. You can also choose **Scan ahead**,
+   then **This is new**. If you reach the last picture and remember
+   it, choose **Keep picture** to stay there.
+3. Check the time. After stepping or dragging on a phone or Android TV,
+   use **Choose this moment** to check the start time. **Play from here**
+   starts the ordinary player. Your old resume point is available from the player
+   controls during this viewing.
 
-Already know the first few seasons? While looking through episode
-openings, choose **Next season**. On desktop, look under **Start
-elsewhere** or **More**. On iPhone, tap **…**. Each jump stops at the
-first available episode of that season.
+On a new series, you’ll see one opening picture per episode. Suppose you
+remember episode two but episode three looks new. During a scan, choose
+**This is new** to look inside episode two. If you’re stepping by hand,
+go back to episode two and choose **Look inside**. You can now browse
+moments in that episode.
+
+Already know the first few seasons? While browsing episode openings,
+choose **Next season**. Look under **Jump to…** on Android, **…** on
+iPhone, or **Start elsewhere** or **More** on desktop. Each jump stops
+at the first available episode of that season.
+
+If Resume points to episode three, Ferrex may begin the search in
+episode two in case autoplay kept going. To start looking in episode
+three, use **Jump to…** on Android or **…** on iPhone and choose
+the start of the Resume episode. On desktop, use **Start elsewhere**
+and choose **Next episode**. Previews stop before your saved time.
 
 Ferrex uses chapter starts and breaks in dialogue where it can.
 Other steps are timed intervals. A picture is a cue for your memory,
@@ -164,8 +181,8 @@ If you just skipped ahead, play a little at the new spot first.
 
 ## Picking up where you left off
 
-On a movie, series or episode page, look for **Catch me up** beside
-**Resume** or in the other playback actions. For a returning series,
+On a movie, series or episode page, look for **Catch me up** in
+**More (⋯)** on a phone or in the title’s playback actions. For a returning series,
 the next episode can offer it even at the beginning. If you’ve seen
 the show elsewhere, open the episode you want to start. You can catch
 up from earlier episodes in your library even on a new account.

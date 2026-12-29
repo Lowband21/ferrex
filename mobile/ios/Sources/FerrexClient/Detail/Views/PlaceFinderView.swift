@@ -1,7 +1,7 @@
 import SwiftUI
 import FerrexDesign
 
-/// A silent, forward-only preview. The current image remains until its
+/// A silent preview with a forward-only scan. The current image remains until its
 /// successor arrives, so a release always acts on the picture on screen.
 struct PlaceFinderView: View {
     enum Exit { case play, cancel, reload }
@@ -14,21 +14,26 @@ struct PlaceFinderView: View {
     @GestureState private var holding = false
     @State private var heldScan = false
     @State private var finished = false
+    @State private var scrub: Double?
 
     var body: some View {
         VStack(spacing: 8) {
-            header
-            GeometryReader { area in
-                if scene == .active, finder.current {
-                    if area.size.width > area.size.height * 1.5 {
-                        HStack(spacing: 16) {
-                            preview
-                            controls.frame(width: min(370, area.size.width * 0.46))
-                        }
-                    } else {
-                        VStack(spacing: 14) {
-                            preview.frame(height: min(area.size.height * 0.46, area.size.width * 0.65))
-                            controls
+            if !finder.revealing {
+                introduction
+            } else {
+                header
+                GeometryReader { area in
+                    if scene == .active, finder.current {
+                        if area.size.width > area.size.height * 1.5 {
+                            HStack(spacing: 16) {
+                                preview
+                                controls.frame(width: min(370, area.size.width * 0.46))
+                            }
+                        } else {
+                            VStack(spacing: 14) {
+                                preview.frame(height: min(area.size.height * 0.46, area.size.width * 0.65))
+                                controls
+                            }
                         }
                     }
                 }
@@ -48,7 +53,8 @@ struct PlaceFinderView: View {
         .onChange(of: scene) { _, phase in if phase != .active { end(.cancel) } }
         .onChange(of: finder.confirmed) { _, result in if result != nil { end(.play) } }
         .onDisappear { if !finished { finder.close() } }
-        .ferrexFeedback(feedback)
+        .ferrexFeedback(finder.revealing ? feedback : nil)
+        .onChange(of: finder.frame?.cursor) { _, _ in scrub = nil }
         .task {
             finder.open()
             while !Task.isCancelled && !finished {
@@ -64,6 +70,54 @@ struct PlaceFinderView: View {
         finish(scene == .active && finder.current ? exit : .cancel)
     }
 
+    private var introduction: some View {
+        let episodes = finder.search.initial.pass == .episodes
+        let step = episodes ? "episode" : "moment"
+        return GeometryReader { area in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Label("Find my place", systemImage: "photo.on.rectangle.angled")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(episodes
+                         ? "Browse one silent picture per episode. Look inside the last one you remember."
+                         : "Use silent previews to find the last moment you remember.")
+                    Group {
+                        if voiceOver {
+                            Text("Choose Next to advance or Earlier to go back one picture.")
+                        } else {
+                            Text("Hold the picture to scan. Let go at the first unfamiliar picture. We’ll go back one \(step).")
+                        }
+                        Text("You may see something new. Only “Play from here” changes your saved place.")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(DetailPalette.muted)
+                    if let notice = finder.notice {
+                        Text(notice).font(.callout).accessibilityIdentifier("detail-place-welcome-error")
+                    }
+                    Button {
+                        if finder.needsRefresh { end(.reload) }
+                        else if finder.canRetry { finder.tryAgain() }
+                        else { finder.reveal() }
+                    } label: {
+                        Text(finder.needsRefresh ? "Reload title" : finder.canRetry ? "Try again" : "Show previews")
+                            .frame(maxWidth: .infinity, minHeight: 26)
+                    }
+                    .controlSize(.large)
+                    .buttonStyle(.ferrexFilled)
+                    .accessibilityIdentifier("detail-place-show")
+                    Button(role: .cancel) { end(.cancel) } label: {
+                        Text("Cancel").frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
+                .frame(maxWidth: 480)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: area.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 14) {
             Button(role: .cancel) { end(.cancel) } label: {
@@ -74,8 +128,14 @@ struct PlaceFinderView: View {
             Text("Find my place").font(.headline).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Menu {
+                if let episode = finder.resumeEpisode {
+                    Button("Start of \(episode) · Resume episode") { finder.browseResumeEpisode() }
+                }
                 Button(finder.search.entries[finder.search.focus].number == nil ? "From the start" : "From episode start") {
                     finder.restart()
+                }
+                if finder.search.entries.count > 1, finder.frame?.cursor.pass == .moments {
+                    Button("Browse episodes") { finder.browseEpisodes() }
                 }
                 if finder.adjacentSeason(forward: true) != nil {
                     Button("Next season") { finder.jumpSeason(forward: true) }
@@ -125,10 +185,15 @@ struct PlaceFinderView: View {
             .updating($holding) { value, held, _ in
                 if case .second(true, _) = value { held = true }
             })
+        .simultaneousGesture(TapGesture().onEnded {
+            guard !voiceOver, !heldScan, finder.notice == nil else { return }
+            if finder.scanning { finder.unfamiliar() }
+            else if finder.next != nil { finder.step() }
+        })
         .onChange(of: holding) { _, held in
-            if held, !voiceOver, !finder.scanning {
-                finder.startScanning()
-                heldScan = finder.scanning
+            if held, !voiceOver, !finder.scanning, !finder.loading, finder.next != nil, finder.notice == nil {
+                heldScan = true
+                finder.startScanning(immediate: true)
             } else if !held, heldScan {
                 heldScan = false
                 if finder.notice == nil, scene == .active, !finished { finder.unfamiliar() }
@@ -187,84 +252,135 @@ struct PlaceFinderView: View {
                 HStack { label.fixedSize(); Spacer(minLength: 8); counter.fixedSize() }
                 VStack(spacing: 4) { label; counter }
             }
-            ProgressView(value: Double(index + 1), total: Double(count))
-                .tint(DetailPalette.progress)
-                .accessibilityHidden(true)
+            if finder.scanning || frame.cursor.pass == .confirm {
+                ProgressView(value: Double(index + 1), total: Double(count))
+                    .tint(DetailPalette.progress)
+                    .accessibilityHidden(true)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("detail-place-location")
     }
 
+    private func timeline(_ frame: PlaceFinder.Frame, count: Int) -> some View {
+        let episodes = frame.cursor.pass == .episodes
+        let selected = episodes ? frame.cursor.entry : frame.cursor.mark
+        let index = min(count - 1, max(0, Int(scrub?.rounded() ?? Double(selected))))
+        let label = episodes ? finder.search.entries[index].number ?? "Episode \(index + 1)"
+            : StoryMoment.timestamp(frame.places.marks[index].start_ms)
+        return VStack(spacing: 0) {
+            HStack {
+                Text(scrub == nil ? (finder.loading ? "Loading preview…" : "Slide to jump") : "Jump to \(label)")
+                    .font(.footnote).monospacedDigit().foregroundStyle(DetailPalette.muted)
+                Spacer(minLength: 8)
+                Button { finder.startScanning() } label: {
+                    Text("Scan ahead").frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .disabled(finder.loading || finder.next == nil || finder.notice != nil || scrub != nil)
+                .keyboardShortcut(.space, modifiers: [])
+                .accessibilityIdentifier("detail-place-scan")
+            }
+            Slider(value: Binding(get: { scrub ?? Double(selected) }, set: { scrub = $0 }),
+                   in: 0...Double(count - 1), step: 1) { editing in
+                guard !editing, let pending = scrub else { return }
+                scrub = nil
+                finder.jump(to: Int(pending.rounded()))
+            }
+            .disabled(finder.loading || finder.notice != nil)
+            .accessibilityLabel(episodes ? "Browse episodes" : "Browse moments")
+            .accessibilityValue(label)
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: finder.jump(to: selected + 1)
+                case .decrement: finder.jump(to: selected - 1)
+                @unknown default: break
+                }
+            }
+            .accessibilityIdentifier("detail-place-seek")
+        }
+    }
+
     @ViewBuilder
     private func inspect(_ frame: PlaceFinder.Frame) -> some View {
         let episodes = frame.cursor.pass == .episodes
-        let blocked = finder.loading && !finder.scanning
+        let count = episodes ? finder.search.entries.count : frame.places.marks.count
         let nextTitle = episodes || finder.nextEpisode ? "Next episode" : "Next moment"
-        HStack(spacing: 12) {
-            earlier(frame)
-            Button {
-                if finder.scanning { finder.stopScanning() }
-                else { finder.startScanning() }
-            } label: {
-                Label(finder.scanning ? "Stop" : "Scan", systemImage: finder.scanning ? "pause.fill" : "play.fill")
-                    .frame(minHeight: 44)
+        if finder.scanning {
+            Button { finder.stopScanning() } label: {
+                Text(finder.next == nil ? "Keep picture" : "Pause scan")
+                    .frame(minHeight: 44).contentShape(Rectangle())
             }
-            .disabled(!finder.scanning && (blocked || finder.next == nil || finder.notice != nil))
-            .accessibilityHint("Advance one picture at a time. Tap Stop to pause.")
             .keyboardShortcut(.space, modifiers: [])
-            Spacer(minLength: 0)
-            Button { finder.step() } label: {
-                HStack(spacing: 4) {
-                    Text(nextTitle)
-                    Image(systemName: "chevron.right")
-                }
-                .frame(minHeight: 44)
+            Button { finder.unfamiliar() } label: {
+                Label("This is new", systemImage: "arrow.uturn.backward")
+                    .frame(maxWidth: .infinity, minHeight: 26)
             }
-            .disabled(finder.loading || finder.scanning || (finder.next == nil && !finder.nextEpisode))
-            .keyboardShortcut(.rightArrow, modifiers: [])
-            .accessibilityIdentifier("detail-place-next")
+            .buttonStyle(.ferrexFilled)
+            .controlSize(.large)
+            .accessibilityIdentifier("detail-place-unfamiliar")
+        } else {
+            if count > 1 { timeline(frame, count: count) }
+            HStack(spacing: 12) {
+                earlier(frame)
+                Spacer(minLength: 0)
+                Button { finder.step() } label: {
+                    HStack(spacing: 4) {
+                        Text(nextTitle)
+                        Image(systemName: "chevron.right")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                }
+                .buttonStyle(.ferrexFilled)
+                .controlSize(.large)
+                .disabled(finder.loading || (finder.next == nil && !finder.nextEpisode) || finder.canRetry)
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .accessibilityIdentifier("detail-place-next")
+            }
+            .font(.subheadline.weight(.semibold))
+            Button {
+                if frame.cursor == finder.frame?.cursor { finder.select() }
+            } label: {
+                let episode = finder.search.entries[frame.cursor.entry].number ?? "this episode"
+                Text(episodes ? "Look inside \(episode)" : "Choose this moment")
+                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.bordered)
+            .disabled(finder.loading || finder.canRetry)
+            .accessibilityIdentifier("detail-place-review")
         }
-        .font(.subheadline.weight(.semibold))
-        Button { finder.unfamiliar() } label: {
-            Label("This is new", systemImage: "arrow.uturn.backward")
-                .frame(maxWidth: .infinity, minHeight: 26)
-        }
-        .buttonStyle(.ferrexFilled)
-        .controlSize(.large)
-        .tint(DetailPalette.play)
-        .disabled(blocked || finder.canRetry)
-        .accessibilityHint(episodes ? "Check the previous episode from the start." : "Review the previous moment before playing.")
-        .accessibilityIdentifier("detail-place-unfamiliar")
-        Button { finder.select() } label: {
-            Text(episodes ? "Check this episode" : "Use this moment")
-                .frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .disabled(finder.loading || finder.scanning || finder.canRetry)
-        .accessibilityIdentifier("detail-place-review")
         Text(guide(frame))
-            .font(.callout).fixedSize(horizontal: false, vertical: true)
+            .font(.callout).foregroundStyle(DetailPalette.muted).fixedSize(horizontal: false, vertical: true)
     }
 
     private func guide(_ frame: PlaceFinder.Frame) -> String {
         if finder.scanning {
-            return heldScan ? "Release at the first picture you don’t remember." : "Choose This is new as soon as you’re unsure."
+            if heldScan { return "Release at the first picture you don’t remember." }
+            if finder.next == nil {
+                return "Last picture. Keep it if it’s familiar, or choose “This is new” to go back."
+            }
+            return frame.cursor.pass == .episodes
+                ? "Choose “This is new” to look inside the previous episode."
+                : "Choose “This is new” to review the previous moment before playing."
         }
         if frame.cursor.pass == .episodes {
-            return "Look at the openings in order. At the first one you don’t remember, we’ll check the previous episode."
+            return "Find the last episode you remember, then look inside it."
         }
         if finder.backedUp { return "Check the last familiar episode one moment at a time." }
         if finder.fromAnchor { return "Near the last time you used the controls. Move earlier if you need to." }
+        if frame.cursor == finder.search.initial, let episode = finder.resumeEpisode {
+            return "Resume is in \(episode). We started earlier in case autoplay kept going."
+        }
         if finder.nextEpisode { return "End of this episode’s previews. Continue to the next episode or start here." }
         if finder.next == nil { return "Last preview. Use this moment or move earlier." }
-        if voiceOver { return "Move through the pictures in order. Choose This is new to go back one moment." }
-        return "Step through the pictures or hold the image to scan. Release to go back one moment."
+        if voiceOver { return "Move through the pictures in order. Choose Earlier to go back one moment." }
+        return "Tap the picture to advance. Hold to scan."
     }
 
     @ViewBuilder
     private func confirm(_ frame: PlaceFinder.Frame) -> some View {
-        Text(finder.backedUp ? "One moment back, so you can see the lead-in." : "Start at the beginning of this moment?")
-            .font(.callout).fixedSize(horizontal: false, vertical: true)
-        Button { finder.select() } label: {
+        Button {
+            if frame.cursor == finder.frame?.cursor { finder.play() }
+        } label: {
             HStack(spacing: 8) {
                 if finder.committing { ProgressView().tint(DetailPalette.text); Text("Checking start…") }
                 else { Label("Play from here", systemImage: "play.fill") }
@@ -276,6 +392,8 @@ struct PlaceFinderView: View {
         .tint(DetailPalette.play)
         .disabled(finder.loading || finder.committing || finder.canRetry)
         .accessibilityIdentifier("detail-place-play")
+        Text(finder.backedUp ? "One moment earlier. Choose Earlier to go back again." : "Cancel to keep your saved place.")
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 20) {
             earlier(frame)
             Spacer(minLength: 0)

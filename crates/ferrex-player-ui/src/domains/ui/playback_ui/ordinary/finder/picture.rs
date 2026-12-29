@@ -26,16 +26,31 @@ impl Picture {
             .expect("validated picture")
     }
     pub fn next(&self, catalog: &Catalog) -> Option<Location> {
+        self.forward(catalog, 1)
+    }
+
+    fn forward(&self, catalog: &Catalog, steps: usize) -> Option<Location> {
         if self.loc.episodes {
-            (self.loc.episode + 1 < catalog.entries.len())
-                .then(|| Location::tour(self.loc.episode + 1))
+            let to = self.loc.episode.checked_add(steps)?;
+            (to < catalog.entries.len()).then(|| Location::tour(to))
         } else {
-            (self.loc.index + 1 < self.map.marks.len()).then(|| Location {
-                index: self.loc.index + 1,
-                ..self.loc
-            })
+            let index = self.loc.index.checked_add(steps)?;
+            (index < self.map.marks.len())
+                .then_some(Location { index, ..self.loc })
         }
     }
+
+    pub fn nearby(&self, catalog: &Catalog) -> [Option<Location>; 4] {
+        // A jump can leave the picture behind us cold. Prefer the next
+        // step, then Earlier, then the rest of the forward buffer.
+        [
+            self.next(catalog),
+            self.earlier(),
+            self.forward(catalog, 2),
+            self.forward(catalog, 3),
+        ]
+    }
+
     pub fn earlier(&self) -> Option<Location> {
         let mut loc = self.loc;
         let step = if loc.episodes {
@@ -226,18 +241,24 @@ impl Picker {
         show: bool,
     ) -> Task<DomainMessage> {
         if let Some(p) = &mut self.pending
-            && p.want == want
+            && (p.want == want
+                || matches!((p.want, want),
+                (Destination::Here(a), Destination::Here(b)) if a.same_picture(b)))
         {
+            p.want = want;
             p.show |= show;
             return Task::none();
         }
         let id = Uuid::new_v4();
-        let known = self.picture.as_ref().and_then(|p| match want {
-            Destination::Here(loc) if p.loc.episode == loc.episode => {
-                Some(p.map.clone())
-            }
-            _ => None,
-        });
+        let known =
+            self.picture.iter().chain(&self.prepared).find_map(
+                |p| match want {
+                    Destination::Here(loc) if p.loc.episode == loc.episode => {
+                        Some(p.map.clone())
+                    }
+                    _ => None,
+                },
+            );
         let (read, cancel) = futures::future::abortable(fetch(
             self.offer.access.connection.clone(),
             self.catalog.clone(),

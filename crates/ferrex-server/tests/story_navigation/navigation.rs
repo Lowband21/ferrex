@@ -198,7 +198,16 @@ async fn finding_a_place_is_private_silent_and_bound_to_the_cut(
     assert!(shot.as_bytes().ends_with(&[255, 217]));
     assert!(shot.as_bytes().len() <= MAX_STILL_BYTES);
     assert!(position(&c, file).await.is_none());
-    send(&c, "recover", body.clone()).await.assert_status_ok();
+    // The nearby independently decodable picture is a cue. Accepting
+    // the opening must still start playback at exactly zero.
+    let opening = places.point(0, false).unwrap();
+    assert_eq!(opening.position_ms, 0);
+    assert!(
+        still.position_ms > opening.position_ms && still.position_ms < 17_000
+    );
+    let chosen = send(&c, "recover", serde_json::to_value(&opening)?).await;
+    chosen.assert_status_ok();
+    assert_eq!(data::<StoryPoint>(chosen.json()), opening);
     assert!(position(&c, file).await.is_none());
     send(&c, "places", json!({"file_id":file,"limit_ms":0}))
         .await
@@ -369,7 +378,12 @@ async fn hd_recovery_controls(pool: PgPool) -> Result<()> {
         let places: StoryPlaces = data(reply.json());
         let map = begin.elapsed();
         assert!(places.valid_for(&req) && places.marks.len() >= 3);
-        for i in 0..3 {
+        assert_eq!(places.marks[0].start_ms, 0);
+        // Gaps before the third and fourth lines set the two re-entry
+        // points. Changing a picture must not shift an entrance.
+        assert!(places.marks.iter().any(|m| m.start_ms == 27_900));
+        assert!(places.marks.iter().any(|m| m.start_ms == 47_900));
+        for i in 0..places.marks.len().min(4) {
             let point = places.point(i, true).unwrap();
             let start = Instant::now();
             let shot = send(&c, "still", serde_json::to_value(&point)?).await;
@@ -380,7 +394,8 @@ async fn hd_recovery_controls(pool: PgPool) -> Result<()> {
             let bytes = shot.as_bytes().len();
             assert!((1..=MAX_STILL_BYTES).contains(&bytes));
             eprintln!(
-                "Story HD place {pass} index={i} map={map:?} still={elapsed:?} total={total:?} bytes={bytes}"
+                "Story HD place {pass} index={i} map={map:?} still={elapsed:?} total={total:?} bytes={bytes} start_ms={} still_ms={}",
+                places.marks[i].start_ms, point.position_ms
             );
         }
     }

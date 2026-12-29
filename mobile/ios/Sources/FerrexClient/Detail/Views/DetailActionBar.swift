@@ -2,12 +2,23 @@ import SwiftUI
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
+/// A title-specific tool with the same lifetime as the actions it accompanies.
+struct DetailMenuTool: Identifiable {
+    let id: String
+    let title: String
+    let symbol: String
+    let hint: String
+    let blocker: String?
+    let perform: @MainActor () -> Void
+}
+
 /// The page's watch controls: what Play does first, then Save and
 /// the watch toggle as icons, then the overflow menu. Labels, availability and
 /// places are Rust's (`DetailActionLayout`); a tap carries the revision it was
 /// rendered at.
 struct DetailActionBar: View {
     let shown: DetailShownActions
+    var tools: [DetailMenuTool] = []
     let activate: (DetailAction, DetailShownActions) -> Void
 
     var body: some View {
@@ -28,8 +39,8 @@ struct DetailActionBar: View {
                         activate(watch, shown)
                     }
                 }
-                if !shown.layout.overflow.isEmpty {
-                    DetailOverflowMenu(actions: shown.layout.overflow) { activate($0, shown) }
+                if !shown.layout.overflow.isEmpty || !tools.isEmpty {
+                    DetailOverflowMenu(actions: shown.layout.overflow, tools: tools) { activate($0, shown) }
                 }
             }
             if let reason = shown.layout.primary?.disabledReason {
@@ -93,6 +104,7 @@ struct DetailIconButton: View {
 struct DetailOverflowMenu: View {
     let actions: [DetailAction]
     var season: String? = nil
+    var tools: [DetailMenuTool] = []
     let tap: (DetailAction) -> Void
 
     var body: some View {
@@ -100,6 +112,19 @@ struct DetailOverflowMenu: View {
             if let season {
                 Section(season) { choices }
             } else {
+                if !tools.isEmpty {
+                    Section {
+                        ForEach(tools) { tool in
+                            Button { tool.perform() } label: {
+                                Label(tool.title, systemImage: tool.symbol)
+                                if let reason = tool.blocker { Text(reason) }
+                            }
+                            .disabled(tool.blocker != nil)
+                            .accessibilityHint(tool.blocker ?? tool.hint)
+                            .accessibilityIdentifier(tool.id)
+                        }
+                    }
+                }
                 choices
             }
         } label: {

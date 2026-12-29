@@ -36,6 +36,7 @@ private val jsonType = "application/json".toMediaType()
 
 private fun unavailable(): IOException = IOException("Story unavailable")
 internal class StoryCoverageRejected : IOException()
+internal class StoryPreviewExpired : IOException()
 private fun verify(valid: Boolean) { if (!valid) throw unavailable() }
 internal fun validStoryId(id: String): Boolean = id.length == 36 &&
     id != "00000000-0000-0000-0000-000000000000" &&
@@ -235,12 +236,14 @@ internal class StoryConnection(
                             if (path == "coverage" && it.code in listOf(401, 403, 404, 409, 410)) {
                                 throw StoryCoverageRejected()
                             }
+                            if ((path == "places" || path == "still" || path == "recover") &&
+                                it.code in listOf(401, 403, 404, 409, 410, 412)) throw StoryPreviewExpired()
                             verify(it.code == 200 && current())
                             if (path == "still") verify(it.header("Content-Type") == "image/jpeg")
                             it.bounded(limit)
                         }
                     } catch (problem: Exception) {
-                        continuation.resumeWithException(if (problem is StoryCoverageRejected) problem else unavailable())
+                        continuation.resumeWithException(if (problem is StoryCoverageRejected || problem is StoryPreviewExpired) problem else unavailable())
                         return
                     }
                     continuation.resume(bytes)

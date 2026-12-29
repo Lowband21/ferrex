@@ -948,6 +948,8 @@ pub(crate) fn bar_icon(icon: BarIcon) -> Icon {
         BarIcon::Season => Icon::Layers,
         BarIcon::Devices => Icon::Cast,
         BarIcon::Follow => Icon::MonitorPlay,
+        BarIcon::Preview => Icon::Film,
+        BarIcon::Reminder => Icon::History,
     }
 }
 

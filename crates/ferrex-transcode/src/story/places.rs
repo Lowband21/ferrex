@@ -6,6 +6,7 @@ use super::{Error, Source};
 use crate::{
     editing::{MAX_ALLOCATION, MAX_PIXELS, MAX_SOURCE_MS, Media},
     hardware::{Route, Routes, colours},
+    keyframes::KeyframeIndex,
     plan::{VideoCodec, VideoTarget, inside},
     tools::{Tools, local_file},
 };
@@ -110,14 +111,88 @@ fn target(routes: &Routes, media: &Media) -> Result<VideoTarget, Error> {
     })
 }
 
-/// Read the picture on screen at this point. A seek may land at an earlier
-/// keyframe. Reject pictures after the request, even if only one millisecond
-/// separates the viewer's last position from a cut. Keep at most a quarter
-/// second of scaled pictures, capped at 32 frames even with damaged clocks.
+/// The same keyframes playback already uses, on the file's original
+/// presentation clock. No new inspection, thumbnail store or seek table.
+#[derive(Debug, Default)]
+pub struct PictureIndex {
+    frames: KeyframeIndex,
+    origin_us: i64,
+}
+
+impl PictureIndex {
+    /// Combine an existing inspection with the first packet's time in
+    /// seconds. Missing points or an invalid clock leave selection exact.
+    pub fn new(frames: Option<KeyframeIndex>, start_seconds: f64) -> Self {
+        if !start_seconds.is_finite()
+            || start_seconds.abs() > MAX_SOURCE_MS as f64 / 1000.0
+        {
+            return Self::default();
+        }
+        Self {
+            frames: frames.unwrap_or_default(),
+            origin_us: (start_seconds * 1_000_000.0).round() as i64,
+        }
+    }
+
+    /// Prefer a nearby independently decodable picture *within* the
+    /// requested moment. A long GOP can put it several seconds after the
+    /// entrance. Never change the entrance or borrow from the next one.
+    pub fn choose(&self, start: u64, preferred: u64, end: u64) -> u64 {
+        if !(start..end).contains(&preferred) || end > MAX_SOURCE_MS {
+            return preferred;
+        }
+        let points = self.frames.points();
+        // Container indices round down to milliseconds. Admit only frames
+        // whose entire rounding interval fits, even at a fractional origin.
+        let origin = self.origin_us.div_euclid(1000);
+        // Prefer the original cue. Allow a little lead-in before it or
+        // enough room after it for the next keyframe of a ten-second GOP.
+        let low = start.max(preferred.saturating_sub(3_000));
+        let high = end.min(preferred + 9_000 + 1);
+        let first = self.origin_us + (low * 1000) as i64;
+        let first_ms = (first.max(0) as u64).div_ceil(1000);
+        let until_ms = (origin + high as i64 - 1).max(0) as u64;
+        let from = points.partition_point(|p| p.time_ms < first_ms);
+        points[from..]
+            .iter()
+            .take_while(|p| p.time_ms < until_ms)
+            .map(|p| (p.time_ms as i64 + 1 - origin) as u64)
+            // Opening black or a fade on a chapter boundary makes a poor
+            // memory cue. Keep looking if the mark allows a little room.
+            .filter(|&at| at >= start + 350 || preferred < start + 350)
+            .min_by_key(|&at| at.abs_diff(preferred))
+            .unwrap_or(preferred)
+    }
+
+    fn key_at(&self, media: &Media, position_ms: u64) -> Option<i64> {
+        if self.origin_us != media.origin {
+            return None;
+        }
+        let raw = media.origin.div_euclid(1000) + position_ms as i64 - 1;
+        let raw = u64::try_from(raw).ok()?;
+        (self.frames.last_before(raw) == Some(raw))
+            .then_some((raw * 1000) as i64)
+    }
+}
+
+/// Exact point read when there is no inspection index.
 pub async fn still(
     routes: &Routes,
     source: &Source,
     position_ms: u64,
+) -> Result<Bytes, Error> {
+    indexed_still(routes, source, position_ms, &PictureIndex::default()).await
+}
+
+/// Read the picture on screen at this point. A seek may land at an earlier
+/// keyframe. Reject pictures after the request, even if only one millisecond
+/// separates the viewer's last position from a cut. Keep at most a quarter
+/// second of scaled pictures, capped at 32 frames even with damaged clocks.
+pub async fn indexed_still(
+    routes: &Routes,
+    source: &Source,
+    position_ms: u64,
+    index: &PictureIndex,
 ) -> Result<Bytes, Error> {
     if position_ms >= MAX_SOURCE_MS {
         return Err(Error::Invalid);
@@ -148,42 +223,72 @@ pub async fn still(
         slot.story_part(&features, video, &target);
         let recipe = Route::Software.recipe(&features, video, &target);
         let labels = colours::complete(video);
-        let from = position_ms.saturating_sub(250);
-        let first = media.origin + (from * 1000) as i64;
         let after = media.origin + (position_ms * 1000) as i64 + 1;
-        let filter = format!(
-            "settb=AVTB,trim=start_pts={first}:end_pts={after},\
-             trim=end_frame=32,{labels}{},sidedata=mode=delete,\
-             reverse,trim=end_frame=1,setpts=PTS-STARTPTS,\
-             colorspace=all=bt709:range=tv:format=yuv420p,\
-             scale=out_range=pc:out_color_matrix=bt601,format=yuvj420p",
-            recipe.filter
-        );
-        let mut command = routes.tools().ffmpeg();
-        command
-            .args(["-v", "error", "-nostdin", "-nostats", "-xerror"])
-            .args(["-copyts", "-threads", "2", "-filter_threads", "1"])
-            .args(["-max_alloc", &MAX_ALLOCATION.to_string()])
-            .args(["-max_pixels", &MAX_PIXELS.to_string()])
-            .args(["-protocol_whitelist", "file", "-f", media.format]);
-        if from > 0 {
-            command.args(["-noaccurate_seek", "-ss", &format!("{from}ms")]);
+        let decode = |key: Option<i64>| {
+            let from = position_ms.saturating_sub(250);
+            let (seek, first, count, select) = match key {
+                Some(first) => (position_ms, first, 1, ""),
+                None => (
+                    from,
+                    media.origin + (from * 1000) as i64,
+                    32,
+                    "reverse,trim=end_frame=1,",
+                ),
+            };
+            let filter = format!(
+                "settb=AVTB,trim=start_pts={first}:end_pts={after},\
+                 trim=end_frame={count},{labels}{},sidedata=mode=delete,\
+                 {select}setpts=PTS-STARTPTS,\
+                 colorspace=all=bt709:range=tv:format=yuv420p,\
+                 scale=out_range=pc:out_color_matrix=bt601,format=yuvj420p",
+                recipe.filter
+            );
+            let mut command = routes.tools().ffmpeg();
+            command
+                .args(["-v", "error", "-nostdin", "-nostats", "-xerror"])
+                .args(["-copyts", "-threads", "2", "-filter_threads", "1"])
+                .args(["-max_alloc", &MAX_ALLOCATION.to_string()])
+                .args(["-max_pixels", &MAX_PIXELS.to_string()])
+                .args(["-protocol_whitelist", "file", "-f", media.format]);
+            if key.is_some() {
+                command.args(["-skip_frame", "nokey"]);
+            }
+            if seek > 0 {
+                command.args(["-noaccurate_seek", "-ss", &format!("{seek}ms")]);
+            }
+            command
+                .arg("-i")
+                .arg(local_file(&source.path))
+                .args(["-map", &format!("0:{}", video.index)])
+                .args(["-an", "-sn", "-dn", "-map_chapters", "-1"])
+                .args(["-map_metadata", "-1", "-map_metadata:s", "-1"])
+                .args(["-vf", &filter, "-frames:v", "1"])
+                .args(["-fps_mode", "passthrough", "-flags:v", "+bitexact"])
+                .args(["-c:v", "mjpeg", "-threads:v", "1"])
+                .args(["-q:v", "4", "-f", "image2pipe", "pipe:1"]);
+            command
+        };
+        // A stale or approximate seek table is only a hint. The fast
+        // path must actually produce a frame in the indexed time window.
+        // Retain the same permit, deadline and file checks on a miss.
+        if let Some(first) = index.key_at(&media, position_ms) {
+            let quick = Tools::output(
+                decode(Some(first)),
+                MAX_STILL_BYTES,
+                Duration::from_millis(1400),
+            )
+            .await;
+            source.check().await?;
+            if let Ok(frame) = quick
+                && jpeg(&frame)
+            {
+                return Ok(Bytes::from(frame));
+            }
         }
-        command
-            .arg("-i")
-            .arg(local_file(&source.path))
-            .args(["-map", &format!("0:{}", video.index)])
-            .args(["-an", "-sn", "-dn", "-map_chapters", "-1"])
-            .args(["-map_metadata", "-1", "-map_metadata:s", "-1"])
-            .args(["-vf", &filter, "-frames:v", "1"])
-            .args(["-fps_mode", "passthrough", "-flags:v", "+bitexact"])
-            .args(["-c:v", "mjpeg", "-threads:v", "1"])
-            .args(["-q:v", "4", "-f", "image2pipe", "pipe:1"]);
-        let frame = Tools::output(command, MAX_STILL_BYTES, FRAME_TIME).await?;
+        let frame =
+            Tools::output(decode(None), MAX_STILL_BYTES, FRAME_TIME).await?;
         source.check().await?;
-        // FFmpeg can exit successfully without producing any picture.
-        if !frame.starts_with(&[0xff, 0xd8]) || !frame.ends_with(&[0xff, 0xd9])
-        {
+        if !jpeg(&frame) {
             return Err(Error::Failed);
         }
         Ok(Bytes::from(frame))
@@ -191,4 +296,9 @@ pub async fn still(
     timeout(FRAME_TIME, work)
         .await
         .map_err(|_| Error::Timeout)?
+}
+
+// FFmpeg can exit successfully without producing any picture.
+fn jpeg(frame: &[u8]) -> bool {
+    frame.starts_with(&[0xff, 0xd8]) && frame.ends_with(&[0xff, 0xd9])
 }

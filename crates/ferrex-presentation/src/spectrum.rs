@@ -1,7 +1,7 @@
 //! Small on-device spectrum for the listening screen. No PCM is persisted,
 //! sent to a server, or retained between frames. Run on the display side.
 
-use std::f32::consts::TAU;
+use ::core::f32::consts::TAU;
 
 const N: usize = 1024;
 const BANDS: usize = 32;
@@ -39,7 +39,7 @@ pub fn bands(samples: &[f32], rate: u32) -> Vec<f32> {
         }
     }
 
-    // A log scale for mids and treble, near-linear at bass frequencies
+    // A logarithmic scale for mids and treble, nearly linear for bass
     // where several bands would otherwise fall inside a single bin.
     let step = rate as f32 / N as f32;
     let high = (rate as f32 / 2.).min(18_000.);

@@ -57,7 +57,7 @@ pub(crate) async fn enable(state: &mut State) {
     state.windows.focused = Some(main);
 }
 
-fn open(state: &mut State, media: MediaID) -> Uuid {
+fn enter(state: &mut State, media: MediaID) -> Uuid {
     let PlaybackMessage::Ordinary(super::super::Message::Finder(msg)) =
         offer(state, media)
             .expect("visible control")
@@ -70,6 +70,17 @@ fn open(state: &mut State, media: MediaID) -> Uuid {
         super::super::Message::Finder(msg),
     ));
     state.ordinary_playback.finder.as_ref().expect("picker").id
+}
+
+fn open(state: &mut State, media: MediaID) -> Uuid {
+    let id = enter(state, media);
+    let p = state.ordinary_playback.finder.as_ref().unwrap();
+    assert!(p.welcome && p.waiting());
+    assert_eq!(p.actions(), [Action::Reveal, Action::Close]);
+    assert_eq!(p.selection(), Action::Reveal);
+    drop(update(state, Event(Kind::Press(id, Action::Activate))));
+    assert!(!state.ordinary_playback.finder.as_ref().unwrap().welcome);
+    id
 }
 
 fn image() -> iced::widget::image::Handle {
@@ -126,6 +137,67 @@ fn deliver(p: &mut Picker, loc: Location) {
 }
 
 #[tokio::test]
+async fn story_finder_warms_in_order_without_revealing_or_skipping_any_picture()
+{
+    let (mut state, movie) = story_movie_details().await;
+    enable(&mut state).await;
+    let id = enter(&mut state, MediaID::Movie(movie));
+    let attempt = state.domains.player.state.playback_attempt;
+    let p = state.ordinary_playback.finder.as_mut().unwrap();
+    let now = Instant::now();
+    let first = Location::start(0);
+    for index in 0..=3 {
+        deliver(p, Location { index, ..first });
+        assert!(p.welcome);
+        assert_eq!(p.actions(), [Action::Reveal, Action::Close]);
+        assert_eq!(p.picture.as_ref().unwrap().loc, first);
+        assert_eq!(p.prepared.len(), index);
+    }
+    assert!(p.pending.is_none());
+    drop(p.press(Action::Play, now));
+    assert!(p.committing.is_none());
+    drop(p.press(Action::Activate, now));
+    assert_eq!(p.selection(), Action::Next);
+    for index in [1, 2, 3] {
+        drop(p.press(Action::Next, now));
+        assert_eq!(p.picture.as_ref().unwrap().loc.index, index);
+        assert!(!p.waiting());
+    }
+    let request = p.pending.as_ref().unwrap().id;
+    drop(p.press(Action::Next, now));
+    drop(p.press(Action::Next, now));
+    assert!(p.waiting());
+    assert_eq!(p.pending.as_ref().unwrap().id, request);
+    drop(p.press(Action::Focus(false), now));
+    assert!(p.waiting());
+    assert_eq!(p.selection(), Action::More);
+    deliver(p, Location { index: 4, ..first });
+    assert_eq!(p.selection(), Action::More);
+    for index in [3, 2] {
+        drop(p.press(Action::Earlier, now));
+        assert!(!p.waiting());
+        assert_eq!(p.picture.as_ref().unwrap().loc.index, index);
+    }
+    drop(p.press(Action::Scrub(500), now));
+    assert!(p.scrub.is_none());
+    for target in [0, 3, 1] {
+        drop(p.press(Action::Scrub(target), now));
+        assert_eq!(p.picture.as_ref().unwrap().loc.index, 2);
+    }
+    drop(p.press(Action::Seek, now));
+    assert_eq!(p.picture.as_ref().unwrap().loc.index, 1);
+    assert!(!p.waiting());
+    drop(p.press(Action::Scrub(5), now));
+    drop(p.press(Action::Seek, now));
+    assert!(p.waiting());
+    deliver(p, Location { index: 5, ..first });
+    assert!(p.next().is_none() && p.pending.is_none());
+    drop(update(&mut state, Event(Kind::Press(id, Action::Close))));
+    assert!(!active(&state));
+    assert_eq!(state.domains.player.state.playback_attempt, attempt);
+}
+
+#[tokio::test]
 async fn story_finder_new_profile_steps_across_episodes_then_moves_inside_the_last_familiar_one()
  {
     let (mut state, _, episodes) = story_details().await;
@@ -151,13 +223,57 @@ async fn story_finder_new_profile_steps_across_episodes_then_moves_inside_the_la
         drop(picker.press(Action::Next, Instant::now()));
     }
     drop(picker.press(Action::Unknown, Instant::now()));
-    deliver(picker, Location::start(1));
+    assert_eq!(picker.picture.as_ref().unwrap().loc, Location::start(1));
+    assert!(!picker.waiting(), "the previous opening is already decoded");
     assert_eq!(picker.entry().unwrap().media, MediaID::Episode(episodes[1]));
     assert!(!picker.review);
     assert!(picker.actions().contains(&Action::Play));
     drop(update(&mut state, Event(Kind::Press(id, Action::Close))));
     assert!(!active(&state));
     assert_eq!(state.domains.player.state.playback_attempt, attempt);
+}
+
+#[tokio::test]
+async fn story_finder_keeps_the_stop_button_at_the_last_picture() {
+    let (mut state, movie) = story_movie_details().await;
+    enable(&mut state).await;
+    open(&mut state, MediaID::Movie(movie));
+    let p = state.ordinary_playback.finder.as_mut().unwrap();
+    let start = Location::start(0);
+    for index in [4, 5, 3] {
+        deliver(p, Location { index, ..start });
+    }
+    assert_eq!(p.selection(), Action::Next);
+    assert!(!p.actions().contains(&Action::Unknown));
+    let now = Instant::now();
+    drop(p.press(Action::Scan, now));
+    assert_eq!(p.selection(), Action::Unknown);
+    assert!(!p.actions().contains(&Action::Play));
+    drop(p.press(Action::Focus(false), now));
+    assert!(p.scanning);
+    assert_eq!(p.selection(), Action::Scan);
+    drop(p.tick(now + DWELL));
+    assert!(p.next().is_none());
+    drop(p.tick(now + 3 * DWELL));
+    assert_eq!(p.picture.as_ref().unwrap().loc.index, 5);
+    assert_eq!(p.selection(), Action::Scan);
+    assert_eq!(p.label(Action::Scan, false), "Keep picture");
+    drop(p.press(Action::Focus(true), now));
+    assert_eq!(p.selection(), Action::Unknown);
+    drop(p.press(Action::Play, now));
+    assert!(p.committing.is_none());
+    drop(p.press(Action::Focus(false), now));
+    drop(p.press(Action::Activate, now));
+    assert!(!p.scanning && p.committing.is_none());
+    assert_eq!(p.picture.as_ref().unwrap().loc.index, 5);
+    assert!(!p.actions().contains(&Action::Next));
+    assert_ne!(p.selection(), Action::Play);
+    drop(p.press(Action::Earlier, now));
+    drop(p.press(Action::Scan, now));
+    drop(p.tick(now + DWELL));
+    drop(p.press(Action::Activate, now));
+    assert_eq!(p.picture.as_ref().unwrap().loc.index, 4);
+    assert!(p.review && !p.scanning && p.committing.is_none());
 }
 
 #[tokio::test]
@@ -177,7 +293,7 @@ async fn story_finder_elapsed_time_cannot_skip_a_slow_picture_and_release_never_
     drop(p.press(Action::Hold, now + DWELL * 9));
     assert_eq!(p.picture.as_ref().unwrap().loc, loc);
     deliver(p, Location { index: 1, ..loc });
-    drop(p.tick(p.since + Duration::from_millis(1400)));
+    drop(p.tick(p.since + DWELL - Duration::from_millis(1)));
     assert!(!p.waiting());
     deliver(p, Location { index: 2, ..loc });
     drop(p.tick(p.since + DWELL * 30));
@@ -228,7 +344,8 @@ async fn story_finder_excludes_future_episodes_and_stops_on_blur_or_login_change
     assert!(p.next().is_none() && p.later_episode());
     drop(p.press(Action::Scan, Instant::now()));
     assert!(!p.scanning);
-    drop(p.press(Action::NextEpisode, Instant::now()));
+    assert_eq!(p.selection(), Action::NextEpisode);
+    drop(p.press(Action::Activate, Instant::now()));
     deliver(p, Location::start(1));
     drop(p.press(Action::Scan, Instant::now()));
     assert!(p.scanning);
@@ -354,10 +471,13 @@ async fn story_finder_layout_and_pointer_actions() {
     enable(&mut state).await;
     let id = open(&mut state, MediaID::Episode(episodes[0]));
     let p = state.ordinary_playback.finder.as_mut().unwrap();
-    p.offer.origin = p.catalog.entries[2];
-    let entry = p.catalog.entries[1];
+    let catalog = p.catalog.clone();
+    let entry = catalog.entries[1];
     let mut stop_target = None::<iced::Point>;
     for (name, x, y, couch) in [
+        ("find-welcome", 1280, 720, false),
+        ("find-welcome-couch", 1920, 1080, true),
+        ("find-welcome-small", 480, 330, false),
         ("find", 1280, 720, false),
         ("find-compact", 640, 360, false),
         ("find-small", 480, 330, false),
@@ -366,10 +486,12 @@ async fn story_finder_layout_and_pointer_actions() {
         ("find-first", 1280, 720, false),
         ("find-menu", 640, 360, false),
         ("find-scan", 1280, 720, false),
+        ("find-scan-end", 1280, 720, false),
         ("find-failure", 640, 360, false),
         ("find-start-failure", 640, 360, false),
         ("find-start", 1280, 720, false),
         ("find-end", 1280, 720, false),
+        ("find-episode-end", 1280, 720, false),
         ("find-menu-small", 480, 330, false),
         ("find-review-small", 480, 330, false),
         ("find-scan-small", 480, 330, false),
@@ -377,10 +499,20 @@ async fn story_finder_layout_and_pointer_actions() {
         ("find-menu-seasons", 1280, 720, false),
         ("find-menu-seasons-small", 375, 640, false),
     ] {
-        p.offer.origin.limit = Some(1_160_000);
+        p.catalog = catalog.clone();
+        p.offer.origin = catalog.entries[2];
+        p.catalog.tour = name == "find-first"
+            || name == "find-welcome-small"
+            || name.starts_with("find-menu-seasons");
+        if !p.catalog.tour {
+            p.offer.origin.limit = Some(1_160_000);
+            p.catalog.first = 1;
+            p.catalog.entries =
+                Arc::from([catalog.entries[0], entry, p.offer.origin]);
+        }
         let index = match name {
             "find-start" => 0,
-            "find-end" => 5,
+            "find-end" | "find-scan-end" | "find-episode-end" => 5,
             _ => 3,
         };
         let mut pic = frame(
@@ -392,12 +524,26 @@ async fn story_finder_layout_and_pointer_actions() {
             },
         );
         pic.near_input = name == "find";
+        if name == "find-end" {
+            // The very last mark before Resume. No more episodes or
+            // moments. Pressing the old Next target must be inert.
+            p.offer.origin.limit = Some(245_000);
+            Arc::make_mut(&mut p.catalog.entries)[2] = p.offer.origin;
+            pic = frame(
+                p.offer.origin,
+                Location {
+                    index,
+                    ..Location::start(2)
+                },
+            );
+        }
         if name == "find-first" || name.starts_with("find-menu-seasons") {
             let i = if name == "find-first" { 1 } else { 6 };
             pic = frame(p.catalog.entries[i], Location::tour(i));
             p.offer.origin.limit = None;
         }
         drop(p.display(pic));
+        p.welcome = name.starts_with("find-welcome");
         p.review = name.starts_with("find-review");
         p.menu = name.starts_with("find-menu");
         p.scanning = name.starts_with("find-scan");
@@ -453,7 +599,26 @@ async fn story_finder_layout_and_pointer_actions() {
             )
             .unwrap();
         }
-        for a in p.actions() {
+        let mut targets = p.actions();
+        if matches!(name, "find-end" | "find-episode-end") {
+            let mut hint = Selector::find(
+                "Tab   Choose      ·      Enter   Select      ·      Esc   Cancel",
+            );
+            ui.operate(
+                &mut renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut hint),
+            );
+            assert!(matches!(
+                hint.finish(),
+                iced::advanced::widget::operation::Outcome::Some(Some(_))
+            ));
+        }
+        if name == "find-end" {
+            assert!(!targets.contains(&Action::Next));
+            assert!(!targets.contains(&Action::NextEpisode));
+            targets.push(Action::Next);
+        }
+        for a in targets {
             let label = p.label(a, view::Layout::new(size, couch).short);
             let mut find = Selector::find(label);
             ui.operate(
@@ -480,7 +645,26 @@ async fn story_finder_layout_and_pointer_actions() {
                     && bounds.y + bounds.height <= size.height + 0.1,
                 "{name}: clipped {label} {bounds:?} {shown:?}"
             );
-            let position = shown.center();
+            let mut position = shown.center();
+            if matches!(a, Action::Next | Action::Unknown | Action::Play)
+                && x == 1280
+                && !couch
+            {
+                if a == Action::Play {
+                    assert!(
+                        bounds.x > size.width / 2. + 36.,
+                        "{name} overlaps the step or stop target"
+                    );
+                } else {
+                    // Labels skip the trailing chevron, so use the centre
+                    // of the window when checking the actual click below.
+                    assert!(
+                        (position.x - size.width / 2.).abs() < 15.,
+                        "{name} shifted {a:?}"
+                    );
+                    position.x = size.width / 2.;
+                }
+            }
             if a == Action::Unknown && x == 1280 && !couch {
                 assert!(
                     (position.x - size.width / 2.).abs() < 1.,
@@ -505,6 +689,10 @@ async fn story_finder_layout_and_pointer_actions() {
                     &mut clipboard::Null,
                     &mut messages,
                 );
+            }
+            if name == "find-end" && a == Action::Next {
+                assert!(messages.is_empty(), "Next activated at the end");
+                continue;
             }
             let [
                 DomainMessage::Ui(UiMessage::Playback(
@@ -539,6 +727,26 @@ async fn story_finder_a_stray_watched_flag_does_not_strand_the_viewer_on_the_pil
 }
 
 #[tokio::test]
+async fn story_finder_rechecks_the_episode_before_showing_a_prepared_opening() {
+    let (mut state, _, episodes) = story_details().await;
+    enable(&mut state).await;
+    let id = open(&mut state, MediaID::Episode(episodes[0]));
+    let p = state.ordinary_playback.finder.as_mut().unwrap();
+    deliver(p, Location::tour(0));
+    // The cached opening and the search's catalogue agree with each
+    // other, but the live repository now points to a different file.
+    Arc::make_mut(&mut p.catalog.entries)[1].file = Uuid::new_v4();
+    deliver(p, Location::tour(1));
+    assert_eq!(p.prepared.len(), 1);
+    drop(update(&mut state, Event(Kind::Press(id, Action::Next))));
+    let p = state.ordinary_playback.finder.as_ref().unwrap();
+    assert!(p.picture.is_none() && p.prepared.is_empty());
+    assert!(p.pending.is_none());
+    assert!(matches!(p.failed, Some((_, Fault::Changed))));
+    assert_eq!(p.actions(), vec![Action::Close]);
+}
+
+#[tokio::test]
 async fn story_finder_revocation_during_a_speculative_read_drops_the_visible_image()
  {
     let (mut state, movie) = story_movie_details().await;
@@ -549,7 +757,7 @@ async fn story_finder_revocation_during_a_speculative_read_drops_the_visible_ima
     let id = p.pending.as_ref().unwrap().id;
     assert!(!p.waiting());
     drop(p.read(id, Some(Err(Fault::Access))));
-    assert!(p.picture.is_none() && p.earlier.is_none() && p.ahead.is_none());
+    assert!(p.picture.is_none() && p.prepared.is_empty());
     assert_eq!(p.actions(), vec![Action::Close]);
     drop(p.press(Action::Play, Instant::now()));
     assert!(p.committing.is_none());
@@ -683,7 +891,8 @@ async fn story_finder_review_and_start_elsewhere_keep_the_picture_until_a_choice
     drop(p.press(Action::Next, now));
     drop(p.press(Action::Episode, now));
     let start = Location::start(1);
-    deliver(p, start);
+    assert!(!p.waiting());
+    assert_eq!(p.picture.as_ref().unwrap().loc, start);
     deliver(p, Location { index: 1, ..start });
     drop(p.press(Action::Next, now));
     drop(p.press(Action::Unknown, now));
