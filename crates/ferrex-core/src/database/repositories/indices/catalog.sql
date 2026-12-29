@@ -2,7 +2,7 @@ SELECT e.kind AS "kind!", e.media_id AS "media_id!", e.library_id AS "library_id
 -- A single scalar from the very same row as the primary sort. Keep labels,
 -- ranges and formatting out of the sort and out of the identity proof.
 CASE $16::text
-    WHEN 'e.title_key' THEN ascii(left(e.title_key, 1))
+    WHEN 'e.title_key' THEN ascii(left(alphabetical.title, 1))
     WHEN 'e.discovered_at' THEN CASE WHEN isfinite(e.discovered_at)
         THEN floor(extract(epoch FROM e.discovered_at) * 1000)::bigint END
     WHEN 'e.created_at' THEN CASE WHEN isfinite(e.created_at)
@@ -21,6 +21,13 @@ CASE $16::text
 END AS "sort_value?"
 FROM catalog_index_entries e
 JOIN catalog_index_ready ready ON ready.library_id=e.library_id AND ready.storage_generation=e.generation
+-- The stored lowercase key also powers full-title search. Skip exactly one
+-- article for ordering and its initial, only if another word follows it.
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN starts_with(e.title_key, 'the')
+        THEN regexp_replace(e.title_key, '^the\s+(?=\S)', '')
+        ELSE e.title_key END AS title
+) alphabetical
 CROSS JOIN LATERAL (
     SELECT upper(btrim(coalesce(e.content_rating, ''), E' \t\n\r\013\014') COLLATE "C") AS label
 ) rating
@@ -72,8 +79,8 @@ WHERE e.library_id=ANY($1)
   AND ($11::text IS NULL OR ($11='completed' AND w.completed) OR ($11='in_progress' AND w.in_progress) OR ($11='unwatched' AND w.unwatched) OR ($11='recent' AND w.last_watched/1000>=extract(epoch FROM now())::bigint-$12::bigint))
   AND ($13::text IS NULL OR ($14::boolean AND e.title_key LIKE $13) OR ($15::boolean AND lower(e.overview) LIKE $13))
 ORDER BY
-CASE WHEN $16::text='e.title_key' AND NOT $18::boolean THEN e.title_key END ASC NULLS LAST,
-CASE WHEN $16::text='e.title_key' AND $18::boolean THEN e.title_key END DESC NULLS LAST,
+CASE WHEN $16::text='e.title_key' AND NOT $18::boolean THEN alphabetical.title END ASC NULLS LAST,
+CASE WHEN $16::text='e.title_key' AND $18::boolean THEN alphabetical.title END DESC NULLS LAST,
 CASE WHEN $16::text='e.discovered_at' AND NOT $18::boolean THEN e.discovered_at END ASC NULLS LAST,
 CASE WHEN $16::text='e.discovered_at' AND $18::boolean THEN e.discovered_at END DESC NULLS LAST,
 CASE WHEN $16::text='e.created_at' AND NOT $18::boolean THEN e.created_at END ASC NULLS LAST,
@@ -98,8 +105,8 @@ CASE WHEN $16::text='e.content_rating' AND NOT $18::boolean THEN array_position(
 CASE WHEN $16::text='e.content_rating' AND $18::boolean THEN array_position($21, parental.label) END DESC NULLS LAST,
 CASE WHEN $16::text='e.resolution' AND NOT $18::boolean THEN e.resolution END ASC NULLS LAST,
 CASE WHEN $16::text='e.resolution' AND $18::boolean THEN e.resolution END DESC NULLS LAST,
-CASE WHEN $17::text='e.title_key' AND NOT $18::boolean THEN e.title_key END ASC NULLS LAST,
-CASE WHEN $17::text='e.title_key' AND $18::boolean THEN e.title_key END DESC NULLS LAST,
+CASE WHEN $17::text='e.title_key' AND NOT $18::boolean THEN alphabetical.title END ASC NULLS LAST,
+CASE WHEN $17::text='e.title_key' AND $18::boolean THEN alphabetical.title END DESC NULLS LAST,
 CASE WHEN $17::text='e.discovered_at' AND NOT $18::boolean THEN e.discovered_at END ASC NULLS LAST,
 CASE WHEN $17::text='e.discovered_at' AND $18::boolean THEN e.discovered_at END DESC NULLS LAST,
 CASE WHEN $17::text='e.created_at' AND NOT $18::boolean THEN e.created_at END ASC NULLS LAST,

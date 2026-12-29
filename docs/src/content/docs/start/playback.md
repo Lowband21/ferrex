@@ -18,7 +18,7 @@ Labels follow the sort order you chose.
 
 | Sort | Jump to |
 | --- | --- |
-| Title | A first letter, a number under **0–9**, or another symbol under **#** |
+| Title | The first letter, **0–9** for numbers or **#** for symbols. A leading “The” is skipped, so look for *The Grand Budapest Hotel* under **G**. |
 | Release Year | A year |
 | Date Added, File Created, Last Watched | A calendar month in UTC. **Never** finds unwatched titles |
 | Runtime | A 15-minute range, or **240+ min** for titles four hours and longer |

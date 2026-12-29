@@ -536,6 +536,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
             .items
             .is_empty()
     );
+    check_title_initials(&pool, &server, &auth).await?;
     // Unsupported/bad shapes fail explicitly and never appear complete.
     for bad in [
         json!({"sort":"watch_progress"}),
@@ -705,5 +706,81 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         .json(&request())
         .await
         .assert_status(StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+// The filter deliberately matches the article itself, as well as words that
+// contain "the". Only the ordering and its cursor should skip a whole article.
+async fn check_title_initials(
+    pool: &PgPool,
+    server: &TestServer,
+    auth: &str,
+) -> Result<()> {
+    for (n, title) in [
+        (30, "The Fall"),
+        (31, "Another Round"),
+        (32, "THE\t  Arrival"),
+        (33, "Theater Camp"),
+        (34, "Fatherhood"),
+        (35, "The"),
+        (36, "The 39 Steps"),
+        (37, "The Lighthouse"),
+    ] {
+        sqlx::query("UPDATE movie_references SET title=$1 WHERE id=$2")
+            .bind(title)
+            .bind(id(n))
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query("UPDATE series SET title='The Last of Us' WHERE id=$1")
+        .bind(id(2801))
+        .execute(pool)
+        .await?;
+
+    let movie = |n| MediaID::Movie(MovieID(id(n)));
+    let mut expected = [
+        movie(36),
+        movie(31),
+        movie(32),
+        movie(30),
+        movie(34),
+        MediaID::Series(SeriesID(id(2801))),
+        movie(37),
+        movie(35),
+        movie(33),
+    ];
+    for (order, runs) in [
+        (
+            "ascending",
+            [(0, "0–9"), (1, "A"), (3, "F"), (5, "L"), (7, "T")],
+        ),
+        (
+            "descending",
+            [(0, "T"), (2, "L"), (4, "F"), (6, "A"), (8, "0–9")],
+        ),
+    ] {
+        let mut q = request();
+        q["filters"]["search"] = json!("the");
+        q["filters"]["order"] = json!(order);
+        let result = browse(pool, server, auth, &q).await;
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .map(|item| item.media_id)
+                .collect::<Vec<_>>(),
+            expected,
+            "{order}"
+        );
+        assert_eq!(
+            result.valid_sort_groups(),
+            runs.map(|(start, label)| CatalogSortGroup {
+                start,
+                label: label.into(),
+            }),
+            "{order}"
+        );
+        expected.reverse();
+    }
     Ok(())
 }

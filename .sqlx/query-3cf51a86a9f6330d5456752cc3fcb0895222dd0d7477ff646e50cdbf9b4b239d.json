@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.kind AS \"kind!\", e.media_id AS \"media_id!\", e.library_id AS \"library_id!\",\n-- A single scalar from the very same row as the primary sort. Keep labels,\n-- ranges and formatting out of the sort and out of the identity proof.\nCASE $16::text\n    WHEN 'e.title_key' THEN ascii(left(alphabetical.title, 1))\n    WHEN 'e.discovered_at' THEN CASE WHEN isfinite(e.discovered_at)\n        THEN floor(extract(epoch FROM e.discovered_at) * 1000)::bigint END\n    WHEN 'e.created_at' THEN CASE WHEN isfinite(e.created_at)\n        THEN floor(extract(epoch FROM e.created_at) * 1000)::bigint END\n    WHEN 'e.release_date' THEN e.release_year\n    WHEN 'w.last_watched' THEN w.last_watched\n    WHEN 'e.rating' THEN CASE WHEN e.rating BETWEEN 0 AND 10 THEN floor(e.rating * 2)::bigint END\n    WHEN 'e.runtime' THEN e.runtime\n    WHEN 'e.popularity' THEN CASE WHEN e.popularity >= 0 AND e.popularity < 'Infinity'::float8\n        THEN floor(least(e.popularity, 1000))::bigint END\n    WHEN 'e.bitrate' THEN e.bitrate\n    WHEN 'e.file_size' THEN e.file_size\n    WHEN 'e.content_rating' THEN CASE parental.label WHEN 'UNRATED' THEN -1 WHEN 'OTHER' THEN 0\n        ELSE array_position($21, parental.label) END\n    WHEN 'e.resolution' THEN e.resolution\nEND AS \"sort_value?\"\nFROM catalog_index_entries e\nJOIN catalog_index_ready ready ON ready.library_id=e.library_id AND ready.storage_generation=e.generation\n-- The stored lowercase key also powers full-title search. Skip exactly one\n-- article for ordering and its initial, only if another word follows it.\nCROSS JOIN LATERAL (\n    SELECT CASE WHEN starts_with(e.title_key, 'the')\n        THEN regexp_replace(e.title_key, '^the\\s+(?=\\S)', '')\n        ELSE e.title_key END AS title\n) alphabetical\nCROSS JOIN LATERAL (\n    SELECT upper(btrim(coalesce(e.content_rating, ''), E' \\t\\n\\r\\013\\014') COLLATE \"C\") AS label\n) rating\nCROSS JOIN LATERAL (\n    SELECT CASE\n        WHEN rating.label IN ('', 'NR', 'NOT RATED', 'UNRATED') THEN 'UNRATED'\n        WHEN rating.label = ANY($21::text[]) THEN rating.label\n        ELSE 'OTHER'\n    END AS label\n) parental\nLEFT JOIN LATERAL (\n    SELECT CASE WHEN ctx.global_watch_ready THEN coalesce(g.watched,false)\n                ELSE direct.completed_at IS NOT NULL OR facts.completed_count=cardinality(e.watch_ids) END completed,\n           CASE WHEN ctx.global_watch_ready THEN facts.ordinary_partial\n                ELSE direct.completed_at IS NULL AND facts.completed_count<cardinality(e.watch_ids) AND (facts.started OR facts.completed_count>0) END in_progress,\n           CASE WHEN ctx.global_watch_ready THEN NOT coalesce(g.any_watched,false) AND NOT facts.ordinary_partial\n                ELSE direct.completed_at IS NULL AND cardinality(e.watch_ids)>0 AND NOT facts.started AND facts.completed_count=0 END unwatched,\n           CASE WHEN ctx.global_watch_ready THEN g.last_completed_at ELSE GREATEST(direct.completed_at,facts.last_watched) END last_watched\n    FROM (SELECT count(c.media_uuid) completed_count,coalesce(bool_or(p.position>0),false) started,\n                 (coalesce(bool_or(p.position>0 AND c.media_uuid IS NULL),false) OR (e.kind='series' AND count(c.media_uuid)>0 AND count(c.media_uuid)<cardinality(e.watch_ids))) ordinary_partial,\n                 max(GREATEST(c.completed_at,p.last_watched)) last_watched\n          FROM unnest(e.watch_ids) wid\n          LEFT JOIN user_completed_media c ON c.user_id=$2 AND c.media_uuid=wid AND c.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END\n          LEFT JOIN user_watch_progress p ON p.user_id=$2 AND p.media_uuid=wid AND p.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END\n          WHERE $19::boolean) facts\n    LEFT JOIN user_completed_media direct ON direct.user_id=$2 AND direct.media_uuid=e.media_id AND direct.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END\n    JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$2\n    LEFT JOIN LATERAL (\n        SELECT bool_and(coalesce(state.is_watched,false)) watched,bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at\n        FROM (SELECT DISTINCT CASE\n          WHEN e.kind='movie' AND mr.tmdb_id>0 THEN 'v1:tmdb:movie:'||mr.tmdb_id\n          WHEN e.kind='series' AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0\n            THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number\n          END canonical_key\n          FROM unnest(e.watch_ids) wid\n          LEFT JOIN movie_references mr ON e.kind='movie' AND mr.id=wid AND mr.library_id=e.library_id\n          LEFT JOIN episode_references er ON e.kind='series' AND er.id=wid AND er.series_id=e.media_id\n        ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=$2 AND state.canonical_media_key=keys.canonical_key\n        WHERE ctx.global_watch_ready AND $19::boolean\n    ) g ON true\n) w ON $19::boolean\nWHERE e.library_id=ANY($1)\n  AND ($3::text IS NULL OR e.kind=$3)\n  AND (cardinality($4::text[])=0 OR e.genres && $4)\n  AND (cardinality($20::text[])=0 OR parental.label=ANY($20))\n  AND ($5::integer IS NULL OR e.release_year BETWEEN $5 AND $6)\n  AND ($7::double precision IS NULL OR e.rating::real BETWEEN $7::real AND $8::real)\n  AND ($9::integer IS NULL OR e.resolution BETWEEN $9 AND $10)\n  AND ($11::text IS NULL OR ($11='completed' AND w.completed) OR ($11='in_progress' AND w.in_progress) OR ($11='unwatched' AND w.unwatched) OR ($11='recent' AND w.last_watched/1000>=extract(epoch FROM now())::bigint-$12::bigint))\n  AND ($13::text IS NULL OR ($14::boolean AND e.title_key LIKE $13) OR ($15::boolean AND lower(e.overview) LIKE $13))\nORDER BY\nCASE WHEN $16::text='e.title_key' AND NOT $18::boolean THEN alphabetical.title END ASC NULLS LAST,\nCASE WHEN $16::text='e.title_key' AND $18::boolean THEN alphabetical.title END DESC NULLS LAST,\nCASE WHEN $16::text='e.discovered_at' AND NOT $18::boolean THEN e.discovered_at END ASC NULLS LAST,\nCASE WHEN $16::text='e.discovered_at' AND $18::boolean THEN e.discovered_at END DESC NULLS LAST,\nCASE WHEN $16::text='e.created_at' AND NOT $18::boolean THEN e.created_at END ASC NULLS LAST,\nCASE WHEN $16::text='e.created_at' AND $18::boolean THEN e.created_at END DESC NULLS LAST,\nCASE WHEN $16::text='e.release_date' AND NOT $18::boolean THEN e.release_date END ASC NULLS LAST,\nCASE WHEN $16::text='e.release_date' AND $18::boolean THEN e.release_date END DESC NULLS LAST,\nCASE WHEN $16::text='w.last_watched' AND NOT $18::boolean THEN w.last_watched END ASC NULLS LAST,\nCASE WHEN $16::text='w.last_watched' AND $18::boolean THEN w.last_watched END DESC NULLS LAST,\nCASE WHEN $16::text='e.rating' AND NOT $18::boolean THEN e.rating END ASC NULLS LAST,\nCASE WHEN $16::text='e.rating' AND $18::boolean THEN e.rating END DESC NULLS LAST,\nCASE WHEN $16::text='e.runtime' AND NOT $18::boolean THEN e.runtime END ASC NULLS LAST,\nCASE WHEN $16::text='e.runtime' AND $18::boolean THEN e.runtime END DESC NULLS LAST,\nCASE WHEN $16::text='e.popularity' AND NOT $18::boolean THEN e.popularity END ASC NULLS LAST,\nCASE WHEN $16::text='e.popularity' AND $18::boolean THEN e.popularity END DESC NULLS LAST,\nCASE WHEN $16::text='e.bitrate' AND NOT $18::boolean THEN e.bitrate END ASC NULLS LAST,\nCASE WHEN $16::text='e.bitrate' AND $18::boolean THEN e.bitrate END DESC NULLS LAST,\nCASE WHEN $16::text='e.file_size' AND NOT $18::boolean THEN e.file_size END ASC NULLS LAST,\nCASE WHEN $16::text='e.file_size' AND $18::boolean THEN e.file_size END DESC NULLS LAST,\nCASE WHEN $16::text='e.content_rating' THEN\n    CASE parental.label WHEN 'UNRATED' THEN 2 WHEN 'OTHER' THEN 1 ELSE 0 END END ASC,\nCASE WHEN $16::text='e.content_rating' AND NOT $18::boolean THEN array_position($21, parental.label) END ASC NULLS LAST,\nCASE WHEN $16::text='e.content_rating' AND $18::boolean THEN array_position($21, parental.label) END DESC NULLS LAST,\nCASE WHEN $16::text='e.resolution' AND NOT $18::boolean THEN e.resolution END ASC NULLS LAST,\nCASE WHEN $16::text='e.resolution' AND $18::boolean THEN e.resolution END DESC NULLS LAST,\nCASE WHEN $17::text='e.title_key' AND NOT $18::boolean THEN alphabetical.title END ASC NULLS LAST,\nCASE WHEN $17::text='e.title_key' AND $18::boolean THEN alphabetical.title END DESC NULLS LAST,\nCASE WHEN $17::text='e.discovered_at' AND NOT $18::boolean THEN e.discovered_at END ASC NULLS LAST,\nCASE WHEN $17::text='e.discovered_at' AND $18::boolean THEN e.discovered_at END DESC NULLS LAST,\nCASE WHEN $17::text='e.created_at' AND NOT $18::boolean THEN e.created_at END ASC NULLS LAST,\nCASE WHEN $17::text='e.created_at' AND $18::boolean THEN e.created_at END DESC NULLS LAST,\nCASE WHEN $17::text='e.release_date' AND NOT $18::boolean THEN e.release_date END ASC NULLS LAST,\nCASE WHEN $17::text='e.release_date' AND $18::boolean THEN e.release_date END DESC NULLS LAST,\nCASE WHEN $17::text='w.last_watched' AND NOT $18::boolean THEN w.last_watched END ASC NULLS LAST,\nCASE WHEN $17::text='w.last_watched' AND $18::boolean THEN w.last_watched END DESC NULLS LAST,\nCASE WHEN $17::text='e.rating' AND NOT $18::boolean THEN e.rating END ASC NULLS LAST,\nCASE WHEN $17::text='e.rating' AND $18::boolean THEN e.rating END DESC NULLS LAST,\nCASE WHEN $17::text='e.runtime' AND NOT $18::boolean THEN e.runtime END ASC NULLS LAST,\nCASE WHEN $17::text='e.runtime' AND $18::boolean THEN e.runtime END DESC NULLS LAST,\nCASE WHEN $17::text='e.popularity' AND NOT $18::boolean THEN e.popularity END ASC NULLS LAST,\nCASE WHEN $17::text='e.popularity' AND $18::boolean THEN e.popularity END DESC NULLS LAST,\nCASE WHEN $17::text='e.bitrate' AND NOT $18::boolean THEN e.bitrate END ASC NULLS LAST,\nCASE WHEN $17::text='e.bitrate' AND $18::boolean THEN e.bitrate END DESC NULLS LAST,\nCASE WHEN $17::text='e.file_size' AND NOT $18::boolean THEN e.file_size END ASC NULLS LAST,\nCASE WHEN $17::text='e.file_size' AND $18::boolean THEN e.file_size END DESC NULLS LAST,\nCASE WHEN $17::text='e.content_rating' THEN\n    CASE parental.label WHEN 'UNRATED' THEN 2 WHEN 'OTHER' THEN 1 ELSE 0 END END ASC,\nCASE WHEN $17::text='e.content_rating' AND NOT $18::boolean THEN array_position($21, parental.label) END ASC NULLS LAST,\nCASE WHEN $17::text='e.content_rating' AND $18::boolean THEN array_position($21, parental.label) END DESC NULLS LAST,\nCASE WHEN $17::text='e.resolution' AND NOT $18::boolean THEN e.resolution END ASC NULLS LAST,\nCASE WHEN $17::text='e.resolution' AND $18::boolean THEN e.resolution END DESC NULLS LAST,\ne.kind,e.media_id,e.library_id\nLIMIT 100001\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "media_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "library_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "sort_value?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Int4",
+        "Int4",
+        "Float8",
+        "Float4",
+        "Int4",
+        "Int4",
+        "Text",
+        "Int8",
+        "Text",
+        "Bool",
+        "Bool",
+        "Text",
+        "Text",
+        "Bool",
+        "Bool",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "3cf51a86a9f6330d5456752cc3fcb0895222dd0d7477ff646e50cdbf9b4b239d"
+}
