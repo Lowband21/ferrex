@@ -12,7 +12,7 @@ On desktop, Android and iPhone, [open Connections](/start/connections/) to find 
 
 ## Jump through a library
 
-Scroll a long list of movies or series to see the current group and its title count at the right edge. Smaller labels show the groups just before and after it. Only groups with matches appear.
+In a long list of movies or series, use the right edge to jump to a group. The picker shows the current group, its title count and smaller labels for nearby groups. Only groups with matches appear.
 
 Labels follow the sort order you chose.
 
@@ -28,12 +28,12 @@ Labels follow the sort order you chose.
 | Resolution | A picture height such as **1080p+** |
 
 - **Mouse** — Hover over the scrollbar to unfold the labels. Drag the grip, click a label or use the wheel over the bar to move between groups. Scroll over the grid to keep moving smoothly through titles.
-- **Phone** — Drag along the right edge or tap a nearby label.
+- **Phone** — Swipe through the grid to move the slim grip. While the list moves, the current group appears in the toolbar if there’s room. Drag the grip to open the picker, then release or tap a nearby label to jump. Swiping the grid again clears the picker.
 - **Desktop keyboard** — Use **Tab** or **Shift+Tab** to focus the track. Use **↑** and **↓** to move between groups or **Home** and **End** to reach either end.
 - **Phone screen reader** — Find the “Jump by” control and adjust its value to hear the next group and title count.
 - **TV** — Move right past the last action in a row. Use **Up** or **Down** to find a group, then **Left** or **OK** to focus its first title.
 
-Look for the brief outline on matching covers. In **Wide**, the title also lights up underneath. If just one group fills several screens, drag through the titles in that group.
+When you jump, look for the brief outline on matching covers. In **Wide**, the title also lights up underneath. If just one group fills several screens, drag through the titles in that group.
 
 On desktop, the scrollbar opens into the group label. A ripple travels through it using your current background. Turn on **Reduce poster motion** to keep the texture and highlights still. To hide the texture, set **How much it shows** to **0%** under **Appearance → Background**.
 

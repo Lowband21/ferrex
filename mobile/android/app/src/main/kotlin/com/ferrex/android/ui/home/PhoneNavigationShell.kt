@@ -1,6 +1,11 @@
 package com.ferrex.android.ui.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -20,18 +25,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.appearance.LocalSelectedBackground
@@ -251,7 +260,7 @@ internal fun AuthenticatedPhoneShell(
                                     val pickerWidth = phoneBrowsePickerWidth(currentBrowse.libraryName, currentBrowse.countLabel, maximumPickerWidth)
                                     Row(Modifier.fillMaxWidth().height(browseHeight).headerBaseline(), verticalAlignment = Alignment.CenterVertically) {
                                         PhoneBrowseLibraryPicker(currentBrowse, !modalVisible, Modifier.width(pickerWidth))
-                                        Spacer(Modifier.weight(1f))
+                                        PhoneBrowseGroupHint(currentBrowse.panels, Modifier.weight(1f).fillMaxHeight())
                                         if (currentBrowse.indexed || currentBrowse.libraryName != null) {
                                             PhoneBrowseHeaderControls(currentBrowse, cellWidth, !modalVisible)
                                         }
@@ -279,6 +288,52 @@ internal fun AuthenticatedPhoneShell(
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+/** Occupy only the space left after measuring the controls. The adjustable
+ * rail already exposes the label and count to accessibility services. */
+@Composable
+internal fun PhoneBrowseGroupHint(panels: PhoneBrowsePanels, modifier: Modifier) {
+    // The saved-view FlowRow also queries intrinsic sizes. Keep its spacer
+    // independent of the label and never subcompose during measurement.
+    var room by remember { mutableStateOf(IntSize.Zero) }
+    Box(modifier.onSizeChanged { room = it }) {
+        AnimatedContent(
+            modifier = Modifier.matchParentSize(),
+            contentAlignment = Alignment.Center,
+            targetState = panels.cursor?.toolbarLabel,
+            contentKey = { it != null }, // Change the text in place during a fling.
+            transitionSpec = { (fadeIn(tween(90)) togetherWith fadeOut(tween(140))).using(null) },
+            label = "Library group",
+        ) { label ->
+            if (label != null) Box(contentAlignment = Alignment.Center) {
+                val measurer = rememberTextMeasurer()
+                val density = LocalDensity.current
+                val style = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp, lineHeight = 20.sp, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
+                val compact = style.copy(fontSize = 12.sp, lineHeight = 16.sp)
+                fun fits(s: TextStyle, padded: Boolean): Boolean {
+                    val text = measurer.measure(label, s, maxLines = 1, softWrap = false).size
+                    return with(density) {
+                        val width = if (padded) maxOf(26.dp.roundToPx(), text.width + 2 * 8.dp.roundToPx()) else text.width
+                        val height = if (padded) maxOf(26.dp.roundToPx(), text.height + 2 * 3.dp.roundToPx()) else text.height
+                        width <= room.width && height <= room.height
+                    }
+                }
+                val padded = fits(style, true)
+                if (padded || fits(compact, false)) {
+                    val tint = ModernBrowseTheme.Teal
+                    val background = if (padded) Modifier.background(tint.copy(alpha = .12f), RoundedCornerShape(50))
+                        .sizeIn(minWidth = 26.dp, minHeight = 26.dp).padding(horizontal = 8.dp, vertical = 3.dp)
+                        else Modifier
+                    Box(Modifier.testTag("library-scroll-group").clearAndSetSemantics { }.then(background),
+                        contentAlignment = Alignment.Center) {
+                        Text(label, color = tint, style = if (padded) style else compact, softWrap = false, maxLines = 1)
+                    }
+                }
             }
         }
     }

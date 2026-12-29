@@ -36,6 +36,9 @@ import com.ferrex.android.ui.home.AuthenticatedPhoneShell
 import com.ferrex.android.ui.home.HomeDestinationContent
 import com.ferrex.android.ui.home.LibraryDestinationContent
 import com.ferrex.android.ui.home.PhoneLibraryViewMode
+import com.ferrex.android.ui.home.PhoneBrowsePanels
+import com.ferrex.android.ui.home.PhoneBrowseHeaderPresentation
+import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.library.PhoneBrowseQueryPresentation
 import com.ferrex.android.ui.theme.FerrexTheme
 import com.ferrex.android.ui.watch.BulkWatchActions
@@ -66,6 +69,7 @@ internal class PhonePosterConnectionsTest {
         width: Int = 1080,
         keyboard: Boolean = false,
         grouped: BrowseSortField? = null,
+        headerName: String? = null,
     ): RenderedScreen {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val art = ConnectionPosters(library)
@@ -90,7 +94,12 @@ internal class PhonePosterConnectionsTest {
             cards.map { LibraryCatalogEntry(CollectionMediaId("movie", it.route.mediaId), library) },
             LibraryPartitionCount(cards.size, cards.size), 1,
             if (grouped == null) emptyList() else cards.mapIndexed { i, card ->
-                BrowseSortGroup(i, if (grouped == BrowseSortField.ReleaseDate) card.subtitle else card.title.take(1))
+                val minutes = 90 + 15 * (i / 2)
+                BrowseSortGroup(i, when (grouped) {
+                    BrowseSortField.ReleaseDate -> card.subtitle
+                    BrowseSortField.Runtime -> "$minutes–${minutes + 14} min"
+                    else -> card.title.take(1)
+                })
             }.distinctBy { it.label })
         val query = PhoneBrowseQueryPresentation(LibraryBrowseControlsState(library = movies,
             selection = LibraryBrowseSelection(applied), capabilities = capabilities, order = order), order) {}
@@ -111,13 +120,18 @@ internal class PhonePosterConnectionsTest {
             FerrexTheme {
                 art.HomeBackground {
                     CompositionLocalProvider(LocalBulkWatchActions provides watch) {
-                        AuthenticatedPhoneShell(PhoneShellDestination.Libraries, {}, connection = art.health) { padding ->
-                            val mode = remember { mutableStateOf(layout) }
+                        val mode = remember { mutableStateOf(layout) }
+                        val header = headerName?.let {
+                            PhoneBrowseHeaderPresentation(it, mode.value, 0, {}, {}, { next -> mode.value = next },
+                                remember { PhoneBrowsePanels() }, countLabel = "10 movies")
+                        }
+                        AuthenticatedPhoneShell(PhoneShellDestination.Libraries, {}, connection = art.health, browseHeader = header) { padding ->
                             val gridState = key(mode.value) { rememberLazyGridState() }
                             LibraryDestinationContent(padding, art.health, HomeLibraryTab.Movies,
                                 emptyList(), emptyList(), listOf(movies), emptyList(), library, null, {}, {},
                                 movies, null, IndexedMovieCards(cards, 0, 0), emptyList(), query, art.images,
                                 true, art.loader, scope, gridState, LibraryFreshness.Fresh(cards.size, 1), library,
+                                shellPanels = header?.panels,
                                 onSelect = { commands.add("Details ${it.title}") }, onSyncSelected = {}, onClearSelected = {},
                                 onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {}, layout = mode.value, onLayout = { mode.value = it },
                                 onPlay = { commands.add("Play ${it.title}") }, onSave = { commands.add("Save ${it.title}") },
@@ -126,6 +140,79 @@ internal class PhonePosterConnectionsTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun cursorSwipesStayInTheHeaderInBothGridsAndLeaveTheControlsInPlace() {
+        for (mode in PhoneLibraryViewMode.entries) {
+            val field = if (mode == PhoneLibraryViewMode.Posters) BrowseSortField.Title else BrowseSortField.ReleaseDate
+            grid(mode, grouped = field, headerName = "Films").use { screen ->
+                fun tagged(tag: String) = screen.nodes().singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                fun track() = requireNotNull(tagged("library-group-cursor"))
+                val tabs = requireNotNull(tagged(FerrexQaTags.Phone.LibraryTabs)).boundsInRoot
+                val bounds = track().boundsInRoot
+                val start = track().config[SemanticsProperties.StateDescription]
+                assertNull(tagged("library-scroll-group"))
+                // In Wide, start just inside the artwork beside the grip's lane.
+                val x = if (mode == PhoneLibraryViewMode.Wide) screen.width - 60f else bounds.left * .6f
+                val y = bounds.bottom - 20
+                screen.touch(ACTION_DOWN, x, y)
+                for (step in 1..12) {
+                    screen.advanceFrames(2)
+                    screen.touch(ACTION_MOVE, x, y - step * bounds.height * .065f)
+                }
+                screen.advanceFrames(3)
+                val hint = requireNotNull(tagged("library-scroll-group")).boundsInRoot
+                assertTrue("Hint outside available toolbar space: $hint and $tabs", hint.right <= tabs.left && hint.top >= tabs.top && hint.bottom <= tabs.bottom)
+                assertEquals(tabs, tagged(FerrexQaTags.Phone.LibraryTabs)?.boundsInRoot)
+                assertNotEquals(start, track().config[SemanticsProperties.StateDescription])
+                assertNull(tagged("library-group-0"))
+                assertNull(tagged("library-group-2"))
+                screen.picture("scroll-$mode")
+                screen.touch(ACTION_UP, x, y - bounds.height * .78f)
+                screen.advanceFrames(5)
+                assertNotNull(tagged("library-scroll-group"))
+                assertTrue(screen.nodes().none { it.config.getOrNull(SemanticsProperties.TestTag)?.matches(Regex("library-group-[0-9]+")) == true })
+                screen.advanceFrames(130)
+                assertNull(tagged("library-scroll-group"))
+                assertEquals(tabs, tagged(FerrexQaTags.Phone.LibraryTabs)?.boundsInRoot)
+                screen.picture("rest-$mode")
+                // The same grip is still a deliberate jump affordance.
+                screen.touch(ACTION_DOWN, bounds.center.x, bounds.center.y)
+                screen.advanceFrames(15)
+                assertNull(tagged("library-scroll-group"))
+                assertNotNull(tagged("library-group-2"))
+                screen.picture("picker-$mode")
+                screen.touch(ACTION_UP, bounds.center.x, bounds.center.y)
+                assertTrue(commands.isEmpty())
+                assertFalse(selection.active)
+            }
+        }
+    }
+
+    @Test
+    fun cursorSkipsATooLongGroupInANarrowHeader() {
+        grid(PhoneLibraryViewMode.Wide, width = 960, grouped = BrowseSortField.Runtime,
+            headerName = "Feature films and short subjects").use { screen ->
+            fun node(tag: String) = screen.nodes().singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+            val control = FerrexQaTags.Phone.libraryControl("sort")
+            val bounds = requireNotNull(node(control)).boundsInRoot
+            val track = requireNotNull(node("library-group-cursor")).boundsInRoot
+            val y = track.bottom - 16f
+            screen.touch(ACTION_DOWN, 380f, y)
+            for (i in 1..12) {
+                screen.advanceFrames(2)
+                screen.touch(ACTION_MOVE, 380f, y - i * 118f)
+            }
+            screen.advanceFrames(4)
+            assertTrue(requireNotNull(node("library-group-cursor")).config[SemanticsProperties.StateDescription].contains("min"))
+            assertNull(node("library-scroll-group"))
+            assertNull(node("library-group-1"))
+            assertEquals(bounds, node(control)?.boundsInRoot)
+            screen.picture("scroll-narrow")
+            screen.touch(ACTION_UP, 380f, y - 1416f)
+            assertTrue(commands.isEmpty())
         }
     }
 
@@ -181,6 +268,8 @@ internal class PhonePosterConnectionsTest {
             screen.touch(ACTION_UP, wide.x, wide.y)
             screen.settle()
             screen.picture("cursor-phone-reflow")
+            assertNull(screen.says("library-group-2"))
+            assertNull(screen.says("library-scroll-group"))
             // Read the actual hit target. A title can be in the merged
             // semantics of a precomposed card outside the visible window.
             val first = screen.card()
@@ -257,6 +346,10 @@ internal class PhonePosterConnectionsTest {
                 screen.advanceFrames(2)
                 screen.touch(ACTION_MOVE, x, y - step * bounds.height * .075f)
             }
+            screen.advanceFrames(4)
+            assertNull(screen.says("library-group-2"))
+            assertNotNull(screen.says("library-scroll-group"))
+            screen.picture("scroll-collection")
             screen.touch(ACTION_UP, x, y - bounds.height * .9f)
             screen.settle()
             val year = track().config[SemanticsProperties.StateDescription].take(4).toInt()

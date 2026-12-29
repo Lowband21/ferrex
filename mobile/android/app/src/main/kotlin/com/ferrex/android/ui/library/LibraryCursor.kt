@@ -1,6 +1,7 @@
 package com.ferrex.android.ui.library
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -49,6 +50,7 @@ import com.ferrex.android.core.browse.ResolvedLibraryQueryIndex
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -59,8 +61,10 @@ internal class LibraryCursor(val groups: LibraryGroups) {
     val active get() = groups.ordinal(stop)
     var stop by mutableIntStateOf(0)
         private set
-    var expanded by mutableStateOf(false)
-        private set
+    private enum class Display { Idle, Scrolling, Choosing }
+    private var display by mutableStateOf(Display.Idle)
+    val expanded get() = display == Display.Choosing
+    val toolbarLabel get() = if (display == Display.Scrolling) groups.label(active) else null
     var remote by mutableStateOf(false)
     var dragging by mutableStateOf(false)
     // A row can contain multiple groups. Keep the exact jump across
@@ -74,15 +78,26 @@ internal class LibraryCursor(val groups: LibraryGroups) {
         private set
     val sweep = Animatable(1f)
 
-    fun follow(target: Int, moving: Boolean) {
+    // Focus moves on TV show the group choices. Phone swipes and flings
+    // update the same stop without starting a picker or a card animation.
+    fun follow(target: Int, moving: Boolean, showPicker: Boolean = true) {
         if (remote || dragging) return
-        if (moving) {
-            pinned = false
-            landing = null
+        if (!moving) {
+            if (!pinned) stop = target
+            return
         }
-        if (!pinned) {
-            if (moving) reveal(target) else stop = target
+        pinned = false
+        landing = null
+        if (showPicker) reveal(target) else {
+            stop = target
+            display = Display.Scrolling
         }
+    }
+
+    fun restore(target: Int) {
+        pinned = true
+        landing = target
+        stop = target
     }
 
     fun choose(target: Int) {
@@ -94,14 +109,14 @@ internal class LibraryCursor(val groups: LibraryGroups) {
     private fun reveal(target: Int, replay: Boolean = false) {
         if (!expanded || groups.ordinal(target) != active || replay) pulse++
         stop = target
-        expanded = true
+        display = Display.Choosing
         activity++
     }
 
     fun close() {
         if (remote || dragging) return
         pinned = false
-        expanded = false
+        display = Display.Idle
     }
 
     fun member(position: Int): State<Float>? =
@@ -160,9 +175,9 @@ internal fun PhoneLibraryCursor(cursor: LibraryCursor, grid: LazyGridState, head
         val target = cursor.landing ?: return@LaunchedEffect
         // A replacement LazyGridState has not necessarily been positioned
         // yet. Wait for its layout and force the first measurement at the
-        // chosen member before presenting the label over the new grid.
+        // chosen member. Reflow is not a new visit to the picker.
         grid.scrollToItem(cursor.groups.memberAt(target) + headerCount)
-        cursor.choose(target)
+        cursor.restore(target)
     }
     val scrollable by remember(grid) { derivedStateOf { grid.canScrollBackward || grid.canScrollForward } }
     if (!scrollable) return
@@ -175,13 +190,19 @@ internal fun PhoneLibraryCursor(cursor: LibraryCursor, grid: LazyGridState, head
 internal fun FollowLibraryScroll(cursor: LibraryCursor, grid: LazyGridState, headerCount: Int, tv: Boolean = false) {
     LaunchedEffect(cursor, grid, headerCount, tv) {
         snapshotFlow {
-            Position(grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset / 10,
+            Position(grid.firstVisibleItemIndex, if (tv) grid.firstVisibleItemScrollOffset / 10 else 0,
                 !grid.canScrollForward && grid.canScrollBackward, grid.isScrollInProgress)
-        }.collect { position ->
+        }.collectLatest { position ->
             // D-pad focus supplies the exact member on TV. A wheel or
             // accessibility scroll can also move the viewport on its own.
             if (!tv || position.moving) {
-                cursor.follow(cursor.groups.leading(position.first, headerCount, position.end), position.moving)
+                val stop = cursor.groups.leading(position.first, headerCount, position.end)
+                cursor.follow(stop, position.moving, showPicker = tv)
+            }
+            if (!position.moving && cursor.toolbarLabel != null) {
+                // Wait for inertia to finish. A new swipe cancels this delay.
+                delay(650)
+                if (cursor.toolbarLabel != null) cursor.close()
             }
         }
     }
@@ -200,14 +221,14 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
     val groups = cursor.groups
     val active = cursor.active
     val latestJump by rememberUpdatedState(jump)
-    LaunchedEffect(cursor, cursor.activity, cursor.remote, cursor.dragging) {
+    LaunchedEffect(cursor, cursor.expanded, cursor.activity, cursor.remote, cursor.dragging) {
         if (cursor.expanded && !cursor.remote && !cursor.dragging) {
             delay(1250)
             cursor.close()
         }
     }
-    LaunchedEffect(cursor, cursor.pulse) {
-        if (cursor.pulse == 0) return@LaunchedEffect
+    LaunchedEffect(cursor, cursor.pulse, cursor.expanded) {
+        if (!cursor.expanded || cursor.pulse == 0) return@LaunchedEffect
         if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
             cursor.sweep.snapTo(.5f)
             delay(720)
@@ -239,7 +260,8 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
         AnimatedVisibility(
             visible = cursor.expanded, modifier = Modifier.padding(end = if (tv) 19.dp else 27.dp).offset(y = top),
             enter = fadeIn(tween(120)) + scaleIn(tween(160), initialScale = .82f, transformOrigin = origin),
-            exit = fadeOut(tween(135)) + scaleOut(tween(135), targetScale = .9f, transformOrigin = origin),
+            exit = if (cursor.toolbarLabel != null) ExitTransition.None
+                else fadeOut(tween(135)) + scaleOut(tween(135), targetScale = .9f, transformOrigin = origin),
         ) {
             Column(
                 // AnimatedVisibility retains the children for its exit.
@@ -282,7 +304,9 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
                 } finally { cursor.dragging = false }
             }
         }
-        Canvas(trackModifier.width(if (tv) 14.dp else 26.dp).fillMaxHeight().then(pointer)
+        // The 14dp rail and 2dp outer margin stay inside the page gutter.
+        // A swipe starting on the rightmost card still belongs to the grid.
+        Canvas(trackModifier.width(14.dp).fillMaxHeight().then(pointer)
             .testTag("library-group-cursor").semantics {
                 contentDescription = "Jump by " + groups.field.phoneLabel()
                 stateDescription = groups.label(active) + ", " + groups.countLabel(active) +
@@ -302,13 +326,15 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
             val ticks = minOf(groups.lastStop + 1, maxOf(2, (track / 7.dp.toPx()).toInt()))
             val muted = ModernBrowseTheme.Muted
             val cy = margin + fraction * track
-            drawLine(muted.copy(alpha = .32f), Offset(x, margin), Offset(x, margin + track), 1.dp.toPx())
-            repeat(ticks) {
-                val ty = margin + it * track / maxOf(ticks - 1, 1)
-                val major = it % 5 == 0 || it == ticks - 1
-                val length = if (major) 6.dp else 3.dp
-                drawLine(muted.copy(alpha = if (major) .84f else .56f),
-                    Offset(x - length.toPx(), ty), Offset(x, ty), 1.dp.toPx())
+            if (tv || cursor.expanded) {
+                drawLine(muted.copy(alpha = .32f), Offset(x, margin), Offset(x, margin + track), 1.dp.toPx())
+                repeat(ticks) {
+                    val ty = margin + it * track / maxOf(ticks - 1, 1)
+                    val major = it % 5 == 0 || it == ticks - 1
+                    val length = if (major) 6.dp else 3.dp
+                    drawLine(muted.copy(alpha = if (major) .84f else .56f),
+                        Offset(x - length.toPx(), ty), Offset(x, ty), 1.dp.toPx())
+                }
             }
             val half = if (cursor.expanded) 10.dp.toPx() else 8.dp.toPx()
             val a = Offset(x, cy - half)

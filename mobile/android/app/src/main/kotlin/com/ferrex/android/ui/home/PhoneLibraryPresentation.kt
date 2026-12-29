@@ -3,6 +3,8 @@
 package com.ferrex.android.ui.home
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import com.ferrex.android.ui.library.LibraryCursor
 import com.ferrex.android.ui.library.LocalLibrarySweep
 import com.ferrex.android.ui.library.PhoneLibraryCursor
 import com.ferrex.android.ui.library.rememberLibraryCursor
@@ -101,6 +103,7 @@ internal enum class PhoneBrowsePanel { Status, Recovery }
 
 internal class PhoneBrowsePanels {
     var open by mutableStateOf<PhoneBrowsePanel?>(null)
+    var cursor by mutableStateOf<LibraryCursor?>(null)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -185,6 +188,7 @@ internal fun LibraryDestinationContent(
                             PhoneViewSwitch(mode.name, layout == mode) { onLayout(mode) }
                         }
                     }
+                    PhoneBrowseGroupHint(panels, Modifier.weight(1f).height(48.dp))
                     Row {
                         PhoneToolbarAction("Sort/filter", "☷", FerrexQaTags.Phone.libraryControl("sort"), badge = browseQuery.activeFilterCount) { browseQuery.onOpenEditor() }
                         PhoneToolbarAction("Library status", "ⓘ", FerrexQaTags.Phone.LibraryIndexStatus) { panels.open = PhoneBrowsePanel.Status }
@@ -270,8 +274,16 @@ internal fun LibraryDestinationContent(
                             }
                         }
                     }
-                    if (cursor != null) PhoneLibraryCursor(cursor, gridState,
-                        headerCount = if (shellPanels == null) 1 else 0, columns = columns)
+                    if (cursor != null) {
+                        // Share the mounted grid's cursor with either header.
+                        // Sorting, changing library or leaving releases it.
+                        DisposableEffect(panels, cursor) {
+                            panels.cursor = cursor
+                            onDispose { if (panels.cursor === cursor) panels.cursor = null }
+                        }
+                        PhoneLibraryCursor(cursor, gridState,
+                            headerCount = if (shellPanels == null) 1 else 0, columns = columns)
+                    }
                 }
                 BrowseSummaryStatus(seriesMetadataLoading, seriesMetadataError, onRetryQuery)
             }

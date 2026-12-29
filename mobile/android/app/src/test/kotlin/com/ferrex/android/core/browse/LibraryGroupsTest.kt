@@ -42,6 +42,28 @@ class LibraryGroupsTest {
         assertEquals(pulse, cursor.pulse)
     }
 
+    @Test fun ordinaryPhoneMotionClearsTheJumpAndNeverStartsACardSweep() {
+        val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Title,
+            listOf(BrowseSortGroup(0, "A"), BrowseSortGroup(3, "F")), 5))
+        val cursor = LibraryCursor(groups)
+        cursor.follow(0, moving = true, showPicker = false)
+        assertEquals("A", cursor.toolbarLabel)
+        assertNull(cursor.member(0))
+        cursor.choose(0)
+        assertNull(cursor.toolbarLabel)
+        assertNotNull(cursor.member(0))
+        val pulse = cursor.pulse
+        cursor.follow(1, moving = true, showPicker = false)
+        assertEquals("F", cursor.toolbarLabel)
+        assertFalse(cursor.expanded)
+        assertNull(cursor.member(3))
+        assertNull(cursor.landing)
+        assertEquals(pulse, cursor.pulse)
+        cursor.close()
+        assertNull(cursor.toolbarLabel)
+        assertEquals(1, cursor.active)
+    }
+
     @Test fun mixedRowBottomAndHeaderPositionsRespectAnExplicitJump() {
         val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Rating,
             listOf(BrowseSortGroup(0, "9"), BrowseSortGroup(2, "8"), BrowseSortGroup(3, "7")), 4))
