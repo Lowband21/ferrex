@@ -22,7 +22,6 @@ use iced::{
     Border, Color, Element, Font, Length, Theme,
     widget::{self, button, column, container, row, scrollable, text},
 };
-use rkyv::option::ArchivedOption;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -520,45 +519,20 @@ impl<'a> Context<'a> {
         width: f32,
     ) -> (Element<'a, crate::domains::ui::messages::UiMessage>, String) {
         use crate::common::ui_utils::Icon;
-        let mut label = match media {
-            MediaID::Movie(_) => "Movie",
-            MediaID::Episode(_) => "Episode",
-            MediaID::Series(_) => "Series",
-            _ => "Media",
-        }
-        .to_owned();
-        let record = self.qualified(media, None).and_then(|row| {
-            if let QualifiedMedia::Episode(episode) = &row.media {
-                let e = episode.get();
-                label = format!(
-                    "S{:02} E{:02}",
-                    e.details.season_number, e.details.episode_number
-                );
-                self.qualified(
-                    MediaID::Series(SeriesID(e.series_id.0)),
-                    Some(row.key.library_id),
-                )
-            } else {
-                Some(row)
+        let images = crate::domains::ui::channels::programme_art::programme(
+            self.root, media,
+        );
+        let iid = images.poster;
+        let label = images.episode.unwrap_or_else(|| {
+            match media {
+                MediaID::Movie(_) => "Movie",
+                MediaID::Episode(_) => "Episode",
+                MediaID::Series(_) => "Series",
+                _ => "Media",
             }
+            .to_owned()
         });
-        let art_media = record.as_ref().map_or(media, |row| row.key.media_id);
-        let iid = record.and_then(|row| match row.media {
-            QualifiedMedia::Movie(movie) => {
-                match movie.get().details.primary_poster_iid {
-                    ArchivedOption::Some(id) => Some(id),
-                    _ => None,
-                }
-            }
-            QualifiedMedia::Series(series) => {
-                match series.get().details.primary_poster_iid {
-                    ArchivedOption::Some(id) => Some(id),
-                    _ => None,
-                }
-            }
-            _ => None,
-        });
-        let art = image_for(*art_media.as_uuid())
+        let art = image_for(*media.as_uuid())
             .iid(iid)
             .skip_request(iid.is_none())
             .placeholder(if matches!(media, MediaID::Movie(_)) {

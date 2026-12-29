@@ -8,6 +8,7 @@ pub(crate) mod remote;
 mod tests;
 #[cfg(test)]
 pub(in crate::domains::ui) use tests::seed_channel_artwork;
+pub(crate) mod landscape;
 mod view;
 use super::{messages::UiMessage, types::ViewState};
 use crate::{
@@ -303,31 +304,35 @@ fn channel_route(state: &State) -> Option<Entity> {
     }
 }
 
+/// Channel covers and programme images belong to the same admitted page.
+pub(super) fn channel_content_current(state: &State) -> bool {
+    let Some(grant) = state.content_access.as_ref() else {
+        return false;
+    };
+    let Some(scope) = state.domains.ui.state.channels.personal_content.as_ref()
+    else {
+        return false;
+    };
+    let Some(bound) = scope.snapshot.as_ref() else {
+        return false;
+    };
+    let now = crate::host_now();
+    scope.server_url == state.server_url
+        && scope.account_id == grant.account_id
+        && scope.is_current(state)
+        && grant.is_current(now)
+        && bound.is_current(now)
+        && bound.account_id == grant.account_id
+        && bound.server_id == grant.server_id
+        && bound.policy_revision == grant.policy_revision
+        && bound.corpus_revision == grant.corpus_revision
+        && bound.permitted_library_ids == grant.permitted_library_ids
+}
+
 /// Transfer an optional complete answer from the currently admitted page.
 /// Consume it once. Opening a board or editor must still get a fresh read.
 fn take_guide_covers(state: &mut State) {
-    let channels = &state.domains.ui.state.channels;
-    let Some(grant) = state.content_access.as_ref() else {
-        return;
-    };
-    let Some(scope) = channels.personal_content.as_ref() else {
-        return;
-    };
-    let Some(bound) = scope.snapshot.as_ref() else {
-        return;
-    };
-    let now = crate::host_now();
-    if scope.server_url != state.server_url
-        || scope.account_id != grant.account_id
-        || !scope.is_current(state)
-        || !grant.is_current(now)
-        || !bound.is_current(now)
-        || bound.account_id != grant.account_id
-        || bound.server_id != grant.server_id
-        || bound.policy_revision != grant.policy_revision
-        || bound.corpus_revision != grant.corpus_revision
-        || bound.permitted_library_ids != grant.permitted_library_ids
-    {
+    if !channel_content_current(state) {
         return;
     }
     let ui = &mut state.domains.ui.state;

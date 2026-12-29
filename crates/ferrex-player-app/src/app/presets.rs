@@ -4,6 +4,7 @@ pub(crate) mod channels;
 pub(crate) mod collection_continuation;
 mod home_rows;
 pub(crate) mod pair;
+mod showcase;
 
 use crate::app::bootstrap::{self, AppConfig};
 use ferrex_player_auth::{
@@ -134,6 +135,18 @@ pub enum PlayerScenario {
     DesktopCollectionsCreateForm,
     /// Desktop Collections detail surface with manual editor controls open.
     DesktopCollectionsManualEditor,
+    /// Saved collections with landscape, portrait-only and missing art.
+    DesktopCollectionGallery,
+    /// A saved collection using the default library cards.
+    DesktopCollectionPosters,
+    /// The same collection in Wide mode.
+    DesktopCollectionWide,
+    /// A guide with a current programme, custom channel art and fallbacks.
+    DesktopChannelGallery,
+    /// Programme stills on a personal channel.
+    DesktopChannelProgramme,
+    /// A saved lineup and its current movie.
+    DesktopChannelLineup,
     /// Desktop movie detail surface with seeded media and artwork.
     DesktopMovieDetail,
     /// Desktop movie detail surface restored to its lower cast/review section.
@@ -203,7 +216,7 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 58] = [
         Self::FirstRunAuth,
         Self::UserSelection,
         Self::SignIn,
@@ -226,6 +239,12 @@ impl PlayerScenario {
         Self::DesktopChannelAcceptance,
         Self::DesktopCollectionsCreateForm,
         Self::DesktopCollectionsManualEditor,
+        Self::DesktopCollectionGallery,
+        Self::DesktopCollectionPosters,
+        Self::DesktopCollectionWide,
+        Self::DesktopChannelGallery,
+        Self::DesktopChannelProgramme,
+        Self::DesktopChannelLineup,
         Self::DesktopMovieDetail,
         Self::DesktopMovieDetailScrolled,
         Self::DesktopSeriesDetail,
@@ -289,6 +308,12 @@ impl PlayerScenario {
             Self::DesktopCollectionsManualEditor => {
                 "DesktopCollectionsManualEditor"
             }
+            Self::DesktopCollectionGallery => "DesktopCollectionGallery",
+            Self::DesktopCollectionPosters => "DesktopCollectionPosters",
+            Self::DesktopCollectionWide => "DesktopCollectionWide",
+            Self::DesktopChannelGallery => "DesktopChannelGallery",
+            Self::DesktopChannelProgramme => "DesktopChannelProgramme",
+            Self::DesktopChannelLineup => "DesktopChannelLineup",
             Self::DesktopMovieDetail => "DesktopMovieDetail",
             Self::DesktopMovieDetailScrolled => "DesktopMovieDetailScrolled",
             Self::DesktopSeriesDetail => "DesktopSeriesDetail",
@@ -387,6 +412,24 @@ impl PlayerScenario {
             }
             Self::DesktopCollectionsManualEditor => {
                 "Desktop Collections detail surface with manual edit, add, remove, reorder, archive, and conflict recovery states"
+            }
+            Self::DesktopCollectionGallery => {
+                "Collection covers and artwork fallbacks"
+            }
+            Self::DesktopCollectionPosters => {
+                "Collection poster grid with a local cinema catalogue"
+            }
+            Self::DesktopCollectionWide => {
+                "Collection wide cards with a local cinema catalogue"
+            }
+            Self::DesktopChannelGallery => {
+                "Channel guide with assigned covers and a current episode"
+            }
+            Self::DesktopChannelProgramme => {
+                "Personal channel with episode stills and future turns"
+            }
+            Self::DesktopChannelLineup => {
+                "Fixed lineup with current movie art and episode stills"
             }
             Self::DesktopMovieDetail => {
                 "Desktop movie detail page for a seeded deterministic movie"
@@ -622,6 +665,14 @@ impl PlayerScenario {
             Self::DesktopCollectionsManualEditor => {
                 desktop_collections_manual_editor_state(config)
             }
+            Self::DesktopCollectionGallery
+            | Self::DesktopCollectionPosters
+            | Self::DesktopCollectionWide => {
+                atmosphere::build(config, Some(self))
+            }
+            Self::DesktopChannelGallery
+            | Self::DesktopChannelProgramme
+            | Self::DesktopChannelLineup => showcase::channel(config, self),
             Self::DesktopMovieDetail => desktop_movie_detail_state(config),
             Self::DesktopMovieDetailScrolled => {
                 desktop_movie_detail_scrolled_state(config)
@@ -855,8 +906,22 @@ fn desktop_collections_create_form_state(config: &AppConfig) -> State {
 }
 
 fn desktop_collections_manual_editor_state(config: &AppConfig) -> State {
-    let mut state = authenticated_base_state(config, false);
+    let api =
+        Arc::new(ferrex_player_ui::infra::preset_stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        ));
+    let mut state = authenticated_fixture(
+        config,
+        false,
+        api.clone(),
+        sample_user("demo_admin"),
+    );
     let seed = seed_library_state(&mut state);
+    catalog_indices::movie_choices(
+        &api,
+        state.content_access.as_ref().expect("editor grant"),
+        &seed,
+    );
     let now = Utc
         .with_ymd_and_hms(2026, 6, 22, 12, 0, 0)
         .single()
@@ -3743,6 +3808,39 @@ mod tests {
                 .repo_accessor
                 .get_series_yoke(&item.media_id)
                 .expect("every series rail item is a series");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn channel_previews_keep_the_seeded_guide_during_window_registration()
+    {
+        use ferrex_player_ui::domains::ui::shell_ui::UiShellMessage;
+        use iced_test::program::Program;
+        let program = crate::app::application(test_config());
+        for scenario in [
+            PlayerScenario::DesktopChannelGallery,
+            PlayerScenario::DesktopChannelProgramme,
+        ] {
+            let mut state = scenario.build(&test_config());
+            let scene = state.domains.ui.state.channels.personal.scene;
+            for message in
+                [
+                    DomainMessage::NoOp,
+                    DomainMessage::Ui(
+                        UiShellMessage::MainWindowOpened(
+                            iced::window::Id::unique(),
+                        )
+                        .into(),
+                    ),
+                ]
+            {
+                drop(Program::update(&program, &mut state, message));
+                let personal = &state.domains.ui.state.channels.personal;
+                assert!(personal.visible);
+                assert_eq!(personal.scene, scene);
+                assert_eq!(personal.error, None);
+                assert!(!personal.channels.is_empty());
+            }
         }
     }
 

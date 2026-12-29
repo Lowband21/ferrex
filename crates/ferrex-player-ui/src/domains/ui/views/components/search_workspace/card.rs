@@ -870,6 +870,7 @@ fn backdrop<'a>(
         (ReflectionAxis::Below, shape.artwork)
     };
     let artwork: Element<'a, UiMessage> = widget::shader(ReflectedArtwork {
+        crop: None,
         handle,
         id: hash.finish(),
         axis,

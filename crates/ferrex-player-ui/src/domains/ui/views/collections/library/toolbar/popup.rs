@@ -208,7 +208,7 @@ fn content<'a>(
     }
 }
 
-/// Which titles of the library can be added.
+/// Filter the collection locally, or ask the library for eligible additions.
 fn kinds<'a>(
     kit: &Kit,
     state: &State,
@@ -216,9 +216,23 @@ fn kinds<'a>(
     workspace: &CollectionWorkspace,
 ) -> Vec<ferrex_player_kit::menu::Item<'a, UiMessage>> {
     use CandidateMediaType as T;
-    let (Some(candidates), Some(draft)) =
-        (&workspace.candidates, &workspace.draft)
-    else {
+    let Some(candidates) = &workspace.candidates else {
+        use ferrex_core::api::types::collections::CollectionMediaKind as Kind;
+        return [
+            (None, "All titles"),
+            (Some(Kind::Movie), "Movies"),
+            (Some(Kind::Series), "Series"),
+            (Some(Kind::Season), "Seasons"),
+            (Some(Kind::Episode), "Episodes"),
+        ]
+        .into_iter()
+        .map(|(kind, words)| {
+            line(kit, words, Some(intent(id, C::MediaKind(kind))))
+                .selected(workspace.view.media_kind == kind)
+        })
+        .collect();
+    };
+    let Some(draft) = &workspace.draft else {
         return Vec::new();
     };
     let scope = &draft.definition.summary.media_scope;
@@ -249,10 +263,7 @@ fn view_options<'a>(
 ) -> Menu<'a, UiMessage> {
     let opens =
         |words, panel| line(kit, words, Some(toolbar(id, A::Open(panel))));
-    let kinds = workspace
-        .candidates
-        .is_some()
-        .then(|| opens("Filters", P::Filters));
+    let kinds = [opens("Filters", P::Filters)];
     let details = crate::domains::ui::collections::collections_tab(state)
         .is_some_and(|tab| tab.details_are_open(id));
     let toggle = CollectionsMessage::ToggleDetails(id);

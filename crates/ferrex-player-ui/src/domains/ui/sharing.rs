@@ -403,7 +403,7 @@ pub(super) fn update(
                                     )
                                 {
                                     facts.title = None;
-                                    facts.episode = None;
+                                    facts.current_media = None;
                                     facts.position = 0;
                                     facts.duration = None;
                                     facts.note = None;

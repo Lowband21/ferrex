@@ -416,7 +416,12 @@ fn native_collection_shared_library_read_and_return() {
         !collections::collections_tab(&state).unwrap().workspaces[&collection]
             .is_editing()
     );
-    assert_details_return_focus(&state, collection, size);
+    assert_details_return_focus(
+        &state,
+        collection,
+        &movie_member.item_key,
+        size,
+    );
     // Keep Back and Enter in the same native widget cache. Enter must reopen
     // Details; a Play target would leave this view (and emit a playback intent).
     state = stage(
@@ -534,7 +539,12 @@ fn native_collection_shared_library_read_and_return() {
         (returned - offset).abs() < 2.0,
         "Back must preserve the target row offset: {returned} vs {offset}"
     );
-    assert_details_return_focus(&state, collection, focus_size);
+    assert_details_return_focus(
+        &state,
+        collection,
+        &target.item_key,
+        focus_size,
+    );
     state = offscreen_focus_stage(
         state,
         collection,
@@ -704,13 +714,14 @@ fn collection_toolbar_reachability(
 fn assert_details_return_focus(
     state: &State,
     collection: ferrex_core::api::types::collections::CollectionId,
+    expected: &ferrex_core::api::types::collections::CollectionMemberKey,
     size: Size,
 ) {
     let program = app::application_with_presets(
         AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
         vec![],
     );
-    inspect_details_return_focus(&program, state, collection, size);
+    inspect_details_return_focus(&program, state, collection, expected, size);
 }
 fn inspect_details_return_focus<
     P: Program<State = State, Message = DomainMessage, Theme = Theme>,
@@ -718,6 +729,7 @@ fn inspect_details_return_focus<
     program: &P,
     state: &State,
     collection: ferrex_core::api::types::collections::CollectionId,
+    expected: &ferrex_core::api::types::collections::CollectionMemberKey,
     size: Size,
 ) {
     use iced::advanced::{
@@ -793,10 +805,27 @@ fn inspect_details_return_focus<
         &mut clipboard::Null,
         &mut messages,
     );
-    assert_eq!(messages.len(), 1, "Enter must emit exactly one intent");
+    use ferrex_player_ui::domains::ui::{
+        interaction_ui::InteractionMessage, messages::UiMessage,
+    };
     assert!(
-        matches!(&messages[0], DomainMessage::Ui(ferrex_player_ui::domains::ui::messages::UiMessage::Collections(CollectionsMessage::MemberAction { collection_id, play: false, .. })) if *collection_id == collection),
-        "Enter must emit Details, never Play: {messages:?}"
+        matches!(
+            &messages[..],
+            [
+                DomainMessage::Ui(UiMessage::Interaction(
+                    InteractionMessage::MediaFocus(target)
+                )),
+                DomainMessage::Ui(UiMessage::Collections(
+                    CollectionsMessage::MemberAction {
+                        collection_id, item_key, play: false
+                    }
+                ))
+            ] if *collection_id == collection && item_key == expected
+                && target == &collections::collection_action_focus_id(
+                    collection, expected, false
+                )
+        ),
+        "Enter must remember the focused action and open that title’s details once: {messages:?}"
     );
 }
 
@@ -2453,9 +2482,10 @@ fn native_collection_edit035_candidate_return_and_undo() {
         .iter()
         .filter_map(|c| c.media)
         .find(|r| {
-            !published.members[1..]
-                .iter()
-                .any(|m| m.media_id == r.media_id)
+            matches!(r.media_id, MediaID::Movie(_))
+                && !published.members[1..]
+                    .iter()
+                    .any(|m| m.media_id == r.media_id)
         })
         .expect("disclosed fixture candidate")
         .media_id;
@@ -2492,6 +2522,10 @@ fn native_collection_edit035_candidate_return_and_undo() {
     surface.focused = Some(ItemKey("035-return-focus".into()));
     let before = surface.clone();
     let before_mode = library_surface::retained(&state).preferences.mode(sid);
+    let picker_mode = match before_mode {
+        ViewMode::Posters => ViewMode::Wide,
+        ViewMode::Wide => ViewMode::Posters,
+    };
     state = stage(
         state,
         &[
@@ -2524,22 +2558,27 @@ fn native_collection_edit035_candidate_return_and_undo() {
                 selected: true,
             }),
             Step::Input("click \"Actions\""),
-            Step::Input("click \"Add selected title\""),
+            Step::Input("click \"Add selected titles\""),
             message(CollectionsMessage::Toolbar {
                 collection_id: id,
                 action: collections::state::CollectionToolbarAction::Close,
             }),
             message(CollectionsMessage::ChangeViewMode {
                 collection_id: id,
-                mode: ViewMode::Posters,
+                mode: picker_mode,
             }),
         ],
-        &output.join("035-03-add-staged-posters.png"),
+        &output.join("035-03-add-staged.png"),
         size,
     );
+    assert_eq!(
+        library_surface::retained(&state).preferences.mode(sid),
+        picker_mode
+    );
+    let back = click_control(&state, size, "collection-candidate-back");
     state = stage(
         state,
-        &[Step::Input("click (35,102)"), Step::Input("type enter")],
+        &[Step::Input(&back), Step::Input("type enter")],
         &output.join("035-04-return.png"),
         size,
     );
@@ -2604,7 +2643,7 @@ fn native_collection_edit035_candidate_return_and_undo() {
             Step::Input("click \"Add titles\""),
             message(CollectionsMessage::ChangeViewMode {
                 collection_id: id,
-                mode: ViewMode::Posters,
+                mode: picker_mode,
             }),
             Step::Input("click \"Cancel\""),
         ],
@@ -2620,7 +2659,7 @@ fn native_collection_edit035_candidate_return_and_undo() {
     );
     assert_eq!(w.published().unwrap(), &published);
 
-    fs::write(output.join("035-local-observations.json"),serde_json::to_vec_pretty(&serde_json::json!({"native_inputs":["Actions","Add titles","Add selected title","Back","Undo last change twice"],"member_query_restored":other.title,"member_order_restored":"title_descending","member_selection_restored":true,"mode_restored":true,"anchor_restored":true,"focus_intent_restored":true,"captured_scroll_y":before.scroll_y,"save_executed":false,"qualification":"two local GETs; captured native edit base supplied; separate real-service gate required"})).unwrap()).unwrap();
+    fs::write(output.join("035-local-observations.json"),serde_json::to_vec_pretty(&serde_json::json!({"native_inputs":["Actions","Add titles","Add selected titles","Back","Undo last change twice"],"member_query_restored":other.title,"member_order_restored":"title_descending","member_selection_restored":true,"mode_restored":true,"anchor_restored":true,"focus_intent_restored":true,"captured_scroll_y":before.scroll_y,"save_executed":false,"qualification":"two local GETs; captured native edit base supplied; separate real-service gate required"})).unwrap()).unwrap();
 }
 
 /// Real035 adapter: observes production messages/state without replacing APIs,

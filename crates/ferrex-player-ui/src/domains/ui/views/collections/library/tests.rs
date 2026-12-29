@@ -200,6 +200,83 @@ async fn a_cover_without_a_picture_leads_to_its_title_while_editing() {
 }
 
 #[tokio::test]
+async fn a_warning_can_be_reopened_without_covering_edit_in_a_small_window() {
+    use crate::{
+        common::messages::DomainMessage,
+        domains::ui::{
+            feedback_ui::{self, FeedbackMessage, alerts},
+            windows::WindowKind,
+        },
+    };
+    let (mut state, id, _) = hydration::tests::fixture(2).await;
+    state.domains.auth.state.user_permissions =
+        Some(state.api_service.fetch_my_permissions().await.unwrap());
+    let detail = workspace(&state, id).published().unwrap().detail.clone();
+    let tab = collections_tab_mut(&mut state);
+    tab.mark_detail_loaded(detail);
+    tab.workspaces.get_mut(&id).unwrap().error = Some("Try again".into());
+    alerts::reconcile(&mut state);
+    let warning = alerts::collection_review(&state).unwrap();
+    // Once a toast goes away, the review control stays until the error
+    // clears. It used to intercept clicks on Edit at this exact width.
+    drop(feedback_ui::update_feedback_ui(
+        &mut state,
+        FeedbackMessage::DismissAlert(warning),
+    ));
+    alerts::reconcile(&mut state);
+    state.window_size = Size::new(400., 360.);
+    let mut stage = Stage::new(400., 360.);
+    for scale in [1.5, 1.] {
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        let screen = || {
+            let tab = collections_tab(&state).unwrap();
+            let detail = &workspace(&state, id).published().unwrap().detail;
+            let content = collection_detail_content(
+                &state,
+                detail,
+                tab.item_states.get(&id),
+                None,
+            );
+            let header = Space::new().height(64. * scale);
+            alerts::compose(
+                &state,
+                WindowKind::Main,
+                Element::from(iced::widget::column![header, content])
+                    .map(DomainMessage::Ui),
+            )
+        };
+        let mut click_control = |name: &'static str| {
+            let at = stage.find(screen(), Id::new(name)).expect(name).center();
+            stage.point(screen(), at.x, at.y);
+            let mut messages = stage.press(screen());
+            messages.extend(stage.release(screen()));
+            messages
+        };
+        let edit = click_control("collection-toolbar-edit");
+        let [
+            DomainMessage::Ui(UiMessage::Collections(
+                CollectionsMessage::LoadEditSnapshot(target),
+            )),
+        ] = &edit[..]
+        else {
+            panic!("Edit at {scale}: {edit:?}");
+        };
+        assert_eq!(*target, id);
+        let review = click_control("alert-reopen");
+        let [
+            DomainMessage::Ui(UiMessage::Feedback(
+                FeedbackMessage::ReviewAlert(key),
+            )),
+        ] = &review[..]
+        else {
+            panic!("Review at {scale}: {review:?}");
+        };
+        assert_eq!(*key, warning);
+    }
+}
+
+#[tokio::test]
 async fn trying_again_does_what_did_not_work() {
     use crate::{
         common::messages::DomainMessage,
@@ -214,7 +291,14 @@ async fn trying_again_does_what_did_not_work() {
         ViewState::CollectionDetail { collection_id: id };
     let size = state.window_size;
     let mut stage = Stage::new(size.width, size.height);
-    let mut asked = |state: &State, shown: [&str; 2], control: &'static str| {
+    let mut asked = |state: &mut State,
+                     shown: [&str; 2],
+                     control: &'static str| {
+        // With readable titles the shell shows a quiet notification. Open
+        // its review, where the heading and keyboard retry action live.
+        alerts::reconcile(state);
+        assert!(alerts::can_review(state));
+        alerts::review(state);
         let window = || {
             alerts::compose(
                 state,
@@ -241,7 +325,7 @@ async fn trying_again_does_what_did_not_work() {
     ] {
         let tab = collections_tab_mut(&mut state);
         tab.workspaces.get_mut(&id).unwrap().error = Some(why.into());
-        assert_eq!(asked(&state, [edit, name], "collection-reload"), does);
+        assert_eq!(asked(&mut state, [edit, name], "collection-reload"), does);
     }
 
     // The changes are on the server, only their titles did not come back.
@@ -269,7 +353,7 @@ async fn trying_again_does_what_did_not_work() {
         edit_epoch: None,
     });
     let shown = ["Titles could not be updated.", again];
-    let does = asked(&state, shown, "collection-reload");
+    let does = asked(&mut state, shown, "collection-reload");
     assert_eq!(does, "UI::CollectionReadSavedTitles");
 
     let tab = collections_tab_mut(&mut state);
@@ -292,7 +376,7 @@ async fn trying_again_does_what_did_not_work() {
         let failed = CollectionItemsLoadState::Error("No answer".into());
         items.load_state = failed;
         let shown = [words, again];
-        assert_eq!(asked(&state, shown, "collection-retry-titles"), does);
+        assert_eq!(asked(&mut state, shown, "collection-retry-titles"), does);
     }
 }
 
@@ -383,4 +467,230 @@ async fn a_mark_on_a_poster_does_what_it_shows_and_nothing_else() {
     drop(update_ui(&mut state, turn));
     assert!(state.domains.ui.state.poster_menu_open.is_none());
     assert!(state.domains.ui.state.poster_menu_states.is_empty());
+}
+
+#[tokio::test]
+async fn a_wide_collection_uses_the_inline_library_actions_for_the_saved_occurrence()
+ {
+    use crate::domains::ui::collection_save::CollectionSaveMessage;
+    let (mut state, id, media) = hydration::tests::fixture(1).await;
+    let Media::Movie(film) = &media[0] else {
+        unreachable!()
+    };
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .upsert(media[0].clone(), &film.library_id)
+        .unwrap();
+    library_surface::retained_mut(&mut state)
+        .preferences
+        .set(SurfaceId::Collection(id), ViewMode::Wide);
+    let member = &workspace(&state, id).published().unwrap().members[0];
+    let key = member.item_key.clone();
+    let target = member.media_id;
+    let mut stage = Stage::new(1260., 860.);
+    state.window_size = Size::new(1260., 860.);
+    for (name, action) in [
+        ("Play", collection_action_focus_id(id, &key, true)),
+        ("Details", collection_action_focus_id(id, &key, false)),
+        ("Save", Id::from(format!("collection-save:{id}:{key}"))),
+    ] {
+        let rect = stage
+            .find(page(&state, id), action)
+            .unwrap_or_else(|| panic!("{name}"));
+        let mut replies = click(&mut stage, &mut state, id, rect.center());
+        replies.extend(press(&mut stage, &state, id, Named::ContextMenu));
+        replies.extend(press(&mut stage, &state, id, Named::Enter));
+        let actions = replies
+            .into_iter()
+            .filter_map(|message| match message {
+                UiMessage::PosterMenu(_) => panic!("wide artwork has no back"),
+                UiMessage::Collections(CollectionsMessage::MemberAction {
+                    collection_id,
+                    item_key,
+                    play,
+                }) => {
+                    assert_eq!(collection_id, id);
+                    assert_eq!(item_key, key);
+                    Some(if play { "Play" } else { "Details" })
+                }
+                UiMessage::CollectionSave(CollectionSaveMessage::Open(
+                    media,
+                )) => {
+                    assert_eq!(media, target);
+                    Some("Save")
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actions, [name, name]);
+    }
+
+    // Back builds a fresh grid. The shared wide buttons carry the focus IDs
+    // directly, while a poster has one keyboard stop for both mouse targets.
+    use crate::domains::ui::interaction_ui::InteractionMessage;
+    use futures::StreamExt;
+    for play in [false, true] {
+        stage.reset(state.window_size);
+        collections_tab_mut(&mut state)
+            .workspaces
+            .get_mut(&id)
+            .unwrap()
+            .return_action = Some((key.clone(), play));
+        let restore = collections::restore_collection_member_focus(&state, id);
+        let mut actions = iced_runtime::task::into_stream(restore).unwrap();
+        while let Some(action) = actions.next().await {
+            if let iced_runtime::Action::Widget(mut op) = action {
+                stage.with(page(&state, id), |ui, renderer, _| {
+                    ui.operate(renderer, op.as_mut())
+                });
+            }
+        }
+        let said = press(&mut stage, &state, id, Named::Enter);
+        assert!(
+            matches!(
+                &said[..],
+                [
+                    UiMessage::Interaction(InteractionMessage::MediaFocus(focused)),
+                    UiMessage::Collections(CollectionsMessage::MemberAction {
+                        collection_id, item_key, play: starts
+                    })
+                ] if focused == &collection_action_focus_id(id, &key, play)
+                    && *collection_id == id && *item_key == key && *starts == play
+            ),
+            "Enter after Back must use the same action: {said:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn repeated_titles_keep_their_own_actions_and_return_point() {
+    use crate::domains::ui::{collections::member_media, menu::MenuButton};
+    let (mut state, id, media) = hydration::tests::fixture(2).await;
+    let Media::Movie(film) = &media[0] else {
+        unreachable!()
+    };
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .upsert(media[0].clone(), &film.library_id)
+        .unwrap();
+    let w = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    let members = &mut w.published.as_mut().unwrap().members;
+    let same = members[0].media_id;
+    members[1].media_id = same;
+    let key = members[1].item_key.clone();
+    w.source_changed();
+    let instance = PosterInstanceKey::standalone(*same.as_uuid())
+        .with_owner(PosterOwner::Collection)
+        .with_item_identity(Some(format!("collection:{id}:{key}")));
+    let local = instance.clone().with_owner(PosterOwner::Local);
+    assert!(member_media::poster_target(&state, &local).is_none());
+    for button in [MenuButton::Play, MenuButton::Details] {
+        let Some(UiMessage::Collections(message)) =
+            member_media::poster_message(&state, &instance, button)
+        else {
+            panic!("missing action")
+        };
+        let play = button == MenuButton::Play;
+        assert!(
+            matches!(&message, CollectionsMessage::MemberAction {item_key,play: starts,..} if item_key==&key && *starts==play)
+        );
+        drop(update_collections_ui(&mut state, message));
+        assert_eq!(
+            workspace(&state, id).return_action,
+            Some((key.clone(), play))
+        );
+        assert_eq!(
+            library_surface::retained(&state).surfaces
+                [&SurfaceId::Collection(id)]
+                .focused,
+            Some(ItemKey(format!("collection:{id}:{key}")))
+        );
+    }
+    collections_tab_mut(&mut state).toggle_details(id);
+    assert!(
+        member_media::poster_message(&state, &instance, MenuButton::Play)
+            .is_none()
+    );
+    collections_tab_mut(&mut state).toggle_details(id);
+    drop(update_collections_ui(
+        &mut state,
+        CollectionsMessage::Workspace {
+            collection_id: id,
+            command: C::Query("title 0".into()),
+        },
+    ));
+    assert!(
+        member_media::poster_message(&state, &instance, MenuButton::Play)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_episode_with_just_a_still_keeps_the_episode_action_in_both_layouts()
+{
+    use crate::domains::ui::home_rows::runtime::layout::tests::episode_reference;
+    let (mut state, id, media) = hydration::tests::fixture(1).await;
+    let Media::Movie(movie) = &media[0] else {
+        unreachable!()
+    };
+    let Media::Episode(mut episode) = episode_reference(20) else {
+        unreachable!()
+    };
+    let still = Uuid::new_v4();
+    episode.library_id = movie.library_id;
+    episode.details.primary_still_iid = Some(still);
+    let media = MediaID::Episode(episode.id);
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .upsert(Media::Episode(episode), &movie.library_id)
+        .unwrap();
+    let workspace = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    let source = workspace.published.as_mut().unwrap();
+    source.detail.summary.media_scope =
+        ferrex_core::api::types::collections::CollectionMediaScope::All;
+    let member = &mut source.members[0];
+    member.media_id = media;
+    member.media_type = CollectionMediaKind::Episode;
+    let key = member.item_key.clone();
+    workspace.source_changed();
+    let local = collections::member_media::part(&state, id, media).unwrap();
+    assert_eq!(
+        (local.still, local.poster, local.backdrop),
+        (Some(still), None, None)
+    );
+    for mode in [ViewMode::Posters, ViewMode::Wide] {
+        library_surface::retained_mut(&mut state)
+            .preferences
+            .set(SurfaceId::Collection(id), mode);
+        let size = state.window_size;
+        let mut stage = Stage::new(size.width, size.height);
+        let target = collection_action_focus_id(id, &key, false);
+        assert!(stage.find(page(&state, id), target).is_some(), "{mode:?}");
+        let play = collection_action_focus_id(id, &key, true);
+        assert!(stage.find(page(&state, id), play).is_none());
+        assert!(
+            stage
+                .find(page(&state, id), "Waiting for details")
+                .is_none()
+        );
+    }
+    assert_eq!(
+        state.image_service.get_next_request(),
+        Some(ImageRequest::new(still, ImageSize::thumbnail()))
+    );
 }

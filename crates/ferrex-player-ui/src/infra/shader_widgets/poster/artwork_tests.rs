@@ -448,6 +448,31 @@ fn check_pixels(gpu: &Probe) -> (Vec<serde_json::Value>, f64, f64) {
         checks.push(json!({"axis":axis,"sharp_pixels_unchanged":true,"crop_and_atlas_isolation":true,"mirror_verified":true}));
     }
     gpu.write_art(true);
+    // Even a white title card must stay readable under collection names
+    // and channel controls. Only the wide layout reveals a sharp right edge.
+    for text_end in [0.54, 1.] {
+        let mut banner = card(0., 0., 1024., 160., 3., 10. / 160.);
+        banner.artwork[1] = 1.;
+        banner.artwork[3] = text_end;
+        let (pixels, _) = gpu.draw(1024, 160, &[banner], 1, true);
+        gpu.write_atlas(true, [255, 0, 255, 255]);
+        let (changed, _) = gpu.draw(1024, 160, &[banner], 1, true);
+        assert!(pixels == changed, "a backdrop sampled neighbouring art");
+        gpu.write_art(true);
+        let stop = (text_end * 1024.) as usize;
+        let brightest = (5..155)
+            .flat_map(|y| (5..stop.min(1019)).map(move |x| (1024 * y + x) * 4))
+            .map(|i| luminance(&pixels[i..i + 3]))
+            .fold(0.0_f64, f64::max);
+        let contrast =
+            (luminance(&[179, 192, 194]) + 0.05) / (brightest + 0.05);
+        assert!(contrast >= 4.5, "backdrop metadata contrast: {contrast}");
+        if text_end < 1. {
+            let i = (80 * 1024 + 990) * 4;
+            assert!(luminance(&pixels[i..i + 3]) >= 0.98);
+        }
+        checks.push(json!({"axis":3, "text_end":text_end, "metadata_contrast":contrast}));
+    }
     let (white, _) = gpu.draw(
         512,
         512,

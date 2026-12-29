@@ -1639,7 +1639,7 @@ mod directory_tests {
         assert!(channels[1].personal);
         assert_eq!(following_channel, Some(channels[1].id));
         let current = &facts[&channels[1].id];
-        assert_eq!(current.episode, Some(episode));
+        assert_eq!(current.current_media, Some(episode));
         assert_eq!(current.title.as_deref(), Some("Current programme"));
         assert_eq!((current.position, current.duration), (12000, Some(93000)));
         assert_eq!(

@@ -17,7 +17,7 @@ use crate::{
         widgets::image_for::ImageFor,
     },
     infra::shader_widgets::poster::{
-        PosterInstanceKey, animation::AnimationBehavior,
+        PosterInstanceKey, PosterOwner, animation::AnimationBehavior,
     },
     state::State,
 };
@@ -668,8 +668,47 @@ pub(crate) fn summary_poster<'a>(
         LibraryUiMessage,
         browse_actions::{Action, Message, poster_key},
     };
-    let key = poster_key(media);
-    let (icon, metadata) = match media.media_id {
+    let action = |kind| {
+        UiMessage::from(LibraryUiMessage::BrowseAction(Message::Start(
+            media, kind,
+        )))
+    };
+    bound_summary_poster(
+        state,
+        media.media_id,
+        summary,
+        priority,
+        sweep,
+        SummaryActions {
+            instance: poster_key(media),
+            play: action(Action::Play),
+            details: action(Action::Details),
+            selected: is_selected(state, media.media_id),
+            subtitle: None,
+        },
+    )
+}
+
+/// Browse and Collections draw the same poster. The owner supplies the
+/// identity and actions so a repeated title can return to the right card.
+pub(crate) struct SummaryActions {
+    pub instance: PosterInstanceKey,
+    pub play: UiMessage,
+    pub details: UiMessage,
+    pub selected: bool,
+    pub subtitle: Option<String>,
+}
+
+pub(crate) fn bound_summary_poster<'a>(
+    state: &'a State,
+    media: MediaID,
+    summary: ferrex_core::api::types::media_cards::MediaCardSummary,
+    priority: Priority,
+    sweep: Option<super::super::library_surface::cursor::Sweep>,
+    actions: SummaryActions,
+) -> Element<'a, UiMessage> {
+    let key = actions.instance;
+    let (icon, metadata) = match media {
         MediaID::Movie(_) => (
             lucide_icons::Icon::Film,
             summary
@@ -692,14 +731,8 @@ pub(crate) fn summary_poster<'a>(
     };
     let ui = &state.domains.ui.state;
     let grid = ui.scaled_layout;
-    let action = |kind| {
-        UiMessage::from(LibraryUiMessage::BrowseAction(Message::Start(
-            media, kind,
-        )))
-    };
     let mut image = ImageFor::for_instance(key.clone())
         .iid(summary.poster_iid)
-        .browse_poster()
         .request_size(ImageSize::Poster(
             state.domains.settings.display.library_poster_quality,
         ))
@@ -710,8 +743,12 @@ pub(crate) fn summary_poster<'a>(
         .priority(priority)
         .is_hovered(ui.hovered_media_id.as_ref() == Some(&key))
         .hover_scale_enabled(false)
-        .on_play(action(Action::Play))
-        .on_click(action(Action::Details));
+        .on_play(actions.play)
+        .on_click(actions.details.clone());
+    // Only Browse supplies a replaceable poster window to the image service.
+    if key.owner == PosterOwner::Browse {
+        image = image.browse_poster();
+    }
     if let Some(color) = summary
         .theme_color
         .as_deref()
@@ -719,7 +756,7 @@ pub(crate) fn summary_poster<'a>(
     {
         image = image.theme_color(color).progress_color(color);
     }
-    if matches!(media.media_id, MediaID::Movie(_))
+    if matches!(media, MediaID::Movie(_))
         && let Some(progress) = state
             .domains
             .media
@@ -736,11 +773,11 @@ pub(crate) fn summary_poster<'a>(
         PosterCardLayout {
             geometry: grid,
             caption: true,
-            chosen: is_selected(state, media.media_id),
+            chosen: actions.selected,
         },
         image,
-        action(Action::Details),
-        || (summary.title, metadata),
+        actions.details,
+        || (summary.title, actions.subtitle.unwrap_or(metadata)),
     )
 }
 
@@ -792,6 +829,9 @@ fn poster_card<'a>(
     // already carry the library and typed media ID used for menu actions.
     let target =
         iced::widget::Id::from(match instance.item_identity.as_deref() {
+            Some(id) if instance.owner == PosterOwner::Collection => {
+                format!("collection-focus-{id}")
+            }
             Some(id) => format!("poster-details-{id}"),
             None => format!(
                 "poster-details-{}-{:?}",

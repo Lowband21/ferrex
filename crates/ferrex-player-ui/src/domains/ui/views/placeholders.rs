@@ -209,8 +209,8 @@ impl<M> canvas::Program<M> for Preview {
             Page::Collections => {
                 let cards = Cards::new(&self.kit, bounds.width);
                 let (size, cover) = (cards.size, cards.cover);
-                let (inset, pad) = (cards.inset, self.kit.px(space::GAP));
-                let words = size.width - cover.width - 2. * inset - pad;
+                let inset = cards.inset;
+                let words = size.width - 2. * inset;
                 let across = size.width + cards.gap;
                 let down = size.height + cards.gap;
                 let rows = (bounds.height / down).ceil().min(12.) as usize;
@@ -218,10 +218,9 @@ impl<M> canvas::Program<M> for Preview {
                     let x = (i % cards.columns) as f32 * across;
                     let y = (i / cards.columns) as f32 * down;
                     block(x, y, size.width, size.height, 0., tone::panel());
-                    let (x, y) = (x + inset, y + inset);
                     let round = picture::corner(cover);
                     block(x, y, cover.width, cover.height, round, self.fill);
-                    let x = x + cover.width + pad;
+                    let (x, y) = (x + inset, y + cover.height + inset);
                     // The name, and below it how many titles there are.
                     let name = words * [0.62, 0.48, 0.7][i % 3];
                     let (top, line) = (y + 5. * scale, 13. * scale);

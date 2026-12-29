@@ -173,7 +173,7 @@ fn presentation_image<'a>(
         height,
     )
 }
-fn source_metadata(state: &State) -> bool {
+pub(super) fn source_metadata(state: &State) -> bool {
     state
         .domains
         .ui

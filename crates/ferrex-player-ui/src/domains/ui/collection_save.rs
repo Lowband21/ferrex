@@ -1443,6 +1443,7 @@ fn view_collection(state: &mut State, id: CollectionId) -> DomainUpdateResult {
             Ok((
                 detail,
                 collections::CollectionItemsPayload {
+                    version: items.version,
                     items: items.items,
                     page: items.page,
                     materialization: items.materialization,
@@ -1522,9 +1523,8 @@ fn metadata(
     state: &State,
     media: MediaID,
 ) -> Result<(String, LibraryId), String> {
-    if state.interface_mode.is_tenfoot()
-        && let ViewState::CollectionDetail { collection_id } =
-            state.domains.ui.state.view
+    if let ViewState::CollectionDetail { collection_id } =
+        state.domains.ui.state.view
         && crate::domains::ui::collections::collections_tab(state)
             .and_then(|tab| tab.workspaces.get(&collection_id))
             .and_then(|workspace| workspace.library_input())

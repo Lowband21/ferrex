@@ -24,6 +24,66 @@ pub(super) fn for_seed(
     grant: &ferrex_core::domain::content_access::ContentAccessSnapshot,
     seed: &SeededLibraryState,
 ) -> AllLibraryIndicesResponse {
+    index(grant, seed, false)
+}
+
+/// Add titles asks for a movie index and then resolves the returned cards.
+/// Both reads belong to the same account, library and catalogue revision.
+pub(super) fn movie_choices(
+    api: &ferrex_player_ui::infra::preset_stubs::TestApiService,
+    grant: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+    seed: &SeededLibraryState,
+) {
+    use ferrex_core::api::types::{
+        home_rows::{HomeRowKey, HomeRowMember},
+        media_cards::MediaCardSummary,
+    };
+    use ferrex_player_api::testing::stubs::api::{
+        HomeRowFixture, HomeRowsFixture,
+    };
+    let movies = index(grant, seed, true);
+    let members = seed
+        .movies
+        .iter()
+        .map(|movie| {
+            let details = &movie.details;
+            HomeRowMember {
+                library_id: movie.library_id,
+                media_id: MediaID::Movie(movie.id),
+                summary: Some(MediaCardSummary {
+                    title: movie.title.to_string(),
+                    year: details
+                        .release_date
+                        .as_ref()
+                        .and_then(|date| date.get(..4)?.parse().ok()),
+                    synopsis: None,
+                    poster_iid: details.primary_poster_iid,
+                    backdrop_iid: details.primary_backdrop_iid,
+                    theme_color: None,
+                    available_seasons: None,
+                    number_of_seasons: None,
+                }),
+                watch: None,
+                playback: None,
+            }
+        })
+        .collect();
+    api.set_home_rows_fixture(HomeRowsFixture {
+        stamp: movies.stamp.clone(),
+        rows: vec![HomeRowFixture {
+            key: HomeRowKey::RecentlyAddedMovies,
+            query: None,
+            members,
+        }],
+    });
+    api.set_all_library_indices_fixture(movies);
+}
+
+fn index(
+    grant: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+    seed: &SeededLibraryState,
+    movies_only: bool,
+) -> AllLibraryIndicesResponse {
     let mut entries = seed
         .movies
         .iter()
@@ -36,7 +96,7 @@ pub(super) fn for_seed(
                 },
             )
         })
-        .chain(seed.series.iter().map(|m| {
+        .chain(seed.series.iter().filter(|_| !movies_only).map(|m| {
             (
                 m.title.to_string().to_lowercase(),
                 CatalogIndexEntry {
@@ -67,6 +127,8 @@ pub(super) fn for_seed(
         .collect::<Vec<_>>();
     let query = CollectionBrowseQuery {
         filters: ferrex_core::query::types::MediaFilters {
+            media_type: movies_only
+                .then_some(ferrex_core::query::types::MediaTypeFilter::Movie),
             library_ids: grant
                 .permitted_library_ids
                 .iter()

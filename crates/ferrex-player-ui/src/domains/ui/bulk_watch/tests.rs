@@ -550,3 +550,45 @@ async fn the_question_is_answered_with_the_keyboard_alone() {
     let said = page.press(&state, &[Named::Enter]);
     assert!(matches!(said.as_slice(), [Message::Close]), "{said:?}");
 }
+
+#[tokio::test]
+async fn a_collection_range_ends_at_the_selected_copy_in_the_current_order() {
+    use crate::domains::ui::collections::{self, CollectionsMessage};
+    let (mut state, id, _) = collections::hydration::tests::fixture(4).await;
+    let workspace = collections::collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    let members = &mut workspace.published.as_mut().unwrap().members;
+    members[3].media_id = members[0].media_id;
+    let keys = members
+        .iter()
+        .map(|m| m.item_key.clone())
+        .collect::<Vec<_>>();
+    workspace.source_changed();
+    let select = |state: &mut State, index: usize, modifier| {
+        drop(update(state, Message::Modifiers(modifier)));
+        let action = CollectionsMessage::MemberAction {
+            collection_id: id,
+            item_key: keys[index].clone(),
+            play: false,
+        };
+        let message = intercept(state, &action.into()).unwrap();
+        drop(update(state, message));
+    };
+    select(&mut state, 2, keyboard::Modifiers::CTRL);
+    select(&mut state, 3, keyboard::Modifiers::SHIFT);
+    assert_eq!(
+        keys.iter()
+            .map(|k| member_selected(&state, k))
+            .collect::<Vec<_>>(),
+        [false, false, true, true]
+    );
+    select(&mut state, 0, keyboard::Modifiers::CTRL);
+    assert!(
+        member_selected(&state, &keys[0]) && member_selected(&state, &keys[3])
+    );
+    let targets = &state.domains.ui.state.bulk_watch.targets;
+    assert_eq!(targets.len(), 3);
+    assert_eq!(targets[keys[0].as_str()], targets[keys[3].as_str()]);
+}

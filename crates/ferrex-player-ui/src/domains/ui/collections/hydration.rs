@@ -148,16 +148,7 @@ fn start(
         return Task::none();
     };
     let rows = input.rows;
-    let surface_id =
-        crate::domains::ui::views::library_surface::SurfaceId::Collection(id);
-    let fallback =
-        crate::domains::ui::views::library_surface::SurfaceState::default();
-    let retained = crate::domains::ui::views::library_surface::retained(state);
-    let surface = retained.surfaces.get(&surface_id).unwrap_or(&fallback);
-    let mode = retained.preferences.mode(surface_id);
-    let geometry =
-        crate::domains::ui::views::collections::geometry(state, mode);
-    let visible = geometry.visible(rows.len(), surface);
+    let (visible, _) = super::member_media::window(state, id, rows.len());
     let action_key = workspace
         .media_hydration
         .action

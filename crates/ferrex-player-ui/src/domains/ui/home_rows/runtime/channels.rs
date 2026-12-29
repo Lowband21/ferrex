@@ -20,8 +20,7 @@ use ferrex_core::api::types::channels::{
     ChannelDocument, ChannelSessionDocument, NegotiatedChannelModeResponse,
 };
 use ferrex_core::player_prelude::{
-    EpisodeSize, ImageRequest, ImageSize, LibraryId, Media, MediaID, Priority,
-    SeriesID,
+    EpisodeSize, ImageRequest, ImageSize, MediaID, Priority,
 };
 use ferrex_player_api::channels::{
     HomeChannelSummariesRequestV1, HomeChannelSummariesV1,
@@ -305,29 +304,7 @@ pub struct ArtworkRead {
     projection: Uuid,
     request: ReferenceHydrationRequest,
 }
-#[derive(Debug)]
-enum ArtworkMetadata {
-    DisclosedEpisode {
-        code: String,
-    },
-    Movie {
-        poster: Option<Uuid>,
-        backdrop: Option<Uuid>,
-    },
-    Episode {
-        library: LibraryId,
-        series: SeriesID,
-        code: String,
-        still: Option<Uuid>,
-    },
-    Series {
-        library: LibraryId,
-        title: String,
-        poster: Option<Uuid>,
-        backdrop: Option<Uuid>,
-    },
-    Unavailable,
-}
+use crate::domains::ui::channels::programme_art::ArtworkMetadata;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProgrammeMetadata<'a> {
     pub series: Option<&'a str>,
@@ -1464,39 +1441,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 {
                     let d = data_mut(state);
                     for item in response.items {
-                        let metadata = match item.media {
-                            Some(Media::Movie(movie)) => {
-                                ArtworkMetadata::Movie {
-                                    poster: movie.details.primary_poster_iid,
-                                    backdrop: movie
-                                        .details
-                                        .primary_backdrop_iid,
-                                }
-                            }
-                            Some(Media::Episode(episode)) => {
-                                ArtworkMetadata::Episode {
-                                    library: episode.library_id,
-                                    series: episode.series_id,
-                                    still: episode.details.primary_still_iid,
-                                    code: format!(
-                                        "S{:02} E{:02}",
-                                        episode.season_number.value(),
-                                        episode.episode_number.value()
-                                    ),
-                                }
-                            }
-                            Some(Media::Series(series)) => {
-                                ArtworkMetadata::Series {
-                                    library: series.library_id,
-                                    title: series.title.to_string(),
-                                    poster: series.details.primary_poster_iid,
-                                    backdrop: series
-                                        .details
-                                        .primary_backdrop_iid,
-                                }
-                            }
-                            _ => ArtworkMetadata::Unavailable,
-                        };
+                        let metadata = ArtworkMetadata::from(item.media);
                         d.artwork.insert(item.media_id, metadata);
                     }
                 }

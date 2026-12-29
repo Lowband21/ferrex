@@ -113,7 +113,7 @@ pub(super) fn actions<'a>(
     let unmoved = if w.view.permits_reorder() {
         selected.and_then(|title| w.move_target(&title.item_key, true).err())
     } else {
-        Some("Use Saved order without a title filter.")
+        Some("Choose Saved order and clear all filters.")
     };
     let menu = menu
         .then([

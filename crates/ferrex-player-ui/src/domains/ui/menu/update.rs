@@ -2,6 +2,7 @@ use crate::{
     common::messages::DomainUpdateResult,
     domains::ui::{
         collection_save::CollectionSaveMessage,
+        collections::member_media,
         feedback_ui::{FeedbackMessage, ToastNotification},
         home_rows::actions as home_actions,
         library_ui::browse_actions,
@@ -113,7 +114,10 @@ fn prepare_menu(state: &mut State, key: &PosterInstanceKey) -> bool {
         PosterOwner::Browse => {
             browse_actions::desktop_poster(state, key).is_some()
         }
-        PosterOwner::LibraryGrid | PosterOwner::Collection => {
+        PosterOwner::Collection => {
+            member_media::poster_target(state, key).is_some()
+        }
+        PosterOwner::LibraryGrid => {
             matches!(
                 state.domains.ui.state.view,
                 ViewState::Library | ViewState::CollectionDetail { .. }
@@ -198,6 +202,13 @@ fn handle_button_click(
     }
     if !state.interface_mode.is_tenfoot() && owner == PosterOwner::Browse {
         return browse_actions::poster_message(state, &instance_key, button)
+            .map_or_else(
+                || DomainUpdateResult::task(Task::none()),
+                |message| crate::domains::ui::update::update_ui(state, message),
+            );
+    }
+    if !state.interface_mode.is_tenfoot() && owner == PosterOwner::Collection {
+        return member_media::poster_message(state, &instance_key, button)
             .map_or_else(
                 || DomainUpdateResult::task(Task::none()),
                 |message| crate::domains::ui::update::update_ui(state, message),

@@ -8,15 +8,14 @@ use super::{
 };
 use crate::domains::ui::views::components::metadata::{self, Fact, fact};
 use crate::domains::ui::{
-    artwork::{self, Entity, Variant},
-    channels::mark,
+    channels::{mark, programme_art},
     theme,
     widgets::keyboard_action::keyboard_action_with_id,
 };
 use ferrex_player_api::{
     channels::ChannelPresetV1, sharing::SharingVisibility,
 };
-use ferrex_player_kit::{Icon, Kit, picture};
+use ferrex_player_kit::{Icon, Kit};
 use iced::{
     Alignment, Element, Length, Size, Theme,
     font::Weight,
@@ -33,46 +32,8 @@ pub(crate) fn cover<'a>(
     width: f32,
     height: f32,
 ) -> Element<'a, Message> {
-    let entity = Entity::Channel(id);
-    let variant = c
-        .root
-        .domains
-        .ui
-        .state
-        .artwork
-        .presentations
-        .get(&entity)
-        .and_then(|p| {
-            if p.thumbnail.is_some() {
-                Some(Variant::Thumbnail)
-            } else if p.backdrop.is_some() {
-                Some(Variant::Backdrop)
-            } else if p.poster.is_some() {
-                Some(Variant::Poster)
-            } else {
-                None
-            }
-        });
-    match variant {
-        Some(v) => {
-            let w = if v == Variant::Poster {
-                height * 2. / 3.
-            } else {
-                width
-            };
-            container(
-                artwork::entity_image(c.root, entity, v, None, w, height)
-                    .map(|_| Message::Noop),
-            )
-            .center_x(width)
-            .center_y(height)
-            .into()
-        }
-        None => {
-            let size = Size::new(width, height);
-            mark::mark(title, size, picture::corner(size))
-        }
-    }
+    programme_art::tile(c.root, Some(id), None, title, Size::new(width, height))
+        .map(|_| Message::Noop)
 }
 
 pub(crate) fn clock(ms: u64) -> String {
@@ -157,26 +118,35 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
     let remote = c.root.interface_mode.is_tenfoot();
     let text_scale = if remote { 1.5 } else { 1. };
     let density = if remote { 1.4 } else { 1. };
-    let compact = c.bounds.width < c.scale(if remote { 720. } else { 540. });
-    let mut labels = column![
-        if remote {
-            Element::from(
-                c.label(
-                    metadata::plain(details(channel, info)),
-                    13. * text_scale,
-                )
-                .color(if current {
-                    p.accent
-                } else {
-                    p.muted
-                }),
-            )
-        } else {
-            c.facts(details(channel, info), 13.)
-        },
-        c.label(&channel.title, 20. * text_scale)
-            .font(Kit::font(Weight::Semibold))
-    ]
+    let compact = c.bounds.width < c.scale(if remote { 720. } else { 476. });
+    let featured = !remote
+        && current
+        && !channel.archived
+        && c.bounds.width >= c.scale(710.);
+    let media = info
+        .filter(|_| !channel.archived)
+        .and_then(|f| f.current_media);
+    let facts: Element<'a, Message> = if remote {
+        Element::from(
+            c.label(metadata::plain(details(channel, info)), 13. * text_scale)
+                .color(if current { p.accent } else { p.muted }),
+        )
+    } else {
+        c.facts(details(channel, info), 13.)
+    };
+    let name = c
+        .label(
+            &channel.title,
+            if featured { 25. } else { 20. * text_scale },
+        )
+        .font(Kit::font(Weight::Semibold));
+    // On narrow cards the facts can wrap to several lines. Keep the
+    // channel name beside its image, even with larger text.
+    let mut labels = if compact && !remote {
+        column![name, facts]
+    } else {
+        column![facts, name]
+    }
     .spacing(c.scale(4. * density))
     .width(Length::Fill);
     if !channel.archived
@@ -211,22 +181,77 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
             labels = labels.push(line);
         }
     }
-    let mut content = row![]
-        .spacing(c.scale(18. * density))
-        .align_y(Alignment::Center)
+    let background = featured
+        .then(|| {
+            programme_art::backdrop(
+                c.root,
+                Some(channel.id),
+                media,
+                c.scale(620.),
+            )
+        })
+        .flatten();
+    let content: Element<'a, Message> = if let Some(picture) = background {
+        let foreground = container(
+            row![labels, iced::widget::Space::new().height(c.scale(130.))]
+                .align_y(Alignment::Center),
+        )
+        .width(Length::FillPortion(5))
+        .padding(c.scale(18.));
+        let pane = row![
+            foreground,
+            iced::widget::Space::new().width(Length::FillPortion(4))
+        ]
         .width(Length::Fill);
-    if !compact {
-        content = content.push(cover(
-            c,
-            channel.id,
+        let scene = picture
+            .backdrop(("guide", channel.id), 0.55, c.scale(1.), c.scale(7.))
+            .map(|_| Message::Noop);
+        iced::widget::Stack::new()
+            .push(pane)
+            .push_under(scene)
+            .into()
+    } else if !remote && c.bounds.width < c.scale(330.) {
+        let art = iced::widget::responsive(move |size| {
+            programme_art::tile(
+                c.root,
+                Some(channel.id),
+                media,
+                &channel.title,
+                size,
+            )
+            .map(|_| Message::Noop)
+        })
+        .height(c.scale(88.));
+        column![art, labels].spacing(c.scale(10.)).into()
+    } else {
+        let width = c.scale(if remote {
+            156.
+        } else if compact {
+            96.
+        } else if featured {
+            256.
+        } else {
+            166.
+        });
+        let size = Size::new(width, width * 9. / 16.);
+        let art = programme_art::tile(
+            c.root,
+            Some(channel.id),
+            media,
             &channel.title,
-            c.scale(112. * density),
-            c.scale(76. * density),
-        ));
-    }
-    content = content.push(labels);
-
-    let content: Element<'a, Message> = content.into();
+            size,
+        )
+        .map(|_| Message::Noop);
+        row![art, labels]
+            .spacing(c.scale(if compact { 10. } else { 18. * density }))
+            .align_y(if compact && !remote {
+                Alignment::Start
+            } else {
+                Alignment::Center
+            })
+            .width(Length::Fill)
+            .into()
+    };
     let content = content.map(route);
     if channel.archived
         || state.guide.sending.is_some_and(|(_, a)| a.id == channel.id)
@@ -524,8 +549,13 @@ pub(super) fn view<'a>(
 ) -> Element<'a, Message> {
     let guide = &state.guide;
     let loading = state.reads.in_flight(&ReadTarget::Directory);
-    let wide = c.bounds.width >= c.scale(910.);
+    let wide = c.bounds.width >= c.scale(910.) && guide.creating;
     let rows = guide.rows(&state.channels);
+    let room = c.bounds.width
+        - 2. * c.inset()
+        - c.scale(16.)
+        - if wide { c.scale(358.) } else { 0. };
+    let narrow = !c.root.interface_mode.is_tenfoot() && room < c.scale(410.);
     let mut header = row![c.tool(
         if loading { "Refreshing…" } else { "Refresh" },
         Icon::RefreshCw,
@@ -535,25 +565,34 @@ pub(super) fn view<'a>(
     .spacing(c.scale(12.))
     .align_y(Alignment::Center);
     let finite = &c.root.domains.ui.state.channels;
-    let unfinished = state.draft.is_some() || finite.has_lineup_changes();
+    let unfinished = state.draft.is_some()
+        || state.builder.in_progress()
+        || finite.has_lineup_changes();
     let make_now = state.channels.is_empty() && !loading;
-    if !wide && !make_now {
-        header = header.push(c.action(
-            if guide.creating {
-                "Show guide"
-            } else if unfinished {
-                "Drafts"
-            } else {
-                "New channel"
-            },
-            send(Action::Create),
-            true,
-            !guide.creating,
-        ));
+    if !make_now {
+        let (word, icon) = if guide.creating {
+            ("Show guide", Icon::ArrowLeft)
+        } else if unfinished {
+            ("Drafts", Icon::Pencil)
+        } else {
+            ("New channel", Icon::Plus)
+        };
+        let open = send(Action::Create);
+        header = header.push(if narrow && room < c.scale(320.) {
+            c.tool(word, icon, open, true)
+        } else {
+            c.action(word, open, true, !guide.creating)
+        });
     }
-    let title = c.label("Channels", 28.).font(Kit::font(Weight::Semibold));
-    let mut content = column![].width(Length::Fill).spacing(c.scale(15.));
-    if c.bounds.width < c.scale(500.) {
+    let title = c
+        .label("Channels", if narrow { 23. } else { 28. })
+        .font(Kit::font(Weight::Semibold));
+    let mut content = column![]
+        .width(Length::Fill)
+        .spacing(c.scale(if narrow { 9. } else { 15. }));
+    if room < c.scale(205.)
+        || c.root.interface_mode.is_tenfoot() && c.bounds.width < c.scale(500.)
+    {
         content = content.push(title).push(header.wrap());
     } else {
         content = content.push(
@@ -574,12 +613,19 @@ pub(super) fn view<'a>(
     if !state.channels.is_empty() {
         if state.channels.len() >= 4 || !guide.query.is_empty() {
             let mut search = row![
-                text_input("Find a channel or programme", &guide.query)
-                    .id(iced::widget::Id::from("channel-guide-search"))
-                    .on_input(|q| send(Action::Search(q)))
-                    .padding(c.scale(11.))
-                    .size(c.scale(16.))
-                    .style(theme::TextInput::style())
+                text_input(
+                    if room < c.scale(265.) {
+                        "Find a channel"
+                    } else {
+                        "Find a channel or programme"
+                    },
+                    &guide.query
+                )
+                .id(iced::widget::Id::from("channel-guide-search"))
+                .on_input(|q| send(Action::Search(q)))
+                .padding(c.scale(11.))
+                .size(c.scale(16.))
+                .style(theme::TextInput::style())
             ]
             .spacing(c.scale(8.))
             .align_y(Alignment::Center);
@@ -593,7 +639,7 @@ pub(super) fn view<'a>(
             }
             content = content.push(search);
         }
-        let mut tabs = row![].spacing(c.scale(8.));
+        let mut tabs = row![].spacing(c.scale(if narrow { 3. } else { 8. }));
         for filter in Filter::ALL {
             let count = state
                 .channels
@@ -602,7 +648,11 @@ pub(super) fn view<'a>(
                 .count();
             if count != 0 || filter == guide.filter || filter == Filter::All {
                 tabs = tabs.push(c.tab(
-                    format!("{}  {count}", filter.label()),
+                    if narrow {
+                        filter.label().to_owned()
+                    } else {
+                        format!("{}  {count}", filter.label())
+                    },
                     filter == guide.filter,
                     send(Action::Show(filter)),
                 ));
@@ -614,8 +664,31 @@ pub(super) fn view<'a>(
                 "All your channels are archived. Choose Archived to restore one."
             }else{"No matching channels. Try another name or filter."},16.));
         }
-        for channel in rows {
-            content = content.push(entry(state, c, channel));
+        let gap = c.scale(14.);
+        let full = c.measured(Size::new(room, c.bounds.height));
+        let mut rows = rows.as_slice();
+        if let Some((first, rest)) = rows.split_first()
+            && guide.facts.get(&first.id).is_some_and(|f| f.selected)
+        {
+            content = content.push(entry(state, full, first));
+            rows = rest;
+        }
+        if room >= c.scale(1080.) && rows.len() > 1 {
+            let half = ((room - gap) / 2.).floor();
+            let half_context = c.measured(Size::new(half, c.bounds.height));
+            let pairs =
+                iced::widget::Row::with_children(rows.iter().map(|channel| {
+                    container(entry(state, half_context, channel))
+                        .width(half)
+                        .into()
+                }))
+                .spacing(gap)
+                .wrap();
+            content = content.push(pairs);
+        } else {
+            for channel in rows {
+                content = content.push(entry(state, full, channel));
+            }
         }
     }
     // Keep actions and focus outlines clear of the overlaid scrollbar.

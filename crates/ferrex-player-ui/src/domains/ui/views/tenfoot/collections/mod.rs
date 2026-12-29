@@ -197,10 +197,8 @@ pub fn content_top(state: &State, id: CollectionId) -> f32 {
             0.0
         }
 }
-fn has_more_action(items: &CollectionItemsState) -> bool {
-    items.has_more()
-        && !items.load_state.is_loading()
-        && !matches!(items.load_state, CollectionItemsLoadState::Error(_))
+fn needs_retry(items: &CollectionItemsState) -> bool {
+    matches!(items.load_state, CollectionItemsLoadState::Error(_))
 }
 pub fn viewport_height(state: &State, surface: SurfaceId) -> f32 {
     let scale = state.domains.ui.state.size_provider.scale;
@@ -218,7 +216,7 @@ pub fn viewport_height(state: &State, surface: SurfaceId) -> f32 {
                     CollectionItemsLoadState::LoadingMore
                 ) {
                     62.0 * scale
-                } else if has_more_action(items) {
+                } else if needs_retry(items) {
                     74.0 * scale
                 } else {
                     0.0
@@ -1100,13 +1098,17 @@ fn page_controls<'a>(
     let scale = state.domains.ui.state.size_provider.scale;
     let mut body = column![].spacing(10.0 * scale);
     if let Some(items) = items {
-        if has_more_action(items) {
-            let key = nav::key("collection-pages", id.to_string(), "more");
+        if needs_retry(items) {
+            let key = nav::key("collection-pages", id.to_string(), "retry");
             body = body.push(
                 container(action(
-                    "Load more titles",
+                    if items.has_more() {
+                        "Retry next titles"
+                    } else {
+                        "Retry loading titles"
+                    },
                     nav::widget_id(&key),
-                    M::LoadMoreItems(id).into(),
+                    collections::retry_items(id, items),
                     false,
                     nav::focused(state, &key),
                     scale,
@@ -1274,12 +1276,12 @@ pub fn scene(state: &State) -> Scene {
                     }
                 }
             }
-            if tab
+            if let Some(items) = tab
                 .and_then(|t| t.item_states.get(&id))
-                .is_some_and(|items| has_more_action(items))
+                .filter(|items| needs_retry(items))
             {
                 targets.push(Target::new(
-                    nav::key("collection-pages", id.to_string(), "more"),
+                    nav::key("collection-pages", id.to_string(), "retry"),
                     FocusRect::new(
                         0.0,
                         if layout::constrained(state) {
@@ -1293,7 +1295,7 @@ pub fn scene(state: &State) -> Scene {
                         300.0 * scale,
                         56.0 * scale,
                     ),
-                    M::LoadMoreItems(id).into(),
+                    collections::retry_items(id, items),
                 ));
             }
         }
@@ -1410,7 +1412,7 @@ fn scene_target_count(state: &State) -> usize {
             }
             if tab
                 .and_then(|t| t.item_states.get(&id))
-                .is_some_and(|items| has_more_action(items))
+                .is_some_and(|items| needs_retry(items))
             {
                 count += 1;
             }

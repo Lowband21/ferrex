@@ -16,6 +16,7 @@ use crate::{
                 CollectionWorkspace,
             },
         },
+        feedback_ui::{FeedbackMessage, alerts},
         messages::UiMessage,
         views::library_surface::{self, SurfaceId, ViewMode},
         widgets::keyboard_action::keyed_action_row,
@@ -130,6 +131,7 @@ pub(super) fn bar<'a>(
     detail: &'a CollectionDetail,
     workspace: Option<&'a CollectionWorkspace>,
     width: f32,
+    separate_title: bool,
 ) -> Element<'a, UiMessage> {
     let kit = &state.domains.ui.state.size_provider.kit();
     let id = detail.summary.identity.id;
@@ -143,8 +145,10 @@ pub(super) fn bar<'a>(
     } else {
         workspace.is_some_and(|w| w.edit_loading)
     };
+    let review = alerts::collection_review(state);
     let words = Words {
         editing,
+        review: review.is_some(),
         lead: match (editing, unknown(workspace), working) {
             (true, true, _) => ["Check result", "Check"],
             (true, false, true) => ["Saving…"; 2],
@@ -172,8 +176,10 @@ pub(super) fn bar<'a>(
             .id(panel.trigger())
             .on_press(toolbar(id, A::Open(panel)))
     };
-    let mut bar: Vec<(&'static str, Element<'a, UiMessage>)> =
-        vec![("collection-toolbar-title", title(kit, detail, workspace))];
+    let mut bar: Vec<(&'static str, Element<'a, UiMessage>)> = Vec::new();
+    if !separate_title {
+        bar.push(("collection-toolbar-title", title(kit, detail, workspace)));
+    }
     if plan.query_inline {
         let query = query(kit, id, workspace).width(kit.px(QUERY));
         bar.push(("collection-title-filter", query.into()));
@@ -183,12 +189,26 @@ pub(super) fn bar<'a>(
         bar.push(("collection-toolbar-query", query.into()));
     }
     if plan.filters {
-        let filters = opens(P::Filters, "Filters").icon(Icon::ListFilter);
+        let filtered = workspace.is_some_and(|w| {
+            w.candidates.as_ref().map_or_else(
+                || w.view.media_kind.is_some(),
+                |c| c.media_type != CandidateMediaType::AllAllowed,
+            )
+        });
+        let filters = opens(P::Filters, "Filters")
+            .icon(Icon::ListFilter)
+            .on(filtered || open == Some(P::Filters));
         bar.push(("collection-toolbar-filters", filters.into()));
     }
     if plan.sort {
         let sort = opens(P::Sort, words.order).icon(Icon::ArrowUpDown);
         bar.push(("collection-toolbar-sort", sort.into()));
+    }
+    if separate_title {
+        bar.push((
+            "collection-toolbar-gap",
+            iced::widget::Space::new().width(Length::Fill).into(),
+        ));
     }
     if plan.mode && plan.pair {
         let pair = MODES.map(|(value, sign, word, control)| {
@@ -283,6 +303,15 @@ pub(super) fn bar<'a>(
             .on_press(CollectionsMessage::ToggleDetails(id).into());
         bar.push(("collection-toolbar-details", details.into()));
     }
+    if let Some(key) = review {
+        let warnings =
+            action(kit, format!("Review warnings ({})", alerts::count(state)))
+                .bare()
+                .only_icon(Icon::TriangleAlert)
+                .id("alert-reopen")
+                .on_press(FeedbackMessage::ReviewAlert(key).into());
+        bar.push(("alert-reopen", warnings.into()));
+    }
     keyed_action_row(bar)
         .spacing(kit.px(space::SMALL))
         .align_y(Alignment::Center)
@@ -336,6 +365,8 @@ pub(super) fn resets<'a>(
 ) -> [Item<'a, UiMessage>; 2] {
     let filtered = !workspace.active_query().is_empty();
     let changed = filtered
+        || (workspace.candidates.is_none()
+            && workspace.view.media_kind.is_some())
         || workspace.active_order() != Default::default()
         || workspace
             .candidates

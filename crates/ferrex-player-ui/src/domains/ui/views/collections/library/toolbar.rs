@@ -54,7 +54,8 @@ pub(super) fn view<'a>(
     detail: &'a CollectionDetail,
     workspace: Option<&'a CollectionWorkspace>,
     width: f32,
+    separate_title: bool,
 ) -> Element<'a, UiMessage> {
-    let bar = controls::bar(state, detail, workspace, width);
+    let bar = controls::bar(state, detail, workspace, width, separate_title);
     popup::with_panel(bar, state, detail, workspace)
 }

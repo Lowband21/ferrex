@@ -72,6 +72,7 @@ pub(super) fn seed(state: &mut State, scenario: PlayerScenario) {
         let mut entry = Facts::new(1, count);
         if channel == morning {
             entry.selected = true;
+            entry.current_media = Some(MediaID::Episode(seed_episode_id(0)));
             entry.title = Some(
                 "Signal Grove · S01E01 · The Broadcast Cipher, Part 1".into(),
             );
@@ -125,11 +126,9 @@ pub(super) fn seed(state: &mut State, scenario: PlayerScenario) {
                 .map(|(i, name)| ItemView {
                     media_id: MediaID::Episode(seed_episode_id(first + i)),
                     title: name.into(),
-                    subtitle: Some(format!(
-                        "{} · S01E{:02}",
-                        from.title,
-                        i + 1
-                    )),
+                    // The live channel endpoint supplies the episode numbers.
+                    // The player adds the series from its qualified catalogue.
+                    subtitle: Some(format!("S01 E{:02}", i + 1)),
                     duration_ms: Some((47 + i as u64) * 60_000),
                     position_ms: if first + i == 0 { 1_056_000 } else { 0 },
                     occurrence_id: (first == 0).then(|| id(144 + i as u128)),

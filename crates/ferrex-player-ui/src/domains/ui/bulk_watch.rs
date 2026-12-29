@@ -11,6 +11,10 @@ use crate::{
     },
     state::State,
 };
+use ferrex_core::api::types::collections::{
+    CollectionId, CollectionMemberAvailabilityStatus as Availability,
+    CollectionMemberKey,
+};
 use ferrex_core::domain::watch::*;
 use ferrex_model::{MediaID, SeasonID};
 use ferrex_player_api::channels::{PersonalDelivery, PersonalResult};
@@ -48,6 +52,7 @@ pub enum Message {
     ),
     Modifiers(keyboard::Modifiers),
     Select(MediaID),
+    SelectMember(CollectionId, CollectionMemberKey),
     MarkSelection(bool),
     SelectionResolved(
         Uuid,
@@ -160,11 +165,17 @@ pub fn synchronize(state: &mut State) {
         )
         .map(|selection| selection.season)
     );
+    // The editor owns its own Select controls.
+    let editing = matches!(state.domains.ui.state.view,super::types::ViewState::CollectionDetail {collection_id}
+        if super::collections::collections_tab(state).and_then(|tab|tab.workspaces.get(&collection_id)).is_some_and(|w|w.is_editing()));
     let b = &mut state.domains.ui.state.bulk_watch;
-    if b.selection_context != context {
+    if b.selection_context != context || editing && !b.targets.is_empty() {
         b.selection_revision = b.selection_revision.wrapping_add(1);
         b.selection_context = context.clone();
         b.selection.set_context(context);
+        if editing {
+            b.selection.clear();
+        }
         b.targets.clear();
     }
     if b.selection_resolution
@@ -200,6 +211,24 @@ pub fn intercept(state: &State, message: &UiMessage) -> Option<Message> {
         return None;
     }
     let media = match message {
+        UiMessage::Collections(
+            super::collections::CollectionsMessage::MemberAction {
+                collection_id,
+                item_key,
+                ..
+            },
+        ) => {
+            let workspace = super::collections::collections_tab(state)?
+                .workspaces
+                .get(collection_id)?;
+            if workspace.is_editing() {
+                return None;
+            }
+            return Some(Message::SelectMember(
+                *collection_id,
+                item_key.clone(),
+            ));
+        }
         UiMessage::Shell(UiShellMessage::ViewMovieDetails(id))
             if matches!(
                 state.domains.ui.state.view,
@@ -309,6 +338,43 @@ fn ordered(state: &State, clicked: MediaID) -> Vec<MediaID> {
     }
     vec![clicked]
 }
+fn activate(state: &mut State, clicked: String, order: Vec<(String, MediaID)>) {
+    let Some(authority) =
+        ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))
+    else {
+        return;
+    };
+    let b = &mut state.domains.ui.state.bulk_watch;
+    b.authority = Some(authority);
+    b.selection_revision = b.selection_revision.wrapping_add(1);
+    let selected = b.selection.activate(
+        clicked,
+        order.iter().map(|(k, _)| k.clone()).collect(),
+        b.modifiers.control(),
+        b.modifiers.shift(),
+    );
+    let chosen = selected
+        .keys
+        .iter()
+        .collect::<std::collections::HashSet<_>>();
+    b.targets.retain(|k, _| chosen.contains(k));
+    b.targets
+        .extend(order.into_iter().filter(|(k, _)| chosen.contains(k)));
+}
+
+pub(crate) fn member_selected(
+    state: &State,
+    key: &CollectionMemberKey,
+) -> bool {
+    state
+        .domains
+        .ui
+        .state
+        .bulk_watch
+        .targets
+        .contains_key(key.as_str())
+}
+
 fn push_selected_id(ids: &mut Vec<MediaID>, id: MediaID) -> Result<(), String> {
     if !ids.contains(&id) {
         if ids.len() == MAX_BULK_WATCH_ITEMS {
@@ -334,12 +400,28 @@ fn resolve_selection(
     let b = &state.domains.ui.state.bulk_watch;
     let mut ids = Vec::new();
     let mut reads = Vec::new();
+    // Multiple highlighted occurrences of a repeated title still need only one
+    // watch update (and at most one series expansion).
+    let mut expanded = HashSet::new();
     for key in b.selection.view().keys {
         let media = b
             .targets
             .get(&key)
             .copied()
             .ok_or("Selection changed. Select the items again.")?;
+        if let super::types::ViewState::CollectionDetail { collection_id } =
+            state.domains.ui.state.view
+            && super::collections::member_media::enabled_member(
+                state,
+                collection_id,
+                &key.as_str().into(),
+            ) != Some(media)
+        {
+            return Err("The collection changed. Clear the selection and choose the titles again.".into());
+        }
+        if !expanded.insert(media) {
+            continue;
+        }
         match media {
             MediaID::Series(series) => {
                 let cache = &state.domains.ui.state.repo_accessor;
@@ -540,29 +622,44 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             b.targets.clear();
         }
         Message::Select(media) => {
-            let Some(authority) = ContentTaskAuthority::capture(state)
-                .filter(|a| a.is_current(state))
+            let order = ordered(state, media)
+                .into_iter()
+                .map(|m| (key(m), m))
+                .collect();
+            activate(state, key(media), order);
+        }
+        Message::SelectMember(id, item_key) => {
+            let Some(media) = super::collections::member_media::enabled_member(
+                state, id, &item_key,
+            ) else {
+                return result(Task::none());
+            };
+            let Some(workspace) = super::collections::collections_tab(state)
+                .and_then(|tab| tab.workspaces.get(&id))
+                .filter(|w| !w.is_editing())
             else {
                 return result(Task::none());
             };
-            let ordered = ordered(state, media);
-            let b = &mut state.domains.ui.state.bulk_watch;
-            b.authority = Some(authority);
-            b.selection_revision = b.selection_revision.wrapping_add(1);
-            let toggle = b.modifiers.control();
-            let selected = b.selection.activate(
-                key(media),
-                ordered.iter().copied().map(key).collect(),
-                toggle,
-                b.modifiers.shift(),
-            );
-            for id in ordered {
-                let k = key(id);
-                if selected.keys.contains(&k) {
-                    b.targets.insert(k, id);
-                }
-            }
-            b.targets.retain(|k, _| selected.keys.contains(k));
+            let clicked = item_key.to_string();
+            // Resolve the range in display order, before collapsing repeated
+            // media. An ordinary Ctrl-click needs only its own occurrence.
+            let order = if state.domains.ui.state.bulk_watch.modifiers.shift() {
+                let Some(input) = workspace.library_input() else {
+                    return result(Task::none());
+                };
+                input
+                    .rows
+                    .iter()
+                    .filter(|m| {
+                        m.availability.status == Availability::Available
+                            && !matches!(m.media_id, MediaID::Season(_))
+                    })
+                    .map(|m| (m.item_key.to_string(), m.media_id))
+                    .collect()
+            } else {
+                vec![(clicked.clone(), media)]
+            };
+            activate(state, clicked, order);
         }
         Message::MarkSelection(watched) => {
             if busy

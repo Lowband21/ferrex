@@ -674,7 +674,9 @@ impl CollectionItemsState {
     }
 
     pub fn has_more(&self) -> bool {
-        self.next_cursor().is_some()
+        self.page
+            .as_ref()
+            .is_some_and(|page| page.next_cursor.is_some())
     }
 }
 
@@ -1219,21 +1221,30 @@ impl CollectionsTabState {
         page: CollectionPageInfo,
         materialization: CollectionMaterializationStatus,
         append: bool,
-    ) {
+    ) -> usize {
         let entry = self.item_states.entry(collection_id).or_default();
+        let before = if append { entry.items.len() } else { 0 };
         if append {
             entry.items.extend(items);
         } else {
             entry.items = items;
         }
-        entry.items.sort_by(|left, right| {
-            left.position
-                .cmp(&right.position)
-                .then_with(|| left.item_key.cmp(&right.item_key))
-        });
+        let key = |item: &CollectionMember| item.position;
+        // Pages arrive in saved order. Check only the new portion and its
+        // boundary, falling back to a complete sort for older servers.
+        let sorted =
+            entry.items[before.saturating_sub(1)..].is_sorted_by(|a, b| {
+                (key(a), &a.item_key) <= (key(b), &b.item_key)
+            });
+        if !sorted {
+            entry.items.sort_by(|a, b| {
+                (key(a), &a.item_key).cmp(&(key(b), &b.item_key))
+            });
+        }
         entry.page = Some(page);
         entry.materialization = Some(materialization);
         entry.load_state = CollectionItemsLoadState::Loaded;
+        if sorted { before } else { 0 }
     }
 
     pub fn mark_items_error(

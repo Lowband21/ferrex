@@ -1,6 +1,6 @@
 use super::{model::CollectionViewOrder, state::CollectionWorkspace};
 use ferrex_core::api::types::collections::{
-    CollectionMember, CollectionMemberKey,
+    CollectionMediaKind, CollectionMember, CollectionMemberKey,
 };
 
 /// Local intents only. The shell gates edit capability before dispatch and
@@ -13,6 +13,7 @@ pub enum CollectionWorkspaceCommand {
     ClearOverlay(ferrex_model::MediaID),
     CancelEdit,
     Query(String),
+    MediaKind(Option<CollectionMediaKind>),
     CandidateMediaType(super::candidates::CandidateMediaType),
     Order(CollectionViewOrder),
     ResetView,
@@ -76,6 +77,13 @@ impl CollectionWorkspace {
                     self.view.title_query = query;
                 }
                 self.invalidate_projection();
+                Ok(())
+            }
+            CollectionWorkspaceCommand::MediaKind(kind) => {
+                if self.candidates.is_none() {
+                    self.view.media_kind = kind;
+                    self.invalidate_projection();
+                }
                 Ok(())
             }
             CollectionWorkspaceCommand::Order(order) => {

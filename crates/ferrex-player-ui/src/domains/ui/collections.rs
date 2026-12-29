@@ -15,6 +15,7 @@ pub(crate) mod draft_actions;
 pub mod editor;
 pub(crate) mod hydration;
 pub(crate) mod member_media;
+mod paging;
 pub(crate) mod projection;
 
 /// Reconcile presentation after shared capability/cache completion. Admission,
@@ -95,6 +96,7 @@ pub struct CollectionListPayload {
 
 #[derive(Debug, Clone)]
 pub struct CollectionItemsPayload {
+    pub version: CollectionVersion,
     pub items: Vec<CollectionMember>,
     pub page: CollectionPageInfo,
     pub materialization: CollectionMaterializationStatus,
@@ -138,6 +140,7 @@ pub(crate) struct CollectionAsyncState {
     requests: HashMap<CollectionOperation, Uuid>,
     metadata_reload: HashSet<CollectionId>,
     directory: Option<DirectoryRead>,
+    item_cursors: HashMap<CollectionId, paging::Read>,
 }
 
 /// Empty directories publish pages immediately. A refresh of an existing
@@ -549,8 +552,13 @@ pub async fn load_collection_items(
     collection_id: CollectionId,
     cursor: Option<String>,
 ) -> Result<CollectionItemsPayload, String> {
-    let page_limit =
-        DEFAULT_COLLECTION_PAGE_LIMIT.min(MAX_COLLECTION_PAGE_LIMIT);
+    // Keep the first paint quick. Use the server's larger, bounded page
+    // size for continuations, especially when ordering all the titles.
+    let page_limit = if cursor.is_some() {
+        MAX_COLLECTION_PAGE_LIMIT
+    } else {
+        DEFAULT_COLLECTION_PAGE_LIMIT.min(MAX_COLLECTION_PAGE_LIMIT)
+    };
     api_service
         .list_collection_items(
             collection_id,
@@ -563,12 +571,18 @@ pub async fn load_collection_items(
             },
         )
         .await
-        .map(|response| CollectionItemsPayload {
-            items: response.items,
-            page: response.page,
-            materialization: response.materialization,
-        })
         .map_err(|error| error.to_string())
+        .and_then(|response| {
+            if response.collection_id != collection_id {
+                return Err("Unexpected collection in title list".into());
+            }
+            Ok(CollectionItemsPayload {
+                version: response.version,
+                items: response.items,
+                page: response.page,
+                materialization: response.materialization,
+            })
+        })
 }
 
 pub async fn refresh_collection_materialization(
@@ -766,10 +780,13 @@ pub fn update_collections_ui(
             collection_id,
             action,
         } => {
+            use crate::domains::ui::views::library_surface::{self, SurfaceId};
             use state::{
                 CollectionToolbarAction as A, CollectionToolbarPanel as P,
             };
-            let mode=crate::domains::ui::views::library_surface::retained(state).preferences.mode(crate::domains::ui::views::library_surface::SurfaceId::Collection(collection_id));
+            let mode = library_surface::retained(state)
+                .preferences
+                .mode(SurfaceId::Collection(collection_id));
             let Some(workspace) = collections_tab_mut(state)
                 .workspaces
                 .get_mut(&collection_id)
@@ -810,26 +827,7 @@ pub fn update_collections_ui(
                         ferrex_player_kit::focus::reveal(),
                     ))
                 }
-                A::Close => {
-                    workspace.toolbar_panel = None;
-                    let origin =
-                        workspace.toolbar_origin.take().unwrap_or(P::More);
-                    let mut preferred = origin.triggers(mode);
-                    preferred.extend([
-                        "collection-toolbar-query",
-                        "collection-title-filter",
-                        "collection-toolbar-edit",
-                        "collection-toolbar-details",
-                    ]);
-                    iced::advanced::widget::operate(ReturnToolbarFocus {
-                        preferred: preferred
-                            .into_iter()
-                            .map(iced::widget::Id::new)
-                            .collect(),
-                        available: vec![],
-                    })
-                    .map(|_| DomainMessage::NoOp)
-                }
+                A::Close => close_toolbar(workspace, mode),
                 A::FocusNext(backwards) => {
                     use ferrex_player_kit::focus::{next, previous};
                     use iced::advanced::widget::{operate, operation::scope};
@@ -1093,7 +1091,26 @@ pub fn update_collections_ui(
                     Err(error) => Some(error),
                 };
             }
-            DomainUpdateResult::task(Task::none())
+            // A complete edit base supersedes even an in-flight automatic
+            // page. A late response must never replace it or stale the draft.
+            let tab = collections_tab_mut(state);
+            if tab
+                .workspaces
+                .get(&collection_id)
+                .is_some_and(|w| w.is_editing())
+            {
+                tab.async_state
+                    .requests
+                    .remove(&CollectionOperation::Items(collection_id));
+                tab.async_state.item_cursors.remove(&collection_id);
+                if let Some(items) = tab.item_states.get_mut(&collection_id) {
+                    items.load_state = CollectionItemsLoadState::Loaded;
+                }
+            }
+            DomainUpdateResult::task(member_media::ensure_presentation(
+                state,
+                collection_id,
+            ))
         }
         CollectionsMessage::ChangeViewMode {
             collection_id,
@@ -1146,9 +1163,14 @@ pub fn update_collections_ui(
                 state,
                 LibraryUiMessage::SetViewMode(id, mode),
             );
+            let focus = collections_tab_mut(state)
+                .workspaces
+                .get_mut(&collection_id)
+                .map_or_else(Task::none, |w| close_toolbar(w, mode));
             DomainUpdateResult::with_events(
                 Task::batch([
                     result.task,
+                    focus,
                     scroll,
                     member_media::ensure_presentation(state, collection_id),
                 ]),
@@ -1195,16 +1217,9 @@ pub fn update_collections_ui(
             item_key,
             play,
         } => {
-            if !matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id: current } if current == collection_id)
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            let media = collections_tab(state).and_then(|tab| tab.workspaces.get(&collection_id))
-                .and_then(|workspace| workspace.library_input())
-                .and_then(|input| input.rows.get_by_key(&item_key))
-                .filter(|member| matches!(member.availability.status, ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Available))
-                .map(|member| member.media_id);
-            let Some(media) = media else {
+            let Some(media) =
+                member_media::enabled_member(state, collection_id, &item_key)
+            else {
                 return DomainUpdateResult::task(Task::none());
             };
             if member_media::resolve(state, collection_id, media).is_none() {
@@ -1301,6 +1316,7 @@ pub fn update_collections_ui(
                 &command,
                 commands::CollectionWorkspaceCommand::Query(_)
                     | commands::CollectionWorkspaceCommand::Order(_)
+                    | commands::CollectionWorkspaceCommand::MediaKind(_)
                     | commands::CollectionWorkspaceCommand::CandidateMediaType(
                         _
                     )
@@ -1335,6 +1351,10 @@ pub fn update_collections_ui(
                 Task::none()
             };
             let mut restore = None;
+            let mut focus = Task::none();
+            let mode = library_surface::retained(state)
+                .preferences
+                .mode(surface_id);
             if let Some(workspace) = collections_tab_mut(state)
                 .workspaces
                 .get_mut(&collection_id)
@@ -1342,8 +1362,18 @@ pub fn update_collections_ui(
                 if cancel {
                     restore = workspace.presentation_return.take();
                 }
+                // A single choice finishes a menu. Keep the search field
+                // open for further typing, including clearing its last letter.
+                let typing = matches!(
+                    &command,
+                    commands::CollectionWorkspaceCommand::Query(_)
+                ) && workspace.toolbar_panel
+                    == Some(self::state::CollectionToolbarPanel::Query);
                 workspace.error =
                     workspace.update(command).err().map(str::to_owned);
+                if reset && !typing && workspace.error.is_none() {
+                    focus = close_toolbar(workspace, mode);
+                }
             }
             let search = Task::batch([
                 candidate_return,
@@ -1365,6 +1395,7 @@ pub fn update_collections_ui(
                 },
             ]);
             if reset || restore.is_some() {
+                crate::domains::ui::menu::update::leave_grid(state, surface_id);
                 let surface = library_surface::retained_mut(state)
                     .surface_mut(surface_id);
                 if let Some(restore) = restore {
@@ -1384,6 +1415,7 @@ pub fn update_collections_ui(
                 );
                 return DomainUpdateResult::task(Task::batch([
                     search,
+                    focus,
                     scroll,
                     member_media::ensure_presentation(state, collection_id),
                 ]));
@@ -1533,16 +1565,22 @@ pub fn update_collections_ui(
             result,
         } => {
             let tab = collections_tab_mut(state);
+            let result = result.and_then(|payload| {
+                paging::validate(tab, collection_id, payload, append)
+            });
             match result {
                 Ok(payload) => {
-                    tab.mark_items_loaded(
+                    let start = tab.mark_items_loaded(
                         collection_id,
                         payload.items,
                         payload.page,
                         payload.materialization,
                         append,
                     );
-                    observe_collection_workspace(tab, collection_id);
+                    if start == 0 || !paging::extend(tab, collection_id, start)
+                    {
+                        observe_collection_workspace(tab, collection_id);
+                    }
                     if !append {
                         if let Some(picker) =
                             tab.picker_states.get_mut(&collection_id)
@@ -1636,7 +1674,10 @@ pub fn update_collections_ui(
             {
                 Task::none()
             } else {
-                restore_collection_detail_scroll(state, collection_id)
+                Task::batch([
+                    restore_collection_detail_scroll(state, collection_id),
+                    member_media::ensure_presentation(state, collection_id),
+                ])
             };
             let mut result = if panel_open {
                 update_collections_ui(
@@ -2523,7 +2564,7 @@ pub fn ensure_collection_detail_loaded(
             }
             _ => false,
         };
-        let items_state = tab.item_state(collection_id);
+        let items_state = tab.item_states.get(&collection_id);
         (
             newer_directory_revision
                 || matches!(
@@ -2532,11 +2573,11 @@ pub fn ensure_collection_detail_loaded(
                         | CollectionDetailLoadState::Error(_)
                 ),
             newer_directory_revision
-                || matches!(
-                    items_state.load_state,
-                    CollectionItemsLoadState::NotLoaded
-                        | CollectionItemsLoadState::Error(_)
-                ),
+                || items_state.is_none_or(|items| match items.load_state {
+                    CollectionItemsLoadState::NotLoaded => true,
+                    CollectionItemsLoadState::Error(_) => !items.has_more(),
+                    _ => false,
+                }),
         )
     };
 
@@ -2553,6 +2594,7 @@ pub fn ensure_collection_detail_loaded(
         ));
     }
 
+    tasks.push(member_media::ensure_presentation(state, collection_id));
     Task::batch(tasks)
 }
 
@@ -2616,12 +2658,10 @@ pub fn start_collection_items_load_more(
     collection_id: CollectionId,
 ) -> Task<DomainMessage> {
     let maybe_cursor = {
-        let items_state = collections_tab_mut(state).item_state(collection_id);
-        if items_state.load_state.is_loading() {
-            None
-        } else {
-            items_state.next_cursor()
-        }
+        collections_tab(state)
+            .and_then(|tab| tab.item_states.get(&collection_id))
+            .filter(|items| !items.load_state.is_loading())
+            .and_then(CollectionItemsState::next_cursor)
     };
 
     match maybe_cursor {
@@ -4221,7 +4261,8 @@ pub fn restore_collection_member_focus(
         .unwrap_or_else(Task::none)
 }
 
-/// Iced buttons have no ID; name their enclosing container and focus its real button.
+/// Wide actions carry their own ID. A poster groups its pointer targets
+/// around a single keyboard stop, so its IDs are on enclosing containers.
 struct FocusCollectionMember {
     target: iced::widget::Id,
     entering: bool,
@@ -4253,11 +4294,11 @@ impl iced::advanced::widget::Operation for FocusCollectionMember {
     }
     fn focusable(
         &mut self,
-        _: Option<&iced::widget::Id>,
+        id: Option<&iced::widget::Id>,
         _: iced::Rectangle,
         state: &mut dyn iced::advanced::widget::operation::Focusable,
     ) {
-        if self.inside && !self.focused {
+        if !self.focused && (self.inside || id == Some(&self.target)) {
             self.focused = true;
             state.focus()
         } else {
@@ -4266,7 +4307,30 @@ impl iced::advanced::widget::Operation for FocusCollectionMember {
     }
 }
 
-/// Escape prefers its original trigger, then a visible feature-owned safe target.
+/// A click, Escape and a completed choice all return focus to the control
+/// that opened the menu. Nothing moves when the edit came from the row.
+fn close_toolbar(
+    workspace: &mut state::CollectionWorkspace,
+    mode: crate::domains::ui::views::library_surface::ViewMode,
+) -> Task<DomainMessage> {
+    let Some(panel) = workspace.toolbar_panel.take() else {
+        return Task::none();
+    };
+    let origin = workspace.toolbar_origin.take().unwrap_or(panel);
+    let mut preferred = origin.triggers(mode);
+    preferred.extend([
+        "collection-toolbar-query",
+        "collection-title-filter",
+        "collection-toolbar-edit",
+        "collection-toolbar-details",
+    ]);
+    iced::advanced::widget::operate(ReturnToolbarFocus {
+        preferred: preferred.into_iter().map(iced::widget::Id::new).collect(),
+        available: vec![],
+    })
+    .map(|_| DomainMessage::NoOp)
+}
+
 struct ReturnToolbarFocus {
     preferred: Vec<iced::widget::Id>,
     available: Vec<iced::widget::Id>,

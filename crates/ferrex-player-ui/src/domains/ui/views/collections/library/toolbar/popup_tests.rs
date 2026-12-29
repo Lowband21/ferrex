@@ -39,7 +39,7 @@ fn page(state: &State, id: CollectionId, width: f32) -> Element<'_, UiMessage> {
     let tab = collections::collections_tab(state).unwrap();
     let workspace = &tab.workspaces[&id];
     let detail = &workspace.published().unwrap().detail;
-    super::super::view(state, detail, Some(workspace), width)
+    super::super::view(state, detail, Some(workspace), width, false)
 }
 
 /// The page in a window, below something as high as the header.
@@ -70,6 +70,64 @@ impl Operation for Stops {
         _: &mut dyn Focusable,
     ) {
         self.0.push(bounds);
+    }
+}
+
+#[tokio::test]
+async fn picking_one_option_reveals_the_results_and_typing_keeps_the_field_open()
+ {
+    use collections::{model::CollectionViewOrder, update_collections_ui};
+    use ferrex_core::api::types::collections::CollectionMediaKind;
+
+    let (mut state, id, _) = collections::hydration::tests::fixture(2).await;
+    let choose = |command| CollectionsMessage::Workspace {
+        collection_id: id,
+        command,
+    };
+    let open = |state: &mut State, panel| {
+        drop(update_collections_ui(
+            state,
+            CollectionsMessage::Toolbar {
+                collection_id: id,
+                action: A::Open(panel),
+            },
+        ));
+    };
+    let panel = |state: &State| {
+        collections::collections_tab(state).unwrap().workspaces[&id]
+            .toolbar_panel
+    };
+    let cases = [
+        (
+            P::Filters,
+            choose(C::MediaKind(Some(CollectionMediaKind::Episode))),
+        ),
+        (
+            P::Sort,
+            choose(C::Order(CollectionViewOrder::TitleAscending)),
+        ),
+        (
+            P::More,
+            CollectionsMessage::ChangeViewMode {
+                collection_id: id,
+                mode: ViewMode::Wide,
+            },
+        ),
+        (P::Filters, choose(C::ResetView)),
+    ];
+    for (menu, selection) in cases {
+        open(&mut state, menu);
+        assert_eq!(panel(&state), Some(menu));
+        drop(update_collections_ui(&mut state, selection));
+        assert_eq!(panel(&state), None);
+    }
+    open(&mut state, P::Query);
+    for query in ["A", "Ar", ""] {
+        drop(update_collections_ui(
+            &mut state,
+            choose(C::Query(query.into())),
+        ));
+        assert_eq!(panel(&state), Some(P::Query));
     }
 }
 

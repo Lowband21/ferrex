@@ -273,7 +273,10 @@ fn collection_items_model_hides_unavailable_members_and_preserves_actions() {
         model.rows[2].action,
         Some(CollectionItemAction::ViewEpisode(episode_id))
     );
-    assert!(model.hidden_summary.unwrap().contains("hidden"));
+    assert_eq!(
+        model.hidden_summary.as_deref(),
+        Some("1 unavailable or missing title not shown")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -605,6 +608,21 @@ async fn manual_collection_editing_view_renders_recovery_states() {
     let _ = view_collections(&state);
     let _ = view_collection_detail(&state, collection_id);
 
+    // An in-flight reorder blocks reload until the write settles. A blocked
+    // reload must leave the rejected draft available for recovery.
+    let _ = update_collections_ui(
+        &mut state,
+        CollectionsMessage::ReloadAfterConflict(collection_id),
+    );
+    let TabState::Collections(tab) =
+        state.tab_manager.get_or_create_tab(TabId::Collections)
+    else {
+        panic!("collections tab should exist");
+    };
+    let form = &tab.edit_forms[&collection_id];
+    assert!(form.conflict && form.is_dirty);
+    assert_eq!(form.title, "Edited title");
+    tab.item_action_state_mut(collection_id).in_flight = None;
     let _ = update_collections_ui(
         &mut state,
         CollectionsMessage::ReloadAfterConflict(collection_id),
@@ -622,6 +640,7 @@ async fn manual_collection_editing_view_renders_recovery_states() {
             collection_id,
             append: false,
             result: Ok(ferrex_player_ui::domains::ui::collections::CollectionItemsPayload {
+                version: items.version,
                 items: items.items,
                 page: items.page,
                 materialization: items.materialization,

@@ -372,6 +372,32 @@ pub(crate) fn can_review(state: &State) -> bool {
         .is_some()
 }
 
+/// Keep the persistent warning control beside the other collection
+/// commands. Floating it in the corner can cover Edit or Save indefinitely.
+pub(crate) fn collection_review(state: &State) -> Option<Key> {
+    let ui = &state.domains.ui.state;
+    let key = ui.toast_manager.history.recall?;
+    let ViewState::CollectionDetail { collection_id } = ui.view else {
+        return None;
+    };
+    if state.interface_mode.is_tenfoot()
+        || state.domains.search.state.presentation.is_overlay()
+        || ui.connections.active()
+        || ui.artwork.editor.is_some()
+        || ui.sharing.is_some()
+    {
+        return None;
+    }
+    use crate::domains::ui::{
+        collections::collections_tab, tabs::CollectionDetailLoadState,
+    };
+    matches!(
+        collections_tab(state)?.detail_states.get(&collection_id),
+        Some(CollectionDetailLoadState::Loaded(_))
+    )
+    .then_some(key)
+}
+
 pub(crate) fn review(state: &mut State) {
     let history = &mut state.domains.ui.state.toast_manager.history;
     history.review = history.recall;
@@ -445,6 +471,9 @@ fn present<'a>(
     let next = shown.dialog;
     let recall = shown
         .recall
+        .filter(|key| {
+            window != WindowKind::Main || collection_review(state) != Some(*key)
+        })
         .filter(|_| {
             !state.interface_mode.is_tenfoot()
                 || window != WindowKind::Main

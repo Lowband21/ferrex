@@ -132,6 +132,20 @@ impl<'a> IntoIterator for CollectionRows<'a> {
     }
 }
 
+/// Match Browse's alphabetical key. Keep the full title for filtering and
+/// strip just one leading “the” when another word follows.
+fn alphabetical_key(title: &str) -> String {
+    let mut key = title.to_lowercase();
+    if let Some(rest) = key.strip_prefix("the")
+        && rest.starts_with(char::is_whitespace)
+        && !rest.trim_start().is_empty()
+    {
+        let start = key.len() - rest.trim_start().len();
+        key.drain(..start);
+    }
+    key
+}
+
 impl CollectionWorkspace {
     pub(crate) fn invalidate_projection(&mut self) {
         *self.projection.get_mut() = None;
@@ -174,8 +188,13 @@ impl CollectionWorkspace {
                 for (index, member) in members.iter().enumerate() {
                     if !is_collection_member_visible(member) {
                         hidden_count += 1;
-                    } else if query.is_empty()
-                        || member.title.to_lowercase().contains(&query)
+                    } else if (self.candidates.is_some()
+                        || self
+                            .view
+                            .media_kind
+                            .is_none_or(|kind| member.media_type == kind))
+                        && (query.is_empty()
+                            || member.title.to_lowercase().contains(&query))
                     {
                         ordered.push(index);
                     }
@@ -184,13 +203,13 @@ impl CollectionWorkspace {
                     CollectionViewOrder::Saved => {}
                     CollectionViewOrder::TitleAscending => ordered
                         .sort_by_cached_key(|index| {
-                            members[*index].title.to_lowercase()
+                            alphabetical_key(&members[*index].title)
                         }),
                     CollectionViewOrder::TitleDescending => ordered
                         .sort_by_cached_key(|index| {
-                            std::cmp::Reverse(
-                                members[*index].title.to_lowercase(),
-                            )
+                            std::cmp::Reverse(alphabetical_key(
+                                &members[*index].title,
+                            ))
                         }),
                 }
                 let mut by_key = HashMap::with_capacity(ordered.len());

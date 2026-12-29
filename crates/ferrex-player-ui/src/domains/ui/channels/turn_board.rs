@@ -7,14 +7,14 @@ use super::{
     visual::{self, Context},
 };
 use crate::domains::ui::channels::{
-    personal_playback, playback_bridge::personal as bridge,
+    personal_playback, playback_bridge::personal as bridge, programme_art,
 };
 use crate::domains::ui::views::components::metadata::{fact, media_icon};
 use ferrex_player_kit::{Icon, Kit};
 use iced::{
-    Alignment, Border, Element, Length,
+    Alignment, Border, Element, Length, Size,
     font::Weight,
-    widget::{column, container, progress_bar, row, scrollable},
+    widget::{Space, Stack, column, container, progress_bar, row, scrollable},
 };
 use uuid::Uuid;
 
@@ -96,8 +96,8 @@ pub(super) fn view<'a>(
             c,
             id,
             &board.title,
-            c.scale(100.),
-            c.scale(68.),
+            c.scale(116.),
+            c.scale(65.),
         ));
     }
     heading = heading.push(
@@ -120,15 +120,13 @@ pub(super) fn view<'a>(
         .as_ref()
         .and_then(|draft| draft.editing)
         .is_some_and(|(channel, _)| channel == id);
+    let edit_label = "Edit sources & schedule";
     let edit = if continuing {
         c.action("Continue draft", Message::Edit(id), true, false)
+    } else if c.bounds.width >= c.scale(920.) {
+        c.helper(Icon::Pencil, edit_label, Message::Edit(id), true)
     } else {
-        c.tool(
-            "Edit sources & schedule",
-            Icon::Pencil,
-            Message::Edit(id),
-            true,
-        )
+        c.tool(edit_label, Icon::Pencil, Message::Edit(id), true)
     };
     let section = selected_section(state);
     let mut content = column![]
@@ -425,6 +423,22 @@ fn labels<'a>(
     c.facts(parts, size)
 }
 
+fn thumbnail<'a>(c: Context<'a>, item: &ItemView) -> Element<'a, Message> {
+    let width = c.scale(if c.bounds.width >= c.scale(720.) {
+        144.
+    } else {
+        86.
+    });
+    programme_art::tile(
+        c.root,
+        None,
+        Some(item.media_id),
+        &item.title,
+        Size::new(width, width * 9. / 16.),
+    )
+    .map(|_| Message::Noop)
+}
+
 fn committed_row<'a>(
     state: &PersonalState,
     c: Context<'a>,
@@ -440,12 +454,8 @@ fn committed_row<'a>(
     ]
     .spacing(c.scale(16.))
     .align_y(Alignment::Center);
-    if c.bounds.width > c.scale(650.) && item.occurrence_id.is_some() {
-        line = line.push(c.artwork(
-            item.media_id,
-            format!("channel-item:{:?}", item.occurrence_id),
-            44.,
-        ));
+    if c.bounds.width >= c.scale(370.) && item.occurrence_id.is_some() {
+        line = line.push(thumbnail(c, item));
     }
     let mut name = column![c.label(&item.title, 17.)]
         .spacing(c.scale(4.))
@@ -488,7 +498,7 @@ fn spotlight<'a>(
     let idle = !busy && state.limits.is_some();
     let mut body = column![].width(Length::Fill).spacing(c.scale(10.));
     let mut controls = row![].spacing(c.scale(9.)).align_y(Alignment::Center);
-    let mut poster = None;
+    let mut programme = None;
     use super::playback;
     use crate::domains::ui::channels::tuning;
     let mode = state.guide.progress(id);
@@ -571,13 +581,7 @@ fn spotlight<'a>(
                 c.label(&item.title, 23.).font(Kit::font(Weight::Semibold)),
             );
             if item.occurrence_id.is_some() {
-                if c.bounds.width >= c.scale(625.) {
-                    poster = Some(c.artwork(
-                        item.media_id,
-                        format!("channel-current:{}", turn.key),
-                        if c.short() { 82. } else { 116. },
-                    ));
-                }
+                programme = Some((item.media_id, item.title.as_str()));
                 let source = c.turn_caption(turn, item);
                 body = body
                     .push(labels(c, item, 15.))
@@ -651,6 +655,7 @@ fn spotlight<'a>(
             })
             .and_then(|turn| turn.items.first())
         {
+            programme = Some((first.media_id, first.title.as_str()));
             body = body
                 .push(c.label("First up  ·  Preview", 15.).color(p.accent))
                 .push(c.label(&first.title, 22.))
@@ -700,18 +705,74 @@ fn spotlight<'a>(
             15.,
         ));
     }
+    let pad = c.scale(if c.short() { 14. } else { 20. });
+    let width = (c.bounds.width - 2. * c.inset() - c.scale(16.)).max(1.);
+    let media = programme.map(|(id, _)| id);
+    let art = programme_art::backdrop(
+        c.root,
+        Some(id),
+        media,
+        (width * 0.55).min(c.scale(780.)),
+    );
+    let corner = c.scale(9.);
+    if let Some(art) = art {
+        if width >= c.scale(620.) {
+            let lead =
+                container(body).width(Length::FillPortion(6)).padding(pad);
+            let height = c.scale(if c.short() { 148. } else { 216. });
+            let content = row![
+                lead,
+                Space::new().width(Length::FillPortion(5)).height(height)
+            ]
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            let background = art
+                .backdrop(("programme", id, media), 0.55, c.scale(1.), corner)
+                .map(|_| Message::Noop);
+            return Stack::new().push(content).push_under(background).into();
+        }
+        // In a compact window the image gets a strip of its own.
+        let size = Size::new(
+            width,
+            (width * 0.38).min(c.scale(if c.short() { 100. } else { 164. })),
+        );
+        return container(column![
+            art.image(size).map(|_| Message::Noop),
+            container(body).padding(pad)
+        ])
+        .width(Length::Fill)
+        .style(move |_| p.panel(p.panel))
+        .into();
+    }
     let mut lead = row![].align_y(Alignment::Center).spacing(c.scale(22.));
-    if let Some(poster) = poster {
+    if width >= c.scale(470.)
+        && let Some((media, title)) = programme
+    {
+        let w = c.scale(if c.short() { 86. } else { 116. });
+        let size = Size::new(w, w * 1.5);
+        let art = programme_art::programme(c.root, media)
+            .portrait(c.root)
+            .or_else(|| {
+                programme_art::channel(
+                    c.root,
+                    id,
+                    &[crate::domains::ui::artwork::Variant::Poster],
+                )
+            });
+        let poster = art.map_or_else(
+            || crate::domains::ui::channels::mark::mark(title, size, corner),
+            |art| art.image(size).map(|_| Message::Noop),
+        );
         lead = lead.push(poster);
     }
     container(lead.push(body))
-        .padding(c.scale(if c.short() { 14. } else { 20. }))
+        .padding(pad)
         .width(Length::Fill)
         .style(move |_| container::Style {
             border: Border {
-                color: p.accent.scale_alpha(0.60),
+                color: p.line,
                 width: 1.,
-                ..Default::default()
+                radius: corner.into(),
             },
             ..p.panel(p.panel)
         })
@@ -806,12 +867,8 @@ pub(super) fn forecast<'a>(
         for (index, item) in turn.items.iter().enumerate() {
             let mut line =
                 row![].align_y(Alignment::Center).spacing(c.scale(14.));
-            if board && c.bounds.width > c.scale(650.) {
-                line = line.push(c.artwork(
-                    item.media_id,
-                    format!("channel-forecast:{}:{index}", turn.key),
-                    40.,
-                ));
+            if board && c.bounds.width >= c.scale(370.) {
+                line = line.push(thumbnail(c, item));
             }
             let mut labels =
                 column![c.label(&item.title, 16.), labels(c, item, 14.)]

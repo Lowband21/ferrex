@@ -12,6 +12,7 @@ const TITLE: f32 = 140.0;
 #[derive(Clone, Copy)]
 pub(super) struct Words {
     pub(super) editing: bool,
+    pub(super) review: bool,
     /// On the action that goes on with the work, and what is left of them in
     /// a narrow row.
     pub(super) lead: [&'static str; 2],
@@ -100,6 +101,9 @@ impl Fit {
         });
         if self.details {
             widths.push(signed("Details"));
+        }
+        if words.review {
+            widths.push(only_sign);
         }
         let gaps = widths.len() as f32 * kit.px(space::SMALL);
         widths.iter().sum::<f32>() + gaps

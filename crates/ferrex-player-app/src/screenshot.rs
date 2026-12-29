@@ -5,6 +5,7 @@
 //! instructions, and writes a PNG plus a JSON metadata sidecar. It is designed
 //! for CLI use without requiring a running display server.
 
+mod settled;
 pub mod visual_qa;
 
 #[cfg(test)]
@@ -767,10 +768,34 @@ where
     settle(&mut emulator, program, &mut receiver, spec.settle_ms)?;
 
     trace_step("capture screenshot");
-    let theme = emulator.theme(program).unwrap_or(Theme::Dark);
-    let screenshot = emulator.screenshot(program, &theme, spec.scale_factor);
-
-    let (state, _) = emulator.into_state();
+    // A single screenshot captures the first atlas transfer. Give artwork
+    // previews the same presentations as our native interaction tests. For
+    // scripts, preserve the emulator's own cursor, focus and scroll cache.
+    let (state, screenshot) = if spec.ice.is_none()
+        && matches!(
+            spec.preset,
+            PlayerScenario::DesktopCollectionGallery
+                | PlayerScenario::DesktopCollectionPosters
+                | PlayerScenario::DesktopCollectionWide
+                | PlayerScenario::DesktopChannelGallery
+                | PlayerScenario::DesktopChannelProgramme
+                | PlayerScenario::DesktopChannelLineup
+        ) {
+        let (state, window) = emulator.into_state();
+        let screenshot = settled::capture(
+            program,
+            &state,
+            window,
+            spec.viewport.as_size(),
+            spec.scale_factor,
+        )?;
+        (state, screenshot)
+    } else {
+        let theme = emulator.theme(program).unwrap_or(Theme::Dark);
+        let screenshot =
+            emulator.screenshot(program, &theme, spec.scale_factor);
+        (emulator.into_state().0, screenshot)
+    };
     let design = if let Some(preview) = state.design_preview.as_ref() {
         if let Some(error) = preview.error.as_ref() {
             return Err(ScreenshotError::DesignPreview(error.clone()));

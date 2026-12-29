@@ -11,6 +11,7 @@ pub(crate) mod playback_bridge;
 mod playback_metadata;
 mod player_recovery;
 mod presentation;
+pub(crate) mod programme_art;
 pub use player_recovery::Choice as PlayerRecovery;
 pub(crate) use player_recovery::with_player_recovery;
 pub(crate) mod remote_playback;
@@ -41,6 +42,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Default)]
 pub struct ChannelsState {
+    pub(crate) programme_art: programme_art::Cache,
     #[cfg(test)]
     pub(crate) source_restore_test_port:
         Option<playback_bridge::personal::NativeRestoreTestPort>,
@@ -260,6 +262,14 @@ pub enum FiniteReviewMenuMessage {
 }
 #[derive(Debug, Clone)]
 pub enum ChannelsMessage {
+    ProgrammeArtwork(
+        Uuid,
+        Option<
+            Box<
+                ferrex_player_api::media_references::ReferenceHydrationResponse,
+            >,
+        >,
+    ),
     FiniteReviewMenu(FiniteReviewMenuMessage),
     PersonalPlayback(personal_playback::Message),
     RemotePlayback(remote_playback::Message),
@@ -1052,6 +1062,10 @@ pub fn update(
     if let ChannelsMessage::Personal(message) = message {
         return DomainUpdateResult::task(personal_root::update(state, message));
     }
+    if let ChannelsMessage::ProgrammeArtwork(id, result) = message {
+        programme_art::loaded(state, id, result);
+        return DomainUpdateResult::task(Task::none());
+    }
     if let ChannelsMessage::Programme(target) = message {
         return target.open(state);
     }
@@ -1353,6 +1367,7 @@ pub fn update(
         | ChannelsMessage::RemotePlayback(_)
         | ChannelsMessage::OwnershipRead { .. }
         | ChannelsMessage::CommandFailed(..)
+        | ChannelsMessage::ProgrammeArtwork(..)
         | ChannelsMessage::MetadataReady(..)
         | ChannelsMessage::PersonalDirectory
         | ChannelsMessage::Collection(_)
@@ -3268,6 +3283,10 @@ mod tests {
             content,
         );
         let mut ui = iced_test::Simulator::new(content);
+        // The first frame gives Dismiss focus. Tab then reaches Retry.
+        ui.simulate([iced::Event::Window(
+            iced::window::Event::RedrawRequested(iced::time::Instant::now()),
+        )]);
         ui.tap_key(Named::Tab);
         assert_eq!(ui.tap_key(Named::Enter), iced::event::Status::Captured);
         ui.simulate([iced::Event::Keyboard(keyboard::Event::KeyPressed {

@@ -579,6 +579,34 @@ async fn collection_capability_completion_and_retry_admit_summaries_without_scro
             .is_none(),
         "shared presentation never starts full hydration"
     );
+
+    // A tall display can show more than a server batch. Repeated occurrences
+    // must consume neither the miss budget nor every owner slot.
+    let tab = collections::collections_tab_mut(&mut state);
+    let workspace = tab.workspaces.get_mut(&collection).unwrap();
+    let members = &mut workspace.published.as_mut().unwrap().members;
+    let repeated = members[MEDIA_CARDS_LIMIT].media_id;
+    for member in &mut members[..MEDIA_CARDS_LIMIT] {
+        member.media_id = repeated;
+    }
+    workspace.source_changed();
+    super::super::retained_mut(&mut state)
+        .surface_mut(SurfaceId::Collection(collection))
+        .viewport_height = 40000.;
+    drop(collections::presentation_changed(&mut state));
+    let batch = &cache(&state)
+        .flight
+        .as_ref()
+        .expect("next distinct cards")
+        .request
+        .wire
+        .media_ids;
+    assert_eq!(batch.len(), MEDIA_CARDS_LIMIT);
+    assert_eq!(batch[0], repeated);
+    assert_eq!(
+        batch.iter().collect::<HashSet<_>>().len(),
+        MEDIA_CARDS_LIMIT
+    );
 }
 
 #[tokio::test]

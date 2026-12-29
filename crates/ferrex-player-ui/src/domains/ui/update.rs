@@ -30,10 +30,14 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
                 | UiMessage::Channels(
                     super::channels::ChannelsMessage::Personal(
                         super::channels::authoring::personal::Message::Refresh
+                        | super::channels::authoring::personal::Message::Load
                     )
                 )
         )
     {
+        if matches!(&message, UiMessage::Channels(_)) {
+            super::channels::programme_art::refresh(state);
+        }
         let _ = super::artwork::update(state, super::artwork::Message::Reload);
     }
     // Collection save learns the session before any update or delivered result (I2).
@@ -41,6 +45,8 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
     let connections = super::connections::synchronize(state);
     let synced = super::collection_save::sync_account(state);
     super::sharing::synchronize(state);
+    let channel_changed =
+        matches!(&message, UiMessage::Channels(_) | UiMessage::Sharing(_));
     let mut result = update_ui_inner(state, message);
     super::sharing::synchronize(state);
     result.task = Task::batch([
@@ -49,6 +55,7 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
         super::connections::synchronize(state),
         result.task,
         super::artwork::synchronize(state),
+        super::channels::programme_art::synchronize(state, channel_changed),
     ]);
     super::bulk_watch::synchronize(state);
     result.events.extend(synced.events);

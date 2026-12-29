@@ -91,6 +91,12 @@ pub(crate) fn collection_id() -> CollectionId {
     CollectionId(Uuid::from_u128(0x61746d6f_636f_7000_8000_000000000001))
 }
 pub(crate) fn state(config: &AppConfig) -> State {
+    build(config, None)
+}
+pub(super) fn build(
+    config: &AppConfig,
+    collection: Option<PlayerScenario>,
+) -> State {
     let mut isolated = config.clone().with_test_stubs(true);
     isolated.server_url = Arc::from("http://127.0.0.1:9");
     let mut state = authenticated_base_state(&isolated, false);
@@ -290,13 +296,24 @@ pub(crate) fn state(config: &AppConfig) -> State {
     };
     api.upsert_collection(
         CollectionDetail {
-            summary,
+            summary: summary.clone(),
             rule: None,
             items_preview: members.clone(),
             shelf_placements: vec![],
         },
         members,
     );
-    home_rows::install_with_api(&mut state, &seed, api);
+    home_rows::install_with_api(&mut state, &seed, api.clone());
+    if let Some(scenario) = collection {
+        // Let the stub answer the same capability check as a connected library.
+        let grant = state.content_access.as_ref().expect("fixture authority");
+        api.set_home_rows_fixture(
+            ferrex_player_api::testing::stubs::api::HomeRowsFixture {
+                stamp: catalog_indices::for_seed(grant, &seed).stamp,
+                rows: Vec::new(),
+            },
+        );
+        showcase::collections(&mut state, &catalog, summary, &api, scenario);
+    }
     state
 }

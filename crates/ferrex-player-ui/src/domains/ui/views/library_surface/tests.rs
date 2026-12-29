@@ -330,7 +330,10 @@ async fn late_preference_load_does_not_override_new_view_choice() {
         .state
         .library_surfaces
         .preference_generation = 1;
-    state.domains.ui.state.library_surfaces.preferences.browse = ViewMode::Wide;
+    let preferences = &mut state.domains.ui.state.library_surfaces.preferences;
+    assert_eq!(preferences.collections, ViewMode::Posters);
+    preferences.browse = ViewMode::Wide;
+    preferences.set(SurfaceId::Collections, ViewMode::Wide);
     let request = uuid::Uuid::new_v4();
     state.domains.ui.state.library_surfaces.preference_load =
         PreferenceLoadState::Pending {

@@ -59,6 +59,12 @@ fn view(state: &State) -> Element<'_, UiMessage> {
     editor_view(state).expect("the editor is open")
 }
 
+/// Upload recovery is in the window's alert, above the artwork editor.
+fn window(state: &State) -> Element<'_, DomainMessage> {
+    use crate::domains::ui::{feedback_ui::alerts, windows::WindowKind};
+    alerts::compose(state, WindowKind::Main, view(state).map(DomainMessage::Ui))
+}
+
 fn editor(state: &mut State) -> &mut Editor {
     let editor = state.domains.ui.state.artwork.editor.as_mut();
     editor.expect("the editor is open")
@@ -108,7 +114,7 @@ impl Operation for Holder {
 
 fn holder(stage: &mut Stage, state: &State) -> Option<(Option<Id>, Size)> {
     let mut holder = Holder::default();
-    stage.with(view(state), |page, renderer, _| {
+    stage.with(window(state), |page, renderer, _| {
         page.operate(renderer, &mut holder);
     });
     holder.0
@@ -119,7 +125,7 @@ fn holder(stage: &mut Stage, state: &State) -> Option<(Option<Id>, Size)> {
 fn reached(stage: &mut Stage, state: &State) -> Vec<Id> {
     let mut all = Vec::new();
     for _ in 0..40 {
-        stage.operate(view(state), focus::next::<()>());
+        stage.operate(window(state), focus::next::<()>());
         let Some((id, size)) = holder(stage, state) else {
             return all;
         };
@@ -127,7 +133,7 @@ fn reached(stage: &mut Stage, state: &State) -> Vec<Id> {
         if all.first() == Some(&id) {
             return all;
         }
-        let seen = stage.find(view(state), id.clone());
+        let seen = stage.find(window(state), id.clone());
         let whole = seen.is_some_and(|seen| {
             (seen.width - size.width).abs() < 1.0
                 && (seen.height - size.height).abs() < 1.0
@@ -252,13 +258,24 @@ async fn an_upload_that_is_repeated_keeps_the_keyboard() {
     let one = editor(&mut state);
     one.error = Some("The upload wasn’t confirmed. Try it again.".into());
     one.pending_upload = Some(image());
-    let said = press(&mut stage, &mut state, "artwork-Retry upload");
-    assert!(matches!(said[..], [Message::RetryUpload]), "{said:?}");
-    assert!(editor(&mut state).busy);
-    let (id, _) = holder(&mut stage, &state).expect("something has it");
+    stage.wait(window(&state), 16);
+    stage.key(window(&state), Named::Tab, Modifiers::empty());
+    let (id, _) = holder(&mut stage, &state).expect("a focused control");
     assert_eq!(id, Some(Id::new("artwork-Retry upload")));
-    let said = press(&mut stage, &mut state, "artwork-Retry upload");
-    assert!(said.is_empty(), "it is uploading already: {said:?}");
+    let said = stage.key(window(&state), Named::Enter, Modifiers::empty());
+    assert!(
+        matches!(
+            said[..],
+            [DomainMessage::Ui(UiMessage::Artwork(Message::RetryUpload))]
+        ),
+        "{said:?}"
+    );
+    drop(update(&mut state, Message::RetryUpload));
+    assert!(editor(&mut state).busy);
+    assert!(stage.find(window(&state), "Uploading…").is_some());
+    assert!(stage.find(window(&state), "Retry upload").is_none());
+    let again = stage.key(window(&state), Named::Enter, Modifiers::empty());
+    assert!(again.is_empty(), "it is uploading already: {again:?}");
 }
 
 /// A picture from a file.
@@ -299,7 +316,7 @@ async fn only_the_way_on_is_open_while_something_waits_for_an_answer() {
     let mut stage = Stage::new(1280.0, 800.0);
     assert_eq!(
         reached(&mut stage, &state),
-        ids(&["artwork-Close", "artwork-Retry upload"])
+        ids(&["alert-dismiss", "artwork-Retry upload"])
     );
     editor(&mut state).busy = true;
     let mut stage = Stage::new(1280.0, 800.0);

@@ -42,6 +42,28 @@ async fn fixture() -> PublishedCollection {
 }
 
 #[tokio::test]
+async fn alphabetical_order_matches_browse_without_changing_title_search_or_saved_order()
+ {
+    let mut published = fixture().await;
+    published.members.truncate(2);
+    published.members[0].title = "Lake".into();
+    published.members[1].title = "The  Harbour".into();
+    let mut w = CollectionWorkspace::default();
+    w.observe(published).unwrap();
+    w.update(Command::Order(CollectionViewOrder::TitleAscending))
+        .unwrap();
+    assert_eq!(w.library_input().unwrap().rows[0].title, "The  Harbour");
+    w.update(Command::Order(CollectionViewOrder::TitleDescending))
+        .unwrap();
+    assert_eq!(w.library_input().unwrap().rows[0].title, "Lake");
+    w.update(Command::Query("The  H".into())).unwrap();
+    assert_eq!(w.library_input().unwrap().rows.len(), 1);
+    assert_eq!(w.library_input().unwrap().rows[0].title, "The  Harbour");
+    w.reset_view();
+    assert_eq!(w.library_input().unwrap().rows[0].title, "Lake");
+}
+
+#[tokio::test]
 async fn filtering_sorting_and_cancel_preserve_hidden_members_and_server_definition()
  {
     let published = fixture().await;

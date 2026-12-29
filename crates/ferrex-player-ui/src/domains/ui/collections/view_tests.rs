@@ -7,7 +7,7 @@ use crate::{
         collection_save::capture_origin,
         collections::{collections_tab, collections_tab_mut, hydration},
         shell_ui::UiShellMessage,
-        tabs::CollectionsLoadState,
+        tabs::{CollectionsLoadState, TabId},
         views::library::view_library,
     },
     testing::{stage::Stage, tour::Tour},
@@ -46,6 +46,7 @@ async fn shelves(count: u128) -> State {
     let ui = &mut state.domains.ui.state;
     ui.view = ViewState::Library;
     ui.scope = Scope::Collections;
+    state.tab_manager.set_active_tab(TabId::Collections);
     state
 }
 
@@ -107,12 +108,33 @@ async fn the_page_keeps_its_place_and_the_keyboard_below_a_dialog() {
     state.window_size = stage.size;
     stage.operate(page(&state), focus::on::<()>("collection-refresh"));
     stage.point(page(&state), 500.0, 500.0);
-    stage.wheel(page(&state), 6.0);
+    // The rows adapt to the window. Advance until the opening row has
+    // actually gone, passing the viewport back to the cover loader.
+    assert!(stage.find(page(&state), "Shelf 0").is_some());
+    for _ in 0..12 {
+        let said = stage.wheel(page(&state), 3.0);
+        for one in said {
+            if let DomainMessage::Ui(UiMessage::Interaction(one)) = one {
+                drop(
+                    crate::domains::ui::interaction_ui::update_interaction_ui(
+                        &mut state, one,
+                    ),
+                );
+            }
+        }
+        if stage.find(page(&state), "Shelf 0").is_none() {
+            break;
+        }
+    }
     stage.leave();
     stage.wait(page(&state), 16);
-    let place = stage.find(page(&state), "Shelf 9");
-    assert!(place.is_some());
     assert_eq!(stage.find(page(&state), "Shelf 0"), None);
+    let (shelf, place) = (1..40)
+        .find_map(|n| {
+            let name = format!("Shelf {n}");
+            stage.find(page(&state), name.as_str()).map(|p| (name, p))
+        })
+        .expect("a collection title in the new viewport");
     let opens: [fn(&mut State); 2] = [
         |state| {
             let open = DomainMessage::Ui(M::ToggleCreateForm.into());
@@ -133,7 +155,7 @@ async fn the_page_keeps_its_place_and_the_keyboard_below_a_dialog() {
         assert_eq!(said.len(), 1, "{said:?}");
         hear(&mut state, said);
         stage.wait(page(&state), 16);
-        assert_eq!(stage.find(page(&state), "Shelf 9"), place);
+        assert_eq!(stage.find(page(&state), shelf.as_str()), Some(place));
         let said = press(&mut stage, &state, Named::Enter);
         assert!(
             matches!(

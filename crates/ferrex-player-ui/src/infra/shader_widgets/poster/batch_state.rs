@@ -165,12 +165,46 @@ pub struct PosterInstance {
     pub artwork: [f32; 4],     // axis, split, relative blur radius, reserved
 }
 
+/// Trim the already inset atlas allocation. A missing upload keeps its
+/// sentinel, and even an out-of-range edit cannot sample a neighbour.
+fn cropped_uvs(uvs: [f32; 4], crop: iced::Rectangle) -> [f32; 4] {
+    let [left, top, right, bottom] = uvs;
+    if left < 0.0 {
+        return uvs;
+    }
+    let x = |u: f32| left + u.clamp(0., 1.) * (right - left);
+    let y = |v: f32| top + v.clamp(0., 1.) * (bottom - top);
+    [
+        x(crop.x),
+        y(crop.y),
+        x(crop.x + crop.width),
+        y(crop.y + crop.height),
+    ]
+}
+
+#[cfg(test)]
+#[test]
+fn artwork_crop_is_relative_to_its_own_allocation() {
+    let rect = iced::Rectangle {
+        x: 0.25,
+        y: 0.5,
+        width: 0.5,
+        height: 1.0,
+    };
+    assert_eq!(
+        cropped_uvs([0.25, 0.0, 0.75, 0.5], rect),
+        [0.375, 0.25, 0.625, 0.5]
+    );
+    assert_eq!(cropped_uvs([-1.; 4], rect), [-1.; 4]);
+}
+
 /// Batched primitive metadata captured during encoding.
 #[derive(Debug, Clone)]
 pub struct PendingPrimitive {
     pub id: u64,
     pub handle: Handle,
     pub artwork: [f32; 4],
+    pub artwork_crop: Option<iced::Rectangle>,
     pub bounds: LayoutRect,
     pub radius: f32,
     pub animation: PosterAnimationType,
@@ -674,6 +708,9 @@ impl PosterBatchState {
         }
         instance.artwork = pending.artwork;
         if pending.artwork[0] > 0.0 {
+            if let Some(crop) = pending.artwork_crop {
+                instance.atlas_uvs = cropped_uvs(instance.atlas_uvs, crop);
+            }
             instance.position_and_size = [
                 pending.bounds.x,
                 pending.bounds.y,
@@ -1979,6 +2016,7 @@ mod tests {
                 id: 1,
                 handle: Handle::from_rgba(1, 1, vec![0; 4]),
                 artwork: [0.0; 4],
+                artwork_crop: None,
                 bounds: Rectangle::with_size(Size::new(200.0, 300.0)),
                 radius: 0.0,
                 animation: PosterAnimationType::None,

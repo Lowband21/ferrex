@@ -26,7 +26,7 @@ Select a field to open the keyboard. Back cancels. See [editing on TV, phone or 
 
 ## Build a channel from an idea
 
-On desktop, open **Channels → Build a channel**. On a narrow window, open **New channel** first. You'll see this option when the server offers [discovery](/developer/semantic-discovery/) and you have no open personal channel draft.
+On desktop, open **Channels**. If you already have channels, select **New channel** or **Drafts**. Choose **Build a channel** under **Make a channel**. You'll see this option when the server offers [discovery](/developer/semantic-discovery/) and you have no open personal channel draft.
 
 1. Describe the experience. Try “Alternate two episodes of Lost and two of Fringe. Start at the beginning and keep these reruns out of my library history.” Press **Enter** or select the arrow beside the field.
 2. If Ferrex asks a question, select an answer, type your own or pick **Choose for me** to skip further questions. Use the pencil beside your idea to edit it.

@@ -1,6 +1,7 @@
 // One authorized atlas image, one draw, no derivative texture or readback.
 // Sharp artwork and the reflection use the SAME cover crop. Only the reflected
-// region runs the blur; text, focus and interactive posters are separate draws.
+// region runs the reflection blur. Wide headers keep a soft reading area
+// beside the picture. Text, focus and interactive posters are separate draws.
 // Out-of-image blur taps settle into the app's ground, never a repeated sky
 // edge.
 struct Globals {
@@ -40,6 +41,11 @@ struct ArtworkOutput {
 @group(0) @binding(1) var atlas_sampler: sampler;
 @group(1) @binding(0) var atlas_texture: texture_2d_array<f32>;
 
+// Keep enough of the source height for a face, even in shallow banners.
+fn frame_width(size: vec2<f32>) -> f32 {
+    return min(size.x, size.y * 2.6);
+}
+
 @vertex
 fn vs_artwork(input: ArtworkInput) -> ArtworkOutput {
     var out: ArtworkOutput;
@@ -53,7 +59,10 @@ fn vs_artwork(input: ArtworkInput) -> ArtworkOutput {
     out.fallback = input.theme_color_zdepth.xyz;
     out.radius = input.radius_opacity_rotation_anim.x;
     let horizontal = input.artwork.x > 1.5;
-    let art_size = size * select(vec2<f32>(1.0, input.artwork.y), vec2<f32>(input.artwork.y, 1.0), horizontal);
+    var art_size = size * select(vec2<f32>(1.0, input.artwork.y), vec2<f32>(input.artwork.y, 1.0), horizontal);
+    // A broad header shows a recognizable frame on the right instead of a
+    // strip through the middle of a face. Its soft extension fills the left.
+    if input.artwork.x > 2.5 { art_size.x = frame_width(size); }
     // Atlas UVs already include the normal half-texel allocation inset.
     let source_size = input.atlas_uvs.zw - input.atlas_uvs.xy;
     let ratio = (art_size.x / max(art_size.y, 1.0)) / max(source_size.x / max(source_size.y, 0.000001), 0.000001);
@@ -82,6 +91,42 @@ fn material_linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
     return select(color * 12.92, 1.055 * pow(max(color, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055, color > vec3<f32>(0.0031308));
 }
 
+// A wide blur from the same crop. Filter a small grid of area samples and
+// interpolate between them. Sliding a handful of distant taps across a huge
+// banner leaves distinct copies of high-contrast edges behind the lettering.
+fn area(input: ArtworkOutput, center: vec2<f32>, step: vec2<f32>) -> vec3<f32> {
+    let other = vec2<f32>(step.x, -step.y);
+    return 0.25 * (artwork_sample(center + step, input) + artwork_sample(center - step, input)
+        + artwork_sample(center + other, input) + artwork_sample(center - other, input));
+}
+
+fn backdrop(input: ArtworkOutput, span: vec2<f32>) -> vec3<f32> {
+    let width = frame_width(input.size) / max(input.size.x, 1.0);
+    let frame = vec2<f32>(1.0 - (1.0 - input.local.x) / max(width, 0.000001), input.local.y);
+    let start = max(input.artwork.w, 1.0 - width);
+    let reveal = smoothstep(start, start + min(0.29, 0.55 * width), input.local.x);
+    let sharp = artwork_sample(input.crop.xy + frame * span, input);
+    if reveal >= 1.0 { return sharp; }
+
+    let rows = clamp(round(0.24 / max(input.artwork.z, 0.001)), 3.0, 5.0);
+    let grid = vec2<f32>(round(rows * 1.78), rows);
+    let cell = clamp(input.local * grid - 0.5, vec2<f32>(0.0), grid - 1.0);
+    let step = span / grid;
+    let center = input.crop.xy + (floor(cell) + 0.5) * step;
+    let weight = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(cell));
+    let dx = vec2<f32>(step.x, 0.0);
+    let dy = vec2<f32>(0.0, step.y);
+    let sample_step = step * 0.25;
+    let top = mix(area(input, center, sample_step), area(input, center + dx, sample_step), weight.x);
+    let bottom = mix(area(input, center + dy, sample_step), area(input, center + step, sample_step), weight.x);
+    let blur = material_linear_to_srgb(mix(top, bottom, weight.y));
+    let ink = material_linear_to_srgb(globals.canvas.rgb);
+    let strength = 0.19 + 0.15 * smoothstep(0.1, 0.85, input.local.x) - 0.07 * input.local.y;
+    let wash = material_srgb_to_linear(mix(ink, blur, strength));
+    let luminance = dot(wash, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(wash * (0.055 / max(luminance, 0.055)), sharp, reveal);
+}
+
 @fragment
 fn fs_artwork(input: ArtworkOutput) -> @location(0) vec4<f32> {
     let horizontal = input.artwork.x > 1.5;
@@ -103,7 +148,9 @@ fn fs_artwork(input: ArtworkOutput) -> @location(0) vec4<f32> {
     let uv = input.crop.xy + clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)) * uv_size;
     var rgb = input.fallback;
     if input.crop.x >= 0.0 {
-        if reflected {
+        if input.artwork.x > 2.5 {
+            rgb = backdrop(input, uv_size);
+        } else if reflected {
             // Equal-weight Gaussian disk samples, generated with a golden-angle
             // sequence. Unlike a sparse rectangular kernel these do not imprint
             // repeated horizontal/vertical edges on high-frequency artwork.

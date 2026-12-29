@@ -546,27 +546,11 @@ fn owner(
                 .workspaces
                 .get(&collection_id)?;
             let input = w.library_input()?;
-            let surface_id = SurfaceId::Collection(collection_id);
-            let retained = super::retained(state);
-            let mut surface = retained
-                .surfaces
-                .get(&surface_id)
-                .cloned()
-                .unwrap_or_default();
-            if state.interface_mode.is_tenfoot() {
-                surface.viewport_height = crate::domains::ui::views::tenfoot::collections::viewport_height(state, surface_id);
-            }
-            let mode = retained.preferences.mode(surface_id);
-            let geometry = if state.interface_mode.is_tenfoot() {
-                crate::domains::ui::views::tenfoot::collections::geometry(
-                    state,
-                    mode,
-                    crate::domains::ui::views::tenfoot::content_width(state),
-                )
-            } else {
-                crate::domains::ui::views::collections::geometry(state, mode)
-            };
-            let window = geometry.visible(input.rows.len(), &surface);
+            let (window, _) = collections::member_media::window(
+                state,
+                collection_id,
+                input.rows.len(),
+            );
             let occurrences = input
                 .rows
                 .window(window)
@@ -574,7 +558,6 @@ fn owner(
                     ids.contains(&m.media_id)
                         && m.availability.status == Availability::Available
                 })
-                .take(MEDIA_CARDS_LIMIT)
                 .map(|m| (m.item_key.clone(), m.media_id))
                 .collect::<Vec<_>>();
             if ids
@@ -639,16 +622,11 @@ pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
         return Task::none();
     };
     let mut seen = HashSet::new();
-    let window = if matches!(state.domains.ui.state.view, ViewState::Library) {
-        MAX_ENTRIES
-    } else {
-        MEDIA_CARDS_LIMIT
-    };
     let ids = ids
         .into_iter()
         .filter(|id| matches!(id, MediaID::Movie(_) | MediaID::Series(_)))
         .filter(|id| seen.insert(*id))
-        .take(window)
+        .take(MAX_ENTRIES)
         .collect::<Vec<_>>();
     let Some((_, expected, _)) = owner(state, &ids) else {
         return Task::none();

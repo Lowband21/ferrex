@@ -52,7 +52,8 @@ pub struct Facts {
     pub collection_unavailable: bool,
     pub selected: bool,
     pub title: Option<String>,
-    pub episode: Option<MediaID>,
+    /// The programme disclosed for this viewer, if there is one.
+    pub current_media: Option<MediaID>,
     pub position: u64,
     pub duration: Option<u64>,
     pub note: Option<&'static str>,
@@ -95,8 +96,7 @@ impl Facts {
         } = &entry.state
         {
             facts.title = Some(title.clone());
-            facts.episode =
-                matches!(media_id, MediaID::Episode(_)).then_some(*media_id);
+            facts.current_media = Some(*media_id);
             facts.position = *position_ms;
             facts.duration = *duration_ms;
         }
@@ -116,7 +116,7 @@ impl Facts {
         use wire::ChannelSessionStatus::*;
         self.selected = selected;
         self.title = None;
-        self.episode = None;
+        self.current_media = None;
         self.position = 0;
         self.duration = None;
         if self.collection_unavailable {
@@ -132,8 +132,7 @@ impl Facts {
             && let Some(item) = session.lineup.entries.get(session.cursor)
         {
             self.title = Some(item.title.clone());
-            self.episode = matches!(item.media_id, MediaID::Episode(_))
-                .then_some(item.media_id);
+            self.current_media = Some(item.media_id);
             self.position = session.position_ms;
             self.duration = session.duration_ms.or(item.duration_ms);
         }
@@ -147,7 +146,7 @@ impl Facts {
         use wire::PersonalSessionStatus::*;
         self.selected = selected;
         self.title = None;
-        self.episode = None;
+        self.current_media = None;
         self.position = 0;
         self.duration = None;
         self.note = match session.status {
@@ -170,8 +169,7 @@ impl Facts {
                 return;
             }
             self.title = Some(item.title.clone());
-            self.episode = matches!(item.media_id, MediaID::Episode(_))
-                .then_some(item.media_id);
+            self.current_media = Some(item.media_id);
             self.position = session.position_ms;
             self.duration = session.duration_ms.or(item.duration_ms);
         }
@@ -187,7 +185,7 @@ pub(crate) fn add_series_titles(
 ) {
     for row in rows.iter().filter(|row| !row.archived) {
         if let Some(fact) = facts.get_mut(&row.id)
-            && let Some(episode) = fact.episode.take()
+            && let Some(episode @ MediaID::Episode(_)) = fact.current_media
             && let Some(title) = fact.title.as_mut()
             && let Some(show) = lookup(episode)
             && !show.is_empty()

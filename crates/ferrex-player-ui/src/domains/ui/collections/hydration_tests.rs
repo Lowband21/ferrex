@@ -235,6 +235,9 @@ async fn viewport_keeps_pending_occurrence_positions_and_large_batches_advance()
 {
     let (mut state, id, media) = fixture(63).await;
     state.window_size.width = 400.0;
+    library_surface::retained_mut(&mut state)
+        .preferences
+        .set(SurfaceId::Collection(id), library_surface::ViewMode::Wide);
     for member in &mut collections_tab_mut(&mut state)
         .workspaces
         .get_mut(&id)
@@ -812,7 +815,7 @@ async fn concurrently_installed_action_completes_through_visit_fence_without_ano
     );
 }
 
-async fn next_output(task: Task<DomainMessage>) -> DomainMessage {
+pub(crate) async fn next_output(task: Task<DomainMessage>) -> DomainMessage {
     use futures::StreamExt;
     let mut stream =
         iced_runtime::task::into_stream(task).expect("expected task output");
@@ -911,7 +914,7 @@ async fn production_passive_seam_distinguishes_unknown_failed_legacy_and_support
 
 /// Local bounded HTTP fixture exercises the real adapter, shared cache and
 /// collection reducer. Its request journal distinguishes summaries from full I/O.
-fn card_http_fixture(
+pub(crate) fn card_http_fixture(
     grant: ferrex_core::domain::content_access::ContentAccessSnapshot,
     media: Vec<Media>,
     count: usize,

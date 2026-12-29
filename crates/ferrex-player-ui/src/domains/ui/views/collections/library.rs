@@ -9,29 +9,26 @@ use super::{
 };
 use crate::{
     domains::ui::{
-        artwork::{self, Entity, Variant},
+        artwork::{self, Entity, landscape::Cover},
+        bulk_watch::member_selected,
         collections::{
             self, CollectionsMessage,
             commands::CollectionWorkspaceCommand as C,
             projection::CollectionRows, state::CollectionWorkspace,
         },
-        interaction_ui::InteractionMessage,
         messages::UiMessage,
         sharing,
         tabs::{
             CollectionItemsLoadState, CollectionItemsState,
             CollectionRefreshState,
         },
-        theme,
+        views::grid,
         views::library_surface::{
             self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId,
             SurfaceState, ViewMode, card_summaries, card_text::bounded_text,
             wide_images,
         },
-        widgets::{
-            image_for::ImageFor,
-            keyboard_action::{keyboard_action_with_id, media_card},
-        },
+        widgets::image_for::image_for,
     },
     infra::shader_widgets::poster::{PosterInstanceKey, PosterOwner},
     state::State,
@@ -52,7 +49,7 @@ use ferrex_player_kit::{
 };
 use iced::{
     Alignment, Element, Length, Padding, Size,
-    widget::{Column, Id, Row, Space, button, column, container, row},
+    widget::{Column, Id, Row, Space, column, container, row},
 };
 use uuid::Uuid;
 
@@ -60,13 +57,40 @@ use uuid::Uuid;
 /// pictures of the same rows.
 pub fn geometry(state: &State, mode: ViewMode) -> SurfaceGeometry {
     let layout = &state.domains.ui.state.scaled_layout;
-    let edge = state.domains.ui.state.size_provider.scale(space::EDGE);
-    SurfaceGeometry::new(
+    let edge = grid_inset(state);
+    let mut geometry = SurfaceGeometry::new(
         mode,
         state.window_size.width - 2.0 * edge,
         layout.scale,
         layout.container_width,
         layout.poster_total_height + 2.0 * layout.v_animation_padding,
+    );
+    // Editing adds a real keyboard control below the full library caption.
+    // Grow the virtual stride as well, so the last row stays clickable.
+    if mode == ViewMode::Posters
+        && let crate::domains::ui::types::ViewState::CollectionDetail {
+            collection_id,
+        } = state.domains.ui.state.view
+        && collections::collections_tab(state)
+            .and_then(|tab| tab.workspaces.get(&collection_id))
+            .is_some_and(CollectionWorkspace::is_editing)
+    {
+        let extra = state
+            .domains
+            .ui
+            .state
+            .size_provider
+            .scale(height::CONTROL + space::SMALL);
+        geometry.row_height += extra;
+        geometry.card_height += extra;
+    }
+    geometry
+}
+
+fn grid_inset(state: &State) -> f32 {
+    library_surface::view::content_inset(
+        state.window_size.width,
+        state.domains.ui.state.size_provider.scale,
     )
 }
 
@@ -112,7 +136,7 @@ fn collection_content_at<'a>(
     };
     let details = tab.is_some_and(|tab| tab.details_are_open(id));
     column![
-        page.head(bounds.width, compact, details),
+        page.head(bounds, compact, details),
         if details {
             page.details(refresh_state, compact)
         } else {
@@ -173,70 +197,158 @@ impl<'a> Page<'a> {
         Some((words, error, again))
     }
 
-    /// The cover, the name with its actions, and below them how things are.
+    /// Roomy windows keep the title and its artwork above the library tools.
+    /// Editing and shorter windows keep the two-row header and all its actions.
     fn head(
         self,
-        width: f32,
+        bounds: Size,
         compact: bool,
         details: bool,
     ) -> Element<'a, UiMessage> {
         let kit = &self.kit();
         let (edge, gap) = (kit.px(space::EDGE), kit.px(space::GAP));
-        // As high as the two rows beside it.
-        let tall = kit.px(2.0 * height::CONTROL + space::SMALL);
-        let size = Size::new((tall * 2.0 / 3.0).round(), tall);
-        let cover = if compact { None } else { self.cover(size) };
-        let beside = cover.as_ref().map_or(0.0, |_| size.width + gap);
-        let cover: Element<'a, UiMessage> = match cover {
-            Some(cover) => {
-                container(cover).padding(Padding::ZERO.right(gap)).into()
-            }
-            None => Space::new().into(),
+        let room = (bounds.width - 2. * edge).max(0.);
+        let summary = &self.detail.summary;
+        let cover = Cover::collection(self.state, summary, true);
+        let spacious = !compact
+            && !self.is_editing()
+            && !self.is_adding()
+            && room >= kit.px(660.)
+            && bounds.height >= kit.px(520.);
+        let corner = kit.px(8.);
+        let background = if let Some(picture) = &cover.wide {
+            picture.backdrop(
+                self.id(),
+                if spacious { 0.54 } else { 1. },
+                kit.scale(),
+                corner,
+            )
+        } else if let Some(picture) = &cover.poster {
+            picture.backdrop(self.id(), 1., kit.scale(), corner)
+        } else {
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(iced::Background::Gradient(
+                        iced::gradient::Linear::new(iced::Radians(2.2))
+                            .add_stop(0., tone::panel())
+                            .add_stop(1., tone::selected())
+                            .into(),
+                    )),
+                    border: iced::border::rounded(corner),
+                    ..Default::default()
+                })
+                .into()
         };
-        let room = width - 2.0 * edge - beside;
-        let name = toolbar::view(self.state, self.detail, self.workspace, room);
-        let below: Option<Element<'a, UiMessage>> = if !compact {
-            Some(self.about())
+        let tall = kit.px(if spacious {
+            102.
+        } else {
+            2. * height::CONTROL + space::SMALL
+        });
+        let size = Size::new((tall * 2. / 3.).round(), tall);
+        let mut poster = cover
+            .poster
+            .as_ref()
+            .filter(|_| !compact && room >= kit.px(430.))
+            .map(|p| p.image(size));
+        let beside = poster.as_ref().map_or(0., |_| size.width + gap);
+        let inset = if compact { kit.px(space::SMALL) } else { gap };
+        let width = (room - beside - 2. * inset).max(0.);
+        let small = kit.px(space::SMALL);
+        let tools = toolbar::view(
+            self.state,
+            self.detail,
+            self.workspace,
+            if spacious { room } else { width },
+            spacious,
+        );
+        // Keep the keyed toolbar in the same place in the widget tree. This
+        // preserves keyboard focus when a resize moves the name into the row,
+        // or when the poster finishes loading after the rest of the page.
+        let intro: Element<'a, UiMessage> = if spacious {
+            let description = summary
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| label(kit, s).ink(Ink::Soft).fill());
+            let title = Column::new()
+                .push(
+                    label(kit, summary.title.as_str())
+                        .strong()
+                        .size(Type::Statement)
+                        .fill(),
+                )
+                .push(description)
+                .push(self.about(true))
+                .width(
+                    (room * 0.54 - beside - inset).max(kit.px(310.)).min(width),
+                )
+                .spacing(kit.px(space::TINY));
+            let heading = Row::new()
+                .push(poster.take())
+                .push(title)
+                .spacing(gap)
+                .align_y(Alignment::Center);
+            container(heading)
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: inset,
+                    bottom: inset + small,
+                    left: inset,
+                    right: inset,
+                })
+                .into()
+        } else {
+            Space::new().width(Length::Fill).height(0.).into()
+        };
+        let below = if spacious {
+            None
+        } else if !compact {
+            Some(self.about(false))
         } else if details {
             None
         } else {
-            self.context().map(|words| words.into())
+            self.context().map(Into::into)
         };
-        let words = Column::new()
-            .push(name)
-            .push(below)
-            .spacing(kit.px(space::SMALL))
-            .width(Length::Fill);
-        let above = if compact { space::SMALL } else { 20.0 };
-        container(row![cover, words])
-            .padding(Padding {
-                top: kit.px(above),
-                right: edge,
-                bottom: gap,
-                left: edge,
-            })
-            .into()
-    }
-
-    /// Its picture, if it has one.
-    fn cover(self, size: Size) -> Option<Element<'a, UiMessage>> {
-        let entity = Entity::Collection(self.id().0);
-        let poster = self.detail.summary.artwork.poster_iid;
-        // A picture that was just taken away is still in the collection.
-        let art = &self.state.domains.ui.state.artwork;
-        art.presentations
-            .get(&entity)
-            .map_or(poster.is_some(), |art| art.poster.is_some())
-            .then(|| {
-                artwork::entity_image(
-                    self.state,
-                    entity,
-                    Variant::Poster,
-                    poster,
-                    size.width,
-                    size.height,
-                )
-            })
+        let words =
+            Column::from_vec(vec![intro, tools])
+                .push(below.map(|line| {
+                    container(line).padding(Padding::ZERO.top(small))
+                }))
+                .width(Length::Fill);
+        let cover: Element<'a, UiMessage> = match poster {
+            Some(image) => {
+                container(image).padding(Padding::ZERO.right(gap)).into()
+            }
+            None => Space::new().into(),
+        };
+        let content = container(
+            Row::from_vec(vec![cover, words.into()])
+                .width(Length::Fill)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(if spacious { 0. } else { inset });
+        // In a tall window the controls sit below the artwork.
+        let clear = if spacious {
+            kit.px(height::CONTROL) + small
+        } else {
+            0.
+        };
+        let background = container(background)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding::ZERO.bottom(clear));
+        container(
+            iced::widget::Stack::new()
+                .push(content)
+                .push_under(background),
+        )
+        .padding([small, edge])
+        .width(Length::Fill)
+        .into()
     }
 
     /// What is going on with the collection, if there is anything.
@@ -248,15 +360,31 @@ impl<'a> Page<'a> {
     }
 
     /// How things are, and who can see the collection or change its picture.
-    fn about(self) -> Element<'a, UiMessage> {
+    fn about(self, inline: bool) -> Element<'a, UiMessage> {
         let kit = &self.kit();
         let summary = &self.detail.summary;
         let id = summary.identity.id.0;
         let mine = self.is_mine();
         let page = self.items.and_then(|items| items.page.as_ref());
         let count = page.map_or(summary.item_count.into(), |page| page.total);
-        let words = self.context().unwrap_or_else(|| {
-            label(kit, title_count(count)).ink(Ink::Soft).fill()
+        let context = self.context();
+        let together = inline && context.is_none();
+        let words = context.unwrap_or_else(|| {
+            let mut words = title_count(count);
+            if let Some(w) = self.workspace.filter(|w| w.view.filtered())
+                && let Some(input) = w.library_input()
+            {
+                words = format!("{} of {words}", input.rows.len());
+            }
+            if self.items.is_some_and(|items| {
+                matches!(
+                    items.load_state,
+                    CollectionItemsLoadState::LoadingMore
+                )
+            }) {
+                words.push_str(" · Loading more…");
+            }
+            label(kit, words).ink(Ink::Soft).fill()
         });
         let theirs = !mine
             && summary.owner.owner_type == CollectionOwnerType::User
@@ -284,6 +412,17 @@ impl<'a> Page<'a> {
             let entity = Entity::Collection(id);
             artwork::entry(self.state, entity, &summary.title, true)
         });
+        if together {
+            return Row::new()
+                .push(words.width(Length::Shrink))
+                .push(theirs)
+                .push(sharing)
+                .push(art)
+                .spacing(kit.px(space::GAP))
+                .align_y(Alignment::Center)
+                .wrap()
+                .into();
+        }
         let trail = Row::new()
             .push(theirs)
             .push(sharing)
@@ -310,10 +449,8 @@ impl<'a> Page<'a> {
             Some(input) if !input.rows.is_empty() => self.grid(input.rows),
             input => self.nothing(input.is_some(), hidden > 0),
         };
-        let more =
-            partly && self.items.is_some_and(CollectionItemsState::has_more);
         let hidden = if partly { hidden } else { 0 };
-        column![titles, self.rest(hidden, more)]
+        column![titles, self.rest(hidden)]
             .height(Length::Fill)
             .into()
     }
@@ -350,17 +487,16 @@ impl<'a> Page<'a> {
                 items.load_state,
                 CollectionItemsLoadState::NotLoaded
                     | CollectionItemsLoadState::Loading
+                    | CollectionItemsLoadState::LoadingMore
             )
         });
         if waiting || !known {
             let words = "They appear here as soon as the server has them.";
             return loading(kit, "Getting the titles", words).into();
         }
-        let filtered = self
-            .workspace
-            .is_some_and(|w| !w.view.title_query.trim().is_empty());
+        let filtered = self.workspace.is_some_and(|w| w.view.filtered());
         if filtered {
-            let words = "Reset the view to see all titles that are loaded.";
+            let words = "Reset the view to see all titles in this collection.";
             return empty(kit, Icon::Search, "No title matches", words)
                 .action(
                     action(kit, "Reset view")
@@ -387,33 +523,15 @@ impl<'a> Page<'a> {
     }
 
     /// What is not in the list, in a line below it.
-    fn rest(self, hidden: usize, more: bool) -> Element<'a, UiMessage> {
-        if hidden == 0 && !more {
-            return Space::new().into();
-        }
+    fn rest(self, hidden: usize) -> Element<'a, UiMessage> {
         let kit = &self.kit();
         let words = match hidden {
-            0 => "There are more titles in this collection".to_owned(),
+            0 => return Space::new().into(),
             1 => "1 title is missing or not available".to_owned(),
             _ => format!("{hidden} titles are missing or not available"),
         };
-        let busy = self.items.is_some_and(|items| {
-            matches!(items.load_state, CollectionItemsLoadState::LoadingMore)
-        });
-        let load = CollectionsMessage::LoadMoreItems(self.id());
-        let load = more.then(|| {
-            action(kit, "Load more titles")
-                .bare()
-                .icon(Icon::ArrowDown)
-                .id("collection-load-more")
-                .busy(busy)
-                .on_press_maybe((!busy).then(|| load.into()))
-        });
-        let line = ends(
-            label(kit, words).size(Type::Small).ink(Ink::Soft).fill(),
-            Row::new().push(load),
-        );
-        surface(Paint::fill(tone::track()), line.gap(kit.px(space::GAP)))
+        let line = label(kit, words).size(Type::Small).ink(Ink::Soft).fill();
+        surface(Paint::fill(tone::track()), line)
             .measured(kit)
             .padding(kit.pad(space::SMALL, space::EDGE))
             .width(Length::Fill)
@@ -473,7 +591,7 @@ impl<'a> Page<'a> {
         .padding(1.0)
         .width(Length::Fill);
         let page = Column::new()
-            .push(compact.then(|| self.about()))
+            .push(compact.then(|| self.about(false)))
             .push(panel)
             .spacing(kit.px(space::GAP));
         let edges = Padding {
@@ -493,11 +611,11 @@ impl<'a> Page<'a> {
         let mode = library.preferences.mode(id);
         let fallback = SurfaceState::default();
         let retained = library.surfaces.get(&id).unwrap_or(&fallback);
-        let grid = library_surface::view::surface_indexed_inset(
+        library_surface::view::surface_indexed_inset(
             rows.len(),
             retained,
             geometry(self.state, mode),
-            0.0,
+            grid_inset(self.state),
             move |index, geometry| {
                 let member = rows.get(index);
                 let member = member.expect("rendered collection position");
@@ -515,13 +633,7 @@ impl<'a> Page<'a> {
                 CollectionsMessage::MemberMediaScrolled(self.id(), viewport)
                     .into()
             },
-        );
-        // The scroll bar lies at the edge of the window.
-        let edge = self.kit().px(space::EDGE);
-        container(grid)
-            .padding(Padding::ZERO.left(edge))
-            .height(Length::Fill)
-            .into()
+        )
     }
 
     fn card(
@@ -533,10 +645,16 @@ impl<'a> Page<'a> {
     ) -> Element<'a, UiMessage> {
         let id = self.id();
         let adding = self.is_adding();
-        let library =
-            collections::member_media::expected_library(self.state, id);
-        let record =
-            card_summaries::lookup(self.state, member.media_id, library);
+        let available = member.availability == "Available";
+        let part =
+            matches!(member.media_id, MediaID::Episode(_) | MediaID::Season(_));
+        let record = (!part && (adding || available))
+            .then(|| {
+                let library =
+                    collections::member_media::expected_library(self.state, id);
+                card_summaries::lookup(self.state, member.media_id, library)
+            })
+            .flatten();
         let without = record.as_ref().is_some_and(|r| r.summary.is_none());
         let mut card = LibraryCard {
             key: ItemKey(format!("collection:{id}:{}", member.item_key)),
@@ -552,6 +670,24 @@ impl<'a> Page<'a> {
             backdrop: None,
         };
         let mut poster = None;
+        let mut still = None;
+        if part && available && !adding {
+            if let Some(local) =
+                collections::member_media::part(self.state, id, member.media_id)
+            {
+                card.media = Some(MediaKey {
+                    library_id: local.library,
+                    media_id: member.media_id,
+                });
+                card.synopsis = local.synopsis;
+                card.backdrop = local.backdrop;
+                poster = local.poster;
+                still = local.still;
+            }
+            if mode == ViewMode::Posters {
+                return self.part_poster(&member, poster, still);
+            }
+        }
         if let Some((library_id, summary)) =
             record.and_then(|record| record.library_id.zip(record.summary))
         {
@@ -562,6 +698,23 @@ impl<'a> Page<'a> {
                     media_id: member.media_id,
                 });
             }
+            if mode == ViewMode::Posters
+                && !adding
+                && member.availability == "Available"
+                && matches!(
+                    member.media_id,
+                    MediaID::Movie(_) | MediaID::Series(_)
+                )
+            {
+                return self.poster(&member, summary, priority);
+            }
+            if !adding
+                && member.subtitle == member.media_kind
+                && let Some(year) = summary.year
+            {
+                card.metadata =
+                    format!("{year} · {}", kind_of(member.media_id));
+            }
             card.synopsis = summary.synopsis;
             card.backdrop = summary.backdrop_iid;
             poster = summary.poster_iid;
@@ -569,7 +722,7 @@ impl<'a> Page<'a> {
         let known = card.media.is_some();
         let preview =
             presentation_label(self.state, id, member.media_id, without);
-        if !known {
+        if !known && !part {
             card.metadata = format!("{} · {preview}", kind_of(member.media_id));
         }
         let chosen = self
@@ -584,18 +737,19 @@ impl<'a> Page<'a> {
                     .push(Space::new().width(Length::Fill))
                     .push(select);
                 let actions = actions.align_y(Alignment::Center);
-                let card =
-                    library_surface::view::wide_card_with_poster_priority(
-                        self.state,
-                        card,
-                        geometry,
-                        poster,
-                        priority,
-                        actions.into(),
-                        None,
-                    );
+                let card = library_surface::view::wide_card_with_art(
+                    self.state,
+                    card,
+                    geometry,
+                    library_surface::view::WideArt { poster, still },
+                    priority,
+                    actions.into(),
+                    None,
+                );
                 let corner = library_surface::view::corner(self.state);
-                let chosen = chosen == Some(true);
+                let chosen = chosen.unwrap_or_else(|| {
+                    member_selected(self.state, &member.item_key)
+                });
                 container(framed(&self.kit(), chosen, corner, card))
                     .id(collections::collection_occurrence_focus_id(
                         id,
@@ -603,12 +757,45 @@ impl<'a> Page<'a> {
                     ))
                     .into()
             }
-            ViewMode::Posters if known => {
-                self.poster(&member, poster, priority, chosen)
-            }
             ViewMode::Posters => {
-                let card = self.without_poster(&member, preview, chosen);
-                container(card).width(geometry.card_width).clip(true).into()
+                let content = if known
+                    && adding
+                    && let Some(iid) = poster
+                {
+                    let layout = &self.state.domains.ui.state.scaled_layout;
+                    let cover = image_for(*member.media_id.as_uuid())
+                        .iid(Some(iid))
+                        .item_identity(format!(
+                            "candidate:{id}:{}",
+                            member.item_key
+                        ))
+                        .hover_scale_enabled(false)
+                        .request_size(ImageSize::Poster(
+                            self.state
+                                .domains
+                                .settings
+                                .display
+                                .library_poster_quality,
+                        ))
+                        .display_size(layout.poster_width, layout.poster_height)
+                        .tight_bounds()
+                        .priority(priority)
+                        .artwork(true);
+                    let on = chosen == Some(true);
+                    column![
+                        framed(&self.kit(), on, layout.corner_radius, cover),
+                        self.name(&member),
+                        self.select(&member, on),
+                    ]
+                    .spacing(self.kit().px(space::SMALL))
+                    .into()
+                } else {
+                    self.without_poster(&member, preview, chosen)
+                };
+                container(content)
+                    .center_x(geometry.card_width)
+                    .clip(true)
+                    .into()
             }
         }
     }
@@ -630,14 +817,51 @@ impl<'a> Page<'a> {
                 member.media_id,
                 MediaID::Movie(_) | MediaID::Series(_)
             );
-            let opens = self.opening(member);
-            return Row::new()
-                .push(plays.then(|| self.opens(member, "Play", true)))
-                .push(self.opens(member, opens, false))
-                .spacing(kit.px(space::SMALL))
-                .into();
+            let play = if matches!(member.media_id, MediaID::Series(_)) {
+                "Play next"
+            } else {
+                "Play"
+            };
+            let id = self.id();
+            let key = &member.item_key;
+            return library_surface::view::wide_actions_with_details(
+                self.state,
+                play,
+                self.opening(member),
+                |command| {
+                    use crate::domains::ui::collection_save::CollectionSaveMessage;
+                    use library_surface::WideAction;
+                    match command {
+                        WideAction::Save => (plays
+                            && known
+                            && !self.is_editing())
+                        .then(|| {
+                            (
+                                Id::from(format!("collection-save:{id}:{key}")),
+                                CollectionSaveMessage::Open(member.media_id)
+                                    .into(),
+                            )
+                        }),
+                        WideAction::Play if !plays => None,
+                        WideAction::Play | WideAction::Details => {
+                            let play = command == WideAction::Play;
+                            Some((
+                                collections::collection_action_focus_id(
+                                    id, key, play,
+                                ),
+                                CollectionsMessage::MemberAction {
+                                    collection_id: id,
+                                    item_key: key.clone(),
+                                    play,
+                                }
+                                .into(),
+                            ))
+                        }
+                    }
+                },
+            );
         }
-        if adding && known {
+        if adding && known || !adding && available && member.action.is_none() {
             return Space::new().into();
         }
         let words = if adding || available {
@@ -662,30 +886,6 @@ impl<'a> Page<'a> {
         } else {
             "Details"
         }
-    }
-
-    /// An action on a title of the collection.
-    fn opens(
-        self,
-        member: &CollectionItemRow,
-        words: &'static str,
-        play: bool,
-    ) -> Element<'a, UiMessage> {
-        let id = self.id();
-        let message: UiMessage = CollectionsMessage::MemberAction {
-            collection_id: id,
-            item_key: member.item_key.clone(),
-            play,
-        }
-        .into();
-        let target =
-            collections::collection_action_focus_id(id, &member.item_key, play);
-        let look = library_surface::view::wide_button(self.state, words, play)
-            .on_press(message.clone());
-        let scale = self.state.domains.ui.state.size_provider.scale;
-        let control =
-            keyboard_action_with_id(look, message, scale, target.clone());
-        container(control).id(target).into()
     }
 
     /// Chooses a title for the next step of the edit.
@@ -797,7 +997,15 @@ impl<'a> Page<'a> {
             None => self.actions(member, false, preview),
         };
         column![
-            framed(kit, chosen == Some(true), corner, cover),
+            framed(
+                kit,
+                chosen.unwrap_or_else(|| member_selected(
+                    self.state,
+                    &member.item_key
+                )),
+                corner,
+                cover
+            ),
             self.name(member),
             below,
         ]
@@ -822,102 +1030,183 @@ impl<'a> Page<'a> {
         .into()
     }
 
-    /// A title with its poster, which turns over for more actions. The shared
-    /// component draws it, and the name below it stays readable whatever the
-    /// shader's atlas has room for.
+    /// Keep the normal caption and stride for TV parts. An episode can open its
+    /// details. A season has no independent playback or details action.
+    fn part_poster(
+        self,
+        member: &CollectionItemRow,
+        poster: Option<Uuid>,
+        still: Option<Uuid>,
+    ) -> Element<'a, UiMessage> {
+        use crate::domains::ui::{
+            artwork::landscape::Picture, views::library_surface::card_text,
+        };
+        let kit = &self.kit();
+        let grid = self.state.domains.ui.state.scaled_layout;
+        let size = Size::new(grid.poster_width, grid.poster_height);
+        let key = &member.item_key;
+        let chosen = self
+            .workspace
+            .filter(|w| w.is_editing())
+            .map(|w| w.is_selected(key));
+        let poster = poster.and_then(|iid| {
+            Picture::load(
+                self.state,
+                iid,
+                ImageSize::Poster(
+                    self.state.domains.settings.display.library_poster_quality,
+                ),
+            )
+        });
+        let art: Element<'a, UiMessage> = if let Some(photo) = poster {
+            photo.image(size)
+        } else if let Some(photo) = still.and_then(|iid| {
+            Picture::load(self.state, iid, ImageSize::thumbnail())
+        }) {
+            let foreground = container(
+                photo.image(Size::new(size.width, size.width * 9. / 16.)),
+            )
+            .center_y(size.height);
+            iced::widget::Stack::new()
+                .push(foreground)
+                .push_under(photo.backdrop(
+                    (self.id(), key),
+                    1.,
+                    grid.scale,
+                    grid.corner_radius,
+                ))
+                .into()
+        } else {
+            surface(
+                Paint::fill(tone::panel()).round(grid.corner_radius),
+                icon(kit, Icon::Tv).size(32.).ink(Ink::Dim),
+            )
+            .width(size.width)
+            .height(size.height)
+            .center()
+            .into()
+        };
+        let caption = card_text::caption(
+            Some(card_text::cache(self.state)),
+            member.title.clone(),
+            if self.did_not_load(member) {
+                "Retry details".into()
+            } else {
+                remark(member)
+            },
+            grid.scale,
+        );
+        let content = card_text::poster(
+            framed(
+                kit,
+                chosen.unwrap_or_else(|| member_selected(self.state, key)),
+                grid.corner_radius,
+                art,
+            ),
+            caption,
+            size.width,
+            grid.scale,
+            None,
+        );
+        let content: Element<'a, UiMessage> = if member.action.is_some() {
+            let action_id =
+                collections::collection_action_focus_id(self.id(), key, false);
+            let open = press(kit, content, move |status| {
+                let fill = if status.hovered || status.pressed {
+                    tone::hover()
+                } else {
+                    iced::Color::TRANSPARENT
+                };
+                Paint::fill(fill).round(grid.corner_radius)
+            })
+            .named("Details")
+            .id(action_id.clone())
+            .on_press(
+                CollectionsMessage::MemberAction {
+                    collection_id: self.id(),
+                    item_key: key.clone(),
+                    play: false,
+                }
+                .into(),
+            );
+            container(open).id(action_id).into()
+        } else {
+            content
+        };
+        let content = container(content)
+            .padding(Padding::ZERO.top(grid.v_animation_padding))
+            .id(collections::collection_occurrence_focus_id(self.id(), key))
+            .center_x(grid.container_width)
+            .height(grid.row_height);
+        match chosen {
+            Some(on) => column![content, self.select(member, on)]
+                .spacing(kit.px(space::SMALL))
+                .align_x(Alignment::Center)
+                .into(),
+            None => content.into(),
+        }
+    }
+
+    fn instance(self, member: &CollectionItemRow) -> PosterInstanceKey {
+        PosterInstanceKey::standalone(*member.media_id.as_uuid())
+            .with_owner(PosterOwner::Collection)
+            .with_item_identity(Some(format!(
+                "collection:{}:{}",
+                self.id(),
+                member.item_key
+            )))
+    }
+
     fn poster(
         self,
         member: &CollectionItemRow,
-        iid: Option<Uuid>,
+        mut summary: ferrex_core::api::types::media_cards::MediaCardSummary,
         priority: Priority,
-        chosen: Option<bool>,
     ) -> Element<'a, UiMessage> {
-        let kit = &self.kit();
         let id = self.id();
-        let state = self.state;
-        let ui = &state.domains.ui.state;
-        let layout = &ui.scaled_layout;
-        let display = &state.domains.settings.display;
-        let uuid = *member.media_id.as_uuid();
-        let identity = format!("collection:{id}:{}", member.item_key);
-        let instance = PosterInstanceKey::standalone(uuid)
-            .with_owner(PosterOwner::Collection)
-            .with_item_identity(Some(identity));
-        let plays = member.action.is_some()
-            && matches!(
-                member.media_id,
-                MediaID::Movie(_) | MediaID::Series(_)
-            );
-        let opens = |play| -> UiMessage {
+        let key = &member.item_key;
+        let chosen = self
+            .workspace
+            .filter(|w| w.is_editing())
+            .map(|w| w.is_selected(key));
+        let opens = |play| {
             CollectionsMessage::MemberAction {
                 collection_id: id,
-                item_key: member.item_key.clone(),
+                item_key: key.clone(),
                 play,
             }
             .into()
         };
-        // Only what can be played has a menu on its back. Both sides keep the
-        // same identity, also when a title is here twice.
-        let poster = ImageFor::for_instance(instance.clone())
-            .placeholder(member_icon(member.media_id))
-            .iid(iid)
-            .skip_request(iid.is_none())
-            .request_size(ImageSize::Poster(display.library_poster_quality))
-            .display_size(layout.poster_width, layout.poster_height)
-            .radius(layout.corner_radius)
-            .tight_bounds()
-            .priority(priority)
-            .hover_scale_enabled(false)
-            .with_animation_config(&state.runtime_config.animation_config())
-            .reduce_motion(display.reduce_poster_motion)
-            .is_hovered(ui.hovered_media_id.as_ref() == Some(&instance));
-        let (poster, menu) = if plays {
-            let (poster, menu) =
-                poster.on_play(opens(true)).desktop_poster(state);
-            (poster, Some(menu))
-        } else {
-            (poster, None)
-        };
-        let front = poster.front();
-        let artwork = poster.artwork(!state.interface_mode.is_tenfoot());
-        // While titles are chosen, the control for it takes this line's place.
-        let words = chosen.is_none().then(|| {
-            label(kit, remark(member))
-                .size(Type::Small)
-                .ink(Ink::Dim)
-                .width(layout.poster_width)
-        });
-        let corner = layout.corner_radius;
-        let body = Column::new()
-            .push(framed(kit, chosen == Some(true), corner, artwork))
-            .push(self.name(member))
-            .push(words)
-            .spacing(kit.px(space::SMALL))
-            .width(layout.poster_width);
-        let card: Element<'a, UiMessage> = if member.action.is_some() {
-            // The keyboard stays on the card when it turns over. On its back
-            // only the commands there take a press.
-            let card = button(body)
-                .padding(0)
-                .on_press_maybe(front.then(|| opens(false)))
-                .style(theme::Button::MediaCard.style());
-            let key = &member.item_key;
-            let target = collections::collection_occurrence_focus_id(id, key);
-            let scale = ui.size_provider.scale;
-            let message = opens(false);
-            let card = media_card(card, message, scale, target, menu, corner);
+        // Keep the name and any custom caption saved with this occurrence.
+        summary.title.clone_from(&member.title);
+        let card = grid::bound_summary_poster(
+            self.state,
+            member.media_id,
+            summary,
+            priority,
+            None,
+            grid::SummaryActions {
+                instance: self.instance(member),
+                play: opens(true),
+                details: opens(false),
+                selected: chosen.unwrap_or_else(|| {
+                    member_selected(self.state, &member.item_key)
+                }),
+                subtitle: (member.subtitle != member.media_kind
+                    && !member.subtitle.trim().is_empty())
+                .then(|| member.subtitle.clone()),
+            },
+        );
+        // The poster is a single keyboard stop for both mouse targets.
+        let card = container(
             container(card)
-                .id(collections::collection_action_focus_id(id, key, false))
-                .into()
-        } else {
-            body.into()
-        };
-        let card = iced::widget::mouse_area(card)
-            .on_enter(InteractionMessage::MediaHovered(instance.clone()).into())
-            .on_exit(InteractionMessage::MediaUnhovered(instance).into());
+                .id(collections::collection_action_focus_id(id, key, true)),
+        )
+        .id(collections::collection_action_focus_id(id, key, false));
         match chosen {
             Some(on) => column![card, self.select(member, on)]
-                .spacing(kit.px(space::SMALL))
+                .align_x(Alignment::Center)
+                .spacing(self.kit().px(space::SMALL))
                 .into(),
             None => card.into(),
         }

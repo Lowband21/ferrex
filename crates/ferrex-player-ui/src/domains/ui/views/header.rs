@@ -493,10 +493,15 @@ fn destination_selected(
             ))
 }
 
-fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
+fn primary_scan_indicator(
+    state: &State,
+    cell: Option<f32>,
+) -> Option<Element<'_, UiMessage>> {
     let count = state.domains.library.state.active_scans.len();
     (count != 0).then(|| {
-        hint_tooltip(
+        let badge = if let Some(width) = cell {
+            container(icon_text_with_size(Icon::FileScan, 16.)).center_x(width)
+        } else {
             container(
                 row![
                     icon_text_with_size(Icon::FileScan, 16.0),
@@ -508,7 +513,9 @@ fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
                 .align_y(iced::Alignment::Center),
             )
             .padding([0, 12])
-            .style(theme::Container::HeaderAccent.style()),
+        };
+        hint_tooltip(
+            badge.style(theme::Container::HeaderAccent.style()),
             text(format!("{count} scans in progress")),
             tooltip::Position::Bottom,
             state.domains.ui.state.size_provider.scale,
@@ -640,7 +647,7 @@ pub(super) fn header_icon<'a>(
     width: f32,
 ) -> Element<'a, UiMessage> {
     let control = button(
-        container(icon_text_with_size(icon, 22.0 * scale))
+        container(icon_text_with_size(icon, (22.0 * scale).min(width * 0.75)))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )
@@ -676,20 +683,38 @@ pub(super) fn header_icon<'a>(
 }
 fn desktop_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let content = iced::widget::responsive(move |bounds| {
-        let (navigation, tools) = desktop_primary_parts(
-            state,
-            bounds.width < 820.0 * state.domains.ui.state.size_provider.scale,
-        );
+        let scale = state.domains.ui.state.size_provider.scale;
+        let connections =
+            matches!(
+                state.domains.ui.state.view,
+                ViewState::CollectionDetail { .. }
+            ) && !state.domains.search.state.presentation.is_overlay();
+
+        // A full row at the minimum window size can lose Account or Cast,
+        // especially when Back and Connections are both present. Keep the
+        // full target height and share the width between the actual icons.
+        let buttons = primary_destinations(state).len()
+            + 5
+            + usize::from(primary_back(state))
+            + usize::from(connections);
+        let scan =
+            usize::from(!state.domains.library.state.active_scans.is_empty());
+        let compact_cell = 40. * scale;
+        let tight = bounds.width < compact_cell * (buttons + 2 * scan) as f32;
+        let cell = (bounds.width / (buttons + scan) as f32)
+            .floor()
+            .max(1.)
+            .min(compact_cell);
+        let (navigation, tools) = if tight {
+            primary_cells(state, cell, true)
+        } else {
+            desktop_primary_parts(state, bounds.width < 820. * scale)
+        };
         let mut header = row![navigation, Space::new().width(Length::Fill)];
-        if matches!(
-            state.domains.ui.state.view,
-            ViewState::CollectionDetail { .. }
-        ) && !state.domains.search.state.presentation.is_overlay()
-        {
-            let scale = state.domains.ui.state.size_provider.scale;
+        if connections {
             header = header.push(connection_button(
                 scale,
-                40. * scale,
+                cell,
                 actual_height(state),
                 bounds.width > 950. * scale,
             ));
@@ -724,15 +749,10 @@ pub(super) fn desktop_primary_parts<'a>(
 ) -> (Element<'a, UiMessage>, Element<'a, UiMessage>) {
     let scale = state.domains.ui.state.size_provider.scale;
     let width = if compact { 40.0 } else { 64.0 } * scale;
-    let editor = matches!(state.domains.ui.state.view, ViewState::Search(_))
-        || state.domains.search.state.presentation.is_overlay();
-    let builder = state.domains.ui.state.search_sessions.workspace.builder();
-    let active = if editor {
-        builder.then_some(Destination::Collections)
-    } else {
-        crate::domains::ui::shell_ui::destinations::active(state)
-    };
-    let mut navigation = row![];
+    primary_cells(state, width, false)
+}
+
+fn primary_back(state: &State) -> bool {
     // The editor toolbar already has Back, including while reviewing picks.
     // A detached window owns only its Close button.
     use crate::domains::{
@@ -745,7 +765,25 @@ pub(super) fn desktop_primary_parts<'a>(
         }
         _ => false,
     };
-    if state.domains.ui.state.navigation.depth() > 1 && !editor_back {
+    state.domains.ui.state.navigation.depth() > 1 && !editor_back
+}
+
+fn primary_cells(
+    state: &State,
+    width: f32,
+    compact_scan: bool,
+) -> (Element<'_, UiMessage>, Element<'_, UiMessage>) {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let editor = matches!(state.domains.ui.state.view, ViewState::Search(_))
+        || state.domains.search.state.presentation.is_overlay();
+    let builder = state.domains.ui.state.search_sessions.workspace.builder();
+    let active = if editor {
+        builder.then_some(Destination::Collections)
+    } else {
+        crate::domains::ui::shell_ui::destinations::active(state)
+    };
+    let mut navigation = row![];
+    if primary_back(state) {
         navigation = navigation.push(header_icon(
             Icon::ArrowLeft,
             "Back",
@@ -805,7 +843,9 @@ pub(super) fn desktop_primary_parts<'a>(
             width
         ),
     ];
-    if let Some(scans) = primary_scan_indicator(state) {
+    if let Some(scans) =
+        primary_scan_indicator(state, compact_scan.then_some(width))
+    {
         tools = tools.push(scans);
     }
     tools = tools.push(header_icon(
@@ -879,4 +919,74 @@ pub(super) fn picker_elide(label: &str, width: f32, size: f32) -> String {
         size,
         iced::Font::with_name("Inter"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domains::ui::{collections::hydration, shell_ui::navigation},
+        infra::design_tokens::{ScalingContext, SizeProvider},
+        testing::stage::Stage,
+    };
+    use iced::widget::Id;
+
+    #[tokio::test]
+    async fn channels_and_collection_details_keep_the_last_tools_at_minimum_width()
+     {
+        let (mut state, id, _) = hydration::tests::fixture(1).await;
+        state.window_size = iced::Size::new(400., 360.);
+        drop(navigation::bind(&mut state));
+        state.domains.ui.state.view = ViewState::Channels;
+        for detail in [false, true] {
+            if detail {
+                drop(navigation::open(
+                    &mut state,
+                    ViewState::CollectionDetail { collection_id: id },
+                    None,
+                ));
+                assert!(primary_back(&state));
+            }
+            let mut stage = Stage::new(400., 360.);
+            for scale in [1., 1.5] {
+                state.domains.ui.state.size_provider = SizeProvider::new(
+                    ScalingContext::new().with_user_scale(scale),
+                );
+                for name in [
+                    "global-Back",
+                    "global-Connections",
+                    "remote-open",
+                    "global-Account",
+                ] {
+                    if !detail
+                        && matches!(name, "global-Back" | "global-Connections")
+                    {
+                        continue;
+                    }
+                    let rect = stage
+                        .find(view_header(&state), Id::from(name))
+                        .expect(name);
+                    assert!(
+                        rect.width >= 32. && rect.x + rect.width <= 400.01,
+                        "{name} at {scale} was {rect:?}"
+                    );
+                    if name == "global-Account" {
+                        let _ = stage.point(
+                            view_header(&state),
+                            rect.center_x(),
+                            rect.center_y(),
+                        );
+                        let mut events = stage.press(view_header(&state));
+                        events.extend(stage.release(view_header(&state)));
+                        assert!(events.iter().any(|m| matches!(
+                            m,
+                            UiMessage::Settings(
+                                SettingsUiMessage::ShowSettings
+                            )
+                        )));
+                    }
+                }
+            }
+        }
+    }
 }

@@ -82,7 +82,7 @@ impl Default for ViewPreferences {
         Self {
             browse: ViewMode::Posters,
             libraries: HashMap::new(),
-            collections: ViewMode::Wide,
+            collections: ViewMode::Posters,
             channels: ViewMode::Wide,
         }
     }

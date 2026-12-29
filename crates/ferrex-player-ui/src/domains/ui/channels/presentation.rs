@@ -12,6 +12,7 @@ use crate::domains::ui::views::components::metadata::{fact, media_icon};
 use crate::{
     domains::ui::theme, infra::design_tokens::surfaces::SurfaceTokens,
 };
+use ferrex_model::MediaID;
 use ferrex_player_kit::{Icon, item, menu, picture, popup, tone, word};
 pub use finite_tenfoot::{finite_tenfoot_preferred_focus, finite_tenfoot_view};
 use iced::{
@@ -1545,12 +1546,27 @@ fn entry_row_with_mode<'a>(
 ) -> Element<'a, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let c = authoring::personal::PresentationContext::new(state);
-    let (poster, identity) = c.programme_poster(
-        entry.media_id,
-        format!("channel-occurrence:{}", entry.occurrence_id),
-        if tenfoot { 120. } else { 76. },
-    );
     let narrow = c.bounds.width < c.scale(if tenfoot { 760. } else { 650. });
+    let images = super::programme_art::programme(state, entry.media_id);
+    let (title, episode) = images.lineup_title(&entry.title);
+    let identity = episode.unwrap_or_else(|| {
+        match entry.media_id {
+            MediaID::Movie(_) => "Movie",
+            MediaID::Episode(_) => "Episode",
+            MediaID::Series(_) => "Series",
+            _ => "Media",
+        }
+        .to_owned()
+    });
+    let feature = (current && !narrow && !tenfoot)
+        .then(|| {
+            images.backdrop(
+                state,
+                state.domains.ui.state.channels.selected,
+                c.scale(680.),
+            )
+        })
+        .flatten();
     let mut details = vec![
         fact(media_icon(entry.media_id), identity),
         fact(Icon::Clock, duration(entry.duration_ms)),
@@ -1561,7 +1577,7 @@ fn entry_row_with_mode<'a>(
     let mut description = column![
         label(
             state,
-            &entry.title,
+            title,
             if tenfoot {
                 28.0
             } else if current {
@@ -1631,8 +1647,35 @@ fn entry_row_with_mode<'a>(
     ]
     .spacing(c.scale(14.))
     .align_y(Alignment::Center);
-    if !narrow {
-        body = body.push(poster);
+    if !tenfoot && c.bounds.width < c.scale(370.) {
+        let banner = iced::widget::responsive(move |size| {
+            images.tile(
+                state,
+                ("lineup", entry.occurrence_id),
+                &entry.title,
+                size,
+            )
+        })
+        .height(c.scale(88.));
+        description = column![banner, description]
+            .spacing(c.scale(9.))
+            .width(Length::Fill);
+    } else if feature.is_none() && (!narrow || c.bounds.width >= c.scale(370.))
+    {
+        let width = c.scale(if narrow {
+            96.
+        } else if tenfoot || current {
+            218.
+        } else {
+            154.
+        });
+        let tile = images.tile(
+            state,
+            ("lineup", entry.occurrence_id),
+            &entry.title,
+            Size::new(width, width * 9. / 16.),
+        );
+        body = body.push(tile);
     }
     let action = lineup::Programme::target(s, entry);
     if let Some(target) = action
@@ -1645,7 +1688,7 @@ fn entry_row_with_mode<'a>(
             !s.busy && s.commands.pending.is_none(),
             false,
         );
-        if narrow {
+        if narrow || feature.is_some() {
             body = body.push(description.push(details));
         } else {
             body = body.push(description).push(details);
@@ -1655,6 +1698,28 @@ fn entry_row_with_mode<'a>(
             description = description.push(c.muted("OK for details", 21.));
         }
         body = body.push(description);
+    }
+    if let Some(art) = feature {
+        let content = row![
+            container(body)
+                .padding(c.scale(20.))
+                .width(Length::FillPortion(6)),
+            iced::widget::Space::new()
+                .width(Length::FillPortion(5))
+                .height(c.scale(178.))
+        ]
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+        let background = art.backdrop(
+            ("lineup", entry.occurrence_id),
+            0.55,
+            c.scale(1.),
+            c.scale(8.),
+        );
+        return iced::widget::Stack::new()
+            .push(content)
+            .push_under(background)
+            .into();
     }
     container(body)
         .padding(c.scale(if tenfoot { 18. } else { 12. }))

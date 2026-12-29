@@ -17,6 +17,11 @@ use iced::{
 pub enum ReflectionAxis {
     Below,
     Beside,
+    /// Keep a calm reading area on the left, then reveal the picture at
+    /// its original proportions. A value of 1 softens the entire surface.
+    Backdrop {
+        text_end: f32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -24,6 +29,8 @@ pub struct ReflectedArtwork {
     pub handle: Handle,
     pub id: u64,
     pub axis: ReflectionAxis,
+    /// The editor's crop in normalized source coordinates, before cover-fit.
+    pub crop: Option<Rectangle>,
     /// Height of sharp artwork for Below, width for Beside, in logical pixels.
     pub extent: f32,
     pub blur_radius: f32,
@@ -43,19 +50,33 @@ impl Program<UiMessage> for ReflectedArtwork {
         bounds: Rectangle,
     ) -> PosterPrimitive {
         ensure_batch_registration();
-        let (axis, length, cross) = match self.axis {
-            ReflectionAxis::Below => (1.0, bounds.height, bounds.width),
-            ReflectionAxis::Beside => (2.0, bounds.width, bounds.height),
+        let (axis, split, side, text_end) = match self.axis {
+            ReflectionAxis::Below => (
+                1.0,
+                self.extent / bounds.height.max(1.),
+                self.extent.min(bounds.width),
+                0.0,
+            ),
+            ReflectionAxis::Beside => (
+                2.0,
+                self.extent / bounds.width.max(1.),
+                self.extent.min(bounds.height),
+                0.0,
+            ),
+            ReflectionAxis::Backdrop { text_end } => {
+                (3.0, 1.0, bounds.width.min(bounds.height), text_end)
+            }
         };
         PosterPrimitive {
             id: self.id,
             handle: self.handle.clone(),
             artwork: [
                 axis,
-                (self.extent / length.max(1.0)).clamp(0.0, 1.0),
-                self.blur_radius / self.extent.min(cross).max(1.0),
-                0.0,
+                split.clamp(0.0, 1.0),
+                self.blur_radius / side.max(1.0),
+                text_end,
             ],
+            artwork_crop: self.crop,
             radius: self.corner,
             animation: PosterAnimationType::None,
             load_time: None,

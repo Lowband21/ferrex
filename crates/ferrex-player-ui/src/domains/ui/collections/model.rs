@@ -3,7 +3,8 @@
 //! Navigation, layout preference, artwork and playback remain shell-owned.
 //! No projection of visible rows is a replacement membership definition.
 use ferrex_core::api::types::collections::{
-    CollectionDetail, CollectionMember, CollectionMemberAvailabilityStatus,
+    CollectionDetail, CollectionMediaKind, CollectionMember,
+    CollectionMemberAvailabilityStatus,
 };
 
 /// Availability projection shared by rendering and visible-member actions.
@@ -40,13 +41,16 @@ pub enum CollectionViewOrder {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CollectionViewState {
     pub title_query: String,
+    pub media_kind: Option<CollectionMediaKind>,
     pub order: CollectionViewOrder,
 }
 
 impl CollectionViewState {
+    pub fn filtered(&self) -> bool {
+        self.media_kind.is_some() || !self.title_query.trim().is_empty()
+    }
     pub fn permits_reorder(&self) -> bool {
-        self.title_query.trim().is_empty()
-            && self.order == CollectionViewOrder::Saved
+        !self.filtered() && self.order == CollectionViewOrder::Saved
     }
 }
 

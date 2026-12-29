@@ -28,11 +28,22 @@ pub(crate) fn wide_actions<'a>(
     play_label: &'static str,
     command: impl Fn(WideAction) -> Option<(String, UiMessage)>,
 ) -> Element<'a, UiMessage> {
+    wide_actions_with_details(state, play_label, "Details", command)
+}
+
+/// A failed collection read offers Retry in place of Details. The original
+/// occurrence's focus ID stays on that action while its label changes.
+pub(crate) fn wide_actions_with_details<'a, I: Into<iced::widget::Id>>(
+    state: &'a State,
+    play_label: &'static str,
+    details_label: &'static str,
+    command: impl Fn(WideAction) -> Option<(I, UiMessage)>,
+) -> Element<'a, UiMessage> {
     let mut controls =
         row![].spacing(state.domains.ui.state.size_provider.scale(8.));
     for (action, label) in [
         (WideAction::Play, play_label),
-        (WideAction::Details, "Details"),
+        (WideAction::Details, details_label),
         (WideAction::Save, "Save"),
     ] {
         if let Some((id, message)) = command(action) {
@@ -50,7 +61,7 @@ pub(crate) fn wide_actions<'a>(
 
 pub(crate) fn wide_action<'a>(
     state: &'a State,
-    id: String,
+    id: impl Into<iced::widget::Id>,
     label: &'static str,
     primary: bool,
     message: UiMessage,
@@ -262,6 +273,36 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     actions: Element<'a, UiMessage>,
     sweep: Option<cursor::Sweep>,
 ) -> Element<'a, UiMessage> {
+    wide_card_with_art(
+        state,
+        card,
+        geometry,
+        WideArt {
+            poster: poster_iid,
+            still: None,
+        },
+        priority,
+        actions,
+        sweep,
+    )
+}
+
+/// Some individual episodes have a still in addition to their series art.
+/// Request it as a thumbnail, never as a catalogue backdrop.
+pub(crate) struct WideArt {
+    pub poster: Option<uuid::Uuid>,
+    pub still: Option<uuid::Uuid>,
+}
+
+pub(crate) fn wide_card_with_art<'a>(
+    state: &'a State,
+    card: LibraryCard,
+    geometry: SurfaceGeometry,
+    pictures: WideArt,
+    priority: ferrex_core::player_prelude::Priority,
+    actions: Element<'a, UiMessage>,
+    sweep: Option<cursor::Sweep>,
+) -> Element<'a, UiMessage> {
     let poster_identity = format!("library-wide:{}", card.key.0);
     wide_card_content(
         state,
@@ -275,9 +316,10 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
             metadata: card.metadata,
             synopsis: card.synopsis,
             backdrop: card.backdrop,
+            still: pictures.still,
         },
         geometry,
-        poster_iid,
+        pictures.poster,
         Some(priority),
         actions,
     )
@@ -320,6 +362,7 @@ pub(crate) fn wide_discovery_card<'a>(
             },
             synopsis: item.reason.clone(),
             backdrop: item.backdrop_iid,
+            still: None,
         },
         geometry,
         item.poster_iid,
@@ -374,6 +417,7 @@ struct WideCardContent {
     metadata: String,
     synopsis: Option<String>,
     backdrop: Option<uuid::Uuid>,
+    still: Option<uuid::Uuid>,
 }
 
 fn wide_card_content<'a>(
@@ -443,19 +487,24 @@ fn wide_card_content<'a>(
     } else {
         plane.into()
     };
-    let artwork: Element<'a, UiMessage> = card
-        .backdrop
-        .filter(|_| card.media_id.is_some())
-        .and_then(|iid| {
-            let request = ImageRequest::new(
-                iid,
-                ImageSize::Backdrop(super::wide_images::backdrop_size(
-                    state,
+    let scene =
+        card.still
+            .map(|iid| (iid, ImageSize::thumbnail()))
+            .or_else(|| {
+                let iid = card.backdrop?;
+                Some((
                     iid,
-                    geometry.card_width,
-                )),
-            )
-            .with_priority(priority);
+                    ImageSize::Backdrop(super::wide_images::backdrop_size(
+                        state,
+                        iid,
+                        geometry.card_width,
+                    )),
+                ))
+            });
+    let artwork: Element<'a, UiMessage> = scene
+        .filter(|_| card.media_id.is_some())
+        .and_then(|(iid, size)| {
+            let request = ImageRequest::new(iid, size).with_priority(priority);
             if let Some((handle, _, _)) =
                 state.image_service.take_loaded_entry(&request)
             {
@@ -483,6 +532,7 @@ fn wide_card_content<'a>(
                 let mut hash = std::collections::hash_map::DefaultHasher::new();
                 card.reflection_key.hash(&mut hash);
                 iced::widget::shader(ReflectedArtwork {
+                    crop: None,
                     handle,
                     id: hash.finish(),
                     axis: ReflectionAxis::Below,

@@ -166,6 +166,7 @@ impl Program<UiMessage> for PosterProgram {
             id: self.id,
             handle: self.handle.clone(),
             artwork: [0.0; 4],
+            artwork_crop: None,
             radius,
             animation: self.animation,
             load_time: self.load_time,

@@ -299,10 +299,18 @@ fn follow(
         return focus;
     }
     retained.scroll_y = y;
-    Task::batch([
-        focus,
-        scroll_to(retained.scroll_id.clone(), AbsoluteOffset { x: 0.0, y }),
-    ])
+    let scroll =
+        scroll_to(retained.scroll_id.clone(), AbsoluteOffset { x: 0.0, y });
+    // A controller-driven scroll can be applied without a pointer viewport
+    // event. Demand the new window while its last visible row still has focus.
+    if matches!(surface, SurfaceId::Collection(_)) {
+        return Task::batch([
+            focus,
+            scroll,
+            crate::domains::ui::collections::presentation_changed(state),
+        ]);
+    }
+    Task::batch([focus, scroll])
 }
 
 pub fn input(

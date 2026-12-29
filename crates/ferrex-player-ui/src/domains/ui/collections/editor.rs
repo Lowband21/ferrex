@@ -284,7 +284,7 @@ impl CollectionWorkspace {
         }
         if !self.view.permits_reorder() {
             return Err(
-                "Move is available in Saved order with no title filter",
+                "Choose Saved order and clear all filters before moving a title",
             );
         }
         let draft = self.membership_draft()?;

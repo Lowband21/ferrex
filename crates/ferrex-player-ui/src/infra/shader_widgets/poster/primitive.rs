@@ -28,6 +28,7 @@ pub struct PosterPrimitive {
     pub handle: Handle,
     /// Zero for posters; otherwise the reflected artwork material parameters.
     pub artwork: [f32; 4],
+    pub artwork_crop: Option<iced::Rectangle>,
     pub radius: f32,
     pub animation: PosterAnimationType,
     pub load_time: Option<Instant>,
@@ -102,6 +103,7 @@ impl BatchPrimitive for PosterPrimitive {
             id: self.id,
             handle: self.handle.clone(),
             artwork: self.artwork,
+            artwork_crop: self.artwork_crop,
             // Use renderer-provided bounds so batched instances inherit scroll/scale transforms.
             bounds: transformed_bounds,
             radius: self.radius,
