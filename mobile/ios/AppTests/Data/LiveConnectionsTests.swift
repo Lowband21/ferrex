@@ -487,6 +487,60 @@ final class LiveConnectionsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCreditDrawerRevealsTheTopWithoutShrinkingThePoster() throws {
+        let now = Date()
+        for end: CGFloat in [0, 120] {
+            XCTAssertNil(CreditDrawer.Travel(from: 120 - end, to: end, now: now, reduced: true))
+        }
+        let opening = try XCTUnwrap(CreditDrawer.Travel(from: 0, to: 120, now: now, reduced: false))
+        let turn = now.addingTimeInterval(opening.duration / 3)
+        let partial = opening.height(at: turn)
+        XCTAssertGreaterThan(partial, 0)
+        XCTAssertLessThan(partial, 120)
+        let closing = try XCTUnwrap(CreditDrawer.Travel(from: partial, to: 0, now: turn, reduced: false))
+        XCTAssertEqual(closing.height(at: turn), partial)
+        let again = turn.addingTimeInterval(closing.duration / 2)
+        let edge = closing.height(at: again)
+        XCTAssertGreaterThan(edge, 0)
+        XCTAssertLessThan(edge, partial)
+        let reopening = try XCTUnwrap(CreditDrawer.Travel(from: edge, to: 120, now: again, reduced: false))
+        XCTAssertEqual(reopening.height(at: again), edge)
+        XCTAssertEqual(reopening.height(at: again.addingTimeInterval(reopening.duration + 0.01)), 120)
+        XCTAssertNil(CreditDrawer.Travel(from: nil, to: 120, now: now, reduced: false))
+        XCTAssertNil(CreditDrawer.Travel(from: 120, to: 120, now: now, reduced: false))
+        XCTAssertEqual(closing.height(at: turn.addingTimeInterval(closing.duration + 0.01)), 0)
+        XCTAssertEqual(opening.height(at: now.addingTimeInterval(opening.duration + 0.01)), 120)
+        // A marker 30 points from the top travels only the short distance
+        // out of the seam. Scaling the whole poster would move it to 15.
+        func render(_ amount: CGFloat) throws -> CGImage {
+            let view = Color.white.frame(width: 90, height: 120)
+                .overlay(alignment: .top) { Color.black.frame(height: 8).offset(y: 30) }
+                .modifier(CreditDrawer(height: 120 * amount, lift: 12 * (1 - amount)))
+                .frame(width: 90, height: 120, alignment: .top)
+                .background(Color.black)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            return try XCTUnwrap(renderer.cgImage)
+        }
+        func light(_ image: CGImage, at y: Int) throws -> Bool {
+            let sample = try XCTUnwrap(image.cropping(to: CGRect(x: 42, y: y, width: 1, height: 1)))
+            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                                  bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(),
+                                                  bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return try XCTUnwrap(context.data).load(as: UInt8.self) > 128
+        }
+        let half = try render(0.5)
+        XCTAssertEqual(half.height, 120)
+        XCTAssertTrue(try light(half, at: 16))
+        XCTAssertFalse(try light(half, at: 27))
+        XCTAssertTrue(try light(half, at: 52))
+        XCTAssertFalse(try light(half, at: 70))
+        XCTAssertFalse(try light(render(0), at: 4))
+        XCTAssertTrue(try light(render(1), at: 114))
+    }
+
     private let pagePath = "api/v1/discovery/connections"
     private let followPath = "api/v1/discovery/interests"
 
@@ -798,8 +852,10 @@ final class LiveConnectionsTests: XCTestCase {
             VStack(alignment: .leading, spacing: 0) {
                 DetailRailView(rail: crew, images: nil, canLaunch: true, open: { _ in }, play: { _ in },
                                creditSource: editor, attached: true)
-                DetailCreditRow(source: editor, credits: credits, result: .matches(row),
-                                images: store.images, page: proxy, viewport: CGSize(width: 390, height: 844))
+                CreditSlot(face: CreditFace(editor, .matches(row), credits), gap: DetailRailView.creditGap) { face, settled in
+                    DetailCreditRow(face: face, images: store.images, page: proxy,
+                                    viewport: CGSize(width: 390, height: 844), settled: settled)
+                }
             }
             .padding(.horizontal, 16)
             .environment(\.dynamicTypeSize, .large)
@@ -817,6 +873,7 @@ final class LiveConnectionsTests: XCTestCase {
         restored.restored()
         XCTAssertEqual(try visit([cast, crew]).section, .crew)
         try visit([cast, crew]).choose(nil)
+        XCTAssertFalse(restored.current)
         XCTAssertNil(try visit([cast, crew]).section)
         XCTAssertNil(try visit([crew]).section)
         XCTAssertNil(try visit([]).section)
@@ -875,7 +932,7 @@ final class LiveConnectionsTests: XCTestCase {
                              (.accessibility2, CGSize(width: 320, height: 600)),
                              (.large, CGSize(width: 720, height: 312))] {
             let view = ScrollViewReader { proxy in
-                DetailCreditRow(source: credit, credits: credits, result: .matches(work),
+                DetailCreditRow(face: CreditFace(credit, .matches(work), credits),
                                 images: store.images, page: proxy, viewport: size)
                     .environment(\.dynamicTypeSize, type)
                     .padding(.horizontal, 16)

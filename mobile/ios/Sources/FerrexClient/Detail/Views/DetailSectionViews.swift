@@ -222,6 +222,7 @@ private struct DetailPortraitBounds: PreferenceKey {
 /// A horizontal rail: sibling episodes (stills), credits (profiles) or
 /// related titles (text cards, DET-05). Bounded by the planner (DET-04).
 struct DetailRailView: View {
+    static let creditGap: CGFloat = 16
     let rail: DetailRail
     let images: (any DetailImageSource)?
     let canLaunch: Bool
@@ -256,7 +257,6 @@ struct DetailRailView: View {
                 .onChange(of: selectedID) { _, id in reveal(id, proxy, animated: true) }
             }
         }
-        .padding(.bottom, attached ? 16 : 0)
         .overlayPreferenceValue(DetailPortraitBounds.self) { bounds in
             if attached, let bounds { connector(bounds) }
         }
@@ -267,7 +267,7 @@ struct DetailRailView: View {
     private func connector(_ bounds: Anchor<CGRect>) -> some View {
         GeometryReader { proxy in
             let item = proxy[bounds]
-            let end = proxy.size.height
+            let end = proxy.size.height + Self.creditGap
             if item.midX >= 4 && item.midX <= proxy.size.width - 4 && end > item.maxY {
                 Path { line in
                     line.move(to: CGPoint(x: item.midX, y: item.maxY + 3))

@@ -252,24 +252,33 @@ struct DetailScreen: View {
                                open: { model.open($0, in: rail) }, play: { model.play($0) })
             }
         }
-        let result = source.flatMap { credits.visible($0) }
-        if let source, source.section == nil, let store, let result {
-            DetailCreditRow(source: source, credits: credits, result: result,
-                            images: store.images, page: page, viewport: viewport,
-                            detailImages: images, work: content.title)
+        let people = rails.dropFirst(episodeSections.count)
+        let credit = source.flatMap { source in
+            credits.visible(source).map { CreditFace(source, $0, credits) }
         }
-        ForEach(rails.dropFirst(episodeSections.count)) { rail in
-            let attached = rail.kind == source?.section && result != nil
+        if !people.isEmpty || credit != nil {
             VStack(alignment: .leading, spacing: 0) {
-                DetailRailView(rail: rail, images: images, canLaunch: model.canLaunch,
-                               launchBlocked: model.launchBlocked,
-                               open: { model.open($0, in: rail) }, play: { model.play($0) },
-                               creditSource: source, attached: attached)
-                    .zIndex(1)
-                if attached, let source, let store, let result {
-                    DetailCreditRow(source: source, credits: credits, result: result,
-                                    images: store.images, page: page, viewport: viewport,
-                                    detailImages: images, work: content.title)
+                if let store, source != nil {
+                    CreditSlot(face: source?.section == nil ? credit : nil) { face, settled in
+                        DetailCreditRow(face: face, images: store.images, page: page, viewport: viewport,
+                                        detailImages: images, work: content.title, settled: settled)
+                            .padding(.bottom, people.isEmpty ? 0 : 18)
+                    }
+                }
+                ForEach(people) { rail in
+                    let attached = rail.kind == source?.section && credit != nil
+                    DetailRailView(rail: rail, images: images, canLaunch: model.canLaunch,
+                                   launchBlocked: model.launchBlocked,
+                                   open: { model.open($0, in: rail) }, play: { model.play($0) },
+                                   creditSource: source, attached: attached)
+                        .padding(.top, rail.id == people.first?.id ? 0 : 18)
+                        .zIndex(1)
+                    if let store, source != nil, rail.card == .profile {
+                        CreditSlot(face: attached ? credit : nil, gap: DetailRailView.creditGap) { face, settled in
+                            DetailCreditRow(face: face, images: store.images, page: page, viewport: viewport,
+                                            detailImages: images, work: content.title, settled: settled)
+                        }
+                    }
                 }
             }
         }

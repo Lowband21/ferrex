@@ -1,52 +1,212 @@
 import SwiftUI
 
+/// Hold on to the presentation of the last admitted row just long enough
+/// to slide it shut. Each action still has its original, revocable ticket.
+struct CreditFace {
+    let source: DetailCreditSource
+    let result: DetailCredits.Result
+    let profile: MediaConnections.Profile?
+    let posters: [BrowseDetailRoute: ConnectionEntry]
+
+    @MainActor
+    init(_ source: DetailCreditSource, _ result: DetailCredits.Result, _ credits: DetailCredits) {
+        self.source = source
+        self.result = result
+        profile = credits.profile(source)
+        var links = [BrowseDetailRoute: ConnectionEntry]()
+        if case .matches(let matches) = result {
+            for film in matches.films { links[film.id] = credits.poster(film, for: source) }
+        }
+        posters = links
+    }
+
+    var loading: Bool {
+        if case .loading = result { return true }
+        return false
+    }
+}
+
+/// The page and the clip use the same height on every frame. Neither
+/// the covers nor the text interpolate between two different layouts.
+struct CreditDrawer: ViewModifier {
+    let height: CGFloat?
+    let lift: CGFloat
+
+    struct Travel {
+        let began: Date
+        let from: CGFloat
+        let to: CGFloat
+        let duration: TimeInterval
+
+        init?(from: CGFloat?, to: CGFloat, now: Date, reduced: Bool) {
+            guard let from, from != to, !reduced else { return nil }
+            self.from = from
+            self.to = to
+            began = now
+            duration = to == 0 ? 0.18 : (from == 0 ? 0.24 : 0.17)
+        }
+
+        func height(at now: Date) -> CGFloat {
+            let t = CGFloat(min(1, max(0, now.timeIntervalSince(began) / duration)))
+            if t >= 1 { return to }
+            let amount = to == 0 ? t * t * (3 - 2 * t) : 1 - pow(1 - t, 3)
+            return from + (to - from) * amount
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .offset(y: -lift)
+            .frame(height: height, alignment: .top)
+            .padding(.horizontal, 16)
+            .clipped()
+            .contentShape(.interaction, Rectangle())
+            .overlay(alignment: .bottom) {
+                if lift > 0 && height != 0 {
+                    Rectangle().fill(DetailPalette.line).frame(height: 1)
+                }
+            }
+            .padding(.horizontal, -16)
+    }
+}
+
+/// Keep a stable place below each portrait rail. Cancel travel on Back or
+/// loss of access. Retarget from the visible edge when the viewer taps again.
+struct CreditSlot<Body: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let face: CreditFace?
+    var gap: CGFloat = 0
+    @ViewBuilder let row: (CreditFace, Bool) -> Body
+    @State private var last: CreditFace?
+    @State private var target: CGFloat?
+    @State private var travel: CreditDrawer.Travel?
+
+    private struct Measurement: Equatable {
+        let key: DetailCreditSource.Key?
+        let loading: Bool
+        let reduced: Bool
+        let height: CGFloat
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: travel == nil)) { tick in
+            let instant = reduced || face?.source.reveal != nil || face?.source.relatedReturn != nil
+            let height = instant ? nil : travel?.height(at: tick.date) ?? target
+            let full = max(travel?.from ?? 0, target ?? 0, 1)
+            let lift = instant || travel == nil ? 0 : 12 * max(0, 1 - (height ?? 0) / full)
+            VStack(spacing: 0) {
+                if let visible = face ?? (instant ? nil : last), visible.source.titleCurrent {
+                    let settled = travel == nil && face?.source.key == last?.source.key
+                        && face?.loading == last?.loading
+                    row(visible, settled)
+                }
+            }
+            .allowsHitTesting(face != nil)
+            .accessibilityHidden(face == nil)
+            .onGeometryChange(for: Measurement.self) { proxy in
+                Measurement(key: face?.source.key, loading: face?.loading == true,
+                            reduced: reduced, height: proxy.size.height)
+            } action: { measured in
+                guard face?.source.key == measured.key else { return }
+                if let face {
+                    let source = face.source
+                    last = face
+                    // Wait for a replacement in the same row at its old height.
+                    let end = measured.loading ? max(target ?? 0, measured.height) : measured.height
+                    move(to: end, immediately: source.key.revision == nil || source.reveal != nil
+                         || source.relatedReturn != nil)
+                } else {
+                    move(to: 0, immediately: last?.source.titleCurrent != true)
+                }
+            }
+            .modifier(CreditDrawer(height: height, lift: lift))
+            // The gap belongs to the drawer. Keep it while retracting
+            // instead of dropping the panel against the names on tap.
+            .padding(.top, min(gap, height ?? (face == nil ? 0 : gap)))
+            .onChange(of: height == target && travel != nil) { _, done in
+                if done {
+                    travel = nil
+                    if face == nil { last = nil }
+                }
+            }
+        }
+    }
+
+    private func move(to end: CGFloat, immediately: Bool) {
+        let now = Date()
+        let visible = travel?.height(at: now) ?? target
+        travel = CreditDrawer.Travel(from: visible, to: end, now: now, reduced: reduced || immediately)
+        target = end
+        if travel == nil && face == nil { last = nil }
+    }
+}
+
 /// The credit and its titles continue directly below the selected portrait.
 struct DetailCreditRow: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AccessibilityFocusState private var spoken: BrowseDetailRoute?
     @ScaledMetric(relativeTo: .body) private var posterWidth: CGFloat = 137
-    let source: DetailCreditSource
-    let credits: DetailCredits
-    let result: DetailCredits.Result
+    let face: CreditFace
+    private var source: DetailCreditSource { face.source }
+    private var result: DetailCredits.Result { face.result }
     let images: any BrowseImageSource
     let page: ScrollViewProxy
     let viewport: CGSize
     var detailImages: (any DetailImageSource)? = nil
     var work: String? = nil
+    var settled = true
     @State private var headingHeight: CGFloat = 46
+    @State private var alignedRevision: UUID?
     @ScaledMetric(relativeTo: .headline) private var titleHeight: CGFloat = 24
 
     // scrollTo aligns the same point in the label and in the viewport.
     // Leave the compact title and a small reading gap above the evidence.
+    private var clearance: CGFloat {
+        max(44, titleHeight) + 12 + (selected ? min(176, viewport.height * 0.24) : 0)
+    }
+
     private var anchor: UnitPoint {
-        let portrait = selected ? min(176, viewport.height * 0.24) : 0
-        let clearance = max(44, titleHeight) + 12 + portrait
-        return UnitPoint(x: 0.5, y: min(1, clearance / max(1, viewport.height - headingHeight)))
+        UnitPoint(x: 0.5, y: min(1, clearance / max(1, viewport.height - headingHeight)))
     }
 
     private var short: Bool { viewport.height < 450 && viewport.width >= 520 }
 
-    private enum Anchor { case heading }
+    private struct Heading: Hashable { let revision: UUID? }
+    private var headingID: Heading { Heading(revision: source.key.revision) }
     private var selected: Bool { source.key.person != nil }
     private var selectedPage: DetailCreditSource.Key? {
-        if case .loading = result { return nil }
-        return selected ? source.key : nil
+        if face.loading || !selected || alignedRevision == source.key.revision { return nil }
+        return settled ? source.key : nil
     }
 
     var body: some View {
+        let following = selected && !settled && !reduceMotion && alignedRevision != source.key.revision
+            && source.reveal == nil && source.relatedReturn == nil
+        let minimum = clearance
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 0) {
                 heading
-                if let person = credits.profile(source), let credit = source.selectedCredit {
+                if let person = face.profile, let credit = source.selectedCredit {
                     ConnectionAbout(name: credit.title, profile: person, features: source.entry.features,
                                     session: source.entry.session, current: { source.current },
                                     credit: credit, images: detailImages, work: work)
                         .id(source.key.revision)
                 }
             }
-            .id(Anchor.heading)
+            .id(headingID)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headingHeight = $0 }
+            // A suggestion above Cast can retract at the same time. Keep
+            // the selected portrait out from under the navigation bar.
+            .onGeometryChange(for: CGFloat?.self) { proxy in
+                guard following else { return nil }
+                let top = proxy.frame(in: .scrollView).minY
+                return top < minimum ? top : nil
+            } action: { top in
+                guard top != nil, source.current else { return }
+                page.scrollTo(headingID, anchor: anchor)
+            }
             switch result {
             case .loading:
                 ProgressView("Finding other titles")
@@ -83,9 +243,11 @@ struct DetailCreditRow: View {
                 .padding(.horizontal, -16)
         }
         .onChange(of: selectedPage, initial: true) { _, selection in
-            guard selection != nil, source.reveal == nil, source.relatedReturn == nil else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
-                page.scrollTo(Anchor.heading, anchor: anchor)
+            guard let selection, source.current else { return }
+            alignedRevision = selection.revision
+            guard source.reveal == nil, source.relatedReturn == nil else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                page.scrollTo(headingID, anchor: anchor)
             }
         }
     }
@@ -115,7 +277,9 @@ struct DetailCreditRow: View {
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if selected {
-                Button { source.choose(nil) } label: {
+                Button {
+                    source.choose(nil)
+                } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))
                         .frame(width: 44, height: 44)
@@ -136,7 +300,7 @@ struct DetailCreditRow: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(row.films) { film in
-                            if let entry = credits.poster(film, for: source) {
+                            if let entry = face.posters[film.id] {
                                 if short && !type.isAccessibilitySize {
                                     filmCell(film, entry: entry, sideBySide: true)
                                         .frame(width: min(350, max(260, (viewport.width - 46) / 2)))
@@ -167,7 +331,7 @@ struct DetailCreditRow: View {
         return layout {
             ForEach(row.films) { film in
                 let secondary = film.id != row.films.first?.id
-                if let entry = credits.poster(film, for: source) {
+                if let entry = face.posters[film.id] {
                     if secondary {
                         Rectangle().fill(DetailPalette.muted.opacity(0.24))
                             .frame(width: wide ? 1 : nil, height: wide ? 126 : 1)
@@ -188,7 +352,7 @@ struct DetailCreditRow: View {
         if horizontal == nil && (short || type > .xLarge) {
             page.scrollTo(film.id, anchor: .center)
         } else {
-            page.scrollTo(Anchor.heading, anchor: anchor)
+            page.scrollTo(headingID, anchor: anchor)
         }
         horizontal?.scrollTo(film.id, anchor: .center)
         spoken = film.id
