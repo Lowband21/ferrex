@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
+import FerrexDesign
 @testable import FerrexClient
 
 final class LibraryCursorTests: XCTestCase {
@@ -37,6 +38,70 @@ final class LibraryCursorTests: XCTestCase {
         cursor.collapse()
         XCTAssertFalse(cursor.expanded)
         XCTAssertNil(cursor.flash)
+    }
+
+    @MainActor
+    func testLastGripReachesTheBottomBesideBackToTop() throws {
+        let groups = try XCTUnwrap(LibraryGroupIndex(requestID: "edge", field: .title,
+                                                     starts: [(0, "A"), (2, "L"), (3, "Q")], cards: BrowseFixture.movieCards))
+        let cursor = LibraryCursor()
+        func render() throws -> CGImage {
+            let view = LibraryCursorRail(index: groups, cursor: cursor) { _ in }
+                .frame(width: 360, height: 640).background(Color.black)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            return try XCTUnwrap(renderer.cgImage)
+        }
+        let grip = LibraryGripArea(center: 600).path(in: CGRect(x: 334, y: 0, width: 26, height: 640))
+        XCTAssertTrue(grip.contains(CGPoint(x: 352, y: 636)))
+        XCTAssertFalse(grip.contains(CGPoint(x: 340, y: 600)))
+        let thumb = CGRect(x: 344, y: 612, width: 16, height: 28)
+        let shortcut = CGRect(x: 296, y: 576, width: 48, height: 48)
+        let start = try render()
+        cursor.follow(2, moving: true)
+        let scrolled = try render()
+        XCTAssertNotEqual(try region(scrolled, thumb), try region(start, thumb))
+        cursor.choose(2)
+        let expanded = try render()
+        XCTAssertNotEqual(try region(expanded, thumb), try region(start, thumb))
+        XCTAssertEqual(try region(expanded, shortcut), try region(start, shortcut))
+
+        // In the middle, the new tab reaches the handle across the gap
+        // where a detached panel would have left only the page background.
+        cursor.choose(1)
+        let neck = CGRect(x: 337, y: 316, width: 6, height: 8)
+        XCTAssertNotEqual(try region(render(), neck), try region(start, neck))
+    }
+
+    @MainActor
+    func testAccountWallpaperStaysInsideTheOpenedLabel() throws {
+        let look = FerrexLook.current
+        let previous = look.picture
+        defer { look.show(picture: previous) }
+
+        func render() throws -> CGImage {
+            let view = LibraryThumb(width: 108, above: 1, below: 1, neck: 0,
+                                    scale: 1, fraction: 0.5, start: nil)
+                .frame(width: 119, height: 168)
+                .background(Color.black)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            return try XCTUnwrap(renderer.cgImage)
+        }
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).image { context in
+            UIColor.systemPink.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
+        }
+        look.show(picture: nil)
+        let plain = try render()
+        look.show(picture: FerrexDecodedImage(cgImage: try XCTUnwrap(picture.cgImage)))
+        let painted = try render()
+        let center = CGRect(x: 22, y: 74, width: 45, height: 20)
+        let neighbor = CGRect(x: 35, y: 10, width: 70, height: 25)
+        XCTAssertNotEqual(try region(painted, center), try region(plain, center))
+        XCTAssertEqual(try region(painted, neighbor), try region(plain, neighbor))
+        look.show(picture: nil)
+        XCTAssertEqual(try region(render(), center), try region(plain, center))
     }
 
     @MainActor
@@ -172,5 +237,11 @@ final class LibraryCursorTests: XCTestCase {
             XCTAssertFalse(cursor.scrolling)
             XCTAssertEqual(cursor.active, groups.groups.count - 1)
         }
+    }
+
+    @MainActor
+    private func region(_ image: CGImage, _ rect: CGRect) throws -> Data {
+        let crop = try XCTUnwrap(image.cropping(to: rect))
+        return try XCTUnwrap(UIImage(cgImage: crop).pngData())
     }
 }

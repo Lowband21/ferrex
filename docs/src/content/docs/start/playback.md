@@ -28,14 +28,14 @@ Labels follow the sort order you chose.
 | Resolution | A picture height such as **1080p+** |
 
 - **Mouse** — Hover over the scrollbar to unfold the labels. Drag the grip or the large label up or down. Keep the button down to continue dragging anywhere in the window. Click a smaller label or use the wheel over the bar to step between groups. Use the wheel over the grid to scroll smoothly.
-- **Phone** — Swipe through the grid to move the slim grip. While the list moves, the current group appears in the toolbar if there’s room. Drag the grip to open the picker, then release or tap a nearby label to jump. Swiping the grid again clears the picker.
+- **Phone** — Swipe through the grid to move the slim grip. While the list moves, the current group appears in the toolbar if there’s room. Drag the grip to jump between groups. After you let go, you can tap a nearby label. At the bottom, the grip travels beside **Back to top** while the labels stay above it. Swipe the grid again to close the picker.
 - **Desktop keyboard** — Use **Tab** or **Shift+Tab** to focus the track. Use **↑** and **↓** to move between groups or **Home** and **End** to reach either end.
 - **Phone screen reader** — Find the “Jump by” control and adjust its value to hear the next group and title count.
 - **TV** — Move right past the last action in a row. Use **Up** or **Down** to find a group, then **Left** or **OK** to focus its first title.
 
 When you jump, look for the brief outline on matching covers. In **Wide**, the title also lights up underneath. If just one group fills several screens, drag through the titles in that group.
 
-On desktop, the scrollbar opens into the group label. A ripple travels through it using your current background. Turn on **Reduce poster motion** to keep the texture and highlights still. To hide the texture, set **How much it shows** to **0%** under **Appearance → Background**.
+On desktop and phones, the group label unfolds from the grip. A ripple crosses a strip of your [account background](/start/players/#colors-and-background). To keep the ripple and highlights still, turn on **Reduce poster motion** on desktop or use your phone’s setting to reduce motion. To hide the background, set **How much it shows** to **0%** under **Appearance → Background** on desktop.
 
 ## Play or resume
 

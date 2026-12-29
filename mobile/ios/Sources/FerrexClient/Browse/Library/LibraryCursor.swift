@@ -176,14 +176,23 @@ struct LibraryGroupHint: View {
     }
 }
 
+// Back to top sits 16 points from the bottom and is 48 points tall.
+// Only the wider controls need clearance. The edge lane runs the full height.
+private let libraryShortcutClearance: CGFloat = 72
+
 /// Away from the grip the rail only owns the grid's trailing inset.
-private struct LibraryGripArea: Shape {
+struct LibraryGripArea: Shape {
     let center: CGFloat
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
         path.addRect(CGRect(x: rect.maxX - 16, y: rect.minY, width: 16, height: rect.height))
-        path.addRect(rect.intersection(CGRect(x: rect.minX, y: center - 22, width: rect.width, height: 44)))
+        let contact = CGRect(x: rect.minX, y: center - 22, width: rect.width, height: 44)
+        let aboveShortcut = CGRect(x: rect.minX, y: rect.minY, width: rect.width,
+                                   height: max(0, rect.height - libraryShortcutClearance))
+        if contact.intersects(aboveShortcut) {
+            path.addRect(contact.intersection(aboveShortcut))
+        }
         return path
     }
 }
@@ -192,13 +201,13 @@ struct LibraryCursorRail: View {
     let index: LibraryGroupIndex
     let cursor: LibraryCursor
     let jump: (Int) -> Void
-    @GestureState private var touching = false
+    @GestureState private var dragFraction: CGFloat? = nil
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ScaledMetric private var textScale: CGFloat = 1
 
     private var ordinal: Int { min(cursor.active, index.groups.count - 1) }
     private var active: LibraryGroupIndex.Group { index.groups[ordinal] }
-    private var fraction: CGFloat { CGFloat(cursor.stop) / CGFloat(max(1, index.stops - 1)) }
+    private var fraction: CGFloat { dragFraction ?? CGFloat(cursor.stop) / CGFloat(max(1, index.stops - 1)) }
     private var adjustment: Int { index.groups.count == 1 ? max(index.stops / 20, 1) : 1 }
     private var spokenValue: String {
         let group = "\(active.label), \(active.countLabel)"
@@ -212,21 +221,29 @@ struct LibraryCursorRail: View {
             let track = max(1, height - 28)
             let y = 14 + track * fraction
             ZStack(alignment: .topTrailing) {
+                // Only the wing marks should show beside the nearby labels.
                 if cursor.expanded {
-                    panel(in: box.size, thumb: y)
+                    ruler(track: track, y: y)
+                        .frame(width: 26, height: height)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
-                spine(track: track, y: y)
+                panel(in: box.size, thumb: y)
+                    .allowsHitTesting(cursor.expanded)
+                    .accessibilityHidden(!cursor.expanded)
+                grip(y: y)
                     .frame(width: 26, height: height)
                     .contentShape(LibraryGripArea(center: y))
                     .gesture(DragGesture(minimumDistance: 0)
-                        .updating($touching) { _, held, _ in held = true }
+                        .updating($dragFraction) { value, fraction, _ in
+                            fraction = min(1, max(0, (value.location.y - 14) / track))
+                        }
                         .onChanged { value in
                             let target = index.destination((value.location.y - 14) / track)
                             if !cursor.dragging || target != cursor.stop { jump(target) }
                             cursor.dragging = true
                         }.onEnded { _ in cursor.endDrag() })
                     // GestureState resets even if the OS cancels a drag.
-                    .onChange(of: touching) { _, held in
+                    .onChange(of: dragFraction != nil) { _, held in
                         if !held && cursor.dragging { cursor.endDrag() }
                     }
                     .accessibilityElement(children: .ignore)
@@ -244,7 +261,6 @@ struct LibraryCursorRail: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .animation(reduced ? nil : .easeOut(duration: 0.16), value: cursor.expanded)
         }
-        .padding(.bottom, 78) // Keep the existing Back to top button clear.
         .preference(key: LibraryScrollGroup.self, value: cursor.scrolling ? active.label : nil)
         .task(id: cursor.flash) {
             guard cursor.flash != nil else { return }
@@ -263,25 +279,32 @@ struct LibraryCursorRail: View {
         }
     }
 
-    private func spine(track: CGFloat, y: CGFloat) -> some View {
-        let open = cursor.expanded
+    private func ruler(track: CGFloat, y: CGFloat) -> some View {
         let ticks = min(index.stops, max(2, Int(track / 7)))
         // Read before the canvas draws, so that another look draws it again.
         let muted = BrowsePalette.muted
         let accent = BrowsePalette.accent
         return Canvas { context, size in
             let x = size.width - 8
-            if open {
-                context.fill(Path(CGRect(x: x - 0.5, y: 14, width: 1, height: track)),
-                             with: .color(muted.opacity(0.32)))
-                for tick in 0..<ticks {
-                    let top = 14 + CGFloat(tick) * track / CGFloat(max(1, ticks - 1))
-                    let major = tick % 5 == 0 || tick == ticks - 1
-                    let length: CGFloat = major ? 6 : 3
-                    context.fill(Path(CGRect(x: x - length, y: top, width: length, height: 1)),
-                                 with: .color(muted.opacity(major ? 0.84 : 0.56)))
-                }
+            context.fill(Path(CGRect(x: x - 0.5, y: 14, width: 1, height: track)),
+                         with: .color(muted.opacity(0.32)))
+            context.fill(Path(CGRect(x: x - 0.75, y: 14, width: 1.5, height: max(0, y - 14))),
+                         with: .color(accent.opacity(0.65)))
+            for tick in 0..<ticks {
+                let top = 14 + CGFloat(tick) * track / CGFloat(max(1, ticks - 1))
+                let major = tick % 5 == 0 || tick == ticks - 1
+                let length: CGFloat = major ? 6 : 3
+                context.fill(Path(CGRect(x: x - length, y: top, width: length, height: 1)),
+                             with: .color(muted.opacity(major ? 0.84 : 0.56)))
             }
+        }
+    }
+
+    private func grip(y: CGFloat) -> some View {
+        let open = cursor.expanded
+        let accent = BrowsePalette.accent
+        return Canvas { context, size in
+            let x = size.width - 8
             let thumb = open ? CGRect(x: x - 3, y: y - 13, width: 6, height: 26)
                              : CGRect(x: x - 2, y: y - 10, width: 4, height: 20)
             if open {
@@ -293,28 +316,55 @@ struct LibraryCursorRail: View {
     }
 
     private func panel(in size: CGSize, thumb: CGFloat) -> some View {
-        let row = 44 * scale
-        let selected = 70 * scale
-        let room = size.height - selected - 10
-        let radius = room >= 4 * row ? 2 : room >= 2 * row ? 1 : 0
-        let shown = max(0, ordinal - radius)...min(index.groups.count - 1, ordinal + radius)
-        let height = CGFloat(shown.count - 1) * row + selected + 10
-        let anchor = CGFloat(ordinal - shown.lowerBound) * row + selected / 2 + 5
-        let outline = RoundedRectangle(cornerRadius: 17)
-        return VStack(spacing: 0) {
-            ForEach(shown, id: \.self) { i in
-                unit(i).frame(height: i == ordinal ? selected : row)
+        let step = 44 * scale
+        let inset = 40 * scale
+        let bottom = max(size.height - libraryShortcutClearance, 2 * inset)
+        let center = min(max(thumb, inset), bottom - inset)
+        func room(_ height: CGFloat) -> Int {
+            min(2, max(0, Int((height - inset) / step)))
+        }
+        let above = min(ordinal, room(center))
+        let below = min(index.groups.count - 1 - ordinal, room(bottom - center))
+        let shown = (ordinal - above)...(ordinal + below)
+        let height = 2 * inset + CGFloat(above + below) * step
+        let anchor = inset + CGFloat(above) * step
+        let width = max(80 * scale, min(size.width - 12, (index.field.panelWidth + 16) * scale))
+        let thumbStyle = LibraryThumb(width: width / scale, above: above, below: below,
+                                      neck: min(17, max(-17, (thumb - center) / scale)),
+                                      scale: scale, fraction: fraction, start: cursor.flash)
+        let origin = UnitPoint(x: 1, y: anchor / height)
+        return ZStack(alignment: .topTrailing) {
+            if cursor.expanded {
+                thumbStyle
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                    .transition(.modifier(active: Fold(anchor: origin, open: false),
+                                          identity: Fold(anchor: origin, open: true)))
+                VStack(alignment: .trailing, spacing: 0) {
+                    ForEach(shown, id: \.self) { i in
+                        let width = thumbStyle.labelWidth(distance: abs(i - ordinal))
+                        unit(i).frame(width: width, height: i == ordinal ? 70 * scale : step)
+                    }
+                }
+                .padding(.top, 5 * scale)
+                .padding(.trailing, 18)
+                .transition(.asymmetric(
+                    insertion: .opacity.animation(reduced ? nil : .easeOut(duration: 0.09).delay(0.07)),
+                    removal: .opacity.animation(reduced ? nil : .easeIn(duration: 0.06))
+                ))
             }
         }
-        .padding(5)
-        .frame(width: max(1, min(size.width - 36, index.field.panelWidth * scale)))
-        .background(LinearGradient(colors: [BrowsePalette.drawer.opacity(0.97), BrowsePalette.canvas.opacity(0.94)],
-                                   startPoint: .top, endPoint: .bottom), in: outline)
-        .overlay { outline.strokeBorder(BrowsePalette.muted.opacity(0.36)).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.34), radius: 10, y: 3)
-        .padding(.trailing, 27)
-        .offset(y: max(0, min(size.height - height, thumb - anchor)))
-        .transition(.opacity.combined(with: .scale(scale: 0.82, anchor: UnitPoint(x: 1, y: anchor / height))))
+        .frame(width: width + 11, height: height, alignment: .topTrailing)
+        .offset(y: center - anchor)
+    }
+
+    private struct Fold: ViewModifier {
+        let anchor: UnitPoint
+        let open: Bool
+
+        func body(content: Content) -> some View {
+            content.scaleEffect(x: open ? 1 : 0.04, y: open ? 1 : 0.24, anchor: anchor)
+                .opacity(open ? 1 : 0)
+        }
     }
 
     private func pointSize(_ label: String, distance: Int) -> CGFloat {
@@ -349,14 +399,6 @@ struct LibraryCursorRail: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(distance == 2 ? BrowsePalette.muted : BrowsePalette.text.opacity(selected ? 1 : 0.89))
-            .background {
-                if selected {
-                    let shape = RoundedRectangle(cornerRadius: 12)
-                    shape.fill(LinearGradient(colors: [tint.opacity(0.11), tint.opacity(0.24)],
-                                              startPoint: .leading, endPoint: .trailing))
-                        .overlay { shape.strokeBorder(tint.opacity(0.42)) }
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -378,7 +420,7 @@ struct LibrarySweep: ViewModifier {
                     let t = min(1, max(0, tick.date.timeIntervalSince(start) / 0.72))
                     let x: CGFloat = reduced ? 0.5 : -0.35 + 1.7 * t
                     let tint = BrowsePalette.accent
-                    let gradient = LinearGradient(colors: [tint.opacity(0.62), tint, .white, tint, tint.opacity(0.62)],
+                    let gradient = LinearGradient(colors: [tint.opacity(0.62), tint, BrowsePalette.text, tint, tint.opacity(0.62)],
                         startPoint: UnitPoint(x: x - 0.28, y: 0.45), endPoint: UnitPoint(x: x + 0.28, y: 0.55))
                     if underline {
                         Rectangle().fill(gradient).frame(height: 2).offset(y: 2).opacity(reduced ? 1 : min(1, (1 - t) * 2.7))
