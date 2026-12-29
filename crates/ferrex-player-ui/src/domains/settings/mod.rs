@@ -30,7 +30,7 @@ use iced::Task;
 
 use sections::display::DisplayState;
 use sections::playback::PlaybackState;
-use sections::theme::ThemeState;
+use sections::theme::Look;
 
 /// Desktop settings domain wrapper.
 pub struct SettingsDomain {
@@ -54,8 +54,8 @@ pub struct SettingsDomain {
     pub playback: PlaybackState,
     /// Display settings section state.
     pub display: DisplayState,
-    /// Theme settings section state.
-    pub theme: ThemeState,
+    /// The colors and the wallpaper.
+    pub theme: Look,
 
     /// Authenticated user's permissions, when available.
     pub user_permissions: Option<UserPermissions>,

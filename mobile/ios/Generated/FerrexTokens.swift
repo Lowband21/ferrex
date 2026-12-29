@@ -15,18 +15,50 @@ public enum FerrexTokens {
     public static let colorAccent: UInt32 = 0xFF85C6C8
     /// `color.background`
     public static let colorBackground: UInt32 = 0xFF050A12
+    /// `color.browse.badge_line`
+    public static let colorBrowseBadgeLine: UInt32 = 0xFF52656B
     /// `color.browse.canvas`
     public static let colorBrowseCanvas: UInt32 = 0xFF0A1117
+    /// `color.browse.card`
+    public static let colorBrowseCard: UInt32 = 0xFF111B23
+    /// `color.browse.card_line`
+    public static let colorBrowseCardLine: UInt32 = 0xFF293C44
     /// `color.browse.details_action`
     public static let colorBrowseDetailsAction: UInt32 = 0xFF1B343C
     /// `color.browse.drawer`
     public static let colorBrowseDrawer: UInt32 = 0xFF102129
+    /// `color.browse.header`
+    public static let colorBrowseHeader: UInt32 = 0xFF081116
+    /// `color.browse.header_cell`
+    public static let colorBrowseHeaderCell: UInt32 = 0xFF111D25
+    /// `color.browse.header_chosen`
+    public static let colorBrowseHeaderChosen: UInt32 = 0xFF2B4852
+    /// `color.browse.header_context`
+    public static let colorBrowseHeaderContext: UInt32 = 0xFF0D171E
+    /// `color.browse.header_rule`
+    public static let colorBrowseHeaderRule: UInt32 = 0xFF33434C
+    /// `color.browse.line`
+    public static let colorBrowseLine: UInt32 = 0xFF30454B
     /// `color.browse.muted`
     public static let colorBrowseMuted: UInt32 = 0xFFB3C0C2
+    /// `color.browse.on_play_action`
+    public static let colorBrowseOnPlayAction: UInt32 = 0xFFF2F2EB
+    /// `color.browse.panel`
+    public static let colorBrowsePanel: UInt32 = 0xFF14232A
     /// `color.browse.play_action`
     public static let colorBrowsePlayAction: UInt32 = 0xFFB77A53
+    /// `color.browse.progress`
+    public static let colorBrowseProgress: UInt32 = 0xFF85C6C8
+    /// `color.browse.raised`
+    public static let colorBrowseRaised: UInt32 = 0xFF22343B
+    /// `color.browse.sign_in`
+    public static let colorBrowseSignIn: UInt32 = 0xFF285E68
     /// `color.browse.text`
     public static let colorBrowseText: UInt32 = 0xFFF2F2EB
+    /// `color.browse.track`
+    public static let colorBrowseTrack: UInt32 = 0xFF33464B
+    /// `color.browse.unseen`
+    public static let colorBrowseUnseen: UInt32 = 0xFF8D9A9D
     /// `color.poster.fallback`
     public static let colorPosterFallback: UInt32 = 0xFF1E293B
     /// `color.poster.scrim`
@@ -246,12 +278,28 @@ public enum FerrexTokens {
         public static let alphaStatusSecondaryContainer: String = "alpha.status.secondary_container"
         public static let colorAccent: String = "color.accent"
         public static let colorBackground: String = "color.background"
+        public static let colorBrowseBadgeLine: String = "color.browse.badge_line"
         public static let colorBrowseCanvas: String = "color.browse.canvas"
+        public static let colorBrowseCard: String = "color.browse.card"
+        public static let colorBrowseCardLine: String = "color.browse.card_line"
         public static let colorBrowseDetailsAction: String = "color.browse.details_action"
         public static let colorBrowseDrawer: String = "color.browse.drawer"
+        public static let colorBrowseHeader: String = "color.browse.header"
+        public static let colorBrowseHeaderCell: String = "color.browse.header_cell"
+        public static let colorBrowseHeaderChosen: String = "color.browse.header_chosen"
+        public static let colorBrowseHeaderContext: String = "color.browse.header_context"
+        public static let colorBrowseHeaderRule: String = "color.browse.header_rule"
+        public static let colorBrowseLine: String = "color.browse.line"
         public static let colorBrowseMuted: String = "color.browse.muted"
+        public static let colorBrowseOnPlayAction: String = "color.browse.on_play_action"
+        public static let colorBrowsePanel: String = "color.browse.panel"
         public static let colorBrowsePlayAction: String = "color.browse.play_action"
+        public static let colorBrowseProgress: String = "color.browse.progress"
+        public static let colorBrowseRaised: String = "color.browse.raised"
+        public static let colorBrowseSignIn: String = "color.browse.sign_in"
         public static let colorBrowseText: String = "color.browse.text"
+        public static let colorBrowseTrack: String = "color.browse.track"
+        public static let colorBrowseUnseen: String = "color.browse.unseen"
         public static let colorPosterFallback: String = "color.poster.fallback"
         public static let colorPosterScrim: String = "color.poster.scrim"
         public static let colorPrivateViolet: String = "color.private.violet"

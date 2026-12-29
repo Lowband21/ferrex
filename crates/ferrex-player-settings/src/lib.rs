@@ -32,7 +32,7 @@ pub use state::SettingsSection;
 
 use sections::display::DisplayState;
 use sections::playback::PlaybackState;
-use sections::theme::ThemeState;
+use sections::theme::Look;
 
 /// Runtime settings domain state shared by player frontends.
 pub struct SettingsDomainState {
@@ -47,8 +47,8 @@ pub struct SettingsDomainState {
     pub playback: PlaybackState,
     /// Display settings section state.
     pub display: DisplayState,
-    /// Theme settings section state.
-    pub theme: ThemeState,
+    /// The colors and the wallpaper.
+    pub theme: Look,
 
     /// Authenticated user's permissions, when available.
     pub user_permissions: Option<UserPermissions>,
@@ -70,7 +70,7 @@ impl SettingsDomainState {
             preferences: state::PreferencesState::default(),
             playback: PlaybackState::default(),
             display: DisplayState::default(),
-            theme: ThemeState::default(),
+            theme: Look::default(),
             user_permissions: None,
             auth_service,
             api_service,

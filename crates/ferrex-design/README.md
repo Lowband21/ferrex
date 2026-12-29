@@ -1,6 +1,6 @@
 # Ferrex design tokens and previews
 
-Edit [shipped tokens](../../design/tokens/shipped.json) to change generated Rust, Kotlin or Swift values. [design/tokens.json](../../design/tokens.json) is a separate preview example. The crate also provides the player's [colors](src/palette.rs), its [wallpapers](src/wallpaper.rs) and the [background generation](src/background/) that the Android app was ported from.
+Edit [shipped tokens](../../design/tokens/shipped.json) to change generated Rust, Kotlin or Swift values. [design/tokens.json](../../design/tokens.json) is a separate preview example. The crate also provides the [look](src/look.rs) of all apps of one person, which has [colors](src/palette.rs) and a [wallpaper](src/wallpaper.rs), and the [background generation](src/background/) that the Android app was ported from.
 
 ## Validate and regenerate
 
@@ -24,9 +24,13 @@ Platforms are `desktop`, `desktop_tenfoot`, `android_mobile`, `android_tv` and `
 
 ## Colors and wallpapers
 
+Somebody chooses a `Look` in the desktop app: `Colors`, the number of a wallpaper and how much of it shows. The server keeps it with the account.
+
 `Palette::from(Colors)` makes every color of the player from one `Seed` and a `Pairing`. Each tone keeps the brightness that it was drawn with in `Palette::DRAWN`, so words stay readable with every seed. Change a tone there.
 
 `Wallpaper::new` makes the picture behind the pages from a number and three paintings. It holds no colors, only how bright a point is and which color of the palette it takes. The player's shader adds them, so new colors need no new picture. A number has to give the same picture forever, because people keep the one they chose. Add a new kind of light instead of changing an old one.
+
+The apps for phones and televisions read the color tokens by name. `Look::tokens` gives each one its color for a look, and the shipped value for the usual one. A new color token has to say in `Takes::of` where it has its color from, unless it is a surface. These apps get the wallpaper as a finished picture, `Wallpaper::painted`. Count `DRAWING` up when the same look gives another picture, so that they fetch it again.
 
 ## Export a preview
 

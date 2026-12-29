@@ -16,7 +16,7 @@ use crate::{
     sections::{
         display::{DisplayMessage, DisplayState},
         playback::{PlaybackMessage, PlaybackState},
-        theme::{ThemeMessage, ThemeState},
+        theme::{Look, ThemeMessage},
     },
     state::{PreferencesState, SecurityState},
 };
@@ -44,7 +44,7 @@ pub struct SettingsUpdateTarget<'a> {
     pub preferences: &'a mut PreferencesState,
     pub playback: &'a mut PlaybackState,
     pub display: &'a mut DisplayState,
-    pub theme: &'a mut ThemeState,
+    pub theme: &'a mut Look,
 }
 
 /// Side effects requested by settings reducers.
@@ -214,10 +214,7 @@ fn reduce_display(
     update
 }
 
-fn reduce_theme(
-    theme: &mut ThemeState,
-    message: ThemeMessage,
-) -> SettingsUpdate {
+fn reduce_theme(theme: &mut Look, message: ThemeMessage) -> SettingsUpdate {
     match message {
         ThemeMessage::Try(colors) | ThemeMessage::Choose(colors) => {
             theme.colors = colors.valid();

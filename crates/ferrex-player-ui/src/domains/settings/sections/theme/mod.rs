@@ -3,5 +3,5 @@
 pub mod messages;
 pub mod state;
 
+pub use ferrex_design::look::Look;
 pub use messages::ThemeMessage;
-pub use state::ThemeState;

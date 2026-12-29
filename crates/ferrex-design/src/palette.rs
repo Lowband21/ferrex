@@ -53,6 +53,42 @@ impl Rgb {
         let (one, other) = (self.luminance(), other.luminance());
         (one.max(other) + 0.05) / (one.min(other) + 0.05)
     }
+
+    /// The same color with as much white in it as it takes to stand out from a
+    /// surface. Somebody can pick a dark one, and lines and words need light.
+    #[must_use]
+    pub fn lifted(self, surface: Self, contrast: f32) -> Self {
+        let mut channels = self.0.map(f32::from);
+        let mut lifted = self;
+        for _ in 0..24 {
+            if lifted.contrast(surface) >= contrast {
+                break;
+            }
+            channels =
+                channels.map(|channel| channel + 0.1 * (255.0 - channel));
+            lifted = Self(channels.map(|channel| channel.round() as u8));
+        }
+        lifted
+    }
+
+    /// A tone of this color that is as bright as another one. The darker it
+    /// is, the weaker it gets.
+    #[must_use]
+    pub(crate) fn toned_like(self, other: Self) -> Self {
+        let color = Lch::from(self);
+        let tone = |light: f32| {
+            let share = (light / color.light.max(0.01)).min(1.0);
+            Lch {
+                light,
+                chroma: color.chroma * share.powf(0.9),
+                ..color
+            }
+        };
+        let bright = other.luminance();
+        let light =
+            halved(1.0, |light| luminance(tone(light).shown()) < bright);
+        tone(light).rgb()
+    }
 }
 
 impl fmt::Display for Rgb {
@@ -556,27 +592,67 @@ impl Palette {
     }
 }
 
+/// How surfaces, lines and quiet words follow a seed. They take its hue and
+/// stay as bright as they were drawn.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Tint {
+    seed: f32,
+    lean: f32,
+    strong: f32,
+}
+
+impl Tint {
+    /// A tone that was drawn for the sea.
+    pub(crate) fn on(self, tone: Rgb) -> Rgb {
+        self.taken_for(Lch::from(tone), tone)
+    }
+
+    /// A tone that was drawn in the blue of slate. It is taken for one of the
+    /// panels, which are a little weaker.
+    pub(crate) fn on_slate(self, tone: Rgb) -> Rgb {
+        let was = Lch::from(tone);
+        let like_a_panel = Lch {
+            chroma: 0.75 * was.chroma,
+            hue: Lch::from(Palette::DRAWN.panel).hue,
+            ..was
+        };
+        self.taken_for(like_a_panel, tone)
+    }
+
+    fn taken_for(self, was: Lch, tone: Rgb) -> Rgb {
+        let sea = Lch::from(Palette::DRAWN.first).hue;
+        Lch {
+            chroma: was.chroma * self.strong,
+            hue: self.seed + self.lean * apart(was.hue, sea),
+            ..was
+        }
+        .as_bright_as(tone.luminance())
+    }
+}
+
+impl From<Colors> for Tint {
+    fn from(colors: Colors) -> Self {
+        let colors = colors.valid();
+        let seed = colors.seed.lch().hue;
+        // A gray seed makes everything gray. One that is far stronger than
+        // the one in the drawings would drown the pictures.
+        let share = colors.seed.strength / Seed::SEA.strength;
+        Self {
+            seed,
+            lean: between(&LEANS, from_first(&LEANS, seed)) / 46.5,
+            strong: share.sqrt().min(1.25) * colors.panels / 100.0,
+        }
+    }
+}
+
 impl From<Colors> for Palette {
     fn from(colors: Colors) -> Self {
         let colors = colors.valid();
         let drawn = Self::DRAWN;
         let [first, second, third] = colors.places();
-        let sea = Lch::from(drawn.first).hue;
-        let seed = first.lch().hue;
-        // A gray seed makes everything gray. One that is far stronger than
-        // the one in the drawings would drown the pictures.
         let share = first.strength / Seed::SEA.strength;
-        let tint = share.sqrt().min(1.25) * colors.panels / 100.0;
-        let lean = between(&LEANS, from_first(&LEANS, seed)) / 46.5;
-        let toned = |tone: Rgb| {
-            let was = Lch::from(tone);
-            Lch {
-                chroma: was.chroma * tint,
-                hue: seed + lean * apart(was.hue, sea),
-                ..was
-            }
-            .as_bright_as(tone.luminance())
-        };
+        let tint = Tint::from(colors);
+        let toned = |tone: Rgb| tint.on(tone);
         let panel = toned(drawn.panel);
 
         let lead = |place: Seed| {
@@ -765,6 +841,49 @@ mod tests {
             ];
             let light = order.map(Rgb::luminance);
             assert!(light.is_sorted(), "{colors:?}: {order:?}");
+        }
+    }
+
+    #[test]
+    fn slate_turns_to_the_hue_of_the_panels() {
+        let slate = Rgb::hex(0x334155);
+        for seed in seeds().filter(|seed| seed.strength > 0.0) {
+            let colors = Colors {
+                seed,
+                ..Colors::default()
+            };
+            let (tint, palette) = (Tint::from(colors), Palette::from(colors));
+            let is = tint.on_slate(slate);
+            assert!((is.luminance() - slate.luminance()).abs() < 0.003);
+            let [is, panel] = [is, palette.seam_strong].map(Lch::from);
+            assert!(apart(is.hue, panel.hue).abs() < 25.0, "{seed:?}: {is:?}");
+        }
+    }
+
+    #[test]
+    fn a_tone_of_a_color_is_as_bright_as_another_one() {
+        for seed in seeds() {
+            let color = seed.color();
+            for like in [0x164e63, 0x285e68, 0x38bdf8].map(Rgb::hex) {
+                let tone = color.toned_like(like);
+                let off = tone.luminance() - like.luminance();
+                assert!(off.abs() < 0.006, "{seed:?}: {tone}");
+                let [color, tone] = [color, tone].map(Lch::from);
+                if color.chroma > 0.05 && tone.chroma > 0.03 {
+                    assert!(apart(color.hue, tone.hue).abs() < 8.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dark_color_gets_the_light_that_words_need() {
+        let ground = Palette::DRAWN.selected;
+        let sea = Palette::DRAWN.first;
+        assert_eq!(sea.lifted(ground, 4.5), sea);
+        for dark in [0x000000, 0x103048, 0x960c14].map(Rgb::hex) {
+            let lifted = dark.lifted(ground, 4.5);
+            assert!((4.5..6.0).contains(&lifted.contrast(ground)));
         }
     }
 

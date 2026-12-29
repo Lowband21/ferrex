@@ -139,6 +139,11 @@ pub mod v1 {
         pub const LIST_AUTH: &str = v1_path!("/users/list");
         pub const CURRENT: &str = v1_path!("/users/me");
         pub const CURRENT_PREFERENCES: &str = v1_path!("/users/me/preferences");
+        /// The colors of all apps of the account, and what is behind the pages.
+        pub const LOOK: &str = v1_path!("/users/me/look");
+        /// What is behind the pages, as a picture with the name from there.
+        pub const LOOK_PICTURE: &str =
+            v1_path!("/users/me/look/pictures/{name}");
         pub const CHANGE_PASSWORD: &str = v1_path!("/users/me/password");
         pub const ITEM: &str = v1_path!("/users/{id}");
 

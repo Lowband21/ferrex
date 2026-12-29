@@ -33,9 +33,24 @@
       "$value": "#050A12FF",
       "$description": "Palette.SlateCanvas; runtime preview key"
     },
+    "color.browse.badge_line": {
+      "$type": "color",
+      "$value": "#52656BFF",
+      "$description": "The outline of a small badge"
+    },
     "color.browse.canvas": {
       "$type": "color",
       "$value": "#0A1117FF"
+    },
+    "color.browse.card": {
+      "$type": "color",
+      "$value": "#111B23FF",
+      "$description": "The ground of a wide card"
+    },
+    "color.browse.card_line": {
+      "$type": "color",
+      "$value": "#293C44FF",
+      "$description": "The outline of a wide card, and lines like it"
     },
     "color.browse.details_action": {
       "$type": "color",
@@ -45,17 +60,82 @@
       "$type": "color",
       "$value": "#102129FF"
     },
+    "color.browse.header": {
+      "$type": "color",
+      "$value": "#081116FF",
+      "$description": "The ground of a row of choices above a page"
+    },
+    "color.browse.header_cell": {
+      "$type": "color",
+      "$value": "#111D25FF",
+      "$description": "A cell of the header on a television"
+    },
+    "color.browse.header_chosen": {
+      "$type": "color",
+      "$value": "#2B4852FF",
+      "$description": "The choice in such a row that counts"
+    },
+    "color.browse.header_context": {
+      "$type": "color",
+      "$value": "#0D171EFF",
+      "$description": "A cell that belongs to what is chosen"
+    },
+    "color.browse.header_rule": {
+      "$type": "color",
+      "$value": "#33434CFF",
+      "$description": "The lines beside such a row"
+    },
+    "color.browse.line": {
+      "$type": "color",
+      "$value": "#30454BFF",
+      "$description": "Lines between and around posters"
+    },
     "color.browse.muted": {
       "$type": "color",
       "$value": "#B3C0C2FF"
+    },
+    "color.browse.on_play_action": {
+      "$type": "color",
+      "$value": "#F2F2EBFF",
+      "$description": "Words on the play action"
+    },
+    "color.browse.panel": {
+      "$type": "color",
+      "$value": "#14232AFF",
+      "$description": "The ground of a panel"
     },
     "color.browse.play_action": {
       "$type": "color",
       "$value": "#B77A53FF"
     },
+    "color.browse.progress": {
+      "$type": "color",
+      "$value": "#85C6C8FF",
+      "$description": "How far something has come; sliders and switches"
+    },
+    "color.browse.raised": {
+      "$type": "color",
+      "$value": "#22343BFF",
+      "$description": "What stands on a panel"
+    },
+    "color.browse.sign_in": {
+      "$type": "color",
+      "$value": "#285E68FF",
+      "$description": "The first action of signing in on a television"
+    },
     "color.browse.text": {
       "$type": "color",
       "$value": "#F2F2EBFF"
+    },
+    "color.browse.track": {
+      "$type": "color",
+      "$value": "#33464BFF",
+      "$description": "What is left of a progress"
+    },
+    "color.browse.unseen": {
+      "$type": "color",
+      "$value": "#8D9A9DFF",
+      "$description": "The part of a film that nobody has seen yet"
     },
     "color.poster.fallback": {
       "$type": "color",

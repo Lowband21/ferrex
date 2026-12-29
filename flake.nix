@@ -310,6 +310,7 @@
               playerDesignSourceFilter = path: _type: builtins.elem (toString path) (
                 map (name: "${sourceRoot}/design/${name}") [
                   "tokens.json"
+                  "tokens/shipped.json"
                   "fixtures/channel-acceptance-001.json"
                   "fixtures/collection-continuation-catalog-001.json"
                   "fixtures/pair-agency-001.json"
@@ -325,9 +326,9 @@
                   "crates/ferrex-design/assets/background/source-flow-fixed-v1/taper-y-q16.u32le"
                   "crates/ferrex-design/assets/background/source-flow-fixed-v1/trig-q30.i32le"
                   "crates/ferrex-design/assets/background/source-flow-fixed-v1/manifest.json"
-                  "crates/ferrex-player-ui/src/infra/wallpaper/teal.jpg"
-                  "crates/ferrex-player-ui/src/infra/wallpaper/plum.jpg"
-                  "crates/ferrex-player-ui/src/infra/wallpaper/copper.jpg"
+                  "crates/ferrex-design/assets/paintings/teal.jpg"
+                  "crates/ferrex-design/assets/paintings/plum.jpg"
+                  "crates/ferrex-design/assets/paintings/copper.jpg"
                 ]
               );
               # The server embeds the Lab workbench with include_str!.

@@ -2,7 +2,7 @@
 use super::sections::{
     display::DisplayState,
     playback::PlaybackState,
-    theme::{ThemeState, state::Accent},
+    theme::{Look, state::Accent},
 };
 use crate::{
     infra::{
@@ -24,7 +24,7 @@ struct Preferences {
     scale: f32,
     display: DisplayState,
     playback: PlaybackState,
-    theme: ThemeState,
+    theme: Look,
     runtime: RuntimeConfig,
 }
 impl Default for Preferences {
@@ -201,8 +201,7 @@ fn take_over(all: &mut Value, path: &str, saved: &Value) {
     }
 }
 fn normalize(p: &mut Preferences) {
-    let theme = &mut p.theme;
-    theme.wallpaper_shows = theme.wallpaper_shows.clamp(0., 100.);
+    p.theme = p.theme.valid();
     let d = &mut p.display;
     d.grid_poster_gap = d.grid_poster_gap.clamp(0., 100.);
     d.scrollbar_scroller_min_length_px =

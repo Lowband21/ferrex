@@ -3,7 +3,7 @@
 use super::{changed, measured};
 use crate::{
     domains::{
-        settings::sections::theme::{ThemeMessage, ThemeState},
+        settings::sections::theme::{Look, ThemeMessage},
         ui::{messages::UiMessage, settings_ui::SettingsUiMessage},
     },
     infra::{
@@ -466,12 +466,12 @@ const WALLPAPERS_IN_A_ROW: usize = 3;
 
 /// What is behind the pages: the one of now, and others to take instead.
 fn background<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 5] {
-    let ThemeState {
+    let Look {
         wallpaper: now,
         wallpaper_shows: shows,
         ..
     } = state.domains.settings.theme;
-    let usual = ThemeState::default();
+    let usual = Look::default();
     let head = bar(kit, "Background")
         .note("Behind Home, Browse, Collections, Channels and Search")
         .action((now != usual.wallpaper).then(|| {

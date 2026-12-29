@@ -1,35 +1,9 @@
-//! The colors of this device, and what is behind the pages.
+//! The colors that this device had before they were a [`Look`].
+//!
+//! [`Look`]: ferrex_design::look::Look
 
 use ferrex_design::palette::{Colors, Pairing, Palette, Rgb};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ThemeState {
-    /// The one color that somebody picked, and what goes with it.
-    pub colors: Colors,
-    /// The number of the wallpaper behind the pages.
-    pub wallpaper: u32,
-    /// How much of it shows, in percent.
-    pub wallpaper_shows: f32,
-}
-
-impl Default for ThemeState {
-    fn default() -> Self {
-        Self {
-            colors: Colors::default(),
-            wallpaper: 0,
-            wallpaper_shows: 50.0,
-        }
-    }
-}
-
-impl ThemeState {
-    /// Every color of the interface.
-    pub fn palette(&self) -> Palette {
-        self.colors.into()
-    }
-}
+use serde::Deserialize;
 
 /// The accent, as it was kept before all colors followed from it (HSLuv).
 #[derive(Debug, Clone, Deserialize)]
@@ -97,12 +71,7 @@ mod tests {
         for (is, was) in colors.seed.color().0.into_iter().zip(violet.0) {
             assert!(is.abs_diff(was) <= 1);
         }
-        let theme = ThemeState {
-            colors,
-            ..ThemeState::default()
-        };
-        let palette = theme.palette();
-        assert_ne!(palette.panel, Palette::DRAWN.panel);
+        assert_ne!(Palette::from(colors).panel, Palette::DRAWN.panel);
     }
 
     #[test]

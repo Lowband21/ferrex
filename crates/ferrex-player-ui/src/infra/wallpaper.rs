@@ -13,7 +13,7 @@ use crate::{
     infra::shader_widgets::wallpaper::wallpaper,
     state::State,
 };
-use ferrex_design::wallpaper::{HIGH, Paintings, Wallpaper, others};
+use ferrex_design::wallpaper::{HIGH, PAINTED, Paintings, Wallpaper, others};
 use futures::{Stream, StreamExt, future, stream};
 use iced::{Element, Subscription, Task, widget::Space};
 use std::sync::{Arc, LazyLock};
@@ -21,22 +21,13 @@ use std::sync::{Arc, LazyLock};
 /// How high the small ones are that somebody chooses from, in points.
 const SMALL: usize = 240;
 
-/// How much of a wallpaper shows at most. With more of it, the words in front
-/// could not be read.
-const MOST: f32 = 0.8;
-
 static PAINTINGS: LazyLock<Paintings> = LazyLock::new(|| {
     let read = |jpeg: &[u8]| {
         image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
             .map(|painting| painting.into_luma8().into_raw())
             .unwrap_or_default()
     };
-    let three: [&[u8]; 3] = [
-        include_bytes!("wallpaper/teal.jpg"),
-        include_bytes!("wallpaper/plum.jpg"),
-        include_bytes!("wallpaper/copper.jpg"),
-    ];
-    Paintings::new(three.map(read)).expect("the embedded paintings are whole")
+    Paintings::new(PAINTED.map(read)).expect("the embedded paintings are whole")
 });
 
 #[derive(Debug, Clone)]
@@ -154,7 +145,7 @@ pub fn paint_now(state: &mut State) {
 
 /// How much of the wallpaper shows, from 0 to 1.
 pub fn share(state: &State) -> f32 {
-    MOST * state.domains.settings.theme.wallpaper_shows / 100.0
+    state.domains.settings.theme.share()
 }
 
 /// The numbers and heights of those that are not painted yet, but could be

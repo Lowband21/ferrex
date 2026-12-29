@@ -17,18 +17,50 @@ object FerrexTokens {
     const val ColorAccent: Long = 0xFF85C6C8
     /** `color.background` */
     const val ColorBackground: Long = 0xFF050A12
+    /** `color.browse.badge_line` */
+    const val ColorBrowseBadgeLine: Long = 0xFF52656B
     /** `color.browse.canvas` */
     const val ColorBrowseCanvas: Long = 0xFF0A1117
+    /** `color.browse.card` */
+    const val ColorBrowseCard: Long = 0xFF111B23
+    /** `color.browse.card_line` */
+    const val ColorBrowseCardLine: Long = 0xFF293C44
     /** `color.browse.details_action` */
     const val ColorBrowseDetailsAction: Long = 0xFF1B343C
     /** `color.browse.drawer` */
     const val ColorBrowseDrawer: Long = 0xFF102129
+    /** `color.browse.header` */
+    const val ColorBrowseHeader: Long = 0xFF081116
+    /** `color.browse.header_cell` */
+    const val ColorBrowseHeaderCell: Long = 0xFF111D25
+    /** `color.browse.header_chosen` */
+    const val ColorBrowseHeaderChosen: Long = 0xFF2B4852
+    /** `color.browse.header_context` */
+    const val ColorBrowseHeaderContext: Long = 0xFF0D171E
+    /** `color.browse.header_rule` */
+    const val ColorBrowseHeaderRule: Long = 0xFF33434C
+    /** `color.browse.line` */
+    const val ColorBrowseLine: Long = 0xFF30454B
     /** `color.browse.muted` */
     const val ColorBrowseMuted: Long = 0xFFB3C0C2
+    /** `color.browse.on_play_action` */
+    const val ColorBrowseOnPlayAction: Long = 0xFFF2F2EB
+    /** `color.browse.panel` */
+    const val ColorBrowsePanel: Long = 0xFF14232A
     /** `color.browse.play_action` */
     const val ColorBrowsePlayAction: Long = 0xFFB77A53
+    /** `color.browse.progress` */
+    const val ColorBrowseProgress: Long = 0xFF85C6C8
+    /** `color.browse.raised` */
+    const val ColorBrowseRaised: Long = 0xFF22343B
+    /** `color.browse.sign_in` */
+    const val ColorBrowseSignIn: Long = 0xFF285E68
     /** `color.browse.text` */
     const val ColorBrowseText: Long = 0xFFF2F2EB
+    /** `color.browse.track` */
+    const val ColorBrowseTrack: Long = 0xFF33464B
+    /** `color.browse.unseen` */
+    const val ColorBrowseUnseen: Long = 0xFF8D9A9D
     /** `color.poster.fallback` */
     const val ColorPosterFallback: Long = 0xFF1E293B
     /** `color.poster.scrim` */
@@ -238,12 +270,28 @@ object FerrexTokens {
         const val AlphaStatusSecondaryContainer: String = "alpha.status.secondary_container"
         const val ColorAccent: String = "color.accent"
         const val ColorBackground: String = "color.background"
+        const val ColorBrowseBadgeLine: String = "color.browse.badge_line"
         const val ColorBrowseCanvas: String = "color.browse.canvas"
+        const val ColorBrowseCard: String = "color.browse.card"
+        const val ColorBrowseCardLine: String = "color.browse.card_line"
         const val ColorBrowseDetailsAction: String = "color.browse.details_action"
         const val ColorBrowseDrawer: String = "color.browse.drawer"
+        const val ColorBrowseHeader: String = "color.browse.header"
+        const val ColorBrowseHeaderCell: String = "color.browse.header_cell"
+        const val ColorBrowseHeaderChosen: String = "color.browse.header_chosen"
+        const val ColorBrowseHeaderContext: String = "color.browse.header_context"
+        const val ColorBrowseHeaderRule: String = "color.browse.header_rule"
+        const val ColorBrowseLine: String = "color.browse.line"
         const val ColorBrowseMuted: String = "color.browse.muted"
+        const val ColorBrowseOnPlayAction: String = "color.browse.on_play_action"
+        const val ColorBrowsePanel: String = "color.browse.panel"
         const val ColorBrowsePlayAction: String = "color.browse.play_action"
+        const val ColorBrowseProgress: String = "color.browse.progress"
+        const val ColorBrowseRaised: String = "color.browse.raised"
+        const val ColorBrowseSignIn: String = "color.browse.sign_in"
         const val ColorBrowseText: String = "color.browse.text"
+        const val ColorBrowseTrack: String = "color.browse.track"
+        const val ColorBrowseUnseen: String = "color.browse.unseen"
         const val ColorPosterFallback: String = "color.poster.fallback"
         const val ColorPosterScrim: String = "color.poster.scrim"
         const val ColorPrivateViolet: String = "color.private.violet"

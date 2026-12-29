@@ -299,13 +299,17 @@ impl Lines {
     };
 
     fn of(palette: &Palette) -> Self {
-        let [first, third] = [palette.first, palette.third].map(shown);
-        let [pressed, selected] =
-            [palette.pressed, palette.selected].map(shown);
+        let Palette {
+            first,
+            third,
+            pressed,
+            selected,
+            ..
+        } = *palette;
         Self {
-            mark: lifted(first, pressed, 3.0),
-            live: lifted(first, selected, 4.5),
-            amount: lifted(third, pressed, 3.0),
+            mark: shown(first.lifted(pressed, 3.0)),
+            live: shown(first.lifted(selected, 4.5)),
+            amount: shown(third.lifted(pressed, 3.0)),
         }
     }
 }
@@ -436,18 +440,6 @@ impl Kit {
             ..Font::with_name("Inter")
         }
     }
-}
-
-/// Moves a color towards white until it stands out from a surface.
-fn lifted(color: Color, surface: Color, ratio: f32) -> Color {
-    let mut lifted = color;
-    for _ in 0..24 {
-        if lifted.relative_contrast(surface) >= ratio {
-            break;
-        }
-        lifted = mix(lifted, Color::WHITE, 0.1);
-    }
-    lifted
 }
 
 #[cfg(test)]

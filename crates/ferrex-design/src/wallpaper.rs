@@ -5,6 +5,7 @@
 //! bright every point is and which color of the palette it takes, but not what
 //! these colors are. So new colors need no new picture.
 
+use crate::palette::{PAINTS, Palette, Rgb};
 use std::{f32::consts::TAU, fmt, ops::Range, sync::LazyLock, thread};
 
 /// How high the paintings are, in points.
@@ -141,7 +142,15 @@ fn smooth(from: f32, to: f32, at: f32) -> f32 {
     share * share * (3.0 - 2.0 * share)
 }
 
-/// The three paintings that wallpapers are made of.
+/// The three paintings that wallpapers are made of, as gray JPEG files. Whoever
+/// paints with them decodes them and hands the points to [`Paintings::new`].
+pub const PAINTED: [&[u8]; 3] = [
+    include_bytes!("../assets/paintings/teal.jpg"),
+    include_bytes!("../assets/paintings/plum.jpg"),
+    include_bytes!("../assets/paintings/copper.jpg"),
+];
+
+/// The same ones, ready to paint with.
 #[derive(Debug)]
 pub struct Paintings {
     whole: [Plane; 3],
@@ -569,6 +578,34 @@ impl Wallpaper {
     pub fn points(&self) -> &[u8] {
         &self.points
     }
+
+    /// The picture in the colors of a palette, with so much of it in front of
+    /// the canvas, from 0 to 1. Each point has its three channels.
+    ///
+    /// The player's shader draws the same one, `wallpaper.wgsl`.
+    pub fn painted(&self, palette: &Palette, share: f32) -> Vec<u8> {
+        let paints = palette
+            .paints()
+            .map(|tones| tones.map(|Rgb(tone)| tone.map(f32::from)));
+        let canvas = palette.canvas.0.map(f32::from);
+        let between = |one: [f32; 3], other: [f32; 3], share: f32| {
+            [0, 1, 2].map(|i| one[i] + (other[i] - one[i]) * share)
+        };
+        let paint = |color: usize, bright: u8| {
+            let tone = (PAINTS - 1) as f32 * f32::from(bright) / 255.0;
+            let darker = (tone as usize).min(PAINTS - 2);
+            let [one, next] = [darker, darker + 1].map(|at| paints[color][at]);
+            between(one, next, tone - darker as f32)
+        };
+        let point = |point: &[u8]| {
+            let color = (f32::from(point[1]) - 128.0) / 127.0;
+            let other = if color > 0.0 { 1 } else { 2 };
+            let [first, other] = [0, other].map(|of| paint(of, point[0]));
+            let painted = between(first, other, color.abs().min(1.0));
+            between(canvas, painted, share).map(|at| at.round() as u8)
+        };
+        self.points.chunks_exact(2).flat_map(point).collect()
+    }
 }
 
 impl fmt::Debug for Wallpaper {
@@ -717,6 +754,42 @@ mod tests {
                 assert_eq!(lights.len(), 6, "{number}, {turn}: {lights:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_painted_one_goes_from_the_canvas_to_the_palette() {
+        let new = Wallpaper::new(5, paintings(), 64);
+        let palette = Palette::DRAWN;
+        let points = 96 * 64;
+        let none = new.painted(&palette, 0.0);
+        assert_eq!(none, palette.canvas.0.repeat(points));
+        let all = new.painted(&palette, 1.0);
+        let half = new.painted(&palette, 0.5);
+        let [first, second, third] = palette.paints();
+        let mut bright = 0.0;
+        for (at, point) in new.points().chunks_exact(2).enumerate() {
+            let shown =
+                |picture: &[u8]| Rgb([0, 1, 2].map(|i| picture[3 * at + i]));
+            // Where only one color is, it is a tone of that one.
+            let tones = match point[1] {
+                128 => first,
+                255 => second,
+                1 => third,
+                _ => continue,
+            };
+            let tone = f32::from(point[0]) * (PAINTS - 1) as f32 / 255.0;
+            let [darker, lighter] =
+                [tone.floor(), tone.ceil()].map(|at| tones[at as usize].0);
+            for i in 0..3 {
+                let is = shown(&all).0[i];
+                assert!((darker[i]..=lighter[i]).contains(&is), "{point:?}");
+                let middle =
+                    (f32::from(is) + f32::from(palette.canvas.0[i])) / 2.0;
+                assert!((f32::from(shown(&half).0[i]) - middle).abs() <= 1.0);
+            }
+            bright += shown(&all).luminance();
+        }
+        assert!(bright > 0.0);
     }
 
     #[test]
