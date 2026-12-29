@@ -62,39 +62,43 @@ struct LibraryGroupIndex: Hashable, Sendable {
 final class LibraryCursor {
     private(set) var active = 0
     private(set) var stop = 0
-    private(set) var expanded = false
+    private enum Mode { case idle, scrolling, choosing }
+    private var mode = Mode.idle
+    var expanded: Bool { mode == .choosing }
+    var scrolling: Bool { mode == .scrolling }
     private(set) var flash: Date?
     private(set) var activity = 0
-    private(set) var pinned = false
     var dragging = false
 
+    // Swipes and deceleration only move the grip and the toolbar label.
+    // Layout updates produced by scrollTo must not undo an exact jump.
     func follow(_ ordinal: Int, moving: Bool, stop: Int? = nil) {
-        guard !pinned, !dragging else { return }
+        guard !expanded, !dragging else { return }
         self.stop = stop ?? ordinal
-        if moving { reveal(ordinal) } else { active = ordinal }
+        active = ordinal
+        if moving {
+            mode = .scrolling
+            activity &+= 1
+        }
     }
 
     func choose(_ ordinal: Int, stop: Int? = nil) {
+        if !dragging || !expanded || active != ordinal { flash = Date() }
         self.stop = stop ?? ordinal
-        pinned = true
-        reveal(ordinal, replay: !dragging)
+        active = ordinal
+        mode = .choosing
+        activity &+= 1
     }
 
-    func resumeScrolling() { pinned = false }
-
-    private func reveal(_ ordinal: Int, replay: Bool = false) {
-        if replay || !expanded || active != ordinal { flash = Date() }
-        active = ordinal
-        expanded = true
-        activity &+= 1
+    func resumeScrolling() {
+        if expanded { collapse() }
     }
 
     func endFlash() { flash = nil }
 
     func collapse() {
         guard !dragging else { return }
-        expanded = false
-        pinned = false
+        mode = .idle
         flash = nil
     }
 
@@ -133,6 +137,57 @@ private extension BrowseSortField {
     }
 }
 
+/// Only the mounted rail publishes a label. Changing libraries or removing
+/// the grid also removes the preference, even during a fling.
+struct LibraryScrollGroup: PreferenceKey {
+    static let defaultValue: String? = nil
+    static func reduce(value: inout String?, nextValue: () -> String?) {
+        if let label = nextValue() { value = label }
+    }
+}
+
+/// This overlay receives the existing spacer's width. A tight header keeps
+/// its controls intact and lets the grip alone indicate progress.
+struct LibraryGroupHint: View {
+    let label: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        ZStack {
+            if let label {
+                ViewThatFits(in: .horizontal) {
+                    Text(label).font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .frame(minWidth: 26, minHeight: 26)
+                        .background(BrowsePalette.accent.opacity(0.12), in: Capsule())
+                        .fixedSize()
+                    Text(label).font(.caption.weight(.semibold)).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .monospacedDigit()
+                .foregroundStyle(BrowsePalette.accent)
+                .transition(.opacity)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .animation(reduced ? nil : .easeOut(duration: 0.14), value: label != nil)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Away from the grip the rail only owns the grid's trailing inset.
+private struct LibraryGripArea: Shape {
+    let center: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(CGRect(x: rect.maxX - 16, y: rect.minY, width: 16, height: rect.height))
+        path.addRect(rect.intersection(CGRect(x: rect.minX, y: center - 22, width: rect.width, height: 44)))
+        return path
+    }
+}
+
 struct LibraryCursorRail: View {
     let index: LibraryGroupIndex
     let cursor: LibraryCursor
@@ -162,7 +217,7 @@ struct LibraryCursorRail: View {
                 }
                 spine(track: track, y: y)
                     .frame(width: 26, height: height)
-                    .contentShape(Rectangle())
+                    .contentShape(LibraryGripArea(center: y))
                     .gesture(DragGesture(minimumDistance: 0)
                         .updating($touching) { _, held, _ in held = true }
                         .onChanged { value in
@@ -190,14 +245,16 @@ struct LibraryCursorRail: View {
             .animation(reduced ? nil : .easeOut(duration: 0.16), value: cursor.expanded)
         }
         .padding(.bottom, 78) // Keep the existing Back to top button clear.
+        .preference(key: LibraryScrollGroup.self, value: cursor.scrolling ? active.label : nil)
         .task(id: cursor.flash) {
             guard cursor.flash != nil else { return }
             do { try await Task.sleep(for: .milliseconds(720)) } catch { return }
             cursor.endFlash()
         }
         .task(id: cursor.activity) {
-            guard cursor.expanded else { return }
-            do { try await Task.sleep(for: .milliseconds(1250)) } catch { return }
+            guard cursor.expanded || cursor.scrolling else { return }
+            let duration: Duration = cursor.expanded ? .milliseconds(1250) : .milliseconds(650)
+            do { try await Task.sleep(for: duration) } catch { return }
             cursor.collapse()
         }
         .onDisappear {
@@ -211,14 +268,16 @@ struct LibraryCursorRail: View {
         let ticks = min(index.stops, max(2, Int(track / 7)))
         return Canvas { context, size in
             let x = size.width - 8
-            context.fill(Path(CGRect(x: x - 0.5, y: 14, width: 1, height: track)),
-                         with: .color(BrowsePalette.muted.opacity(0.32)))
-            for tick in 0..<ticks {
-                let top = 14 + CGFloat(tick) * track / CGFloat(max(1, ticks - 1))
-                let major = tick % 5 == 0 || tick == ticks - 1
-                let length: CGFloat = major ? 6 : 3
-                context.fill(Path(CGRect(x: x - length, y: top, width: length, height: 1)),
-                             with: .color(BrowsePalette.muted.opacity(major ? 0.84 : 0.56)))
+            if open {
+                context.fill(Path(CGRect(x: x - 0.5, y: 14, width: 1, height: track)),
+                             with: .color(BrowsePalette.muted.opacity(0.32)))
+                for tick in 0..<ticks {
+                    let top = 14 + CGFloat(tick) * track / CGFloat(max(1, ticks - 1))
+                    let major = tick % 5 == 0 || tick == ticks - 1
+                    let length: CGFloat = major ? 6 : 3
+                    context.fill(Path(CGRect(x: x - length, y: top, width: length, height: 1)),
+                                 with: .color(BrowsePalette.muted.opacity(major ? 0.84 : 0.56)))
+                }
             }
             let thumb = open ? CGRect(x: x - 3, y: y - 13, width: 6, height: 26)
                              : CGRect(x: x - 2, y: y - 10, width: 4, height: 20)

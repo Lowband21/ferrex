@@ -18,12 +18,18 @@ final class LibraryCursorTests: XCTestCase {
         cursor.choose(2)
         cursor.follow(index.group(at: 0), moving: true)
         XCTAssertEqual(cursor.active, 2)
-        let pulse = try XCTUnwrap(cursor.flash)
+        XCTAssertNotNil(cursor.flash)
         cursor.resumeScrolling()
         cursor.follow(index.group(at: 3), moving: true)
-        XCTAssertEqual(cursor.flash, pulse)
+        XCTAssertTrue(cursor.scrolling)
+        XCTAssertFalse(cursor.expanded)
+        XCTAssertNil(cursor.flash)
         cursor.follow(index.group(at: 2), moving: true)
         XCTAssertEqual(cursor.active, 1)
+        XCTAssertNil(cursor.flash)
+        cursor.choose(1)
+        XCTAssertNotNil(cursor.flash)
+        XCTAssertFalse(cursor.scrolling)
         cursor.dragging = true
         cursor.collapse()
         XCTAssertTrue(cursor.expanded)
@@ -39,10 +45,13 @@ final class LibraryCursorTests: XCTestCase {
                                                     starts: [(0, "Never")], cards: BrowseFixture.movieCards))
         let cursor = LibraryCursor()
         cursor.follow(0, moving: true, stop: 1)
+        XCTAssertNil(cursor.flash)
+        cursor.choose(0, stop: 1)
+        cursor.dragging = true
         let pulse = try XCTUnwrap(cursor.flash)
         let stop = index.destination(1)
         XCTAssertEqual(index.position(for: stop), 3)
-        cursor.follow(index.ordinal(for: stop), moving: true, stop: stop)
+        cursor.choose(index.ordinal(for: stop), stop: stop)
         XCTAssertEqual(cursor.stop, 3)
         XCTAssertEqual(cursor.active, 0)
         XCTAssertEqual(cursor.flash, pulse)
@@ -68,6 +77,42 @@ final class LibraryCursorTests: XCTestCase {
         XCTAssertEqual(store.library.currentPage?.groupIndex?.field, .rating)
         XCTAssertNil(LibraryGroupIndex(requestID: "legacy", field: .rating, starts: [], cards: BrowseFixture.movieCards))
         XCTAssertNil(LibraryGroupIndex(requestID: "bad", field: .rating, starts: [(0, "x"), (0, "y")], cards: BrowseFixture.movieCards))
+    }
+
+    @MainActor
+    func testTheHeaderUsesOnlySpareSpaceForTheScrollingGroup() async throws {
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.bind(BrowseFixture.authority())
+        await store.library.loadIfNeeded()
+        func header(_ label: String?) throws -> CGImage {
+            let view = LibraryHeader(model: store.library, browser: nil,
+                                     personalLayout: .constant(nil), scrollGroup: label) { _ in }
+                .frame(width: 390)
+                .environment(\.dynamicTypeSize, .large)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            return try XCTUnwrap(renderer.cgImage)
+        }
+        func pixels(_ image: CGImage, from x: Int, width: Int) throws -> Data {
+            let strip = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: 0, width: width, height: image.height)))
+            return try XCTUnwrap(UIImage(cgImage: strip).pngData())
+        }
+        let idle = try header(nil)
+        let scrolling = try header("S")
+        XCTAssertEqual(idle.height, scrolling.height)
+        XCTAssertNotEqual(try pixels(idle, from: 100, width: 110), try pixels(scrolling, from: 100, width: 110))
+        XCTAssertEqual(try pixels(idle, from: 0, width: 100), try pixels(scrolling, from: 0, width: 100))
+        XCTAssertEqual(try pixels(idle, from: 210, width: 180), try pixels(scrolling, from: 210, width: 180))
+
+        // Never leave an ellipsis or a clipped label between the controls.
+        func narrow(_ label: String?) throws -> Data {
+            let view = LibraryGroupHint(label: label)
+                .frame(width: 34, height: 44)
+                .frame(width: 160).background(Color.black)
+                .environment(\.dynamicTypeSize, .xxxLarge)
+            return try XCTUnwrap(ImageRenderer(content: view).uiImage?.pngData())
+        }
+        XCTAssertEqual(try narrow("120–134 min"), try narrow(nil))
     }
 
     /// Render both actual lazy grids at phone width. A programmatic scroll
@@ -119,8 +164,13 @@ final class LibraryCursorTests: XCTestCase {
             }
             XCTAssertGreaterThan(viewports.viewport(for: "library:grid")?.index ?? -1, 34)
             XCTAssertEqual(cursor.active, groups.groups.count - 1)
-            XCTAssertTrue(cursor.expanded)
+            XCTAssertTrue(cursor.scrolling)
+            XCTAssertFalse(cursor.expanded)
+            XCTAssertNil(cursor.flash)
             XCTAssertLessThanOrEqual(scroll.contentSize.width, scroll.bounds.width + 1)
+            try await Task.sleep(for: .milliseconds(800))
+            XCTAssertFalse(cursor.scrolling)
+            XCTAssertEqual(cursor.active, groups.groups.count - 1)
         }
     }
 }

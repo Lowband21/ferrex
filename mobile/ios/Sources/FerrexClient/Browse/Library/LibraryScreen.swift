@@ -11,6 +11,7 @@ struct LibraryScreen: View {
     @State private var sheet: LibrarySheet?
     @State private var browser: CatalogBrowser?
     @State private var personalLayout: BrowseLayout?
+    @State private var scrollGroup: String?
     @Environment(\.scenePhase) private var phase
 
     enum LibrarySheet: String, Identifiable {
@@ -23,7 +24,8 @@ struct LibraryScreen: View {
         let current = browser.flatMap { $0.current ? $0 : nil }
         let folder = current?.selected
         VStack(spacing: 0) {
-            LibraryHeader(model: model, browser: current, personalLayout: $personalLayout) { sheet = $0 }
+            LibraryHeader(model: model, browser: current, personalLayout: $personalLayout,
+                          scrollGroup: scrollGroup) { sheet = $0 }
             if let folder, let current {
                 PersonalLibraryContent(browser: current, layout: personalLayout ?? model.layout,
                                        canPlay: store.catalogPlayer?.acceptsCatalogStart == true)
@@ -39,6 +41,9 @@ struct LibraryScreen: View {
         .background(BrowsePalette.canvas)
         // The last result must remain visible even if a refresh retired the selected folder.
         .ferrexFeedback(current?.screen.feedback)
+        .onPreferenceChange(LibraryScrollGroup.self) { [label = $scrollGroup] in
+            label.wrappedValue = $0
+        }
         .connectionsPresentation(.browse(.libraries))
         .overlay { if folder != nil && phase != .active { Color.black.ignoresSafeArea() } }
         .task(id: store.bindingRevision) { await model.loadIfNeeded() }
@@ -90,6 +95,7 @@ struct LibraryHeader: View {
     let model: LibraryBrowseModel
     let browser: CatalogBrowser?
     @Binding var personalLayout: BrowseLayout?
+    var scrollGroup: String? = nil
     let show: @MainActor (LibraryScreen.LibrarySheet) -> Void
 
     var body: some View {
@@ -126,6 +132,7 @@ struct LibraryHeader: View {
             .accessibilityValue(subtitle)
             .accessibilityAddTraits(.isButton)
             Spacer(minLength: 8)
+                .overlay { LibraryGroupHint(label: folder == nil && !needsSelection ? scrollGroup : nil) }
             if !needsSelection {
                 ForEach(BrowseLayout.allCases, id: \.self) { layout in
                     BrowseIconButton(symbol: layout.symbol, label: "\(layout.label) layout",
@@ -456,7 +463,7 @@ struct LibraryGrid: View {
     }
 
     private func record(_ id: String?) {
-        guard !cursor.pinned, let id, let index = groupIndex?.position(of: id) ?? cards.firstIndex(where: { $0.key == id }) else { return }
+        guard !cursor.expanded, let id, let index = groupIndex?.position(of: id) ?? cards.firstIndex(where: { $0.key == id }) else { return }
         viewports.record(BrowseViewport(item: id, index: index), for: viewportKey)
     }
 }
