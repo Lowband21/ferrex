@@ -13,6 +13,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from host_ffi import build_host
+from native_inputs import input_files
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[2]
@@ -28,11 +33,6 @@ ABIS = {
     "x86": ("i686-linux-android", 1, 3),
     "x86_64": ("x86_64-linux-android", 2, 62),
 }
-# Rust closure whose sources must be fresh in the shared target. build.gradle.kts
-# (rustInputs) lists the same crates; keep the two lists equal.
-CLOSURE = ["crates/ferrex-model", "crates/ferrex-api-types", "crates/ferrex-client-core", "crates/ferrex-offline",
-           "crates/ferrex-connect", "crates/ferrex-connect-ffi", "crates/ferrex-uniffi-bindgen",
-           "vendor/iroh", "Cargo.toml", "Cargo.lock"]
 
 
 def run(args, **kwargs):
@@ -46,12 +46,8 @@ def touch_closure():
         return
     # The shared target keys workspace crates by relative path; another snapshot's
     # newer artifacts would otherwise satisfy cargo's mtime check.
-    for entry in CLOSURE:
-        path = REPO / entry
-        files = [path] if path.is_file() else [p for p in path.rglob("*")
-                                               if p.is_file() and (p.suffix == ".rs" or p.name == "Cargo.toml")]
-        for file in files:
-            file.touch()
+    for path in input_files(REPO, ROOT.name):
+        os.utime(path, None)
 
 
 def target_dir() -> Path:
@@ -118,34 +114,12 @@ def build_android(out: Path, abis):
         print(f"connectivity {abi}: {destination.stat().st_size} bytes, 16 KB aligned", flush=True)
 
 
-def host_triple() -> str:
-    output = subprocess.check_output(["rustc", "-vV"], text=True)
-    return re.search(r"^host: (\S+)$", output, re.M).group(1)
-
-
-def build_host(out: Path):
-    triple = host_triple()
-    run(["cargo", "build", "--locked", "-p", "ferrex-connect-ffi", "--lib", "--target", triple], cwd=REPO)
-    run(["cargo", "build", "--locked", "-p", "ferrex-uniffi-bindgen", "--bin", "uniffi-bindgen"], cwd=REPO)
-    library = out / "hostLib" / LIBRARY
-    replace(target_dir() / triple / "debug" / LIBRARY, library)
-    kotlin = out / "uniffi" / "kotlin"
-    # Wipe so bindings for renamed types never linger.
-    shutil.rmtree(kotlin, ignore_errors=True)
-    kotlin.mkdir(parents=True)
-    run([target_dir() / "debug" / "uniffi-bindgen", "generate", "--library", library, "--language", "kotlin",
-         "--out-dir", kotlin, "--no-format", "--metadata-no-deps"], cwd=REPO)
-    if not any(kotlin.rglob("*.kt")):
-        raise SystemExit("uniffi-bindgen produced no Kotlin bindings")
-
-
 def inside(mode: str, out: Path, abis):
+    if mode == "host":
+        return build_host(ROOT.name, out)
     touch_closure()
     out.mkdir(parents=True, exist_ok=True)
-    if mode == "android":
-        build_android(out, abis)
-    else:
-        build_host(out)
+    build_android(out, abis)
 
 
 def main():

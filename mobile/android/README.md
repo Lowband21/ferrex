@@ -29,3 +29,19 @@ From `mobile/android/`, run the unit tests and lint for both variants.
 ```
 
 See [mobile bindings](../shared/codegen/README.md) for schema changes, [the native client contract](../../docs/client-contracts.md) for shared behavior, and the [optional test cache](gradle/test-cache/README.md) for offline Gradle and Robolectric runs.
+
+### Rust libraries for JVM tests
+
+The presentation and connectivity tasks share `android-host-ffi` under Cargo's target directory.
+Each builds just its host cdylib with dev assertions, then uses the same pinned UniFFI generator.
+The Android libraries still use `cargo ndk` and the `android-ffi` profile.
+
+In direct builds on the queue, Gradle can restore the host library and Kotlin bindings together
+from the slot's build cache. The key covers the host toolchain, build scripts, workspace settings
+and files in both the library's and the generator's local Cargo dependencies. A new dependency on
+a file outside these packages belongs in [native_inputs.py](scripts/native_inputs.py).
+Both JVM variants track the libraries that JNA loads. The landing gate runs the tests on cache hits.
+
+Run `python3 -m unittest discover -s scripts -p 'test_*.py'` from this directory to check dependency
+discovery, compiler options and library changes across checkouts. The tests use a small local Cargo
+workspace and need no SDK or network.

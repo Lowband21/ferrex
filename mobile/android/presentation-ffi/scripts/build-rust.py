@@ -18,6 +18,8 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from host_ffi import build_host
 from native_inputs import fingerprint, input_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,37 +125,15 @@ def build_android(out: Path, abis):
         print(f"presentation {abi}: {destination.stat().st_size} bytes, 16 KB aligned", flush=True)
 
 
-def host_triple() -> str:
-    output = subprocess.check_output(["rustc", "-vV"], text=True)
-    return re.search(r"^host: (\S+)$", output, re.M).group(1)
-
-
-def build_host(out: Path):
-    triple = host_triple()
-    run(["cargo", "build", "--locked", "-p", "ferrex-presentation-ffi", "--lib", "--target", triple], cwd=REPO)
-    run(["cargo", "build", "--locked", "-p", "ferrex-uniffi-bindgen", "--bin", "uniffi-bindgen"], cwd=REPO)
-    library = out / "hostLib" / LIBRARY
-    replace(target_dir() / triple / "debug" / LIBRARY, library)
-    kotlin = out / "uniffi" / "kotlin"
-    # Wipe so bindings for renamed types never linger.
-    shutil.rmtree(kotlin, ignore_errors=True)
-    kotlin.mkdir(parents=True)
-    run([target_dir() / "debug" / "uniffi-bindgen", "generate", "--library", library, "--language", "kotlin",
-         "--out-dir", kotlin, "--no-format", "--metadata-no-deps"], cwd=REPO)
-    if not any(kotlin.rglob("*.kt")):
-        raise SystemExit("uniffi-bindgen produced no Kotlin bindings")
-
-
 def inside(mode: str, out: Path, abis):
+    if mode == "host":
+        return build_host(ROOT.name, out)
     # Only this pipeline writes here. An unrelated cargo build in the queue's
     # shared target must not replace artifacts without updating our identity.
     os.environ["CARGO_TARGET_DIR"] = str(target_dir().resolve() / "presentation-ffi-native")
     stamp, identity = prepare_inputs(mode)
     out.mkdir(parents=True, exist_ok=True)
-    if mode == "android":
-        build_android(out, abis)
-    else:
-        build_host(out)
+    build_android(out, abis)
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
 

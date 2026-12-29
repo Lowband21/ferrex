@@ -123,12 +123,11 @@ android {
             }
             // JVM unit tests cannot load Android .so files; JNA loads the host cdylib.
             test.dependsOn(":presentation-ffi:buildPresentationHost", ":connectivity-ffi:buildConnectivityHost")
-            test.systemProperty(
-                "jna.library.path",
-                listOf(":presentation-ffi", ":connectivity-ffi").joinToString(File.pathSeparator) {
-                    project(it).layout.buildDirectory.dir("generated/hostLib").get().asFile.absolutePath
-                },
-            )
+            val hosts = listOf(":presentation-ffi", ":connectivity-ffi").map {
+                project(it).layout.buildDirectory.dir("generated/hostLib").get().asFile
+            }
+            test.inputs.files(hosts).withPathSensitivity(PathSensitivity.RELATIVE)
+            test.systemProperty("jna.library.path", hosts.joinToString(File.pathSeparator))
         }
     }
 

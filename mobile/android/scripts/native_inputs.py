@@ -10,18 +10,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 
-REPO = Path(__file__).resolve().parents[4]
-ROOT_PACKAGES = ("ferrex-presentation-ffi", "ferrex-uniffi-bindgen")
+REPO = Path(__file__).resolve().parents[3]
+LIBRARIES = {"presentation-ffi": "ferrex-presentation-ffi", "connectivity-ffi": "ferrex-connect-ffi"}
+GENERATOR = "ferrex-uniffi-bindgen"
 IGNORED_DIRS = {"target", ".git", ".jj", "__pycache__"}
 
 
-def local_package_dirs(metadata, repo):
+def local_package_dirs(metadata, repo, module):
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
     pending = []
-    for name in ROOT_PACKAGES:
+    for name in (LIBRARIES[module], GENERATOR):
         matches = [p["id"] for p in packages.values()
                    if p["name"] == name and p["source"] is None]
         if len(matches) != 1:
@@ -52,24 +55,31 @@ def tree_files(directory):
                 yield path
 
 
-def input_files(repo=REPO):
+def input_groups(repo, module):
+    """Keep local packages separate so a change only invalidates the affected crates."""
     repo = repo.resolve()
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=repo, text=True))
+    packages = {directory.relative_to(repo).as_posix(): sorted(tree_files(directory))
+                for directory in local_package_dirs(metadata, repo, module)}
     files = set()
-    for directory in local_package_dirs(metadata, repo):
-        files.update(tree_files(directory))
     # These affect resolution, profiles, compiler/linker options, the devShell,
     # Android ABI/minSdk/NDK selection, or how bindings/libraries are generated.
     for name in ("Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock",
                  "rust-toolchain", "rust-toolchain.toml", "nix/dev-toolchain.nix",
                  "mobile/android/decoder-ffmpeg/native-config.json",
-                 "mobile/android/presentation-ffi/build.gradle.kts"):
+                 f"mobile/android/{module}/build.gradle.kts",
+                 "mobile/android/scripts/native_inputs.py", "mobile/android/scripts/host_ffi.py"):
         if (repo / name).is_file():
             files.add(repo / name)
-    for name in (".cargo", "mobile/android/presentation-ffi/scripts"):
+    for name in (".cargo", f"mobile/android/{module}/scripts"):
         files.update(tree_files(repo / name))
-    return sorted(files, key=lambda p: p.relative_to(repo).as_posix())
+    return sorted(files), packages
+
+
+def input_files(repo=REPO, module="presentation-ffi"):
+    common, packages = input_groups(repo, module)
+    return sorted(set(common).union(*packages.values()))
 
 
 def fingerprint(files, repo=REPO):
@@ -83,7 +93,30 @@ def fingerprint(files, repo=REPO):
     return digest.hexdigest()
 
 
+def host_identity(repo=REPO):
+    """Identity of the queue's host toolchain. Keep variable values out of Gradle reports."""
+    tools = {}
+    for tool in ("cargo", "rustc"):
+        # In the dev shell the resolved Cargo wrapper also pins the nightly
+        # toolchain and linker configuration used for host builds.
+        tools[tool] = [str(Path(shutil.which(tool)).resolve()),
+                       subprocess.check_output([tool, "-Vv"], cwd=repo, text=True)]
+    volatile = {"CARGO_BUILD_JOBS", "CARGO_TERM_COLOR", "RUST_TEST_THREADS"}
+    env = {k: v for k, v in os.environ.items() if k not in volatile and
+           (k.startswith(("CARGO_", "RUST", "CC_", "CXX_", "NIX_CC", "NIX_CFLAGS", "NIX_LDFLAGS", "PKG_CONFIG"))
+            or k in ("CC", "CXX", "AR", "LD", "CFLAGS", "CXXFLAGS", "LDFLAGS", "FERREX_CRANELIFT"))}
+    cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    configs = {name: hashlib.sha256((cargo / name).read_bytes()).hexdigest()
+               for name in ("config", "config.toml") if (cargo / name).is_file()}
+    # Rust can embed source paths. Keep the native cache local to this checkout.
+    key = [str(repo.resolve()), sys.executable, tools, env, configs]
+    return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--host-identity":
+        print(host_identity())
+        sys.exit(0)
     # Newline-delimited repo-relative paths; Gradle consumes this exact set.
-    for path in input_files():
+    for path in input_files(module=sys.argv[1]):
         print(path.relative_to(REPO).as_posix())

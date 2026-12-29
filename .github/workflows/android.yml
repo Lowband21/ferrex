@@ -52,6 +52,9 @@ jobs:
           toolchain: "1.92.0"
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
+      - name: Check Rust host cache invalidation
+        run: python3 -m unittest discover -s mobile/android/scripts -p 'test_*.py'
+
       - name: Install cargo-ndk
         # Matches the cargo-ndk in the flake's devShell.
         run: cargo install cargo-ndk --locked --version 4.1.2

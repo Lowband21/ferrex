@@ -34,17 +34,16 @@ fun rustCommand(mode: String): List<String> {
     }
 }
 
-// Resolve the same local dependency graph used by build-rust.py. Re-evaluate
-// on each build so added/removed dependencies and input files are also observed.
+// Match Cargo's local dependencies, including build scripts, patches and assets.
 val rustSourceInputs = providers.exec {
     workingDir(repoRoot)
-    commandLine("python3", layout.projectDirectory.file("scripts/native_inputs.py").asFile.absolutePath)
-}.standardOutput.asText.map { paths ->
-    paths.lineSequence().filter { it.isNotBlank() }.map { repoRoot.file(it).asFile }.toList()
-}
+    commandLine("python3", rootProject.file("scripts/native_inputs.py").absolutePath, project.name)
+}.standardOutput.asText.map { paths -> paths.lineSequence().filter { it.isNotBlank() }.toList() }
 
 fun Exec.rustInputs() {
-    inputs.files(rustSourceInputs).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("rustPaths", rustSourceInputs)
+    inputs.files(rustSourceInputs.map { paths -> paths.map { repoRoot.file(it).asFile } })
+        .withPathSensitivity(PathSensitivity.ABSOLUTE)
     workingDir(repoRoot)
 }
 
@@ -53,6 +52,10 @@ val buildPresentationHost by tasks.registering(Exec::class) {
     rustInputs()
     outputs.dir(hostLib)
     outputs.dir(kotlinBindings)
+    if (rootProject.extra.has("rustHostIdentity")) {
+        inputs.property("hostToolchain", rootProject.extra["rustHostIdentity"])
+        outputs.cacheIf { true }
+    }
     doFirst { commandLine(rustCommand("host")) }
 }
 

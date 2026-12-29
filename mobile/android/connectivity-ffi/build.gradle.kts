@@ -24,17 +24,16 @@ fun rustCommand(mode: String): List<String> {
         mode, "--out", generated.get().asFile.absolutePath, "--abis", abis.joinToString(","))
 }
 
+// Match Cargo's local dependencies, including build scripts, patches and assets.
+val rustSourceInputs = providers.exec {
+    workingDir(repoRoot)
+    commandLine("python3", rootProject.file("scripts/native_inputs.py").absolutePath, project.name)
+}.standardOutput.asText.map { paths -> paths.lineSequence().filter { it.isNotBlank() }.toList() }
+
 fun Exec.rustInputs() {
-    // The whole Rust closure: a stale input set would report the task up to date.
-    // scripts/build-rust.py (CLOSURE) lists the same crates; keep the two lists equal.
-    listOf("crates/ferrex-model", "crates/ferrex-api-types", "crates/ferrex-client-core", "crates/ferrex-offline", "crates/ferrex-connect",
-        "crates/ferrex-connect-ffi", "crates/ferrex-uniffi-bindgen", "vendor/iroh").forEach { crate ->
-        inputs.files(repoRoot.dir(crate).asFileTree.matching { exclude("target/**") })
-    }
-    inputs.files(repoRoot.file("Cargo.toml"), repoRoot.file("Cargo.lock"), repoRoot.file("flake.nix"), repoRoot.file("flake.lock"))
-    // build-rust.py reads the NDK pin and minSdk (cargo-ndk -P) from here.
-    inputs.file(rootProject.layout.projectDirectory.file("decoder-ffmpeg/native-config.json"))
-    inputs.file("scripts/build-rust.py")
+    inputs.property("rustPaths", rustSourceInputs)
+    inputs.files(rustSourceInputs.map { paths -> paths.map { repoRoot.file(it).asFile } })
+        .withPathSensitivity(PathSensitivity.ABSOLUTE)
     workingDir(repoRoot)
 }
 
@@ -43,6 +42,10 @@ val buildConnectivityHost by tasks.registering(Exec::class) {
     rustInputs()
     outputs.dir(hostLib)
     outputs.dir(kotlinBindings)
+    if (rootProject.extra.has("rustHostIdentity")) {
+        inputs.property("hostToolchain", rootProject.extra["rustHostIdentity"])
+        outputs.cacheIf { true }
+    }
     doFirst { commandLine(rustCommand("host")) }
 }
 
@@ -81,6 +84,7 @@ android {
     }
     testOptions.unitTests.all { test ->
         test.dependsOn(buildConnectivityHost)
+        test.inputs.dir(hostLib).withPathSensitivity(PathSensitivity.RELATIVE)
         test.systemProperty("jna.library.path", hostLib.get().asFile.absolutePath)
     }
     kotlinOptions {
