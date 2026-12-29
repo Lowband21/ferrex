@@ -3,18 +3,25 @@ package com.ferrex.android.ui.connections
 import android.app.Application
 import android.view.KeyEvent.KEYCODE_BACK
 import android.view.MotionEvent.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.core.collections.*
@@ -46,12 +53,28 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
 
     @Test
     @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun creditGlassTransmitsTheStageAndKeepsItsContentOpaque() {
+        fun sample(stage: Color) = RenderedScreen(1080, 2280, television = false) {
+            Box(Modifier.fillMaxSize().background(stage).creditGlass(0.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).background(Color.White))
+            }
+        }.use { screen ->
+            assertEquals(Color.White.toArgb(), screen.pixel(screen.width / 2, screen.height / 2))
+            android.graphics.Color.green(screen.pixel(screen.width / 2, screen.height / 3))
+        }
+        val transmitted = sample(Color.White) - sample(Color.Black)
+        assertTrue("transmitted $transmitted of 255", transmitted in 40..210)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
     fun aCreditDrawerTravelsInBothDirectionsAndReversesWithoutLosingItsPortrait() {
         val library = CreditLibrary()
         library.screen().use { screen ->
             screen.moveBy("phone-compact-detail", y = 918f)
             fun toggle() = requireNotNull(screen.credit("Willem Dafoe").config[SemanticsActions.OnClick].action).invoke()
             fun height() = screen.taggedItem("credit-drawer").size.height
+            val portraitSize = screen.credit("Willem Dafoe").size
             screen.picture("drawer-android-closed")
             toggle()
             screen.advanceFrames(4)
@@ -65,6 +88,9 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             screen.settle()
             val full = height()
             screen.picture("drawer-android-open")
+            val selected = screen.credit("Willem Dafoe")
+            assertEquals(portraitSize, selected.size)
+            assertTrue(selected.config[SemanticsProperties.Selected])
             assertTrue("opened through $part of $full", part in 1 until full)
             toggle()
             screen.advanceFrames(6)

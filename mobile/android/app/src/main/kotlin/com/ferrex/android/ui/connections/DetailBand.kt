@@ -11,7 +11,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
@@ -65,15 +65,10 @@ internal fun Modifier.creditDrawer(credits: DetailCredits): Modifier {
  * live list position during draw avoids re-composing the films on a swipe. */
 internal fun Modifier.creditBand(
     state: LazyListState?, portrait: DetailPortrait?, inset: Dp, gap: Dp,
-): Modifier = drawBehind {
+): Modifier = creditGlass(inset).drawBehind {
     if (size.height <= 0f) return@drawBehind
     val left = -inset.toPx()
     val right = size.width + inset.toPx()
-    val seam = Colors.Muted.copy(alpha = .35f)
-    val colors = listOf(Colors.Teal.copy(alpha = .14f), Colors.Drawer, Colors.Drawer.copy(alpha = .65f))
-    drawRect(Brush.linearGradient(colors), Offset(left, 0f), Size(right - left, size.height))
-    drawLine(seam, Offset(left, 0f), Offset(right, 0f), 1.dp.toPx())
-    drawLine(seam, Offset(left, size.height), Offset(right, size.height), 1.dp.toPx())
     if (state == null || portrait == null) return@drawBehind
     val layout = state.layoutInfo
     val item = layout.visibleItemsInfo.firstOrNull { it.index == portrait.index } ?: return@drawBehind
@@ -85,5 +80,6 @@ internal fun Modifier.creditBand(
     drawLine(Brush.horizontalGradient(listOf(fade, Colors.Teal, fade), x - reach, x + reach),
         Offset(left, 0f), Offset(right, 0f), 2.dp.toPx())
     drawLine(Colors.Teal, Offset(x, -gap.toPx()), Offset(x, 0f), 2.dp.toPx())
-    drawCircle(Colors.Teal, 3.5.dp.toPx(), Offset(x, 0f))
+    drawCircle(Color.White, 3.5.dp.toPx(), Offset(x, 0f))
+    drawCircle(Colors.Teal, 2.6.dp.toPx(), Offset(x, 0f))
 }

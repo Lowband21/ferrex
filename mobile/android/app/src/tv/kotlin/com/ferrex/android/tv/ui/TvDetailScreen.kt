@@ -558,25 +558,36 @@ private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: 
     }
 }
 
-/** The page's backdrop at the top right, fading into the page and out of the way as it scrolls. */
+/** Keep one backdrop crop through the credits. Opening a drawer must not
+ * reframe the scene or kick off a second image request. */
 @Composable
 private fun TvDetailBackdrop(page: DetailPageModel, artwork: TvDetailArtwork, scroll: ScrollState) {
     val art = page.hero.background
     if (art.mediaArt == null || artwork.loader == null) return
     BoxWithConstraints(Modifier.fillMaxSize().semantics { contentDescription = "" }) {
+        val people = page.rails.any {
+            it.items.isNotEmpty() && (it.kind == DetailRailKind.Cast ||
+                it.kind == DetailRailKind.Crew || it.kind == DetailRailKind.GuestCast)
+        }
         val width = maxWidth * .62f
-        val height = width * 9f / 16f
+        val height = if (people) maxHeight else width * 9f / 16f
+        val canvas = ModernBrowseTheme.Canvas
+        val shade = if (people) Brush.verticalGradient(
+            .2f to Color.Transparent, .49f to canvas.copy(alpha = .72f),
+            .78f to canvas.copy(alpha = .78f), 1f to canvas,
+        ) else Brush.verticalGradient(.35f to Color.Transparent, 1f to canvas)
         Box(Modifier.align(Alignment.TopEnd).width(width).height(height).graphicsLayer {
-            translationY = -scroll.value * .5f
-            alpha = (1f - scroll.value / size.height).coerceIn(0f, 1f) * .75f
+            val progress = (scroll.value / (size.width * 9f / 16f)).coerceIn(0f, 1f)
+            translationY = if (people) -progress * size.height * .12f else -scroll.value * .5f
+            alpha = .75f - progress * (if (people) .60f else .75f)
         }) {
-            TvDetailArt(art, 16f / 9f, artwork, Modifier.fillMaxSize()) {}
+            TvDetailArt(art, width / height, artwork, Modifier.fillMaxSize()) {}
             // Keep a bright still clear at the far edge, with enough shadow behind the synopsis.
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
                 0f to ModernBrowseTheme.Canvas, .53f to ModernBrowseTheme.Canvas.copy(alpha = .72f),
                 .9f to Color.Transparent,
             )))
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(.35f to Color.Transparent, 1f to ModernBrowseTheme.Canvas)))
+            Box(Modifier.fillMaxSize().background(shade))
         }
     }
 }

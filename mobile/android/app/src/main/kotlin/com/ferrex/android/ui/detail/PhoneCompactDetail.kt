@@ -42,6 +42,7 @@ import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.connections.ConnectionArtwork
+import com.ferrex.android.ui.connections.CreditRailHeading
 import com.ferrex.android.ui.connections.DetailCredits
 import com.ferrex.android.ui.connections.DetailPortrait
 import com.ferrex.android.ui.connections.DetailRead
@@ -412,8 +413,13 @@ private fun PhoneDetailRail(
     val showProgressSlot = playableRail && rail.items.any { it.progress != null }
     Column(Modifier.fillMaxWidth().testTag(presentation.testTag), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // The season tabs already introduce this carousel.
-        if (!seriesEpisodes) Text(presentation.title,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold))
+        if (!seriesEpisodes) {
+            val titleStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold)
+            if (rail.cardKind == DetailRailCardKind.Profile) {
+                CreditRailHeading { Text(presentation.title, style = titleStyle) }
+            } else Text(presentation.title, style = titleStyle)
+        }
         presentation.emptyOrUnavailableMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         val railState = portraits ?: androidx.compose.foundation.lazy.rememberLazyListState()
         val active = credits?.portrait?.takeIf { it.rail == rail.stableKey }

@@ -193,6 +193,11 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
                 it.config.getOrNull(SemanticsProperties.TestTag) == "credit-drawer"
             }.size.height
             screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+            fun portrait() = screen.nodes().single {
+                it.config.getOrNull(SemanticsProperties.TestTag) == "tv-person:2"
+            }
+            val portraitSize = portrait().size
+            assertFalse(portrait().config[SemanticsProperties.Selected])
             screen.picture("drawer-tv-closed")
             screen.pressOnce(KEYCODE_DPAD_CENTER)
             screen.advanceFrames(13)
@@ -203,12 +208,16 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
             val full = height()
             assertTrue("opened through $part of $full", part in 1 until full)
             assertTrue(screen.focused().orEmpty().contains("Fantastic Mr. Fox"))
+            // Focus moved to the film. The portrait still identifies its drawer.
+            assertEquals(portraitSize, portrait().size)
+            assertTrue(portrait().config[SemanticsProperties.Selected])
             screen.picture("drawer-tv-open")
             screen.press(KEYCODE_DPAD_UP)
             assertTrue(screen.focused().orEmpty().contains("Willem Dafoe"))
             screen.pressOnce(KEYCODE_DPAD_CENTER)
             screen.advanceFrames(6)
             screen.picture("drawer-tv-closing")
+            assertFalse(portrait().config[SemanticsProperties.Selected])
             assertTrue(height() in 1 until full)
             screen.settle()
             assertTrue(screen.visible("Also directed by"))

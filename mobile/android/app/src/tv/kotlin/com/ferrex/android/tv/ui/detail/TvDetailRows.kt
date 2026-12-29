@@ -17,6 +17,8 @@ import com.ferrex.android.ui.connections.DetailPortrait
 import com.ferrex.android.ui.connections.Facts
 import com.ferrex.android.ui.connections.creditBand
 import com.ferrex.android.ui.connections.creditDrawer
+import com.ferrex.android.ui.connections.creditRim
+import com.ferrex.android.ui.connections.CreditRailHeading
 import com.ferrex.android.ui.connections.DetailCredits
 import com.ferrex.android.ui.connections.DetailFilmPoster
 import com.ferrex.android.ui.connections.DetailRead
@@ -105,7 +107,13 @@ private val RailScroll = object : BringIntoViewSpec {
 internal fun TvDetailRow(row: CouchRow, couch: TvCouchPage, modifier: Modifier = Modifier, title: String? = null,
     content: @Composable () -> Unit) {
     Column(modifier.fillMaxWidth().testTag("tv-detail-row:${row.key}").couchRow(row, couch), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        title?.let { TvCompactText(it, TvCompactTextRole.Section, maxLines = 1) }
+        if (title != null) {
+            when ((row as? CouchRow.Section)?.kind) {
+                SectionKind.CAST, SectionKind.CREW, SectionKind.GUEST_CAST ->
+                    CreditRailHeading { TvCompactText(title, TvCompactTextRole.Section, maxLines = 1) }
+                else -> TvCompactText(title, TvCompactTextRole.Section, maxLines = 1)
+            }
+        }
         content()
     }
 }
@@ -212,19 +220,15 @@ internal fun TvPeopleRail(row: CouchRow, people: List<DetailRailItem>, couch: Tv
             }
             TvCard(focus, couch, label, Modifier.width(92.dp).semantics { this.selected = selected },
                 "tv-person:$index", choose) { focused ->
-                val edge = when {
-                    focused -> Modifier.border(2.dp, ModernBrowseTheme.Teal, CircleShape)
-                    selected -> Modifier.border(1.dp, ModernBrowseTheme.Teal, CircleShape)
-                    else -> Modifier
-                }
-                Box(Modifier.align(Alignment.CenterHorizontally).size(78.dp).clip(CircleShape).then(edge)) {
+                Box(Modifier.align(Alignment.CenterHorizontally).size(78.dp).creditRim(selected, focused).clip(CircleShape)) {
                     TvDetailArt(person.art, 1f, artwork, Modifier.fillMaxSize()) {
-                        TvCompactText(person.title.initials(), TvCompactTextRole.Heading, color = ModernBrowseTheme.Muted)
+                        TvCompactText(person.title.initials(), TvCompactTextRole.Heading, color = ModernBrowseTheme.Text.copy(alpha = .92f))
                     }
                 }
                 Column(Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    TvCompactText(person.title, TvCompactTextRole.CardTitle, maxLines = 2)
+                    TvCompactText(person.title, TvCompactTextRole.CardTitle, maxLines = 2,
+                        color = if (selected) ModernBrowseTheme.Teal else ModernBrowseTheme.Text)
                     role?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
                 }
             }

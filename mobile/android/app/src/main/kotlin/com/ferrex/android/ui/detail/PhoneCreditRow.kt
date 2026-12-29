@@ -62,7 +62,10 @@ internal fun PhoneCreditRow(
             if (credits.person != null) {
                 IconButton(credits::clear, Modifier.size(48.dp).testTag("clear-credit")
                     .semantics { contentDescription = "Clear selected credit" }) {
-                    BrowseIcon("close", size = 20.dp, tint = Colors.Text)
+                    Box(Modifier.size(34.dp).background(Colors.Text.copy(alpha = .07f), CircleShape)
+                        .border(1.dp, Colors.Text.copy(alpha = .24f), CircleShape), contentAlignment = Alignment.Center) {
+                        BrowseIcon("close", size = 18.dp, tint = Colors.Text)
+                    }
                 }
             }
         }
@@ -194,14 +197,14 @@ private fun Caption(film: DetailFilm, modifier: Modifier, single: Boolean, open:
 @Composable
 private fun PortraitImage(item: DetailRailItem, view: DetailRailItemPresentation, images: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?, server: String, edge: Modifier = Modifier) {
-    Box(Modifier.size(74.dp).clip(CircleShape).background(Colors.Drawer).then(edge), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(74.dp).then(edge).clip(CircleShape).background(Colors.Raised), contentAlignment = Alignment.Center) {
         val available = item.art.imageState is DetailImageState.Ready ||
             item.art.requestKey?.let { images[it] } is ImageResolution.Ready
         if (available && loader != null) {
             FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(),
                 sizing = DetailMediaSizing(74.dp, 74.dp, 74.dp, 1f)), images, loader, server,
                 Modifier.fillMaxSize(), showPlaceholderText = false)
-        } else Text(initials(item.title), color = Colors.Muted, fontSize = 22.sp,
+        } else Text(initials(item.title), color = Colors.Text.copy(alpha = .92f), fontSize = 22.sp,
             fontWeight = FontWeight.SemiBold, modifier = Modifier.clearAndSetSemantics { })
     }
 }
@@ -224,8 +227,7 @@ internal fun PhoneCreditPortrait(
             selected = active
         }
         .then(action), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val edge = if (active) Modifier.border(2.dp, Colors.Teal, CircleShape) else Modifier
-        PortraitImage(item, view, images, loader, server, edge)
+        PortraitImage(item, view, images, loader, server, Modifier.creditRim(active))
         Text(item.title, color = if (active) Colors.Teal else Colors.Text, fontWeight = FontWeight.SemiBold,
             fontSize = 13.sp, lineHeight = 17.sp, textAlign = TextAlign.Center,
             maxLines = if (large) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
