@@ -73,6 +73,7 @@ pub enum SettingsUiMessage {
     // User preferences
     Story(crate::domains::settings::story::Message),
     SubtitlePreference(crate::domains::settings::subtitles::Message),
+    Look(crate::domains::settings::shared_look::Message),
     ToggleAutoLogin(bool),
     AutoLoginToggled(Result<bool, String>), // Proxy for Auth::Logout
     SetUserScale(UserScale),                // Proxy for Settings::SetUserScale
@@ -160,6 +161,7 @@ impl SettingsUiMessage {
             // User preferences
             Self::Story(_) => "UI::StorySettings",
             Self::SubtitlePreference(_) => "UI::SubtitlePreference",
+            Self::Look(_) => "UI::Look",
             Self::ToggleAutoLogin(_) => "UI::ToggleAutoLogin",
             Self::AutoLoginToggled(_) => "UI::AutoLoginToggled",
             Self::SetUserScale(_) => "UI::SetUserScale",
@@ -276,6 +278,7 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::SubtitlePreference(_) => {
                 write!(f, "UI::SubtitlePreference")
             }
+            SettingsUiMessage::Look(_) => write!(f, "UI::Look"),
             SettingsUiMessage::ToggleAutoLogin(_) => {
                 write!(f, "UI::ToggleAutoLogin")
             }

@@ -2,6 +2,12 @@
 //! directories below /tmp at startup; State::new constructs real local
 //! services. No HTTP task is polled.
 use ferrex_core::player_prelude::{AuthToken, UserPermissions};
+use ferrex_design::{
+    look::Look,
+    palette::{Colors, Palette, Seed},
+};
+use ferrex_player_api::{services::api::ApiService, testing::TestApiService};
+use ferrex_player_kit::palette;
 use ferrex_player_ui::{
     common::{
         ViewState,
@@ -9,7 +15,7 @@ use ferrex_player_ui::{
     },
     domains::{
         settings::{
-            SettingsSection,
+            SettingsSection, shared_look,
             workspace::{Loaded, Message, Route, Workspace, scroll_id},
         },
         ui::{
@@ -335,4 +341,28 @@ async fn leaving_security_closes_the_pin_form_for_every_section() {
         return_to_security(&mut state);
         assert_pin_form_closed(&state, &format!("returning from {section:?}"));
     }
+}
+
+/// All tests of a process share its colors, and the others here look at none.
+#[tokio::test(flavor = "current_thread")]
+async fn the_app_has_the_colors_of_an_account_from_its_sign_in_on() {
+    let mut state = isolated_state();
+    let look = Look {
+        colors: Colors {
+            seed: Seed {
+                hue: 300.0,
+                ..Seed::SEA
+            },
+            ..Colors::default()
+        },
+        ..Look::default()
+    };
+    let service = TestApiService::new("http://127.0.0.1:9");
+    let mut user = service.fetch_current_user().await.unwrap();
+    user.preferences.look = Some(serde_json::to_value(look).unwrap());
+    assert_eq!(palette(), Palette::DRAWN);
+    drop(shared_look::signed_in(&mut state, &user));
+    assert_eq!(palette(), Palette::from(look.colors));
+    let folder = state.domains.settings.folder.take().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
 }

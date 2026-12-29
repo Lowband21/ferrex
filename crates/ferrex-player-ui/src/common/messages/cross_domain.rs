@@ -111,7 +111,7 @@ pub fn handle_event(
             state.domains.auth.state.user_permissions = Some(permissions);
             log::info!("[CrossDomain] User {} authenticated", user.username);
 
-            Task::none()
+            crate::domains::settings::shared_look::signed_in(state, &user)
         }
 
         // User logged out - clear state

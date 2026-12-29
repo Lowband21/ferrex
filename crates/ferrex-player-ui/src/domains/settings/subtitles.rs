@@ -225,7 +225,7 @@ async fn execute(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ferrex_player_api::{
         ApiClient, services::api::ApiService, testing::TestApiService,
@@ -372,7 +372,7 @@ mod tests {
         assert!(state.domains.settings.subtitles.error.is_none());
     }
 
-    async fn server(
+    pub async fn server(
         responses: Vec<(u16, serde_json::Value)>,
     ) -> (AdminSession, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -22,18 +22,10 @@ use crate::{
 };
 
 /// Runtime inputs the reducer needs from adjacent domains.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SettingsUpdateContext {
     /// Active PIN policy used to validate PIN submissions.
     pub pin_policy: PinPolicyRules,
-}
-
-impl Default for SettingsUpdateContext {
-    fn default() -> Self {
-        Self {
-            pin_policy: PinPolicyRules::default(),
-        }
-    }
 }
 
 /// Mutable settings state borrowed by the top-level reducer.

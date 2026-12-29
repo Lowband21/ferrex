@@ -6,6 +6,7 @@
 pub mod messages;
 pub mod persistence;
 pub mod sections;
+pub mod shared_look;
 pub mod state;
 pub mod story;
 pub mod subtitles;
@@ -56,6 +57,8 @@ pub struct SettingsDomain {
     pub display: DisplayState,
     /// The colors and the wallpaper.
     pub theme: Look,
+    /// How this look goes to the other apps of the account, and theirs here.
+    pub look: shared_look::StateData,
 
     /// Authenticated user's permissions, when available.
     pub user_permissions: Option<UserPermissions>,
@@ -80,6 +83,7 @@ impl SettingsDomain {
             playback: state.playback,
             display: state.display,
             theme: state.theme,
+            look: Default::default(),
             user_permissions: state.user_permissions,
             auth_service: state.auth_service,
             api_service: state.api_service,

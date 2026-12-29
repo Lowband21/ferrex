@@ -1,8 +1,11 @@
 //! Local application preferences, deliberately separate from account credentials.
-use super::sections::{
-    display::DisplayState,
-    playback::PlaybackState,
-    theme::{Look, state::Accent},
+use super::{
+    sections::{
+        display::DisplayState,
+        playback::PlaybackState,
+        theme::{Look, state::Accent},
+    },
+    shared_look::Belongs,
 };
 use crate::{
     infra::{
@@ -15,6 +18,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 const FILE: &str = "preferences.json";
+/// What [`FILE`] ends with instead of `json` once nobody could read it.
+const UNREAD: &str = "json.unread";
 /// The sizes of the panes of the settings and of the search.
 pub const PANES: &str = "panes-settings.json";
 
@@ -25,6 +30,7 @@ struct Preferences {
     display: DisplayState,
     playback: PlaybackState,
     theme: Look,
+    look: Belongs,
     runtime: RuntimeConfig,
 }
 impl Default for Preferences {
@@ -34,6 +40,7 @@ impl Default for Preferences {
             display: Default::default(),
             playback: Default::default(),
             theme: Default::default(),
+            look: Default::default(),
             runtime: Default::default(),
         }
     }
@@ -77,6 +84,7 @@ pub fn save(state: &State) -> Result<(), String> {
         display: settings.display.clone(),
         playback: settings.playback.clone(),
         theme: settings.theme,
+        look: settings.look.belongs.clone(),
         runtime: state.runtime_config.clone(),
     };
     let bytes = serde_json::to_vec_pretty(&prefs).map_err(|e| e.to_string())?;
@@ -116,17 +124,27 @@ fn restore(state: &mut State) {
         return;
     };
     settings.panes = panes::stored(Some(folder), PANES);
-    let prefs = match std::fs::read(folder.join(FILE)) {
+    let path = folder.join(FILE);
+    // What cannot be read is left under another name, because the next change
+    // is saved over it.
+    let put_aside = || {
+        if let Err(e) = std::fs::rename(&path, path.with_extension(UNREAD)) {
+            log::warn!("Local preferences could not be put aside: {e}");
+        }
+    };
+    let prefs = match std::fs::read(&path) {
         Ok(bytes) => match decode(&bytes) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!("Local preferences could not be read: {e}");
+                put_aside();
                 return;
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
             log::warn!("Local preferences unavailable: {e}");
+            put_aside();
             return;
         }
     };
@@ -141,6 +159,7 @@ fn restore(state: &mut State) {
     s.display = prefs.display;
     s.playback = prefs.playback;
     s.theme = prefs.theme;
+    s.look.belongs = prefs.look;
     s.preferences.user_scale =
         ferrex_core::player_prelude::UserScale::Custom(scale);
     state.runtime_config = prefs.runtime;
@@ -266,6 +285,18 @@ mod tests {
         assert_ne!(second.domains.settings.display.grid_poster_gap, 37.);
         open(&mut second, Some(folder.clone()));
         assert_eq!(second.domains.settings.display.grid_poster_gap, 37.);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    #[tokio::test]
+    async fn a_file_that_nobody_can_read_is_put_aside() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let folder = state.domains.settings.folder.clone().unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(FILE), "{\"scale\": 1.").unwrap();
+        open(&mut state, Some(folder.clone()));
+        save(&state).unwrap();
+        let aside = folder.join(FILE).with_extension(UNREAD);
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "{\"scale\": 1.");
         std::fs::remove_dir_all(folder).unwrap();
     }
     #[tokio::test]

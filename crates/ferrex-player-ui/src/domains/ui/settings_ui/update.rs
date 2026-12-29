@@ -12,7 +12,7 @@ use crate::{
             messages::SettingsMessage,
             persistence,
             sections::theme::ThemeMessage,
-            story, subtitles,
+            shared_look, story, subtitles,
             workspace::{self, Route},
         },
         ui::{
@@ -34,6 +34,7 @@ pub fn update_settings_ui(
     match message {
         SettingsUiMessage::Story(message) => story::update(state, message),
         SettingsUiMessage::SubtitlePreference(message) => subtitles::update(state, message),
+        SettingsUiMessage::Look(message) => shared_look::update(state, message),
         SettingsUiMessage::Escape(window) => super::keyboard::update(state, window),
         SettingsUiMessage::Workspace(message) => crate::domains::settings::workspace::update(state, message),
         SettingsUiMessage::Onwards(input) => {

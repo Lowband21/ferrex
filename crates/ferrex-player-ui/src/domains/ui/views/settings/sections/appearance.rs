@@ -3,7 +3,10 @@
 use super::{changed, measured};
 use crate::{
     domains::{
-        settings::sections::theme::{Look, ThemeMessage},
+        settings::{
+            sections::theme::{Look, ThemeMessage},
+            shared_look,
+        },
         ui::{messages::UiMessage, settings_ui::SettingsUiMessage},
     },
     infra::{
@@ -38,7 +41,7 @@ pub(in super::super) fn appearance<'a>(
     let rows = Column::new()
         .push(
             statement(kit, "Appearance")
-                .note("Changes count at once, on this device", Ink::Dim),
+                .note(shared_look::reach(state), Ink::Dim),
         )
         .extend(size(state, kit))
         .extend(colors(state, kit))
@@ -204,7 +207,7 @@ fn colors<'a>(state: &State, kit: &Kit) -> [Element<'a, UiMessage>; 6] {
         }));
 
     let light = slider(kit, LIGHT, now.seed.light, move |light| {
-        try_out(with_light(now, light.round()))
+        try_out(with_light(now, light))
     })
     .rest(Seed::SEA.light)
     .shows(move |light| shown(with_light(now, light).seed.color()))

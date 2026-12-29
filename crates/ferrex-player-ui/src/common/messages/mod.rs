@@ -211,6 +211,7 @@ impl DomainMessage {
     pub(crate) fn owns_completion_scope(&self) -> bool {
         use crate::domains::ui::{
             library_ui::LibraryUiMessage, messages::UiMessage,
+            settings_ui::SettingsUiMessage,
             views::library_surface::card_summaries,
         };
         matches!(
@@ -228,6 +229,8 @@ impl DomainMessage {
                 | Self::Ui(UiMessage::Playback(
                     crate::domains::ui::playback_ui::PlaybackMessage::Intent { .. }
                 ))
+                // It belongs to the account, whatever is in the libraries.
+                | Self::Ui(UiMessage::Settings(SettingsUiMessage::Look(_)))
                 | Self::Ui(UiMessage::Library(
                     LibraryUiMessage::ViewPreferencesLoaded(..)
                         | LibraryUiMessage::ViewPreferencesSaved(..)

@@ -7,7 +7,10 @@ use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
     domains::{
         auth::types::AuthenticationFlow,
-        settings::{messages::SettingsMessage, sections::theme::ThemeMessage},
+        settings::{
+            messages::SettingsMessage, sections::theme::ThemeMessage,
+            shared_look,
+        },
     },
     infra::{
         constants::layout::calculations::ScaledLayout,
@@ -41,6 +44,8 @@ pub fn update_settings(
                     | ThemeMessage::Keep
             )
     );
+    let theme = matches!(&message, SettingsMessage::Theme(_));
+    let before = state.domains.settings.theme;
     if let SettingsMessage::AutoLoginToggled(result) = &message {
         sync_auto_login_auth_state(state, result);
     }
@@ -62,7 +67,15 @@ pub fn update_settings(
         )
     };
 
-    let result = apply_settings_update(state, update);
+    let mut result = apply_settings_update(state, update);
+    match (theme, persist) {
+        (true, true) => {
+            let sent = shared_look::chosen(state, before);
+            result.task = Task::batch([result.task, sent]);
+        }
+        (true, false) => shared_look::tried(state, before),
+        _ => {}
+    }
     if persist {
         let saved = super::persistence::save(state);
         super::persistence::record_save(
