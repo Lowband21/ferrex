@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,46 +65,58 @@ internal fun rememberPhoneBarWidth(width: Dp): WatchBarWidth {
     }
 }
 
-/**
- * A page's or a season's watch controls on a phone: what Play does, beside it the few Rust keeps in a
- * compact row as icons, and the rest behind `⋯` ([DetailWatchBar]). Only the page's own Play is copper.
- */
+/** The page's only watch bar. The selected season uses [PhoneWatchMenu] beside its tabs. */
 @Composable
-internal fun PhoneWatchBar(bar: DetailWatchBar, tag: String, prominent: Boolean, itemTag: (WatchBarItem) -> String?,
+internal fun PhoneWatchBar(bar: DetailWatchBar, itemTag: (WatchBarItem) -> String?,
     onSelect: (WatchBarItem) -> Unit) {
-    var menuOpen by remember(tag) { mutableStateOf(false) }
     val playable = bar.primary?.enabled == true
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(BarGap)) {
         bar.primary?.let { play ->
-            MaterialTheme(colorScheme = if (prominent) MaterialTheme.colorScheme.copy(primary = ModernBrowseTheme.PlayAction) else MaterialTheme.colorScheme) {
-                PhoneBarButton(play, if (prominent) FerrexActionRole.Primary else FerrexActionRole.Secondary, "$tag-playback", Modifier.weight(1f)) { onSelect(play) }
+            MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(
+                primary = ModernBrowseTheme.PlayAction, onPrimary = ModernBrowseTheme.OnPlayAction,
+            )) {
+                PhoneBarButton(play, FerrexActionRole.Primary, "phone-detail-playback", Modifier.weight(1f)) { onSelect(play) }
             }
         }
         bar.inline.forEach { item ->
-            val itemTestTag = if (item.place == BarPlace.SAVE) "detail-save" else "$tag-watch"
+            val itemTestTag = if (item.place == BarPlace.SAVE) "detail-save" else "phone-detail-watch"
             // Where nothing plays, saving is the main thing left to do.
             if (item.place == BarPlace.SAVE && !playable) PhoneBarButton(item, FerrexActionRole.Primary, itemTestTag, Modifier.weight(1f)) { onSelect(item) }
             else IconButton({ onSelect(item) }, Modifier.size(BarIcon).testTag(itemTestTag).semantics { contentDescription = item.name }, item.enabled) {
                 BrowseIcon(item.icon.browseIcon, tint = if (item.enabled) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted)
             }
         }
-        if (bar.more.isNotEmpty()) Box {
-            IconButton({ menuOpen = true }, Modifier.size(BarIcon).testTag("$tag-more").semantics { contentDescription = watchBarMoreLabel().en }) { BrowseIcon("more") }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                bar.more.forEach { item ->
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(item.name)
-                                item.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                            }
-                        },
-                        onClick = { menuOpen = false; onSelect(item) },
-                        modifier = itemTag(item)?.let { Modifier.testTag(it) } ?: Modifier,
-                        leadingIcon = { BrowseIcon(item.icon.browseIcon, tint = if (item.enabled) ModernBrowseTheme.Text else ModernBrowseTheme.Muted) },
-                        enabled = item.enabled,
-                    )
-                }
+        PhoneWatchMenu(bar.more, "phone-detail-more", itemTag, onSelect = onSelect)
+    }
+}
+
+/** A season menu names its scope even if its tab has scrolled out of view. */
+@Composable
+internal fun PhoneWatchMenu(items: List<WatchBarItem>, tag: String, itemTag: (WatchBarItem) -> String?,
+    season: String? = null, onSelect: (WatchBarItem) -> Unit) {
+    if (items.isEmpty()) return
+    var menuOpen by remember(tag, season) { mutableStateOf(false) }
+    val name = remember(season) { if (season == null) watchBarMoreLabel().en else "$season options" }
+    Box {
+        IconButton({ menuOpen = true }, Modifier.size(BarIcon).testTag(tag).semantics { contentDescription = name }) { BrowseIcon("more") }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            if (season != null) {
+                Text(season, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
+                HorizontalDivider()
+            }
+            items.forEach { item ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(item.name)
+                            item.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    },
+                    onClick = { menuOpen = false; onSelect(item) },
+                    modifier = itemTag(item)?.let { Modifier.testTag(it) } ?: Modifier,
+                    leadingIcon = { BrowseIcon(item.icon.browseIcon, tint = if (item.enabled) ModernBrowseTheme.Text else ModernBrowseTheme.Muted) },
+                    enabled = item.enabled,
+                )
             }
         }
     }

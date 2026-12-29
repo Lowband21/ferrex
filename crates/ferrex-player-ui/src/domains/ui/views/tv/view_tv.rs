@@ -10,7 +10,7 @@ use crate::{
             types::BackdropAspectMode,
             views::{
                 detail::{
-                    DetailAction, DetailActionRole, DetailArtAspect,
+                    DetailAction, DetailActionMenuItem, DetailArtAspect,
                     DetailArtwork, DetailBackdropControl, DetailContentKind,
                     DetailEmptyState, DetailMetadataImportance,
                     DetailMetadataPill, DetailOverviewSection, DetailPageModel,
@@ -27,16 +27,17 @@ use crate::{
     state::State,
 };
 
-use crate::domains::ui::views::detail::page;
+use crate::domains::ui::views::detail::{model::DetailSeasonSelector, page};
 use ferrex_core::player_prelude::{
     MediaIDLike, SeasonLike, SeriesDetailsLike, SeriesLike,
 };
 use ferrex_model::{
     EpisodeID, EpisodeReference, MediaID, SeasonID, SeasonReference, SeriesID,
 };
+use ferrex_presentation::Availability;
 use ferrex_presentation::detail_page::{
-    self, DetailFacts, DetailKind, EpisodeProgress, PlaybackFacts, SaveFacts,
-    SectionKind,
+    self, ActionRole, DetailEffect, DetailFacts, DetailKind, DetailPageView,
+    EpisodeProgress, PlaybackFacts, SaveFacts, SectionKind,
 };
 use ferrex_presentation::play_intent::{self, ProgressFact, Readiness};
 use ferrex_presentation::watch_bar::{BarControl, BarScope};
@@ -57,6 +58,20 @@ pub fn view_series_detail(
     state: &State,
     series_id: SeriesID,
 ) -> Element<'static, UiMessage> {
+    let Some(model) = series_detail_model(state, series_id) else {
+        return crate::domains::ui::views::detail::absent(
+            state,
+            Some(series::status(state, series_id)),
+            "Series unavailable",
+        );
+    };
+    view_adaptive_tv_detail(model, state)
+}
+
+fn series_detail_model(
+    state: &State,
+    series_id: SeriesID,
+) -> Option<DetailPageModel> {
     let series_uuid = series_id.to_uuid();
     let series_yoke_arc = match state
         .domains
@@ -89,11 +104,7 @@ pub fn view_series_detail(
                     series_uuid,
                     error
                 );
-                return crate::domains::ui::views::detail::absent(
-                    state,
-                    Some(series::status(state, series_id)),
-                    "Series unavailable",
-                );
+                return None;
             }
         },
     };
@@ -204,7 +215,6 @@ pub fn view_series_detail(
         DetailKind::Series,
         next_episode.as_ref(),
         selectors::select_first_episode_for_series(state, series_id),
-        "play-next",
     );
     input.save = Some(MediaID::Series(series_id));
     // D11: the series' watch actions, through the server's series route.
@@ -236,73 +246,68 @@ pub fn view_series_detail(
             "No seasons yet",
             "New seasons will appear here when they’re added to your library.",
         ));
-    } else {
-        if let Some(season_id) = selected_season {
-            model.season_selector = Some(crate::domains::ui::views::detail::model::DetailSeasonSelector {
-                selected_season_id: season_id,
-                entries: seasons.iter().map(|season| DetailAction::secondary(format!("season-{}", season.id),
-                    format!("{}{}{}", if season.id == season_id { "Selected · " } else { "" }, season_title(season.season_number.value()),
-                        season_entry_badge(state, season.id).map(|badge| format!(" · {badge}")).unwrap_or_default()),
-                    UiShellMessage::ViewSeason(series_id, season.id).into())).collect(), actions: Vec::new(),
-            });
-            let mut episodes = state
-                .domains
-                .ui
-                .state
-                .repo_accessor
-                .get_season_episodes(&season_id)
-                .unwrap_or_default();
-            episodes.sort_by_key(|episode| episode.episode_number.value());
-            let mut rail = episodes_relationship_rail(season_id, &episodes);
-            decorate_episode_rail(state, &mut rail, &episodes);
-            let first = episodes.first().map(|episode| episode.id);
-            let target =
-                selectors::select_next_episode_for_season(state, season_id)
-                    .or_else(|| {
-                        episodes
-                            .first()
-                            .filter(|episode| {
-                                episode.season_number.value() == 0
-                            })
-                            .map(|episode| episode.id)
-                    })
-                    .and_then(|id| episode_playback_target(state, id));
-            let mut input = TvActionInput::new(
-                state,
-                DetailKind::Season,
-                target.as_ref(),
-                first,
-                "play-selected-season",
-            );
-            input.site = page::DetailSite::SeasonSelector;
-            input.watch = page::season_watch(state, season_id);
-            input.watch_target = Some(MediaID::Season(season_id));
-            if let Some(selector) = &mut model.season_selector {
-                selector.actions = tv_actions(input).0;
-                // The series header already promotes the next episode.
-                // Keep playback for the selected season available alongside
-                // its own Start over and watch actions.
-                if !state.interface_mode.is_tenfoot()
-                    && model.actions.iter().any(|action| {
-                        action.role == DetailActionRole::Primary
-                            && action.on_press.is_some()
-                    })
-                {
-                    for action in &mut selector.actions {
-                        if action.role == DetailActionRole::Primary {
-                            action.role = DetailActionRole::Secondary;
-                        }
-                    }
+    } else if let Some(selected) = seasons
+        .iter()
+        .find(|season| Some(season.id) == selected_season)
+    {
+        let season_id = selected.id;
+        let entries = seasons
+            .iter()
+            .map(|season| {
+                let mut label = season_title(season.season_number.value());
+                if let Some(badge) = season_entry_badge(state, season.id) {
+                    label.push_str(" · ");
+                    label.push_str(&badge);
                 }
-            }
+                DetailAction::secondary(
+                    format!("season-{}", season.id),
+                    label,
+                    UiShellMessage::ViewSeason(series_id, season.id).into(),
+                )
+            })
+            .collect();
+        let mut episodes = state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_season_episodes(&season_id)
+            .unwrap_or_default();
+        episodes.sort_by_key(|episode| episode.episode_number.value());
+        let mut rail = episodes_relationship_rail(season_id, &episodes);
+        decorate_episode_rail(state, &mut rail, &episodes);
+        let first = episodes.first().map(|episode| episode.id);
+        let target =
+            selectors::select_next_episode_for_season(state, season_id)
+                .or_else(|| {
+                    episodes
+                        .first()
+                        .filter(|episode| episode.season_number.value() == 0)
+                        .map(|episode| episode.id)
+                })
+                .and_then(|id| episode_playback_target(state, id))
+                .filter(|target| target.season_id == season_id);
+        let mut input = TvActionInput::new(
+            state,
+            DetailKind::Season,
+            target.as_ref(),
+            first,
+        );
+        input.watch = page::season_watch(state, season_id);
+        input.watch_target = Some(MediaID::Season(season_id));
+        let menu = season_menu(&input, selected, &model);
+        model.season_selector = Some(DetailSeasonSelector {
+            selected_season_id: season_id,
+            entries,
+            menu,
+        });
 
-            model
-                .sections
-                .insert(0, DetailSection::RelationshipRail(rail));
-        }
+        model
+            .sections
+            .insert(0, DetailSection::RelationshipRail(rail));
     }
 
-    view_adaptive_tv_detail(model, state)
+    Some(model)
 }
 
 #[cfg_attr(
@@ -435,7 +440,6 @@ pub fn view_season_detail(
         DetailKind::Season,
         next_episode.as_ref(),
         selectors::select_first_episode_for_season(state, *season_id),
-        "play-season",
     );
     input.watch = page::season_watch(state, *season_id);
     input.watch_target = Some(MediaID::Season(*season_id));
@@ -610,7 +614,6 @@ pub fn view_episode_detail(
         DetailKind::Episode,
         Some(&playback_target),
         None,
-        "play-episode",
     ));
     model.actions = actions;
     let media = MediaID::Episode(*episode_id);
@@ -1111,7 +1114,6 @@ pub(crate) fn series_follow_action(
 
 /// What one standard TV detail's actions are built from.
 struct TvActionInput<'a> {
-    site: page::DetailSite,
     kind: DetailKind,
     /// The page's episode, or the series' or season's next episode.
     target: Option<&'a EpisodePlaybackTarget>,
@@ -1120,13 +1122,11 @@ struct TvActionInput<'a> {
     progress: EpisodeProgress,
     readiness: Readiness,
     watch: Option<page::PersonalWatch>,
-    /// The record watch actions act on: the episode, or the series.
+    /// The episode, season or series that watch actions act on.
     watch_target: Option<MediaID>,
     save: Option<MediaID>,
     /// The host's own controls in the bar.
     extras: Vec<(BarControl, DetailAction)>,
-    primary: &'static str,
-    show_target_label: bool,
     /// The state whose frame on top owns the page's DetailPage controller;
     /// none in projection tests.
     state: Option<&'a State>,
@@ -1138,11 +1138,9 @@ impl<'a> TvActionInput<'a> {
         kind: DetailKind,
         target: Option<&'a EpisodePlaybackTarget>,
         first: Option<EpisodeID>,
-        primary: &'static str,
     ) -> Self {
         let target_media = target.map(|target| MediaID::Episode(target.id));
         Self {
-            site: page::DetailSite::Episodes,
             kind,
             target,
             target_progress: target_media
@@ -1166,17 +1164,16 @@ impl<'a> TvActionInput<'a> {
                 .flatten(),
             save: None,
             extras: Vec::new(),
-            primary,
-            show_target_label: kind != DetailKind::Episode,
             state: Some(state),
         }
     }
 }
 
-/// Shared playback and watch actions for series, seasons and episodes.
-fn tv_actions(
-    input: TvActionInput<'_>,
-) -> (Vec<DetailAction>, Option<DetailActionContext>) {
+/// The page and selected season each have their own controller and targets.
+fn tv_action_view(
+    input: &TvActionInput<'_>,
+    site: page::DetailSite,
+) -> (DetailPageView, page::Targets, Option<page::Gate>) {
     let policy = crate::domains::ui::playback_ui::start::RESUME_POLICY;
     let target_media = input.target.map(|target| MediaID::Episode(target.id));
     let playback = match input.kind {
@@ -1199,7 +1196,7 @@ fn tv_actions(
                 has_first: input.first.is_some(),
                 server_resume: false,
                 completed,
-                progress: input.progress,
+                progress: input.progress.clone(),
             }
         }
     };
@@ -1210,7 +1207,7 @@ fn tv_actions(
         save: input.save.map(|_| SaveFacts {
             network_gated: false,
         }),
-        readiness: input.readiness,
+        readiness: input.readiness.clone(),
         policy,
         mpv: false,
         recovery: Vec::new(),
@@ -1219,7 +1216,7 @@ fn tv_actions(
     // The page's controller shows these facts; a press steps it (I2).
     let (mut view, gate) = match input.state {
         Some(state) => {
-            let (view, gate) = page::shown(state, input.site, &facts);
+            let (view, gate) = page::shown(state, site, &facts);
             (view, Some(gate))
         }
         None => (detail_page::project(&facts), None),
@@ -1234,6 +1231,7 @@ fn tv_actions(
     };
     // Play names its episode before the row is measured.
     if let (Some(state), Some(target)) = (input.state, input.target)
+        && matches!(input.progress, EpisodeProgress::Ready)
         && let Some(play) = view
             .actions
             .first_mut()
@@ -1253,25 +1251,100 @@ fn tv_actions(
                 _ => None,
             };
         play.label.en = detail_page::episode_play_label(
-            play.label.en.starts_with("Resume"),
+            play.kind == detail_page::DetailActionKind::Resume,
             u32::from(episode.season_number.value()),
             u32::from(episode.episode_number.value()),
             position,
         );
     }
-    let season_row = input.site == page::DetailSite::SeasonSelector;
+    (view, targets, gate)
+}
+
+/// The episode the series can already play, including its requested position.
+fn primary_start(
+    view: &DetailPageView,
+    targets: &page::Targets,
+) -> Option<(MediaID, play_intent::StartRequest)> {
+    let primary = view.actions.iter().find(|action| {
+        action.role == ActionRole::Primary
+            && action.availability == Availability::Enabled
+    })?;
+    let DetailEffect::Play { subject, start, .. } = primary.effect else {
+        return None;
+    };
+    Some((targets.subject(subject)?, start))
+}
+
+/// The selected season's choices in presentation order, with no nested More.
+fn season_menu(
+    input: &TvActionInput<'_>,
+    season: &SeasonReference,
+    series: &DetailPageModel,
+) -> Option<DetailAction> {
+    let (view, targets, gate) =
+        tv_action_view(input, page::DetailSite::SeasonSelector(season.id));
+    let promoted = series
+        .action_context
+        .as_ref()
+        .and_then(|context| Some((context.media_id, context.start?)));
+    let same_start =
+        promoted.is_some() && promoted == primary_start(&view, &targets);
+    let retry_visible =
+        series.actions.iter().any(|a| a.id == page::RETRY_WATCH_ID);
+    let items: Vec<_> = view
+        .actions
+        .iter()
+        .filter_map(|action| {
+            if (retry_visible
+                && action.kind == detail_page::DetailActionKind::RetryWatch)
+                || (same_start && action.role == ActionRole::Primary)
+            {
+                return None;
+            }
+            let label = action.label.en.clone();
+            Some(match &action.availability {
+                Availability::Enabled => {
+                    let message = page::message(
+                        action.effect,
+                        &targets,
+                        input.watch.as_ref(),
+                    )?;
+                    DetailActionMenuItem::new(
+                        label,
+                        page::gated(gate, action.kind, Some(message))?,
+                    )
+                }
+                Availability::Disabled { reason } => {
+                    DetailActionMenuItem::disabled(label, reason.en.clone())
+                }
+            })
+        })
+        .collect();
+    (!items.is_empty()).then(|| {
+        DetailAction::menu(
+            format!("season-more-{}", season.id),
+            season_title(season.season_number.value()),
+            items,
+        )
+    })
+}
+
+/// Shared playback and watch actions for series, seasons and episodes.
+fn tv_actions(
+    input: TvActionInput<'_>,
+) -> (Vec<DetailAction>, Option<DetailActionContext>) {
+    let (view, targets, gate) =
+        tv_action_view(&input, page::DetailSite::Episodes);
     let actions = page::standard_actions(
         &view,
         &targets,
         input.watch.as_ref(),
         &page::ActionRow {
             find: input.state.and_then(|state| {
-                if !season_row
-                    && matches!(
-                        input.kind,
-                        DetailKind::Series | DetailKind::Episode
-                    )
-                {
+                if matches!(
+                    input.kind,
+                    DetailKind::Series | DetailKind::Episode
+                ) {
                     page::find_place(state, &view, &targets, gate)
                 } else {
                     None
@@ -1291,15 +1364,14 @@ fn tv_actions(
                 .state
                 .zip(input.save)
                 .and_then(|(state, title)| page::trailer(state, title)),
-            primary: input.primary,
-            more: if season_row {
-                "season-more"
-            } else {
-                "episode-more"
+            primary: match input.kind {
+                DetailKind::Series => "play-next",
+                DetailKind::Season => "play-season",
+                _ => "play-episode",
             },
-            scoped: season_row,
+            more: "episode-more",
+            scoped: input.kind == DetailKind::Series,
             room: input.state.map(|state| match input.kind {
-                _ if season_row => page::RowRoom::season(state),
                 DetailKind::Episode => {
                     page::RowRoom::page(state, DetailArtAspect::Still)
                 }
@@ -1316,7 +1388,11 @@ fn tv_actions(
     );
     let context = input.target.map(|target| DetailActionContext {
         media_id: MediaID::Episode(target.id),
-        label: input.show_target_label.then(|| target.label.clone()),
+        start: primary_start(&view, &targets)
+            .filter(|(media, _)| *media == MediaID::Episode(target.id))
+            .map(|(_, start)| start),
+        label: (input.kind != DetailKind::Episode)
+            .then(|| target.label.clone()),
         status: view.status.as_ref().map(|status| status.en.clone()),
     });
     (actions, context)
@@ -1692,7 +1768,6 @@ mod tests {
         first: Option<EpisodeID>,
     ) -> TvActionInput<'a> {
         TvActionInput {
-            site: page::DetailSite::Episodes,
             kind,
             target: Some(target),
             target_progress: progress,
@@ -1707,12 +1782,6 @@ mod tests {
             watch_target: None,
             save: None,
             extras: Vec::new(),
-            primary: match kind {
-                DetailKind::Series => "play-next",
-                DetailKind::Season => "play-season",
-                _ => "play-episode",
-            },
-            show_target_label: kind != DetailKind::Episode,
             state: None,
         }
     }
@@ -1721,6 +1790,264 @@ mod tests {
         match action.on_press.as_ref() {
             Some(UiMessage::Playback(message)) => Some(message),
             _ => None,
+        }
+    }
+
+    fn activated(press: &Option<UiMessage>) -> &UiMessage {
+        let Some(UiMessage::DetailActivate(tap)) = press else {
+            panic!("expected a controller-gated press, got {press:?}")
+        };
+        tap.then()
+    }
+
+    #[tokio::test]
+    async fn the_menu_follows_the_season_and_the_bar_keeps_its_start() {
+        use crate::domains::ui::{
+            bulk_watch, shell_ui::navigation, types::ViewState,
+            views::tenfoot::detail::tests::story_details_with_seasons,
+        };
+        use ferrex_core::{
+            domain::watch::BulkWatchScope,
+            player_prelude::{InProgressItem, UserWatchState},
+        };
+        let (mut state, series_id, episodes) =
+            story_details_with_seasons(&[1, 2, 0], 3).await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        state.window_size = iced::Size::new(1920., 1080.);
+        let mut watch = UserWatchState::new();
+        watch.completed.insert(episodes[0].0);
+        watch.in_progress.insert(
+            episodes[1].0,
+            InProgressItem {
+                media_id: episodes[1].0,
+                position: 624.,
+                duration: 1_200.,
+                last_watched: 1,
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
+        let mut previous = None;
+        for (first, title, play) in [
+            (0, "Season 1", "Start season over"),
+            (3, "Season 2", "Play S2 E1"),
+            (6, "Specials", "Play S0 E1"),
+        ] {
+            let season_id = episode_playback_target(&state, episodes[first])
+                .unwrap()
+                .season_id;
+            if first != 0 {
+                drop(navigation::open(
+                    &mut state,
+                    ViewState::SeasonDetail {
+                        series_id,
+                        season_id,
+                    },
+                    None,
+                ));
+                assert!(
+                    state.domains.ui.state.navigation.watch_menu().is_none()
+                );
+            }
+            let model = series_detail_model(&state, series_id).unwrap();
+            assert_eq!(model.actions[0].label, "Resume S1 E2 · 10:24");
+            let series_watch = model
+                .actions
+                .iter()
+                .find(|a| a.label == "Mark series watched")
+                .unwrap_or_else(|| {
+                    panic!("missing scoped series toggle: {:?}", model.actions)
+                });
+            assert!(matches!(
+                activated(&series_watch.on_press),
+                UiMessage::BulkWatch(bulk_watch::Message::Open(
+                    BulkWatchScope::Series { id }, true
+                )) if *id == series_id.0
+            ));
+            let menu = model.season_selector.unwrap().menu.unwrap();
+            assert_eq!(menu.label, title);
+            let items = &menu.menu_items;
+            assert_eq!(
+                items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+                [play, "Mark season watched", "Mark season unwatched"]
+            );
+            let UiMessage::Playback(start) = activated(&items[0].on_press)
+            else {
+                panic!("missing season playback");
+            };
+            let media = match start {
+                PlaybackMessage::PlayMediaWithIdFromStart(id) if first == 0 => {
+                    id
+                }
+                PlaybackMessage::PlayMediaWithId(id) if first != 0 => id,
+                _ => panic!("unexpected start for {title}"),
+            };
+            assert_eq!(*media, MediaID::Episode(episodes[first]));
+            for (item, watched) in [(&items[1], true), (&items[2], false)] {
+                assert!(matches!(
+                    activated(&item.on_press),
+                    UiMessage::BulkWatch(bulk_watch::Message::Open(
+                        BulkWatchScope::Season { id }, mark
+                    )) if *id == season_id.0 && *mark == watched
+                ));
+            }
+            // Season 2 and Specials even project the same controller facts.
+            let action = Some(detail_page::DetailActionKind::MarkWatched);
+            assert!(!page::pressed(&state, previous, action));
+            previous = page::shown_gate(
+                &state,
+                page::DetailSite::SeasonSelector(season_id),
+            );
+            assert!(page::pressed(&state, previous, action));
+            state.domains.ui.state.navigation.detail_menu = Some(menu.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_season_retains_options_and_shares_the_watch_retry() {
+        use crate::domains::ui::{
+            playback_ui::ordinary, views::tenfoot::detail::tests::story_details,
+        };
+        let (mut state, series_id, _) = story_details().await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        state.domains.media.state.user_watch_state = None;
+        state.domains.ui.state.watch_status_unavailable = false;
+        let loading = series_detail_model(&state, series_id).unwrap();
+        let menu = loading.season_selector.unwrap().menu.unwrap();
+        assert_eq!(menu.menu_items.len(), 1);
+        assert!(menu.menu_items[0].on_press.is_none());
+        assert!(menu.menu_items[0].reason.is_some());
+        state.domains.ui.state.watch_status_unavailable = true;
+        let unavailable = series_detail_model(&state, series_id).unwrap();
+        let retry = unavailable
+            .actions
+            .iter()
+            .find(|a| a.id == page::RETRY_WATCH_ID)
+            .unwrap();
+        assert!(matches!(
+            activated(&retry.on_press),
+            UiMessage::Playback(PlaybackMessage::Ordinary(
+                ordinary::Message::RefreshWatch
+            ))
+        ));
+        let items = unavailable
+            .season_selector
+            .unwrap()
+            .menu
+            .unwrap()
+            .menu_items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, detail_page::copy::PLAY_FROM_BEGINNING.1);
+    }
+
+    #[tokio::test]
+    async fn season_options_stay_beside_the_tabs_and_dismiss_on_escape() {
+        use crate::{
+            domains::ui::{
+                interaction_ui::{InteractionMessage, update_interaction_ui},
+                views::tenfoot::detail::tests::story_details_with_seasons,
+            },
+            testing::stage::Stage,
+        };
+        use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
+        use iced::{
+            keyboard::{Modifiers, key::Named},
+            widget::Id,
+        };
+        let (mut state, series_id, episodes) =
+            story_details_with_seasons(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 0], 3)
+                .await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        let mut watch = UserWatchState::new();
+        watch.in_progress.insert(
+            episodes[0].0,
+            InProgressItem {
+                media_id: episodes[0].0,
+                position: 624.,
+                duration: 1200.,
+                last_watched: 1,
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
+        let season = episode_playback_target(&state, episodes[0])
+            .unwrap()
+            .season_id;
+        let mut stage = Stage::new(1440., 900.);
+        for width in [1440, 720] {
+            state.window_size = iced::Size::new(width as f32, 900.);
+            stage.reset(state.window_size);
+            let view = |state: &State| view_series_detail(state, series_id);
+            let capture = |stage: &mut Stage, state: &State, name: &str| {
+                if let Some(dir) = std::env::var_os("FERREX_DETAIL_CAPTURE") {
+                    let frame = stage.draw(view(state));
+                    ::image::save_buffer_with_format(
+                        std::path::PathBuf::from(dir)
+                            .join(format!("series-{width}-{name}.png")),
+                        &frame,
+                        width,
+                        900,
+                        ::image::ColorType::Rgba8,
+                        ::image::ImageFormat::Png,
+                    )
+                    .unwrap();
+                }
+            };
+            stage.wait(view(&state), 16);
+            capture(&mut stage, &state, "closed");
+            let resume = stage
+                .find(view(&state), Id::new("detail-action-play-next"))
+                .unwrap();
+            for control in [
+                "detail-action-play-next-markwatched",
+                "detail-menu-episode-more",
+            ] {
+                let button =
+                    stage.find(view(&state), Id::new(control)).unwrap_or_else(
+                        || panic!("missing {control} at {width}px"),
+                    );
+                assert!((button.center().y - resume.center().y).abs() < 1.);
+            }
+            let tab = stage
+                .find(view(&state), Id::from(format!("detail-season-{season}")))
+                .unwrap();
+            let dots = stage
+                .find(
+                    view(&state),
+                    Id::from(format!("detail-menu-season-more-{season}")),
+                )
+                .unwrap();
+            assert!(
+                resume.y < tab.y
+                    && tab.x < dots.x
+                    && dots.x + dots.width <= width as f32
+            );
+            assert!((tab.center().y - dots.center().y).abs() < 4.);
+            let point = dots.center();
+            stage.point(view(&state), point.x, point.y);
+            stage.press(view(&state));
+            for message in stage.release(view(&state)) {
+                if let UiMessage::Interaction(message) = message {
+                    drop(update_interaction_ui(&mut state, message));
+                }
+            }
+            assert!(state.domains.ui.state.navigation.watch_menu().is_some());
+            stage.wait(view(&state), 250);
+            capture(&mut stage, &state, "open");
+            let said =
+                stage.key(view(&state), Named::Escape, Modifiers::empty());
+            assert!(
+                said.iter().any(|m| matches!(
+                    m,
+                    UiMessage::Interaction(InteractionMessage::DetailMenu(
+                        None
+                    ))
+                )),
+                "{said:?}"
+            );
+            for message in said {
+                if let UiMessage::Interaction(message) = message {
+                    drop(update_interaction_ui(&mut state, message));
+                }
+            }
         }
     }
 
@@ -1741,11 +2068,11 @@ mod tests {
             // The fixture already visited this series. Reopening the
             // same frame after overwriting the view with Library would
             // leave the visual route and the controller out of sync.
-            let (first, primary) = match kind {
+            let first = match kind {
                 DetailKind::Series => {
                     assert!(matches!(state.domains.ui.state.view,
                         ViewState::SeriesDetail { series_id: shown } if shown == series_id));
-                    (Some(episodes[0]), "play-next")
+                    Some(episodes[0])
                 }
                 DetailKind::Episode => {
                     drop(navigation::open(
@@ -1755,7 +2082,7 @@ mod tests {
                     ));
                     assert!(matches!(state.domains.ui.state.view,
                         ViewState::EpisodeDetail { episode_id: shown } if shown == episode_id));
-                    (None, "play-episode")
+                    None
                 }
                 _ => unreachable!(),
             };
@@ -1787,7 +2114,6 @@ mod tests {
                     kind,
                     Some(&target),
                     first,
-                    primary,
                 ));
                 assert_eq!(
                     context.unwrap().media_id,

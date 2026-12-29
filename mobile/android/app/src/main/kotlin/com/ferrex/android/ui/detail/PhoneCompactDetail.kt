@@ -50,6 +50,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.presentation.core.BarControl
 import com.ferrex.presentation.core.BarRoom
 import com.ferrex.presentation.core.BarScope
+import com.ferrex.presentation.core.DetailEffect
 import kotlinx.coroutines.flow.collect
 
 private val PageMaxWidth = 960.dp
@@ -64,6 +65,7 @@ class PhoneDetailComposition(
     val saveEnabled: Boolean,
     val recovery: List<PhoneDetailRecovery>,
     val technicalDetails: @Composable () -> Unit,
+    val onSeasonAction: (DetailPageAction) -> Unit,
     val secondaryActions: List<PhoneDetailSecondaryAction> = emptyList(),
     val actionNotice: PhoneDetailRecovery? = null,
     val listState: androidx.compose.foundation.lazy.LazyListState? = null,
@@ -104,8 +106,20 @@ internal fun PhoneCompactDetail(
             composition.secondaryActions.forEach { action -> add(WatchBarExtra(action.control, action.label, action.enabled, testTag = action.testTag, onSelect = action.onAction)) }
         }, page.kind.barScope, BarRoom.COMPACT, barWidth)
     }
-    val seasonBar = remember(page.seasonSelector?.actions, barWidth) {
-        page.seasonSelector?.let { detailWatchBar(it.actions, emptyList(), BarScope.EPISODES, BarRoom.COMPACT, barWidth) } ?: DetailWatchBar.Empty
+    val seasonOptions = remember(page.seasonSelector?.actions, bar.primary, bar.retries) {
+        val primary = (bar.primary?.target as? WatchBarTarget.Action)?.action
+        val season = detailWatchBar(page.seasonSelector?.actions.orEmpty(), emptyList(), BarScope.EPISODES, BarRoom.COMPACT)
+        (season.list + season.retries).filterNot { item ->
+            val action = (item.target as? WatchBarTarget.Action)?.action ?: return@filterNot false
+            when (action.role) {
+                DetailActionRole.Primary -> primary?.enabled == true && action.enabled &&
+                    action.targetId != null && action.targetId == primary.targetId &&
+                    action.effect is DetailEffect.Play && primary.effect is DetailEffect.Play &&
+                    action.effect.start == primary.effect.start
+                DetailActionRole.Retry -> bar.retries.any { (it.target as? WatchBarTarget.Action)?.action?.source == action.source }
+                else -> false
+            }
+        }
     }
     val scroll = composition.listState ?: androidx.compose.foundation.lazy.rememberLazyListState()
     val credits = rememberDetailCredits(page, related = true)
@@ -241,7 +255,7 @@ internal fun PhoneCompactDetail(
                         Box(Modifier.weight(1f)) { identity() }
                     }
                 }
-                PhoneWatchBar(bar, "phone-detail", prominent = true, itemTag) { it.select(callbacks.onAction) }
+                PhoneWatchBar(bar, itemTag) { it.select(callbacks.onAction) }
                 if (composition.onFindPlace != null || composition.onCatchUp != null) {
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         composition.onFindPlace?.let { open ->
@@ -276,19 +290,25 @@ internal fun PhoneCompactDetail(
         page.seasonSelector?.let { selector ->
             item(key = "season-selector") {
                 val shown = selector.entries.indexOfFirst { it.stableId == selector.selectedSeasonId }
-                Column(Modifier.fillMaxWidth().testTag("phone-detail-seasons"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val selected = selector.entries.getOrNull(shown)
+                Row(Modifier.fillMaxWidth().testTag("phone-detail-seasons"), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (selector.entries.size > 1) {
                         val chips = androidx.compose.foundation.lazy.rememberLazyListState()
                         LaunchedEffect(shown) { if (shown >= 0) chips.animateScrollToItem(shown) }
-                        LazyRow(state = chips, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyRow(Modifier.weight(1f), state = chips, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(selector.entries, key = { it.stableId }) { season ->
                                 FilterChip(selected = season.stableId == selector.selectedSeasonId, onClick = { season.route?.let(callbacks.onOpenDetail) },
                                     label = { Text(listOfNotNull(season.title, season.badge).joinToString(" · ")) })
                             }
                         }
-                    } else Text(selector.entries.getOrNull(shown)?.title ?: "Episodes",
-                        style = MaterialTheme.typography.titleMedium)
-                    PhoneWatchBar(seasonBar, "phone-season", prominent = false, itemTag) { it.select(callbacks.onAction) }
+                    } else Text(listOfNotNull(selected?.title ?: "Episodes", selected?.badge).joinToString(" · "),
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (selected != null) key(selected.stableId) {
+                        PhoneWatchMenu(seasonOptions, "phone-season-more", itemTag, season = selected.title) {
+                            it.select(composition.onSeasonAction)
+                        }
+                    }
                 }
             }
         }
@@ -296,7 +316,8 @@ internal fun PhoneCompactDetail(
             item(key = "content-${rail.stableKey}") {
                 PhoneDetailRail(rail, presentation.rails.first { it.stableKey == rail.stableKey },
                     imageResolutions, imageLoader, serverUrl, callbacks, credits,
-                    if (rail.cardKind == DetailRailCardKind.Profile) profiles(rail.stableKey) else null)
+                    if (rail.cardKind == DetailRailCardKind.Profile) profiles(rail.stableKey) else null,
+                    seriesEpisodes = page.seasonSelector != null && rail.kind == DetailRailKind.Episodes)
             }
         }
         rails.take(preceding).forEach { railItem(it) }
@@ -357,6 +378,7 @@ private fun PhoneDetailRail(
     callbacks: DetailPrimitiveCallbacks,
     credits: DetailCredits?,
     portraits: LazyListState?,
+    seriesEpisodes: Boolean,
 ) {
     val selection=com.ferrex.android.ui.watch.LocalBulkWatchActions.current?.selection
     val playableRail = rail.items.any { it.playbackContract != null }
@@ -364,7 +386,8 @@ private fun PhoneDetailRail(
     val showBadgeSlot = rail.items.any { !it.badge.isNullOrBlank() }
     val showProgressSlot = playableRail && rail.items.any { it.progress != null }
     Column(Modifier.fillMaxWidth().testTag(presentation.testTag), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(presentation.title,
+        // The season tabs already introduce this carousel.
+        if (!seriesEpisodes) Text(presentation.title,
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold))
         presentation.emptyOrUnavailableMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         val railState = portraits ?: androidx.compose.foundation.lazy.rememberLazyListState()
@@ -400,17 +423,29 @@ private fun PhoneDetailRail(
                         when { chosen -> MaterialTheme.colorScheme.primary; item.selected -> ModernBrowseTheme.Teal; else -> ModernBrowseTheme.CardLine }),
                 ) {
                     Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
-                            resolutions, loader, serverUrl, modifier = Modifier.clip(RoundedCornerShape(7.dp)), showPlaceholderText = false)
+                        val play = item.playbackContract?.takeIf { rail.isAvailable && selection?.active != true }
+                        val label = item.playLabel ?: "Play ${item.title}"
+                        Box {
+                            FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
+                                resolutions, loader, serverUrl, modifier = Modifier.clip(RoundedCornerShape(7.dp)), showPlaceholderText = false)
+                            if (seriesEpisodes && play != null) {
+                                IconButton(
+                                    onClick = { callbacks.onPlaybackContract(play) },
+                                    modifier = Modifier.align(Alignment.BottomEnd).size(48.dp)
+                                        .testTag("phone-episode-play-${item.stableId}").semantics { contentDescription = label },
+                                    colors = IconButtonDefaults.iconButtonColors(containerColor = ModernBrowseTheme.Canvas.copy(alpha = .82f)),
+                                ) { BrowseIcon("play") }
+                            }
+                        }
                         Text(item.title, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
                             minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (showSubtitleSlot) Text(item.subtitle.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = ModernBrowseTheme.Muted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (showBadgeSlot) Text(item.badge.orEmpty(), style = MaterialTheme.typography.labelSmall,
                             color = ModernBrowseTheme.Teal, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        item.playbackContract?.takeIf { rail.isAvailable && selection?.active != true }?.let { contract ->
-                            TextButton(onClick = { callbacks.onPlaybackContract(contract) }, modifier = Modifier.heightIn(min = 48.dp)
-                                .semantics { contentDescription = item.playLabel ?: "Play ${item.title}" }) { Text(item.playLabel ?: "Play") }
+                        if (!seriesEpisodes && play != null) {
+                            TextButton(onClick = { callbacks.onPlaybackContract(play) }, modifier = Modifier.heightIn(min = 48.dp)
+                                .semantics { contentDescription = label }) { Text(item.playLabel ?: "Play") }
                         }
                         item.progress?.let { progress ->
                             LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) },

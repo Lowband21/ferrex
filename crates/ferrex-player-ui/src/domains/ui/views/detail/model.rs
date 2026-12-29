@@ -34,12 +34,12 @@ pub struct DetailPageModel {
     pub parent_links: Vec<DetailAction>,
 }
 
-/// Season actions are scoped to selected_season_id; H supplies the bulk actions.
+/// The selected season owns a menu alongside the tabs, never another action row.
 #[derive(Debug, Clone)]
 pub struct DetailSeasonSelector {
     pub selected_season_id: ferrex_model::SeasonID,
     pub entries: Vec<DetailAction>,
-    pub actions: Vec<DetailAction>,
+    pub menu: Option<DetailAction>,
 }
 
 impl DetailPageModel {
@@ -70,7 +70,7 @@ impl DetailPageModel {
     /// Show the menu called `open` over the page: its own, or its season's.
     pub(crate) fn show_watch_menu(&mut self, open: Option<&str>) {
         let season =
-            self.season_selector.iter_mut().flat_map(|s| &mut s.actions);
+            self.season_selector.as_mut().and_then(|s| s.menu.as_mut());
         for action in self.actions.iter_mut().chain(season) {
             action.menu_open = !action.menu_items.is_empty()
                 && open == Some(action.id.as_str());
@@ -105,6 +105,8 @@ impl DetailPageModel {
 #[derive(Debug, Clone)]
 pub struct DetailActionContext {
     pub media_id: MediaID,
+    /// The start already available on the page for this episode.
+    pub start: Option<ferrex_presentation::play_intent::StartRequest>,
     pub label: Option<String>,
     pub status: Option<String>,
 }

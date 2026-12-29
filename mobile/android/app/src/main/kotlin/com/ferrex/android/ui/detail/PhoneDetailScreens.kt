@@ -195,30 +195,34 @@ internal fun PhoneDetailScreen(
                 val stageAnalysis = remember(stageAnalyzer, stagePresentation.context) {
                     stageAnalyzer.analyzeMissingBackdrop(stagePresentation.context).copy(context = stagePresentation.context)
                 }
+                // Match the controller to the control that was tapped. A series and its selected
+                // season can project identical playback actions with independent revisions.
+                fun activate(action: DetailPageAction, season: Boolean) {
+                    val (session, revision) = when {
+                        season && action.bulkScope != null -> seasonWatchSession to seasonWatchRevision
+                        season -> seasonSession to seasonRevision
+                        manual?.actions?.any { it.first == action } == true -> watchSession to watchRevision
+                        else -> pageSession to pageRevision
+                    }
+                    if (revision == null || !session.activate(revision, action)) return
+                    action.dispatchPhoneDetailAction(
+                        page = page,
+                        onBack = onBack,
+                        onRetryCacheSync = onRetryCacheSync,
+                        onClearSelectedCache = onClearSelectedCache,
+                        onClearAllCache = onClearAllCache,
+                        onChangeServer = onChangeServer,
+                        onResetConnection = onResetConnection,
+                        onRetryWatch = onRetryWatch,
+                        onClearProgress = onClearProgress,
+                        manualWatch = manual, onManualWatch = onManualWatch,
+                        onPlaybackContract = onPlaybackContract,
+                        onOpenDiagnostics = onOpenDiagnostics,
+                        bulkActions = bulkActions,
+                    )
+                }
                 val callbacks = DetailPrimitiveCallbacks(
-                    onAction = { action ->
-                        // A tap steps Activate on the controller whose view showed it; a tap on a
-                        // stale view, or on an action Rust no longer enables, does nothing (I2).
-                        val record = manual?.actions?.any { it.first == action } == true
-                        val season = action.effect is com.ferrex.presentation.core.DetailEffect.Play && page.seasonSelector?.actions?.contains(action) == true
-                        val seasonWatch = action.bulkScope != null && page.seasonSelector?.actions?.contains(action) == true
-                        val revision = if (record) watchRevision else if (seasonWatch) seasonWatchRevision else if (season) seasonRevision else pageRevision
-                        if (revision != null && (if (record) watchSession else if (seasonWatch) seasonWatchSession else if (season) seasonSession else pageSession).activate(revision, action)) action.dispatchPhoneDetailAction(
-                            page = page,
-                            onBack = onBack,
-                            onRetryCacheSync = onRetryCacheSync,
-                            onClearSelectedCache = onClearSelectedCache,
-                            onClearAllCache = onClearAllCache,
-                            onChangeServer = onChangeServer,
-                            onResetConnection = onResetConnection,
-                            onRetryWatch = onRetryWatch,
-                            onClearProgress = onClearProgress,
-                            manualWatch = manual, onManualWatch = onManualWatch,
-                            onPlaybackContract = onPlaybackContract,
-                            onOpenDiagnostics = onOpenDiagnostics,
-                            bulkActions = bulkActions,
-                        )
-                    },
+                    onAction = { activate(it, season = false) },
                     onPlaybackContract = onPlaybackContract,
                     secondaryActions = secondaryActions,
                     onOpenDetail = onOpenDetail,
@@ -252,6 +256,7 @@ internal fun PhoneDetailScreen(
                     preparedPlaybackContract?.let { FerrexFeedback("Playback ready", it.toDisplayString(), FeedbackKind.Toast) }
                 }
                 val phoneComposition = if (compactPhone) PhoneDetailComposition(
+                    onSeasonAction = { activate(it, season = true) },
                     onCatchUp = if (recap != null && onCatchUp != null && pageRevision != null) ({
                         if (pageSession.activate(pageRevision, recap)) recap.playbackContract?.let(onCatchUp)
                     }) else null,

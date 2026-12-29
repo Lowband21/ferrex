@@ -376,71 +376,7 @@ pub fn view_detail_stage_with_registered_rails(
             ));
         }
         if let Some(selector) = &model.season_selector {
-            let mut choices = Row::new().spacing(sizes.spacing.sm);
-            let selected_id = format!("season-{}", selector.selected_season_id);
-            for entry in &selector.entries {
-                let selected = entry.id == selected_id;
-                let label = entry.label.trim_start_matches("Selected · ");
-                let control = button(
-                    text(if selected {
-                        format!("✓  {label}")
-                    } else {
-                        label.to_owned()
-                    })
-                    .shaping(text::Shaping::Advanced)
-                    .size(sizes.font.body),
-                )
-                .style(ControlStyle::desktop(sizes).button(
-                    ControlRole::Quiet,
-                    ControlState {
-                        selected,
-                        ..Default::default()
-                    },
-                ))
-                .padding(sizes.spacing.sm);
-                let control = if let Some(message) = &entry.on_press {
-                    keyboard_action_with_id(
-                        control.on_press(message.clone()),
-                        message.clone(),
-                        plan.scale,
-                        format!("detail-{}", entry.id),
-                    )
-                } else {
-                    control.into()
-                };
-                choices = choices.push(control);
-            }
-            let mut season = Column::new().spacing(sizes.spacing.sm);
-            if let Some(selected) = selector
-                .entries
-                .iter()
-                .find(|entry| entry.id == selected_id)
-            {
-                season = season.push(
-                    text(
-                        selected
-                            .label
-                            .trim_start_matches("Selected · ")
-                            .to_string(),
-                    )
-                    .size(sizes.font.body),
-                );
-            }
-            if selector.entries.len() > 1 {
-                season = season.push(scrollable(choices).direction(
-                    scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::default(),
-                    ),
-                ));
-            }
-            if !selector.actions.is_empty() {
-                season = season.push(view_action_cluster(
-                    &selector.actions,
-                    plan,
-                    sizes,
-                ));
-            }
-            body = body.push(season);
+            body = body.push(view_season_selector(selector, plan, sizes));
         }
         if let Some(credit) = model.credits.as_ref() {
             use crate::domains::ui::connections::credits::stage;
@@ -1911,6 +1847,90 @@ fn view_metadata_group_for_plan(
     )
 }
 
+/// The selected tab already names the season. Only the tabs scroll, so the
+/// menu for the episodes underneath stays within reach.
+fn view_season_selector(
+    selector: &super::model::DetailSeasonSelector,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+) -> Element<'static, UiMessage> {
+    let mut row = Row::new()
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .spacing(sizes.spacing.sm);
+    if let [only] = selector.entries.as_slice() {
+        row = row.push(
+            text(only.label.clone())
+                .size(sizes.font.body)
+                .width(Length::Fill),
+        );
+    } else {
+        let mut choices = Row::new().spacing(sizes.spacing.sm);
+        let selected_id = format!("season-{}", selector.selected_season_id);
+        for entry in &selector.entries {
+            let selected = entry.id == selected_id;
+            let label = if selected {
+                format!("✓  {}", entry.label)
+            } else {
+                entry.label.clone()
+            };
+            let control = button(
+                text(label)
+                    .shaping(text::Shaping::Advanced)
+                    .size(sizes.font.body),
+            )
+            .style(ControlStyle::desktop(sizes).button(
+                ControlRole::Quiet,
+                ControlState {
+                    selected,
+                    ..Default::default()
+                },
+            ))
+            .padding(sizes.spacing.sm);
+            let control = if let Some(message) = &entry.on_press {
+                keyboard_action_with_id(
+                    control.on_press(message.clone()),
+                    message.clone(),
+                    plan.scale,
+                    format!("detail-{}", entry.id),
+                )
+            } else {
+                control.into()
+            };
+            choices = choices.push(control);
+        }
+        let track = scrollable::Scrollbar::default()
+            .width(sizes.scale(4.0))
+            .scroller_width(sizes.scale(4.0))
+            .spacing(sizes.scale(2.0));
+        row = row.push(
+            scrollable(choices)
+                .width(Length::Fill)
+                .direction(scrollable::Direction::Horizontal(track)),
+        );
+    }
+    if let Some(menu) = &selector.menu {
+        let trigger = if plan.composition == DetailComposition::TenFoot {
+            view_action_button(menu, plan, sizes)
+        } else {
+            detail_popup(menu, sizes, Some(&menu.label), |open, id| {
+                ferrex_player_kit::action(
+                    &sizes.kit(),
+                    format!("{} options", menu.label),
+                )
+                .only_icon(Icon::Ellipsis)
+                .quiet()
+                .on(menu.menu_open)
+                .id(id)
+                .on_press(open)
+                .into()
+            })
+        };
+        row = row.push(trigger);
+    }
+    row.into()
+}
+
 pub fn view_action_cluster(
     actions: &[DetailAction],
     plan: &DetailLayoutPlan,
@@ -2708,6 +2728,44 @@ fn view_action_button(
     button.into()
 }
 
+/// The main More button and the selected season's ellipsis share one popup
+/// at a time, including keyboard handling and disabled explanations.
+fn detail_popup(
+    action: &DetailAction,
+    sizes: &SizeProvider,
+    heading: Option<&str>,
+    trigger: impl FnOnce(UiMessage, String) -> Element<'static, UiMessage>,
+) -> Element<'static, UiMessage> {
+    use crate::domains::ui::interaction_ui::InteractionMessage;
+    use ferrex_player_kit::{bar, item, menu, popup};
+    let kit = &sizes.kit();
+    let more = format!("detail-menu-{}", action.id);
+    let open = InteractionMessage::DetailMenu(Some(action.id.clone())).into();
+    let list = action.menu_open.then(|| {
+        let lines =
+            action.menu_items.iter().enumerate().map(|(index, line)| {
+                let command = line.on_press.clone().map(|command| {
+                    InteractionMessage::DetailMenuSelected(Box::new(command))
+                        .into()
+                });
+                let entry = item(kit, line.label.clone())
+                    .id(format!("{more}-{index}"))
+                    .on_press_maybe(command);
+                match &line.reason {
+                    Some(reason) => entry.remark(reason.clone()),
+                    None => entry,
+                }
+            });
+        let list = menu(kit, lines).id("detail-menu-scroll");
+        match heading {
+            Some(name) => list.header(bar(kit, name.to_owned())).into(),
+            None => list.into(),
+        }
+    });
+    let close = InteractionMessage::DetailMenu(None).into();
+    popup(kit, trigger(open, more), list, close).into()
+}
+
 fn view_action_menu(
     action: &DetailAction,
     plan: &DetailLayoutPlan,
@@ -2730,40 +2788,17 @@ fn view_action_menu(
     let height = plan.action_cluster.button_height;
     let paint = detail_action_style(action.role, false, plan, sizes);
     if plan.composition != DetailComposition::TenFoot {
-        use crate::domains::ui::interaction_ui::InteractionMessage;
-        use ferrex_player_kit::{item, menu, popup};
-        let more = format!("detail-menu-{}", action.id);
-        let open: UiMessage =
-            InteractionMessage::DetailMenu(Some(action.id.clone())).into();
-        let trigger = keyboard_action_with_id(
-            button(container(label_row).center_x(width).center_y(height))
-                .padding(0)
-                .style(paint)
-                .on_press(open.clone()),
-            open,
-            plan.scale,
-            more.clone(),
-        );
-        let kit = &sizes.kit();
-        let list = action.menu_open.then(|| {
-            let lines = action.menu_items.iter().enumerate();
-            let lines = lines.map(|(index, line)| {
-                let command = line.on_press.clone().map(|command| {
-                    let command = Box::new(command);
-                    InteractionMessage::DetailMenuSelected(command).into()
-                });
-                let entry = item(kit, line.label.clone())
-                    .id(format!("{more}-{index}"))
-                    .on_press_maybe(command);
-                match &line.reason {
-                    Some(reason) => entry.remark(reason.clone()),
-                    None => entry,
-                }
-            });
-            menu(kit, lines).id("detail-menu-scroll").into()
+        return detail_popup(action, sizes, None, |open, id| {
+            keyboard_action_with_id(
+                button(container(label_row).center_x(width).center_y(height))
+                    .padding(0)
+                    .style(paint)
+                    .on_press(open.clone()),
+                open,
+                plan.scale,
+                id,
+            )
         });
-        let close = InteractionMessage::DetailMenu(None).into();
-        return popup(kit, trigger, list, close).into();
     }
 
     // Keep the established controller popup and inert label for TV.

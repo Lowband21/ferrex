@@ -162,9 +162,25 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         return layouts.single().let { it.multiParagraph.maxIntrinsicWidth > it.size.width }
     }
 
-    fun nodes(): List<SemanticsNode> {
+    fun nodes(): List<SemanticsNode> = nodes(dialog()?.window?.decorView ?: root)
+
+    /** Compose dropdowns attach a popup window, separate from both the activity and its dialogs. */
+    fun popupNodes(): List<SemanticsNode> {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        @Suppress("UNCHECKED_CAST")
+        val windows = global.getDeclaredField("mViews").apply { isAccessible = true }
+            .get(global.getMethod("getInstance").invoke(null)) as List<View>
+        val panel = windows.last()
+        check(panel !== root) { "No popup is open" }
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST))
+        panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+        return nodes(panel)
+    }
+
+    private fun nodes(panel: View): List<SemanticsNode> {
         fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
-        val owner = views(dialog()?.window?.decorView ?: root).firstNotNullOf { view ->
+        val owner = views(panel).firstNotNullOf { view ->
             view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
                 ?.invoke(view) as? SemanticsOwner
         }

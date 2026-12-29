@@ -77,8 +77,8 @@ pub(crate) enum DetailSite {
     Movie,
     /// A standard series, season or episode detail.
     Episodes,
-    /// The selected season's playback controls.
-    SeasonSelector,
+    /// The selected season's menu.
+    SeasonSelector(ferrex_model::SeasonID),
     /// The ten-foot detail's action shelf.
     TenFoot,
     /// The ten-foot selected season's playback controls.
@@ -158,6 +158,13 @@ impl DetailPages {
         let index = match sites.iter().position(|kept| kept.site == site) {
             Some(index) => index,
             None => {
+                // Two seasons can project identical facts. A tap from the
+                // previous menu must still lose its controller on a switch.
+                if matches!(site, DetailSite::SeasonSelector(_)) {
+                    sites.retain(|kept| {
+                        !matches!(kept.site, DetailSite::SeasonSelector(_))
+                    });
+                }
                 sites.push(Site {
                     site,
                     page: DetailPage::new(),
@@ -656,7 +663,10 @@ pub(crate) fn message(
             CollectionSaveMessage::Open(targets.save?).into()
         }
         DetailEffect::Watch { command } => match (command, targets.watch) {
-            (WatchCommand::Reload, Some(media)) if watch.is_some() => {
+            (
+                WatchCommand::Reload,
+                Some(media @ (MediaID::Movie(_) | MediaID::Episode(_))),
+            ) if watch.is_some() => {
                 ChannelsMessage::Personal(Message::RefreshWatch(media)).into()
             }
             // A page without a personal watch record retries the watch cache.
@@ -722,8 +732,7 @@ pub(crate) struct ActionRow {
     pub(crate) primary: &'static str,
     /// The menu, which is open by this name.
     pub(crate) more: &'static str,
-    /// Every control says what it acts on, as a season's row must beside its
-    /// page's.
+    /// A series keeps its scoped watch toggle beside Play and More.
     pub(crate) scoped: bool,
     /// The width it has; none where nothing is drawn.
     pub(crate) room: Option<RowRoom>,
@@ -881,16 +890,6 @@ impl RowRoom {
         }
     }
 
-    /// The shown season's, as wide as the page.
-    pub(crate) fn season(state: &State) -> Self {
-        let plan = layout_for_state(state, DetailArtAspect::Poster);
-        Self {
-            beside: plan.content_width,
-            width: plan.content_width,
-            plan,
-        }
-    }
-
     /// The room for `bar` once it gets another control while somebody looks at
     /// the page. A row beside the artwork stays there, so what plays does not
     /// move away.
@@ -952,11 +951,13 @@ pub(crate) fn bar_icon(icon: BarIcon) -> Icon {
     }
 }
 
+pub(crate) const RETRY_WATCH_ID: &str = "retry-watch";
+
 fn action_id(row: &ActionRow, kind: DetailActionKind, index: usize) -> String {
     match kind {
         DetailActionKind::StartOver => format!("{}-from-start", row.primary),
         DetailActionKind::SaveToCollection => "save-to-collection".into(),
-        DetailActionKind::RetryWatch => "retry-watch".into(),
+        DetailActionKind::RetryWatch => RETRY_WATCH_ID.into(),
         DetailActionKind::Recovery {
             kind: RecoveryKind::Back,
         } => "back".into(),
@@ -1017,7 +1018,7 @@ fn button(
     button
 }
 
-/// A page's or a season's Rust actions and the host's own `extras`, placed as
+/// A page's Rust actions and the host's own `extras`, placed as
 /// every client places them ([`watch_bar`]): what plays first, a few controls
 /// beside it, the rest and what the row has no width for in one menu, and a
 /// failed read's or write's retry in the open.
@@ -1094,12 +1095,43 @@ pub(crate) fn standard_actions(
         if index < controls.len() {
             button = button.with_icon(bar_icon(slot.icon));
         }
-        if let Some(short) = slot.short.as_ref().filter(|_| !row.scoped) {
+        if let Some(short) = slot.short.as_ref()
+            && !(row.scoped && slot.place == BarPlace::Toggle)
+        {
             button.label = short.en.clone();
         }
         button
     };
     let mut room = row.room;
+    if row.scoped
+        && let Some(space) = &mut room
+        && let Some(toggle) =
+            bar.inline.iter().find(|s| s.place == BarPlace::Toggle)
+    {
+        // Keep the series controls in one row beside the poster whenever
+        // they fit. A recap or Find my place can also live in More.
+        let width = |slot: &BarSlot| {
+            action_width(&drawn(slot), &space.plan)
+                + space.plan.action_cluster.gap
+        };
+        let reserved = bar
+            .primary
+            .iter()
+            .chain(&bar.retries)
+            .map(width)
+            .sum::<f32>()
+            + width(toggle)
+            + menu_width(&space.plan);
+        if reserved <= space.beside {
+            space.width = space.beside;
+        }
+        if bar.inline.first().is_some_and(|extra| {
+            extra.place == BarPlace::Other
+                && reserved + width(extra) > space.width
+        }) {
+            bar.more.insert(0, bar.inline.remove(0));
+        }
+    }
     // Whether More is there without the trailer.
     let mut had_menu = true;
     if let Some(slot) = trailer {

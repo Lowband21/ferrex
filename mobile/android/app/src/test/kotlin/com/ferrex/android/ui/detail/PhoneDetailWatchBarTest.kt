@@ -4,19 +4,24 @@ import android.app.Application
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.SampleDetails
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.watch.BulkWatchScope
+import com.ferrex.android.core.watch.WatchRepositoryState
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.RenderedScreen.Companion.label
 import com.ferrex.android.ui.theme.FerrexTheme
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.watch.BulkWatchActions
 import com.ferrex.android.ui.watch.LocalBulkWatchActions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,13 +42,14 @@ class PhoneDetailWatchBarTest {
     private var connections: (() -> Unit)? = null
     private var offerStory = false
     private var places: StoryPlaceHost? = null
-    private var fresh = false
+    private var watch = sample.watching()
+    private var retries = 0
     private val catchUp = mutableListOf<PlaybackRouteContract>()
     private val played = mutableListOf<PlaybackRouteContract>()
     private val marked = mutableListOf<Pair<BulkWatchScope, Boolean>>()
 
     private fun visit(result: DetailLoadResult, steps: RenderedScreen.() -> Unit) =
-        RenderedScreen(1080, 2340, television = false) { Page(result) }.use(steps)
+        RenderedScreen(1080, 2340, television = false) { FerrexFeedbackHost { Page(result) } }.use(steps)
 
     @Test(timeout = 120_000) fun theBarePosterOpensConnectionsWithoutPlayingOrSaving() {
         var visits = 0
@@ -59,20 +65,88 @@ class PhoneDetailWatchBarTest {
         }
     }
 
-    /** A series and the season shown under it have the same controls in the same places, each acting on its own. */
-    @Test(timeout = 120_000) fun aSeriesAndItsSeasonHaveTheSameBar() = visit(sample.series()) {
+    private fun RenderedScreen.choose(menu: String, label: String, absent: String? = null) {
+        tap(menu)
+        val popup = popupNodes()
+        if (absent != null) assertFalse(popup.any { it.label().startsWith(absent) })
+        val item = popup.single { it.label().startsWith(label) }
+        assertNull(item.config.getOrNull(SemanticsProperties.Disabled))
+        assertTrue(requireNotNull(item.config[SemanticsActions.OnClick].action).invoke())
+        settle()
+    }
+
+    @Test(timeout = 120_000) fun oneSeriesBarAndSeparateSeasonOptions() = visit(sample.series()) {
         picture("phone-series")
-        for (row in listOf("phone-detail", "phone-season")) {
-            assertStarts("Resume S2 E3 · 18:24", says("$row-playback"))
-            assertFalse("a narrow phone names what it plays in full", cut("$row-playback"))
-            assertNotNull("everything else waits in one menu", says("$row-more"))
-        }
+        val resume = "Resume S2 E3 · 18:24"
+        assertStarts(resume, says("phone-detail-playback"))
+        assertEquals(1, nodes().count { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == resume }
+        })
+        assertFalse("a narrow phone names what it plays in full", cut("phone-detail-playback"))
+        assertNull(says("phone-season-playback"))
+        assertNull(says("phone-season-watch"))
+        assertEquals("Season 2 options", says("phone-season-more"))
         assertStarts("Mark series watched", says("phone-detail-watch"))
-        assertStarts("Mark season watched", says("phone-season-watch"))
-        tap("phone-season-watch"); tap("phone-detail-watch")
-        assertEquals(listOf(BulkWatchScope.Season(sample.season(2)), BulkWatchScope.Series(SampleDetails.SERIES)).map { it to true }, marked)
-        tap("phone-season-playback"); tap("phone-detail-playback")
-        assertEquals(List(2) { sample.episodeId(2, 3) }, played.map { it.logicalMediaId })
+        tap("phone-detail-playback")
+        choose("phone-season-more", "Start season over", absent = "Resume")
+        choose("phone-detail-more", "Start series over", absent = "Mark season")
+        assertEquals(listOf(sample.episodeId(2, 3), sample.episodeId(2, 1), sample.episodeId(1, 1)), played.map { it.logicalMediaId })
+        assertEquals(listOf(false, true, true), played.map { it.startOver })
+        tap("phone-detail-watch")
+        choose("phone-detail-more", "Mark series unwatched")
+        choose("phone-season-more", "Mark season watched", absent = "Mark series")
+        choose("phone-season-more", "Mark season unwatched")
+        val series = BulkWatchScope.Series(SampleDetails.SERIES)
+        val season = BulkWatchScope.Season(sample.season(2))
+        assertEquals(listOf(series to true, series to false, season to true, season to false), marked)
+        val episodePlay = "phone-episode-play-${sample.episodeId(2, 3)}"
+        assertEquals(resume, says(episodePlay))
+        tap(episodePlay)
+        assertEquals(sample.episodeId(2, 3), played.last().logicalMediaId)
+        assertEquals(1104.0, requireNotNull(played.last().startPositionSeconds), .001)
+    }
+
+    @Test(timeout = 120_000) fun specialsKeepTheirOwnPlayAndWatchTargets() {
+        val result = sample.series() as DetailLoadResult.Series
+        visit(result.copy(route = result.route.copy(selectedSeasonId = sample.season(0)))) {
+            assertStarts("Resume S2 E3 · 18:24", says("phone-detail-playback"))
+            assertEquals("Specials options", says("phone-season-more"))
+            choose("phone-season-more", "Play S0 E1")
+            choose("phone-season-more", "Mark season watched")
+            assertEquals(sample.episodeId(0, 1), played.single().logicalMediaId)
+            assertEquals(BulkWatchScope.Season(sample.season(0)) to true, marked.single())
+        }
+    }
+
+    @Test(timeout = 120_000) fun oneSeasonStillNamesTheScopeOfItsMenu() {
+        val result = sample.series() as DetailLoadResult.Series
+        val season = result.detail.seasons.single { it.seasonNumber == 2 }
+        val single = result.detail.copy(seasons = listOf(season), episodesBySeason = result.detail.episodesBySeason.filterKeys { it == 2 })
+        visit(result.copy(detail = single)) {
+            picture("phone-series-single")
+            assertStarts("Resume S2 E3", says("phone-detail-playback"))
+            assertEquals("Season 2 options", says("phone-season-more"))
+            choose("phone-season-more", "Mark season watched", absent = "Resume")
+            assertEquals(BulkWatchScope.Season(season.id) to true, marked.single())
+        }
+    }
+
+    @Test(timeout = 120_000) fun missingSeasonCountsCanBeRetriedWithoutRepeatingThePageRetry() {
+        val show = watch.series.getValue(SampleDetails.SHOW)
+        watch = watch.copy(series = mapOf(SampleDetails.SHOW to show.copy(seasons = show.seasons - 2)))
+        visit(sample.series()) {
+            choose("phone-season-more", "Retry watch state")
+            assertEquals(1, retries)
+            assertTrue(marked.isEmpty())
+            assertTrue(played.isEmpty())
+        }
+        watch = WatchRepositoryState()
+        visit(sample.series()) {
+            assertNull(says("phone-season-more"))
+            assertStarts("Retry", says("feedback.action.0"))
+            tap("feedback.action.0")
+            assertEquals(2, retries)
+        }
     }
 
     /** A movie's bar plays and saves in one tap; an episode, which is not saved on its own, offers no Save. */
@@ -92,7 +166,7 @@ class PhoneDetailWatchBarTest {
 
     @Test(timeout = 120_000) fun aLaterEpisodeCanStartColdButTheSeriesNeverAssumesPastViewing() {
         offerStory = true
-        fresh = true
+        watch = WatchRepositoryState()
         visit(sample.series()) { assertNull(says("phone-detail-catch-up")) }
         visit(sample.episodePage()) {
             tap("phone-detail-catch-up")
@@ -160,12 +234,12 @@ class PhoneDetailWatchBarTest {
         // The app's own surface colours its text; here the page stands alone.
         CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text, LocalBulkWatchActions provides BulkWatchActions(null, true) { scope, watched -> marked += scope to watched }) {
             PhoneDetailScreen(
-                detailResult = result, watchState = if (fresh) com.ferrex.android.core.watch.WatchRepositoryState() else sample.watching(),
+                detailResult = result, watchState = watch,
                 imageResolutions = sample.art, imageLoaderAvailable = true,
                 imageLoader = sample.loader, scope = sample.scope, preparedPlaybackContract = null,
                 connectionStatus = AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null), actionNotice = null,
                 onBack = {}, onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {}, onChangeServer = {},
-                onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {}, onClearProgress = {}, onMarkMovieWatched = { _, _ -> },
+                onResetConnection = {}, onRetryWatch = { retries++ }, onRetryEpisodes = {}, onClearProgress = {}, onMarkMovieWatched = { _, _ -> },
                 onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { played += it },
                 onCatchUp = if (offerStory) ({ catchUp += it }) else null,
                 placeHost = places,

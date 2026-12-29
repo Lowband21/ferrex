@@ -1140,6 +1140,8 @@ fn navigate_series(
     selection: SeriesSelection,
     action: SeriesNavigation,
 ) -> Task<DomainMessage> {
+    // Selecting another season can keep the same frame, but never its popup.
+    state.domains.ui.state.navigation.detail_menu = None;
     let caller = state.domains.ui.state.navigation.caller();
     let anchor = leave_top(state);
     // Selection changes restore the same series frame immediately. Record
