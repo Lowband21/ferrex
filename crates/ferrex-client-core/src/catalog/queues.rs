@@ -37,6 +37,7 @@ pub(super) struct Restart {
     stored: Arc<AtomicBool>,
     publication: Publication,
     transfer: Arc<Mutex<Option<(Uuid, i64)>>>,
+    switch: Arc<Mutex<Option<(Uuid, u64)>>>,
 }
 
 impl Default for Restart {
@@ -49,6 +50,7 @@ impl Default for Restart {
             stored: Arc::default(),
             publication: Arc::default(),
             transfer: Arc::default(),
+            switch: Arc::default(),
         }
     }
 }
@@ -60,6 +62,11 @@ impl Restart {
         self.stored = Arc::default();
         self.publication = Arc::default();
         self.transfer = Arc::default();
+        self.switch = Arc::default();
+    }
+
+    pub(super) fn switch(&mut self, from: Uuid, clock: u64) {
+        self.switch = Arc::new(Mutex::new(Some((from, clock))));
     }
 }
 
@@ -85,6 +92,56 @@ impl CatalogLineup {
         current: &FeatureGrant,
         plan: &OpenedCatalogItem,
     ) -> Result<Option<CatalogCall>, Refusal> {
+        let switch = self
+            .resume
+            .switch
+            .lock()
+            .map_err(|_| Refusal::Invalid)?
+            .take();
+        if let Some((from, position_ms)) = switch {
+            let playback = plan.playback(current)?;
+            let lease = plan.plan.lease.as_ref().ok_or(Refusal::Unsupported)?;
+            let target = self
+                .current()
+                .ok_or(Refusal::Invalid)?
+                .title
+                .target
+                .reference()?;
+            if plan.plan.manifest.target != target
+                || plan.plan.manifest.kind != ItemKind::Recording
+                || !lease.linked_listening
+                || lease.id == from
+            {
+                return Err(Refusal::Invalid);
+            }
+            let sequence = self
+                .resume
+                .serial
+                .fetch_add(1, Ordering::Relaxed)
+                .checked_add(1)
+                .ok_or(Refusal::Invalid)?;
+            return Ok(Some(CatalogCall {
+                authority: plan.authority.clone(),
+                family: Some(LibraryFamily::Music),
+                subject: Subject::Queue(Box::new(Intent {
+                    request: QueueRequest {
+                        expected: plan.authority.scope.clone(),
+                        library: target.library,
+                        action: QueueAction::Switch {
+                            id: self.resume.id,
+                            sequence,
+                            from,
+                            lease: lease.id,
+                            revision: playback.revision,
+                            position_ms,
+                        },
+                    },
+                    moving: false,
+                    upload: None,
+                    before: None,
+                })),
+            }));
+        }
         let Some((id, sequence)) = self
             .resume
             .transfer
@@ -370,6 +427,32 @@ impl CatalogCall {
                     CatalogData::Queue {
                         lineup: None,
                         position_ms: Some(position_ms),
+                    },
+                    None,
+                ));
+            }
+            (
+                QueueAction::Switch {
+                    from,
+                    lease,
+                    position_ms,
+                    ..
+                },
+                QueueResponse::Switched {
+                    from: prior,
+                    lease: current,
+                    position_ms: confirmed,
+                },
+            ) => {
+                ensure(
+                    *from == prior
+                        && *lease == current
+                        && confirmed <= *position_ms,
+                )?;
+                return Ok((
+                    CatalogData::Queue {
+                        lineup: None,
+                        position_ms: Some(confirmed),
                     },
                     None,
                 ));

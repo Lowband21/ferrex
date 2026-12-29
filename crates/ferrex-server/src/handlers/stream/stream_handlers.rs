@@ -641,6 +641,9 @@ pub struct PlaybackTicketResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cookie_name: Option<&'static str>,
     pub playback_defaults: PlaybackDefaults,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_sequence:
+        Option<ferrex_core::api::types::catalog::EpisodeSequence>,
 }
 
 /// Issue a short-lived playback token suitable for query-string embedding.
@@ -682,6 +685,13 @@ pub async fn playback_ticket_handler(
     let media_file = load_playback_source(&state, media_id).await?;
     ensure_playback_source_available(&state, &media_file).await?;
 
+    let episode_sequence = crate::handlers::catalog::repository(&state)
+        .playback_sequence(&corpus, media_id)
+        .await
+        .map_err(|error| match error {
+            MediaError::NotFound(_) => PlaybackHttpError::media_not_found(),
+            _ => PlaybackHttpError::internal(),
+        })?;
     let native = options.transport.is_some();
     let (access_token, expires_at) = if native {
         // The login token keys the grant, so asking again with the same login
@@ -722,6 +732,7 @@ pub async fn playback_ticket_handler(
         transport: native.then_some("cookie_v1"),
         cookie_name: native.then_some(super::playback_cookie::COOKIE_NAME),
         playback_defaults: playback_defaults(&user, &state.settings()),
+        episode_sequence,
     };
 
     let mut response = axum::Json(ApiResponse::success(body)).into_response();

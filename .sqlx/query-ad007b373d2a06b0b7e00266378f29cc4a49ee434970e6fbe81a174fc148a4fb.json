@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.profile_series_orders AS o (account_id,series_id,scheme,dialogue)\n             SELECT $1,$2,$3::text,$6::text WHERE ($3::text IS NULL OR EXISTS(\n                 SELECT FROM ferrex.profile_placements WHERE parent_id=$2 AND scheme=$3 AND library_id=$5))\n               AND ($4::bigint=0 OR EXISTS(\n                 SELECT FROM ferrex.profile_series_orders WHERE account_id=$1 AND series_id=$2))\n             ON CONFLICT (account_id,series_id) DO UPDATE SET revision=o.revision+1,\n                  scheme=coalesce(excluded.scheme,o.scheme),\n                  dialogue=CASE WHEN excluded.scheme IS NULL THEN excluded.dialogue ELSE o.dialogue END\n              WHERE o.revision=$4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ad007b373d2a06b0b7e00266378f29cc4a49ee434970e6fbe81a174fc148a4fb"
+}

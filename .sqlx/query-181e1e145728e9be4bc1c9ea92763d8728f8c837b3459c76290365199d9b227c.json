@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_cue_tracks c SET active=false\n              WHERE library_id=$1 AND source_id=$2 AND active\n                AND NOT EXISTS (SELECT FROM unnest($3::bigint[],$4::bigint[]) AS keep(lo,hi)\n                    WHERE keep.lo=c.first_frame AND keep.hi=c.after_frame)\n              RETURNING c.item_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "181e1e145728e9be4bc1c9ea92763d8728f8c837b3459c76290365199d9b227c"
+}

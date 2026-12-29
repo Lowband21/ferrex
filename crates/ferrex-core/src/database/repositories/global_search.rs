@@ -303,18 +303,27 @@ impl PostgresQueryRepository {
         "#,&libraries,kind,&request.filters.genres,year_min,year_max,rating_min,rating_max,resolution_min,resolution_max,include_overview,include_genre,include_title).fetch_all(&mut *tx).await?;
         // Fetch catalog aliases once, rather than a correlated subquery per work.
         // Batch/library joins exclude stale metadata and unauthorized libraries.
-        let mut alternatives: HashMap<Uuid, Vec<String>> = HashMap::new();
+        let mut alternatives: HashMap<MediaID, Vec<String>> = HashMap::new();
         if include_title {
             let aliases = sqlx::query!(r#"
-                SELECT a.movie_id,a.title FROM movie_alternative_titles a
+                SELECT a.movie_id AS "movie_id!",a.title::text AS "title!" FROM movie_alternative_titles a
                 JOIN movie_references m ON m.id=a.movie_id AND m.library_id=a.library_id AND m.batch_id=a.batch_id
                 WHERE m.library_id=ANY($1)
+                UNION ALL
+                SELECT movie_id,title FROM ferrex.profile_film_aliases WHERE library_id=ANY($1)
             "#, &libraries).fetch_all(&mut *tx).await?;
             for alias in aliases {
                 alternatives
-                    .entry(alias.movie_id)
+                    .entry(MediaID::Movie(MovieID(alias.movie_id)))
                     .or_default()
                     .push(alias.title);
+            }
+            for alias in sqlx::query!(
+                r#"SELECT series_id AS "series_id!",title AS "title!" FROM ferrex.profile_series_aliases
+                    WHERE library_id=ANY($1)"#, &libraries
+            ).fetch_all(&mut *tx).await? {
+                alternatives.entry(MediaID::Series(SeriesID(alias.series_id)))
+                    .or_default().push(alias.title);
             }
         }
         let mut credit_matches = HashMap::new();
@@ -390,7 +399,16 @@ impl PostgresQueryRepository {
                         && (rest.is_empty()
                             || row.series_title.as_deref().is_some_and(
                                 |title| series_matcher.get(title).is_some(),
-                            ))
+                            )
+                            || row.series_id.is_some_and(|id| {
+                                alternatives
+                                    .get(&MediaID::Series(SeriesID(id)))
+                                    .is_some_and(|names| {
+                                        names.iter().any(|name| {
+                                            series_matcher.get(name).is_some()
+                                        })
+                                    })
+                            }))
                 }) {
                     prefer_match(
                         &mut matched,
@@ -422,12 +440,10 @@ impl PostgresQueryRepository {
                         ),
                     );
                 }
-                if row.kind == "movie"
-                    && let Some(aliases) = alternatives.remove(&row.id)
-                {
+                if let Some(aliases) = alternatives.get(&id) {
                     for alias in aliases {
-                        if alias != row.title
-                            && let Some(found) = title_matcher.score(&alias)
+                        if alias != &row.title
+                            && let Some(found) = title_matcher.score(alias)
                         {
                             prefer_match(
                                 &mut matched,

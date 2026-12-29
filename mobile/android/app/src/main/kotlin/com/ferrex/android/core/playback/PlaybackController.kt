@@ -371,6 +371,7 @@ class PlaybackController(
                     startPositionMs = positionMs,
                     ticketExpiresInSeconds = ticket.expiresInSeconds,
                     playbackDefaults = ticket.playbackDefaults,
+                    episodeSequence = ticket.episodeSequence,
                 )
             }
         } catch (e: IllegalArgumentException) {

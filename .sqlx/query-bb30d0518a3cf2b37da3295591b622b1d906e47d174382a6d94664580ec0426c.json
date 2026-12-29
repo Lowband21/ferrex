@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_renditions(library_id,id,edition_id,content)\n                    VALUES($1,$2,$3,'audio')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb30d0518a3cf2b37da3295591b622b1d906e47d174382a6d94664580ec0426c"
+}

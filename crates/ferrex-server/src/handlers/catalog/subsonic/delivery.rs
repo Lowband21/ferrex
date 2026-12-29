@@ -77,7 +77,7 @@ pub(super) async fn stream(
         manifest_revision: manifest.revision,
         asset_revision: part.asset_revision,
     };
-    let mut raw = repo
+    let raw = repo
         .resource(&grant.corpus, &resource)
         .await
         .map_err(|_| 70_u16)?;
@@ -91,20 +91,28 @@ pub(super) async fn stream(
         .transpose()
         .map_err(|_| 10_u16)?
         .unwrap_or_default();
-    if fmt != "raw"
+    let bitrate = if fmt != "raw"
         && (matches!(fmt, "aac" | "m4a") || (fmt.is_empty() && rate > 0))
     {
-        let kbps = match rate {
+        Some(match rate {
             0 | 256.. => 256,
             128..=255 => 128,
             _ => return Err(0),
-        };
-        raw = conversions
-            .listen(state, &resource, kbps, raw)
-            .await
-            .map_err(|_| 0_u16)?;
-    } else if !matches!(fmt, "" | "raw") {
+        })
+    } else if matches!(fmt, "" | "raw") {
+        None
+    } else {
         return Err(0);
+    };
+    let converted = raw.cue.is_some() || bitrate.is_some();
+    let raw = conversions
+        .prepare(state, &resource, bitrate, raw)
+        .await
+        .map_err(|_| 0_u16)?;
+    if converted {
+        repo.resource(&grant.corpus, &resource)
+            .await
+            .map_err(|_| 70_u16)?;
     }
     if !grant.valid(state).await {
         return Err(40);

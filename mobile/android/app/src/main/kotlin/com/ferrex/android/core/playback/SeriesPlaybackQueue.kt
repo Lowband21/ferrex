@@ -16,16 +16,19 @@ internal class SeriesPlaybackQueueSource {
     private var library: LibraryRepositoryState? = null
     private var watch: WatchRepositoryState? = null
     private var snapshot: PlaybackQueueSnapshot? = null
-    fun read(route: PlaybackRouteContract, library: LibraryRepositoryState, watch: WatchRepositoryState): PlaybackQueueSnapshot? {
-        if (this.route == route && this.library === library && this.watch === watch) return snapshot
+    private var sequence: EpisodeSequence? = null
+    fun read(route: PlaybackRouteContract, library: LibraryRepositoryState, watch: WatchRepositoryState,
+        sequence: EpisodeSequence? = null): PlaybackQueueSnapshot? {
+        if (this.route == route && this.library === library && this.watch === watch && this.sequence === sequence) return snapshot
         this.route = route; this.library = library; this.watch = watch
-        return seriesPlaybackQueue(route, library, watch).also { snapshot = it }
+        this.sequence = sequence
+        return seriesPlaybackQueue(route, library, watch, sequence).also { snapshot = it }
     }
 }
 
 /** Uses G's canonical ordering policy; no native host interprets Specials independently. */
 internal fun seriesPlaybackQueue(route: PlaybackRouteContract, library: LibraryRepositoryState,
-    watch: WatchRepositoryState): PlaybackQueueSnapshot? {
+    watch: WatchRepositoryState, sequence: EpisodeSequence? = null): PlaybackQueueSnapshot? {
     val source = ordinaryPlaybackTarget(route) ?: return null
     val detail = DetailCache.resolve(library, source)
     val episode = (detail as? DetailLoadResult.Episode)?.detail
@@ -33,10 +36,20 @@ internal fun seriesPlaybackQueue(route: PlaybackRouteContract, library: LibraryR
         source.copy(mediaType = BrowseMediaType.Series, mediaId = it.seriesId)) as? DetailLoadResult.Series }
     if (episode != null && series != null) {
         val caller = source.copy(mediaType = BrowseMediaType.Series, mediaId = series.detail.series.id)
-        val ordered = series.detail.episodes.mapNotNull { entry ->
-            seriesEpisodeOrderKey(entry.seasonNumber.toUInt(), entry.episodeNumber.toUInt(), entry.playbackTargetId != null)
-                ?.let { it to entry }
-        }.sortedBy { it.first }.map { it.second }
+        val ordered = if (sequence == null) {
+            series.detail.episodes.mapNotNull { entry ->
+                seriesEpisodeOrderKey(entry.seasonNumber.toUInt(), entry.episodeNumber.toUInt(), entry.playbackTargetId != null)
+                    ?.let { it to entry }
+            }.sortedBy { it.first }.map { it.second }
+        } else {
+            // An explicitly placed special is playable. A partial publication
+            // cannot silently jump over an entry that has not been hydrated.
+            val rows = series.detail.episodes.associateBy { it.id }
+            val seen = HashSet<String>()
+            sequence.episodes.mapNotNull { id ->
+                rows[id]?.takeIf { it.playbackTargetId != null && seen.add(id) }
+            }.takeIf { it.size == sequence.episodes.size }.orEmpty()
+        }
         val entries = ordered.map { entry ->
             val progress = watch.mediaProgress(entry.id)
             QueueItem(key = entry.id, mediaId = entry.id, title = entry.title,

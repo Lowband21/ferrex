@@ -72,6 +72,16 @@ pub enum QueueAction {
         content: Uuid,
         revision: i64,
     },
+    /// Replace one occurrence with the opposite presentation of the
+    /// same verified recording after opening and probing the destination.
+    Switch {
+        id: Uuid,
+        sequence: i64,
+        from: Uuid,
+        lease: Uuid,
+        revision: i64,
+        position_ms: u64,
+    },
     Latest,
     More {
         id: Uuid,
@@ -85,6 +95,22 @@ impl QueueAction {
     pub fn valid(&self) -> bool {
         match self {
             Self::Latest => true,
+            Self::Switch {
+                id,
+                sequence,
+                from,
+                lease,
+                revision,
+                position_ms,
+            } => {
+                !id.is_nil()
+                    && *sequence > 0
+                    && !from.is_nil()
+                    && !lease.is_nil()
+                    && from != lease
+                    && *revision >= 0
+                    && *position_ms <= i64::MAX as u64
+            }
             Self::Move {
                 id,
                 sequence,
@@ -163,6 +189,11 @@ pub enum QueueResponse {
         id: Uuid,
         sequence: i64,
         successor: Uuid,
+        lease: Uuid,
+        position_ms: u64,
+    },
+    Switched {
+        from: Uuid,
         lease: Uuid,
         position_ms: u64,
     },

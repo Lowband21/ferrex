@@ -261,6 +261,14 @@ impl CatalogStorageHandle {
         Ok(self.shelf()?.pending()?)
     }
 
+    pub fn defer_unavailable(
+        &self,
+        operation_id: String,
+        status: u16,
+    ) -> Result<(), DownloadError> {
+        Ok(self.shelf()?.defer_unavailable(&operation_id, status)?)
+    }
+
     pub fn acknowledge(
         &self,
         receipt: CatalogSync,

@@ -257,6 +257,89 @@ impl LibraryRepository for PostgresLibraryRepository {
         .unwrap_or(false))
     }
 
+    async fn refresh_film_names(
+        &self,
+        library: LibraryId,
+        files: &[(String, Vec<String>)],
+    ) -> Result<()> {
+        for chunk in files.chunks(256) {
+            let paths = chunk
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>();
+            let names = chunk
+                .iter()
+                .map(|(_, names)| json!(names))
+                .collect::<Vec<_>>();
+            sqlx::query!(
+                "WITH inputs AS MATERIALIZED (
+                    SELECT f.id,ARRAY(SELECT jsonb_array_elements_text(v.labels)) AS names
+                      FROM unnest($2::text[],$3::jsonb[]) v(path,labels)
+                      JOIN ferrex.media_files f ON f.library_id=$1 AND f.file_path=v.path AND f.media_type='movie'
+                      JOIN ferrex.libraries l ON l.id=f.library_id AND l.enabled AND l.anime_profile
+                           AND l.library_type='movies' AND l.private_owner_id IS NULL
+                     WHERE current_setting('ferrex.catalog_anime',true)='on'
+                 ), removed AS (
+                    DELETE FROM ferrex.profile_film_names n USING inputs i
+                     WHERE n.file_id=i.id AND cardinality(i.names)=0 RETURNING n.file_id
+                 ), changed AS (
+                    INSERT INTO ferrex.profile_film_names AS n(file_id,names)
+                    SELECT id,names FROM inputs WHERE cardinality(names)>0
+                    ON CONFLICT(file_id) DO UPDATE SET names=excluded.names
+                      WHERE n.names IS DISTINCT FROM excluded.names RETURNING file_id
+                 )
+                 INSERT INTO ferrex.catalog_publications AS p(library_id,revision)
+                 SELECT $1,1 WHERE EXISTS(SELECT FROM removed) OR EXISTS(SELECT FROM changed)
+                 ON CONFLICT(library_id) DO UPDATE SET revision=p.revision+1",
+                library.0, &paths,&names as &[Value]
+            ).execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    async fn refresh_episode_orders(
+        &self,
+        library: LibraryId,
+        files: &[(Uuid, crate::api::types::catalog::AnimeTags)],
+    ) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        for chunk in files.chunks(256) {
+            let ids = chunk.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let tags = chunk
+                .iter()
+                .map(|(_, tags)| serde_json::to_value(tags))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            sqlx::query!(
+                "WITH changed AS (
+                    UPDATE ferrex.episode_file_memberships m
+                       SET source=coalesce(nullif(m.source,'null'::jsonb),'{}'::jsonb) ||
+                         jsonb_build_object('sidecar',
+                           coalesce(nullif(m.source->'sidecar','null'::jsonb),'{}'::jsonb) ||
+                           jsonb_build_object('anime',input.tags))
+                      FROM unnest($2::uuid[],$3::jsonb[]) input(id,tags)
+                      JOIN ferrex.media_files f ON f.id=input.id AND f.library_id=$1 AND f.media_type='episode'
+                      JOIN ferrex.libraries l ON l.id=f.library_id AND l.enabled AND l.anime_profile
+                           AND l.library_type='tvshows' AND l.private_owner_id IS NULL
+                      JOIN ferrex.episode_references e ON e.file_id=f.id
+                      JOIN ferrex.series s ON s.id=e.series_id AND s.library_id=l.id
+                     WHERE current_setting('ferrex.catalog_anime',true)='on'
+                       AND m.file_id=input.id AND m.episode_id=e.id
+                       AND m.source #> '{sidecar,anime}' IS DISTINCT FROM input.tags
+                 RETURNING m.episode_id
+                )
+                INSERT INTO ferrex.catalog_publications AS p(library_id,revision)
+                SELECT $1,1 WHERE EXISTS(SELECT FROM changed)
+                ON CONFLICT(library_id) DO UPDATE SET revision=p.revision+1",
+                library.0, &ids, &tags as &[Value]
+            ).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn list_libraries(&self) -> Result<Vec<Library>> {
         let rows = sqlx::query!(
             r#"

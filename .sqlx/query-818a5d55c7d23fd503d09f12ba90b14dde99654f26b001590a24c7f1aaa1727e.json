@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(c.item_id,line.id) AS \"item!\"\n             FROM unnest($2::uuid[]) WITH ORDINALITY AS line(id,ord)\n             LEFT JOIN ferrex.catalog_cue_tracks c\n               ON c.library_id=$1 AND c.source_id=line.id AND c.active\n            ORDER BY line.ord,c.first_frame LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "818a5d55c7d23fd503d09f12ba90b14dde99654f26b001590a24c7f1aaa1727e"
+}

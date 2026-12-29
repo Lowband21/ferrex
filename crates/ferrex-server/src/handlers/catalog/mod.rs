@@ -199,8 +199,31 @@ async fn directory(
         withheld.push(library.id);
         false
     });
-    let controls =
+    let mut controls =
         management::controls(&state, &corpus, &permissions, session).await?;
+    if features.anime {
+        use ferrex_core::database::repositories::library::PostgresLibraryRepository;
+        let profiles =
+            PostgresLibraryRepository::new(state.postgres().pool().clone())
+                .anime_libraries(corpus.account_id())
+                .await
+                .map_err(status)?
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>();
+        controls.anime_profiles = libraries
+            .iter()
+            .filter(|l| {
+                l.enabled
+                    && !l.private
+                    && matches!(
+                        l.family,
+                        LibraryFamily::Movies | LibraryFamily::Series
+                    )
+                    && profiles.contains(&l.id.0)
+            })
+            .map(|l| l.id)
+            .collect();
+    }
     let value = Directory {
         controls: Some(controls),
         withheld,

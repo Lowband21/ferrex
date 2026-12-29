@@ -298,7 +298,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         else startTrackPreferences = captureTrackIntent(media3.trackSelectionParameters, startTrackPreferences, null)
         playbackDefaults = playback.playbackDefaults
         preparedMediaId = playback.route.targetMediaId
-        selector.prepare(playback.playbackDefaults, startTrackPreferences, playback.film)
+        selector.prepare(playback.playbackDefaults, startTrackPreferences, playback.film,
+            playback.episodeSequence?.dialogue)
         media3.playWhenReady = playback.playWhenReady
         // Give the start with the source instead of seeking after prepare. Zero keeps the
         // window's default start position, as before.

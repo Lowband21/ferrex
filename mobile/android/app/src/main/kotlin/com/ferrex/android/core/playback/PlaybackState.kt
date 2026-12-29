@@ -46,6 +46,7 @@ data class PreparedPlayback(
     /** What the server said about this device and the film. Absent: the original, as it is. */
     val film: FilmStart? = null,
     val libraryVideo: ChannelLibraryVideo? = null,
+    val episodeSequence: EpisodeSequence? = null,
 ) {
     val redactedStreamUrl: String = PlaybackDiagnosticLog.redact(streamUrl)
 }

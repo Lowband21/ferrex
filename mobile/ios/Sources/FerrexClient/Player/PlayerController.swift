@@ -194,7 +194,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     /// A film plan is a reference to this player's normal file and watch ledger.
     /// Resolve it again through Detail and reject a different target or file.
     func playCatalogTitle(_ route: BrowseDetailRoute, file: String, caller: CallerToken,
-                          current: @MainActor () -> Bool) async -> Bool {
+                          replay: Bool = false, current: @MainActor () -> Bool) async -> Bool {
         guard acceptsCatalogStart, let records, current(),
               case .loaded(let record, let freshness) = await records.record(for: route.item),
               acceptsCatalogStart, current() else { return false }
@@ -203,7 +203,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         guard let value = plan.targets.item, value.subject.media == route.item.media,
               value.subject.kind == route.item.kind, value.subject.library == route.item.library,
               value.subject.file.id == file else { return false }
-        play(DetailPlayRequest(target: value.target, subject: value.subject, start: .saved,
+        play(DetailPlayRequest(target: value.target, subject: value.subject, start: replay ? .fromBeginning : .saved,
                                mpv: false, caller: caller, title: value.title))
         return true
     }
@@ -354,6 +354,16 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     var canChangePlayback: Bool {
         guard !story.showing, party?.room == nil, party?.checking != true, owner.engine != nil else { return false }
         return status == .playing || status == .paused || status == .buffering
+    }
+
+    var currentMarker: EpisodeMarker? {
+        guard channel == nil, canChangePlayback, let position, owner.episodeMarkers.count <= 64 else { return nil }
+        return owner.episodeMarkers.first { $0.active(seconds: position.seconds, duration: position.duration) }
+    }
+
+    func skip(_ marker: EpisodeMarker, generation: Int) {
+        guard generation == playbackGeneration, currentMarker == marker else { return }
+        seek(to: Double(marker.endMs) / 1000)
     }
 
     func jump(to index: Int, generation: Int) {
@@ -549,10 +559,13 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                 }
                 // A channel can play an episode, but only its acknowledged programme
                 // supplies navigation. Never load the ordinary series queue for it.
-                if self.generation == current, self.channel == nil, self.episodes == nil,
-                   !self.startPaused || native.storyStart, let records = self.records,
-                   let queue = await PlayerEpisodeQueue.load(subject, records: records),
-                   !Task.isCancelled, self.generation == current {
+                let sequence = self.party?.room == nil ? owner.episodeSequence : nil
+                if self.generation == current, self.channel == nil, subject.kind == .episode,
+                   self.episodes == nil || self.episodes?.profiled == true || sequence != nil,
+                   !self.startPaused || native.storyStart, let records = self.records {
+                    self.episodes = nil
+                    let queue = await PlayerEpisodeQueue.load(subject, records: records, sequence: sequence)
+                    guard !Task.isCancelled, self.generation == current else { return }
                     self.episodes = queue
                 }
             } catch {

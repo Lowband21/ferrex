@@ -93,6 +93,20 @@ class PlaybackFoundationTest {
             assertEquals("playback-ticket-secret", ticket.token)
             assertEquals(21600L, ticket.expiresInSeconds)
             assertEquals(PlaybackDefaults("en-US", "US", "auto"), ticket.playbackDefaults)
+            assertEquals(null, ticket.episodeSequence)
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""
+                {"status":"success","data":{"access_token":"episode-ticket","expires_in":21600,
+                    "episode_sequence":{"episodes":["b","a"],"stop_after":["b"],
+                    "markers":[{"kind":"opening","start_ms":2000,"end_ms":92000}] }}}
+            """.trimIndent()))
+            val episode = (transport.fetchTicket("episode") as ApiResult.Success).data
+            val marker = EpisodeMarker("opening", 2_000, 92_000)
+            assertEquals(EpisodeSequence(listOf("b", "a"), listOf("b"), markers = listOf(marker)), episode.episodeSequence)
+            assertTrue(marker.active(2_000, 120_000))
+            assertFalse(marker.active(1_999, 120_000))
+            assertFalse(marker.active(92_000, 120_000))
+            assertFalse(marker.active(2_000, 92_000))
+            assertFalse(marker.copy(kind = "post_credits").active(2_000, 120_000))
 
             val request = server.takeRequest()
             assertEquals("/api/v1/stream/media-file-id/ticket", request.path)

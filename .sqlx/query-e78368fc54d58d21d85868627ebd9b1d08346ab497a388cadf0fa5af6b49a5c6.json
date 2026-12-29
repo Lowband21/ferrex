@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Keep the remote on the same ordered sequence as the source viewer.\n-- Two libraries may carry the same provider show in different orders.\n-- A profile follows its own placements. A regular show retains its usual\n-- aired-order search across the viewer's available copies.\nWITH current_episode AS (\n    SELECT c.series_id,r.id IS NOT NULL AS profiled,\n           coalesce(r.priority,1e12::numeric) AS priority\n      FROM episode_references c\n      LEFT JOIN ferrex.profile_ranks($5) r ON r.id=c.id\n     WHERE c.id=$6 AND c.tmdb_series_id=$1\n)\nSELECT e.id AS \"id!\",e.season_number AS \"season_number!\",e.episode_number AS \"episode_number!\"\n  FROM episode_references e\n  CROSS JOIN current_episode src\n  JOIN series s ON s.id=e.series_id AND s.tmdb_id=e.tmdb_series_id\n  JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id\n  LEFT JOIN ferrex.profile_ranks($5) ranked ON src.profiled AND ranked.id=e.id\n WHERE e.tmdb_series_id=$1 AND s.library_id=ANY($4::uuid[])\n   AND (NOT src.profiled OR e.series_id=src.series_id)\n   AND (e.season_number,e.episode_number) <> ($2::smallint,$3::smallint)\n   AND (coalesce(ranked.priority,1e12::numeric),e.season_number,e.episode_number)\n         > (src.priority,$2,$3)\n   AND coalesce(ranked.included,true)\n   AND (f.media_id=e.id OR EXISTS (SELECT 1 FROM episode_file_memberships m\n             WHERE m.file_id=f.id AND m.episode_id=e.id))\n   AND f.media_type='episode' AND f.is_available AND f.tombstoned_at IS NULL\n ORDER BY ranked.priority NULLS LAST,e.season_number,e.episode_number,e.id LIMIT 1\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "season_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "episode_number!",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Int2",
+        "UuidArray",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e78368fc54d58d21d85868627ebd9b1d08346ab497a388cadf0fa5af6b49a5c6"
+}

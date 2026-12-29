@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod corrections;
 pub use corrections::ReviewInput;
+mod cues;
 mod grouping;
 mod playlists;
 mod publish;
@@ -42,9 +43,41 @@ pub(crate) struct Previous {
     metadata_key: Option<String>,
 }
 
+impl Previous {
+    fn moved_recording(&self, candidate: &Candidate) -> bool {
+        candidate.family == LibraryFamily::Music
+            && (self.root != candidate.root
+                || self.relative != candidate.relative)
+            && !self.curated
+            && self.item.is_some()
+            && self
+                .facts
+                .as_ref()
+                .is_some_and(|f| f.content == Content::Audio)
+    }
+
+    // A unique file key is only a candidate. The volume may reuse the
+    // number after a delete. Do not borrow a review decision from a path
+    // the operator is no longer reviewing.
+    fn verified_move(&self, incoming: &Inspection) -> bool {
+        !self.pending
+            && self.observed.file_key.is_some()
+            && self.observed.file_key == incoming.candidate.observed.file_key
+            && incoming.item.as_ref().is_some_and(|item| {
+                !item.metadata_invalid && item.kind == ItemKind::Recording
+            })
+            && self
+                .facts
+                .as_ref()
+                .zip(incoming.streams.as_ref())
+                .is_some_and(|(old, new)| old.same_recording(new))
+    }
+}
+
 pub(crate) struct Inspected {
     previous: Option<Previous>,
     result: Inspection,
+    changed: bool,
 }
 
 fn text(path: &Path) -> Result<&str> {
@@ -60,9 +93,14 @@ impl PostgresCatalogRepository {
     ) -> Result<Vec<PathBuf>> {
         let root = text(root)?;
         let files=sqlx::query_scalar!(
-            "SELECT a.relative_path FROM ferrex.catalog_local_bindings b
+            r#"SELECT a.relative_path AS "path!" FROM ferrex.catalog_local_bindings b
                JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
-              WHERE b.library_id=$1 AND a.root_path=$2 AND b.dependencies && $3",
+              WHERE b.library_id=$1 AND a.root_path=$2 AND b.dependencies && $3
+              UNION
+             SELECT a.relative_path FROM ferrex.catalog_assets a
+               JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id
+              WHERE a.library_id=$1 AND a.root_path=$2 AND a.relative_path=ANY($3)
+                AND a.media_type LIKE 'audio/%'"#,
             library.0,root,paths
         ).fetch_all(&self.pool).await?;
         Ok(files.into_iter().map(PathBuf::from).collect())
@@ -137,8 +175,13 @@ impl PostgresCatalogRepository {
             // A copy or hard link is an independent item. Reuse an identity
             // only if the old location is verifiably gone on a mounted root.
             let prior_root = Path::new(&row.root_path);
+            let may_be_retagged = candidate.family == LibraryFamily::Music
+                && row.item.is_some()
+                && !row.curated
+                && row.probe_version == 2
+                && row.content.as_deref() == Some("audio");
             if rows.next().is_some()
-                || candidate.observed != observed
+                || (candidate.observed != observed && !may_be_retagged)
                 || !tokio::fs::metadata(prior_root)
                     .await
                     .is_ok_and(|m| m.is_dir())
@@ -186,14 +229,49 @@ impl PostgresCatalogRepository {
         run: &Inventory,
         candidate: Candidate,
         tools: &crate::domain::scan::catalog::MediaTools,
+        notified: bool,
     ) -> Result<Inspected> {
-        let previous = self.previous(run, &candidate).await?;
+        let mut previous = self.previous(run, &candidate).await?;
+        let moved = previous
+            .as_ref()
+            .is_some_and(|p| p.moved_recording(&candidate));
+        // Some taggers restore the timestamp after an in-place write.
+        // A matching stat cannot override a notification for the audio
+        // file itself. A pending replacement must be checked again even
+        // if its stamp matches the retained, unavailable original.
+        let recheck = candidate.family == LibraryFamily::Music
+            && previous.as_ref().is_some_and(|p| {
+                (notified || p.pending || moved)
+                    && p.facts
+                        .as_ref()
+                        .is_some_and(|f| f.content == Content::Audio)
+            });
         let cached = previous
             .as_ref()
-            .filter(|p| p.observed == candidate.observed)
+            .filter(|p| !recheck && p.observed == candidate.observed)
             .and_then(|p| p.facts.clone());
         let result = candidate.resolve(tools, cached).await?;
-        Ok(Inspected { previous, result })
+        if moved && !previous.as_ref().is_some_and(|p| p.verified_move(&result))
+        {
+            // A different recording at a new location gets a new identity.
+            // A successful complete walk will retire the missing location.
+            previous = None;
+        }
+        let changed = previous.as_ref().is_some_and(|p| {
+            moved
+                || p.observed != result.candidate.observed
+                || (recheck
+                    && (p.facts != result.streams
+                        || !result
+                            .streams
+                            .as_ref()
+                            .is_some_and(|f| f.notes.audio_digest.is_some())))
+        });
+        Ok(Inspected {
+            previous,
+            result,
+            changed,
+        })
     }
 
     pub(crate) async fn admit(
@@ -205,6 +283,7 @@ impl PostgresCatalogRepository {
         let Inspected {
             mut previous,
             result,
+            changed,
         } = inspection;
         let mut tx = self.current_scan(run).await?;
         let library = run.library.0;
@@ -218,7 +297,7 @@ impl PostgresCatalogRepository {
             && candidate.family == LibraryFamily::Music
             && !prior.curated
             && prior.item.is_some()
-            && (prior.pending || prior.observed != *stamp)
+            && (prior.pending || changed)
         {
             Self::retag(&mut tx, run, prior, &result).await?
         } else {
@@ -234,10 +313,7 @@ impl PostgresCatalogRepository {
         }
         let previous = previous.as_ref();
         if let Some(prior) = previous {
-            if !retag
-                && (prior.curated || prior.item.is_some())
-                && prior.observed != *stamp
-            {
+            if !retag && (prior.curated || prior.item.is_some()) && changed {
                 // Never give the replacement bytes the original's history.
                 sqlx::query!("UPDATE ferrex.catalog_assets SET issue='replacement_pending',
                       seen_generation=$3,available=false WHERE library_id=$1 AND id=$2",
@@ -289,7 +365,6 @@ impl PostgresCatalogRepository {
             }
             _ => serde_json::json!({}),
         };
-        let changed = previous.is_some_and(|p| p.observed != *stamp);
         sqlx::query!(
             "INSERT INTO ferrex.catalog_assets AS a(library_id,id,root_path,relative_path,byte_len,
                 modified_ns,file_key,content,media_type,duration_ms,audio_codec,video_codec,

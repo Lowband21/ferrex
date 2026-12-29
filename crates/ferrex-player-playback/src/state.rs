@@ -735,6 +735,21 @@ impl PlayerDomainState {
                 source = source.with_track_intent(Some(intent));
             }
         }
+        // The library may have finished loading before the ticket.
+        // A new order also matters when the current item has not changed.
+        let previous = self
+            .current_source
+            .as_ref()
+            .and_then(|s| s.episode_sequence());
+        if source.episode_sequence() != previous
+            && matches!(
+                self.playback_context,
+                crate::channel_mode::PlaybackContext::Ordinary
+            )
+        {
+            self.queue = None;
+            self.queue_items.clear();
+        }
         self.current_url = Some(source.uri().clone());
         self.current_source = Some(source);
     }

@@ -124,6 +124,10 @@ public final class NativeAuthorityOwner {
     private var languagesFile: UUID?
     /// What this account hears and reads otherwise. Nil: the server has not said.
     private var accountLanguages: PlaybackCookieTicket.Defaults?
+    /// Navigation hints for this media attempt. File access is checked again on play.
+    public private(set) var episodeSequence: [String]?
+    public private(set) var episodeMarkers: [EpisodeMarker] = []
+    private var seriesDialogue: String?
     /// The item whose tracks were chosen by those.
     private weak var chosenItem: AVPlayerItem?
     /// Since when AVPlayer has played sound without a picture.
@@ -168,6 +172,9 @@ public final class NativeAuthorityOwner {
     private var lastSoundSample: ContinuousClock.Instant?
     private var mediaAttempt = UUID() {
         didSet {
+            episodeSequence = nil
+            episodeMarkers = []
+            seriesDialogue = nil
             interruptStory()
             if let primaryVolume { player.volume = primaryVolume; self.primaryVolume = nil }
             player.defaultRate = 1
@@ -2098,7 +2105,13 @@ public final class NativeAuthorityOwner {
             let probe = PlaybackDiagnostics.shared.begin(phase, engine: engine, classifyUse: true)
             do {
                 let ticket = try await self.ticket(file: file, lease: lease)
+                guard lease.isCurrent, self.mediaAttempt == attempt else {
+                    throw PlaybackTransportError.staleAuthority
+                }
                 self.accountLanguages = ticket.defaults
+                self.episodeSequence = ticket.episodeSequence?.episodes
+                self.episodeMarkers = ticket.episodeSequence?.markers ?? []
+                self.seriesDialogue = ticket.episodeSequence?.dialogue
                 probe?.finish(lease.isCurrent && self.mediaAttempt == attempt ? .completed : .cancelled)
                 return ticket
             } catch {
@@ -2266,7 +2279,8 @@ public final class NativeAuthorityOwner {
     private func chooseLocalTracks(_ film: NativeFilm) {
         guard let account = accountLanguages else { return }
         let engine = local.engine
-        let wishes = film.preferences(account, wantedLanguages, audio: engine.audioTracks, own: engine.subtitleTracks)
+        let wishes = film.preferences(account, wantedLanguages, audio: engine.audioTracks, own: engine.subtitleTracks,
+                                      dialogue: seriesDialogue)
         // Without a decision VLC keeps its own.
         guard let chosen = (try? engine.applyTrackPolicy(wishes))?.subtitleId,
               case .file? = film.known(chosen, among: [])?.source else { return }
@@ -2293,7 +2307,7 @@ public final class NativeAuthorityOwner {
         guard self.film === film, player.currentItem === item else { return }
         // Without a decision AVPlayer keeps its own.
         _ = try? audioTracks.applyTrackPolicy(film.preferences(account, wantedLanguages, audio: audioTracks.audioTracks,
-                                                               own: audioTracks.subtitleTracks))
+                                                               own: audioTracks.subtitleTracks, dialogue: seriesDialogue))
         chosenItem = item
     }
 

@@ -7,16 +7,17 @@ use ferrex_client_core::{
         CatalogControls, CatalogCue, CatalogData, CatalogDetail,
         CatalogDownload, CatalogFolder, CatalogImage, CatalogInvalidation,
         CatalogLineup, CatalogListAction, CatalogListEntry, CatalogLocation,
-        CatalogManaged, CatalogNotes, CatalogOfflineEvent, CatalogOptions,
-        CatalogPage, CatalogPart, CatalogPlacement, CatalogPlan,
-        CatalogPlayback, CatalogPlaylist, CatalogPlaylists, CatalogReceipt,
-        CatalogRecipient, CatalogRelated, CatalogRepeat, CatalogResource,
-        CatalogRule, CatalogSession, CatalogShelf, CatalogSlot, CatalogSource,
-        CatalogSync, CatalogTarget, CatalogTheme, CatalogTimeline,
-        CatalogTitle, CatalogVideoSelection, CatalogWindow, Credit, CueTrack,
-        LyricLine, LyricWord, Lyrics, Marker, MarkerKind, MusicRoom,
-        OpenedCatalogItem, Outputs, Presentation, RoomAction, ScanReport,
-        UploadInfo, ViewerFacts, catalog_version,
+        CatalogLyricSelection, CatalogManaged, CatalogNotes,
+        CatalogOfflineEvent, CatalogOptions, CatalogPage, CatalogPart,
+        CatalogPlacement, CatalogPlan, CatalogPlayback, CatalogPlaylist,
+        CatalogPlaylists, CatalogReceipt, CatalogRecipient, CatalogRelated,
+        CatalogRepeat, CatalogResource, CatalogRule, CatalogSession,
+        CatalogShelf, CatalogSlot, CatalogSource, CatalogSync, CatalogTarget,
+        CatalogTheme, CatalogTimeline, CatalogTitle, CatalogVideoSelection,
+        CatalogWindow, Credit, CueTrack, LyricLine, LyricTrack, LyricWord,
+        Lyrics, Marker, MarkerKind, MusicRoom, OpenedCatalogItem, Outputs,
+        Presentation, RoomAction, ScanReport, UploadInfo, ViewerFacts,
+        catalog_version,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::ContentId,
@@ -191,6 +192,7 @@ pub struct CatalogSync {
 
 #[uniffi::remote(Record)]
 pub struct CatalogControls {
+    pub anime_profiles: Vec<String>,
     pub create: bool,
     pub presets: Vec<String>,
     pub offline_days: u8,
@@ -389,6 +391,11 @@ pub struct LyricLine {
     pub words: Vec<LyricWord>,
 }
 #[uniffi::remote(Record)]
+pub struct LyricTrack {
+    pub language: String,
+    pub sheet: Lyrics,
+}
+#[uniffi::remote(Record)]
 pub struct Lyrics {
     pub offset_ms: i32,
     pub lines: Vec<LyricLine>,
@@ -464,6 +471,8 @@ pub struct CatalogNotes {
     pub subtitles: Vec<String>,
     pub cue_tracks: Vec<CueTrack>,
     pub lyrics: Option<Lyrics>,
+    pub lyric_language: Option<String>,
+    pub lyric_tracks: Vec<LyricTrack>,
     pub markers: Vec<Marker>,
     pub related: Vec<CatalogRelated>,
 }
@@ -1065,21 +1074,31 @@ pub struct CatalogCue {
 
 /// Copy the sheet once per selected item, not on every clock tick.
 #[derive(uniffi::Object)]
-pub struct CatalogCues(CatalogNotes);
+pub struct CatalogCues(
+    CatalogNotes,
+    u32,
+    std::sync::Mutex<ferrex_client_core::catalog::ThemeSkips>,
+);
 
 #[uniffi::export]
 impl CatalogCues {
     #[uniffi::constructor]
-    pub fn new(notes: CatalogNotes) -> Arc<Self> {
-        Arc::new(Self(notes))
+    pub fn new(notes: CatalogNotes, sheet: u32) -> Arc<Self> {
+        Arc::new(Self(notes, sheet, Default::default()))
+    }
+    pub fn automatic_theme(
+        &self,
+        source_ms: u64,
+        duration_ms: u64,
+    ) -> Option<u64> {
+        self.2.lock().ok()?.observe(&self.0, source_ms, duration_ms)
     }
     pub fn current(&self, source_ms: u64, adjustment_ms: i32) -> CatalogCue {
-        self.0.cue(source_ms, adjustment_ms)
+        self.0.cue_for(source_ms, adjustment_ms, self.1)
     }
     pub fn seek_to(&self, line: u32, adjustment_ms: i32) -> Option<u64> {
         self.0
-            .lyrics
-            .as_ref()?
+            .lyric_sheet(self.1)?
             .seek_to(line as usize, adjustment_ms)
     }
 }
@@ -1096,12 +1115,23 @@ pub struct CatalogSlot {
     pub title: CatalogTitle,
 }
 #[uniffi::remote(Record)]
+pub struct CatalogLyricSelection {
+    pub language: Option<String>,
+    pub adjustment_ms: i32,
+    pub visible: bool,
+}
+#[uniffi::remote(Record)]
 pub struct CatalogWindow {
+    pub start: u32,
     pub rows: Vec<CatalogSlot>,
     pub total: u32,
     pub index: u32,
     pub current: Option<u64>,
     pub shuffled: bool,
+    pub can_undo: bool,
+    pub sleep_minutes: Option<u32>,
+    pub skip_themes: bool,
+    pub reading: Option<CatalogLyricSelection>,
     pub repeat: CatalogRepeat,
 }
 
@@ -1155,11 +1185,14 @@ impl CatalogLineupHandle {
     }
     pub fn switch_time(
         &self,
+        plan: Arc<CatalogPlanHandle>,
         source: CatalogTarget,
         destination: CatalogRelated,
         clock: u64,
+        reading: Option<CatalogLyricSelection>,
     ) -> u64 {
-        self.guard().switch_time(&source, &destination, clock)
+        self.guard()
+            .switch_cut(&plan.0, &source, &destination, clock, reading)
     }
     pub fn upcoming(&self) -> Option<CatalogSlot> {
         self.guard().upcoming()
@@ -1179,6 +1212,30 @@ impl CatalogLineupHandle {
     }
     pub fn remove(&self, number: u64) -> bool {
         self.guard().remove(number)
+    }
+    pub fn enqueue(&self, titles: Vec<CatalogTitle>, next: bool) -> bool {
+        self.guard().enqueue(titles, next)
+    }
+    pub fn queue_page(&self) -> Option<CatalogWindow> {
+        self.guard().queue_page()
+    }
+    pub fn browse_queue(&self, offset: Option<u32>) {
+        self.guard().browse_queue(offset)
+    }
+    pub fn play_next(&self, number: u64) -> bool {
+        self.guard().play_next(number)
+    }
+    pub fn set_skip_themes(&self, enabled: bool) {
+        self.guard().set_skip_themes(enabled)
+    }
+    pub fn set_sleep(&self, minutes: Option<u32>) -> bool {
+        self.guard().set_sleep(minutes)
+    }
+    pub fn take_sleep_pause(&self) -> bool {
+        self.guard().take_sleep_pause()
+    }
+    pub fn undo(&self) -> bool {
+        self.guard().undo()
     }
     pub fn move_before(&self, number: u64, target: u64) -> bool {
         self.guard().move_before(number, target)

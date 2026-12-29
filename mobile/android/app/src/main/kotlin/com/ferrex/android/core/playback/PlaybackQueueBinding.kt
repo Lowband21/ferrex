@@ -204,7 +204,8 @@ internal class PlaybackQueueBinding(
                 host.finish(expectedLaunch, priorityStop = true)
             }
         }
-        if (host.partyEndedLaunch == expectedLaunch || queue?.facts?.source != QueueSource.SERIES || !queue.canNext) {
+        if (host.partyEndedLaunch == expectedLaunch || queue?.facts?.source != QueueSource.SERIES ||
+            !queue.canNext || route.logicalMediaId in host.episodeSequence(route)?.stopAfter.orEmpty()) {
             exitEnded()
             return true
         }

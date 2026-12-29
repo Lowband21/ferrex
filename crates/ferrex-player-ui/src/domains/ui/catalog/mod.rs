@@ -8,10 +8,12 @@ pub(crate) mod member;
 pub(crate) use dock::{bar, minimized};
 pub(crate) use feed::with_shelves;
 mod exchange;
+mod lyrics;
 mod page;
 pub(crate) mod playback;
 mod playlists;
 mod sequence;
+pub use lyrics::LyricAction;
 mod view;
 mod viewing;
 use super::{messages::UiMessage, types::ViewState};
@@ -221,12 +223,34 @@ impl Surface {
         };
         self.folders.iter().find(|s| s.id == id)
     }
+    fn library_label(&self) -> &'static str {
+        match self.selected().map(|f| f.family.as_str()) {
+            Some("music") => "Music",
+            Some("mixed_video") => "Anime",
+            Some("tvshows") => "Series",
+            Some("movies") => "Movies",
+            Some("personal_videos") => "Personal Videos",
+            _ => "Library",
+        }
+    }
     fn is_collection(&self) -> bool {
         self.selected().is_some_and(|f| {
             matches!(f.family.as_str(), "music" | "mixed_video")
         })
     }
 
+    fn profile_library(&self, library: &str) -> bool {
+        self.controls.anime_profiles.iter().any(|id| id == library)
+            && self.folders.iter().any(|f| {
+                f.id == library
+                    && f.enabled
+                    && !f.is_private
+                    && f.family == "tvshows"
+            })
+    }
+    fn series_profile(&self) -> bool {
+        self.selected().is_some_and(|f| self.profile_library(&f.id))
+    }
     fn local_video(&self) -> bool {
         self.selected().is_some_and(|f| f.family == "mixed_video")
     }
@@ -396,6 +420,10 @@ impl Surface {
                     self.session()?
                         .browse(&library, view, &self.submitted)
                         .ok()?
+                } else if self.series_profile() {
+                    self.session()?
+                        .browse(&library, "series", &self.submitted)
+                        .ok()?
                 } else {
                     self.session()?.page(&library, WINDOW).ok()?
                 }
@@ -484,7 +512,14 @@ impl Surface {
                 return playlists::act(self, ListInput::Back);
             }
             Back => {
-                if self.managing || self.creating() {
+                if self.managing
+                    || self.creating()
+                    || (self.series_profile()
+                        && matches!(
+                            self.nav.visit().route,
+                            CatalogRoute::Titles { .. }
+                        ))
+                {
                     self.reset();
                     return Some(Task::none());
                 }
@@ -500,7 +535,7 @@ impl Surface {
                 }
                 return self.on_route();
             }
-            Search(value) if self.is_collection() => {
+            Search(value) if self.is_collection() || self.series_profile() => {
                 if value.len() <= 256 {
                     self.search = value;
                 }
@@ -514,7 +549,10 @@ impl Surface {
             {
                 let topic =
                     self.refinements().iter().any(|(key, _)| *key == view);
-                if !topic && !self.shelves().iter().any(|(key, _)| key == &view)
+                let profile_search = self.series_profile() && view == "library";
+                if !profile_search
+                    && !topic
+                    && !self.shelves().iter().any(|(key, _)| key == &view)
                 {
                     return None;
                 }
@@ -768,7 +806,7 @@ impl Surface {
                     )
                     .ok()?
             }
-            WatchOrder if self.local_video() => {
+            WatchOrder if self.local_video() || self.series_profile() => {
                 let d = self.detail.as_ref()?;
                 let viewer = d.media.as_ref()?.viewer.as_ref()?;
                 let (scheme, _) = sequence::preferred(d)?;
@@ -796,7 +834,11 @@ impl Surface {
                     )
                     .ok()?
             }
-            Favorite | Rate(_) | Dialogue if self.is_collection() => {
+            Favorite | Rate(_) | Dialogue
+                if self.is_collection()
+                    || (self.series_profile()
+                        && matches!(command, Dialogue)) =>
+            {
                 let d = self.detail.as_ref()?;
                 let v = d.media.as_ref()?.viewer.as_ref()?;
                 let favorite = if matches!(command, Favorite) {
@@ -810,7 +852,7 @@ impl Surface {
                     v.rating
                 };
                 let dialogue = if matches!(command, Dialogue)
-                    && self.local_video()
+                    && (self.local_video() || self.series_profile())
                 {
                     let tags = d.media.as_ref()?;
                     let options = ferrex_presentation::dialogue::choices(
@@ -958,6 +1000,7 @@ pub struct Visit(Uuid, u64);
 
 #[derive(Clone)]
 pub enum Action {
+    Profile(String),
     Transfer(exchange::Input),
     Back,
     Refresh,
@@ -1014,6 +1057,7 @@ pub enum Action {
 #[derive(Clone)]
 pub enum Message {
     Tick,
+    SkipEpisodeMarker { attempt: u64, start: u64, end: u64 },
     Device(Uuid, downloads::Event),
     Transfer(Visit, Arc<exchange::Event>),
     Feed(Uuid, feed::Event),
@@ -1023,6 +1067,7 @@ pub enum Message {
     Ordered(Visit, Option<Arc<CatalogLineup>>),
     Insert(Visit, Visit, bool, Option<Arc<CatalogLineup>>),
     Transport(Visit, Transport),
+    TimingSaved(Visit, Uuid, Box<Result<CatalogAnswer, HistoryError>>),
     Reply(Visit, Box<Result<CatalogAnswer, HistoryError>>),
     Cover(Visit, String, Result<image::Handle, HistoryError>),
     Viewing(Visit, Box<viewing::Answer>),
@@ -1147,10 +1192,10 @@ pub(crate) fn alerts(
         && let Some(words) = &s.notice
     {
         let mut alert = super::feedback_ui::alerts::Alert::new(
-            if s.is_collection() {
-                "Library"
-            } else {
+            if s.managing {
                 "Personal videos"
+            } else {
+                s.library_label()
             },
             words,
         );
@@ -1272,6 +1317,27 @@ pub(crate) fn mode(state: &State) -> Option<ViewMode> {
     visible(state).then(|| state.catalog.surface.as_ref().unwrap().mode)
 }
 
+pub(crate) fn profile_toggle(
+    state: &State,
+) -> Option<(&'static str, UiMessage)> {
+    let s = active(state)?;
+    let library = state.domains.ui.state.scope.lib_id()?.0.to_string();
+    if !s.profile_library(&library)
+        || !matches!(state.domains.ui.state.view, ViewState::Library)
+    {
+        return None;
+    }
+    let label = if visible(state) {
+        "Standard view"
+    } else {
+        "Anime orders"
+    };
+    Some((
+        label,
+        UiMessage::Catalog(Message::Click(s.token(), Action::Profile(library))),
+    ))
+}
+
 pub(crate) fn layout(state: &State, choice: ViewMode) -> Option<UiMessage> {
     if !visible(state) {
         return None;
@@ -1284,6 +1350,13 @@ pub(crate) fn layout(state: &State, choice: ViewMode) -> Option<UiMessage> {
 
 pub(crate) fn loading(state: &State) -> bool {
     state.catalog.surface.as_ref().is_some_and(|s| s.busy) && visible(state)
+}
+
+pub(crate) fn visible_library_label(state: &State) -> Option<&'static str> {
+    if !visible(state) {
+        return None;
+    }
+    Some(active(state)?.library_label())
 }
 
 pub(crate) fn visible(state: &State) -> bool {
@@ -1334,6 +1407,7 @@ pub(crate) fn handles_back(state: &State) -> bool {
         CatalogRoute::Detail { .. } | CatalogRoute::Children { .. } => {
             visible(state)
         }
+        CatalogRoute::Titles { .. } => s.series_profile() && visible(state),
         CatalogRoute::Sharing { .. } => on_page(state),
         CatalogRoute::Create => on_page(state) && !s.registering,
         _ => false,
@@ -1532,6 +1606,14 @@ pub(crate) fn update(
     state: &mut State,
     message: Message,
 ) -> DomainUpdateResult {
+    if let Message::SkipEpisodeMarker {
+        attempt,
+        start,
+        end,
+    } = message
+    {
+        return sequence::skip_episode_marker(state, attempt, start, end);
+    }
     if let Message::Device(stamp, event) = message {
         return downloads::handle(state, stamp, event);
     }
@@ -1540,6 +1622,9 @@ pub(crate) fn update(
     {
         downloads::observe(state,&crate::domains::player::messages::PlayerMessage::PlaybackEventsReady);
         return none();
+    }
+    if let Message::TimingSaved(visit, id, result) = message {
+        return lyrics::saved(state, visit, id, *result);
     }
     if let Message::Saved(id, operation, ack) = message {
         return done(playback::saved(state, id, operation, ack));
@@ -1661,6 +1746,38 @@ pub(crate) fn update(
         }
         Message::Click(visit, command) if visit == token && !playing => {
             let s = state.catalog.surface.as_ref().expect("checked controller");
+            if let Action::Profile(library) = command {
+                if !s.profile_library(&library)
+                    || s.managing
+                    || s.registering
+                    || !matches!(
+                        state.domains.ui.state.view,
+                        ViewState::Library
+                    )
+                    || state
+                        .domains
+                        .ui
+                        .state
+                        .scope
+                        .lib_id()
+                        .is_none_or(|id| id.0.to_string() != library)
+                {
+                    return none();
+                }
+                let hide = visible(state);
+                let s =
+                    state.catalog.surface.as_mut().expect("checked controller");
+                s.reset();
+                if hide {
+                    return none();
+                }
+                s.mode =
+                    state.domains.ui.state.library_surfaces.preferences.browse;
+                return done(
+                    s.visit(CatalogRoute::Titles { library })
+                        .unwrap_or_default(),
+                );
+            }
             if matches!(command, Action::Downloads) {
                 return done(downloads::toggle(state));
             }
@@ -1855,7 +1972,7 @@ pub(crate) fn update(
                         && (matches!(
                             detail.summary.kind.as_str(),
                             "personal.video" | "music.recording"
-                        ) || (s.local_video()
+                        ) || ((s.local_video() || s.series_profile())
                             && matches!(
                                 detail.summary.kind.as_str(),
                                 "film.movie" | "tv.episode"

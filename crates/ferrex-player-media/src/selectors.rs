@@ -144,6 +144,52 @@ fn held_episode(
     }
 }
 
+/// Resolve a ticket against this publication. A stale or incomplete
+/// series must never create a shortcut past a missing episode.
+pub fn ticket_episode_rows(
+    accessor: &Accessor<ReadOnly>,
+    watch_state: Option<&UserWatchState>,
+    series: SeriesID,
+    order: &ferrex_core::api::types::catalog::EpisodeSequence,
+) -> RepositoryResult<Vec<EpisodeRow>> {
+    let mut episodes = Vec::with_capacity(order.episodes.len());
+    let mut seen = std::collections::HashSet::new();
+    for id in &order.episodes {
+        let episode = held_episode(accessor, &EpisodeID(*id))?;
+        if episode.series_id != series || !seen.insert(*id) {
+            return Ok(Vec::new());
+        }
+        episodes.push(*episode);
+    }
+    Ok(episode_rows(watch_state, &episodes))
+}
+
+pub fn ticket_neighbor(
+    accessor: &Accessor<ReadOnly>,
+    current: EpisodeID,
+    order: &ferrex_core::api::types::catalog::EpisodeSequence,
+    forward: bool,
+) -> RepositoryResult<Option<EpisodeID>> {
+    let Some(index) = order.episodes.iter().position(|id| *id == current.0)
+    else {
+        return Ok(None);
+    };
+    let index = if forward {
+        Some(index + 1)
+    } else {
+        index.checked_sub(1)
+    };
+    let Some(candidate) = index.and_then(|i| order.episodes.get(i)) else {
+        return Ok(None);
+    };
+    let neighbor = held_episode(accessor, &EpisodeID(*candidate))?;
+    let here = held_episode(accessor, &current)?;
+    Ok(
+        (neighbor.series_id == here.series_id && neighbor.id != current)
+            .then_some(neighbor.id),
+    )
+}
+
 /// Every regular episode of a series in play order.
 pub fn ordered_series_episodes(
     accessor: &Accessor<ReadOnly>,

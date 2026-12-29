@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_history AS h\n                (account_id,library_id,item_id,session_id,finished,played_ms)\n             VALUES($1,$2,$3,$4,$5,$6)\n             ON CONFLICT(account_id,session_id) DO UPDATE SET\n               last_play=now(),finished=h.finished OR excluded.finished,\n               played_ms=greatest(h.played_ms,excluded.played_ms)\n             RETURNING h.item_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f2897b7af36f9a3eadcc2d43177b4b0f36e4af5a0d8309a12807bba66072adc9"
+}

@@ -77,7 +77,8 @@ pub(super) async fn prepare(
 
 pub(crate) struct Reader {
     pub(super) input: Arc<Prepared>,
-    attempt: u64,
+    pub(super) attempt: u64,
+    pub(super) lyrics: lyrics::Reader,
     clock: Instant,
     journal: CatalogProgress,
     completed: bool,
@@ -140,6 +141,7 @@ pub(super) fn start(
     state.catalog.downloads.reader = Some(Reader {
         input,
         attempt: player.playback_attempt,
+        lyrics: Default::default(),
         clock: started,
         journal,
         completed: false,

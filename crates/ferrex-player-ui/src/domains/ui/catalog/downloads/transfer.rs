@@ -61,7 +61,11 @@ impl Network {
             .libraries(&grant)
             .ok()?
             .into_iter()
-            .filter(|f| matches!(f.family.as_str(), "music" | "mixed_video"))
+            .filter(|f| {
+                f.enabled
+                    && !f.is_private
+                    && matches!(f.family.as_str(), "music" | "mixed_video")
+            })
             .map(|f| f.id)
             .collect();
         let days = self.directory.controls(&grant).ok()?.offline_days;
@@ -70,19 +74,34 @@ impl Network {
 
     pub(super) async fn sync(&self, store: &Arc<SavedLibrary>) -> Option<()> {
         self.reconcile(store).await?;
+        let mut complete = true;
         while let Some(event) = access(store, |s| s.pending()).await? {
             if !self.current() {
                 return None;
             }
             let call = self.directory.synchronize(&self.grant, &event).ok()?;
-            let CatalogData::Sync(accepted) =
-                self.connection.exchange(&call).await.ok()?.data
-            else {
+            let reply = self.connection.exchange(&call).await;
+            if !self.current() {
                 return None;
-            };
-            access(store, move |s| s.acknowledge(&accepted)).await?;
+            }
+            match reply {
+                Ok(answer) => {
+                    let CatalogData::Sync(accepted) = answer.data else {
+                        return None;
+                    };
+                    access(store, move |s| s.acknowledge(&accepted)).await?;
+                }
+                Err(error) => {
+                    let status = error.status?;
+                    access(store, move |s| {
+                        s.defer_unavailable(&event.operation_id, status)
+                    })
+                    .await?;
+                    complete = false;
+                }
+            }
         }
-        Some(())
+        complete.then_some(())
     }
 
     pub(super) async fn save(

@@ -79,6 +79,24 @@ final class PlaybackCookieLeaseTests: XCTestCase {
         }
     }
 
+    func testEpisodeOrderIsScopedToTheTicket() throws {
+        let body = """
+          {"access_token":"x","expires_in":300,"transport":"cookie_v1","cookie_name":"ferrex_playback_v1",
+           "episode_sequence":{"episodes":["b","a"],"stop_after":["b"],
+             "markers":[{"kind":"opening","start_ms":2000,"end_ms":92000},{"kind":"post_credits","start_ms":92000,"end_ms":99000}]}}
+          """
+        let profiled = try JSONDecoder().decode(PlaybackCookieTicket.self, from: Data(body.utf8))
+        XCTAssertEqual(profiled.episodeSequence?.episodes, ["b", "a"])
+        let markers = try XCTUnwrap(profiled.episodeSequence?.markers)
+        XCTAssertEqual(markers.count, 2)
+        XCTAssertFalse(markers[0].active(seconds: 1.999, duration: 130))
+        XCTAssertTrue(markers[0].active(seconds: 2, duration: 130))
+        XCTAssertFalse(markers[0].active(seconds: 92, duration: 130))
+        XCTAssertFalse(markers[0].active(seconds: 2, duration: 92))
+        XCTAssertFalse(markers[1].active(seconds: 94, duration: 130))
+        XCTAssertNil(try ticket().episodeSequence)
+    }
+
     func testTheTicketBringsTheAccountsLanguages() throws {
         func defaults(_ extra: String) throws -> PlaybackCookieTicket.Defaults? {
             let json = #"{"access_token":"x","expires_in":300,"transport":"cookie_v1","cookie_name":"ferrex_playback_v1"\#(extra)}"#

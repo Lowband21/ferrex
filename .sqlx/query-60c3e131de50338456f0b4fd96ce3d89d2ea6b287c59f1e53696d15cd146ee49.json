@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                er.id AS \"media_id!\",\n                er.series_id AS \"card_media_id!\",\n                er.season_number AS \"season_number!\",\n                er.episode_number AS \"episode_number!\",\n                COALESCE(sm.name, s.title) AS \"title!\",\n                sm.primary_poster_image_id AS \"poster_iid?\"\n            FROM episode_references er\n            JOIN series s\n                ON s.id = er.series_id\n            LEFT JOIN series_metadata sm\n                ON sm.series_id = er.series_id\n            LEFT JOIN user_resume_episodes ues\n                ON ues.user_id = $1\n               AND ues.tmdb_series_id = er.tmdb_series_id\n               AND ues.season_number = er.season_number\n               AND ues.episode_number = er.episode_number\n            LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id\n            WHERE er.tmdb_series_id = $2\n              AND coalesce(ranked.included,er.season_number > 0)\n              AND (ues.is_completed IS NULL OR ues.is_completed = false)\n            ORDER BY ranked.priority NULLS LAST, er.season_number ASC,\n                     er.episode_number ASC,\n                     er.discovered_at ASC,\n                     er.id ASC\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "card_media_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "season_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "episode_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "poster_iid?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      true
+    ]
+  },
+  "hash": "60c3e131de50338456f0b4fd96ce3d89d2ea6b287c59f1e53696d15cd146ee49"
+}

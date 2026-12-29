@@ -90,6 +90,15 @@ impl PostgresCatalogRepository {
         let account = corpus.account_id();
         let library = target.library.0;
         let item = target.item.0;
+        if self.features.is_none_or(|f| f.anime)
+            && Self::profile_viewer(&mut tx, account, target)
+                .await?
+                .is_some()
+        {
+            Self::save_profile(&mut tx, account, edit).await?;
+            tx.commit().await?;
+            return self.detail(corpus, target).await;
+        }
         let affected = sqlx::query!(
             "INSERT INTO ferrex.catalog_viewers AS v
                 (account_id,library_id,item_id,edit_revision,favorite,rating,lyric_offset_ms,dialogue,watch_order,order_chosen_at,hide_episode_titles)
@@ -205,13 +214,17 @@ impl PostgresCatalogRepository {
         // The immutable receipt already deduplicates a retried command. The
         // history row also deduplicates distinct samples of a single listen.
         // Only a new open can count another play of the same recording.
-        sqlx::query!(
+        // Credit the item that began the listen even when the threshold
+        // was reached after an aligned switch. The active lease still
+        // owns delivery, its bookmark and the queue position.
+        let origin = sqlx::query_scalar!(
             "INSERT INTO ferrex.catalog_history AS h
                 (account_id,library_id,item_id,session_id,finished,played_ms)
              VALUES($1,$2,$3,$4,$5,$6)
              ON CONFLICT(account_id,session_id) DO UPDATE SET
                last_play=now(),finished=h.finished OR excluded.finished,
-               played_ms=greatest(h.played_ms,excluded.played_ms)",
+               played_ms=greatest(h.played_ms,excluded.played_ms)
+             RETURNING h.item_id",
             account,
             library,
             item,
@@ -219,7 +232,7 @@ impl PostgresCatalogRepository {
             evidence.finished,
             elapsed
         )
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
         let increment = if earned {
             sqlx::query!(
@@ -237,11 +250,11 @@ impl PostgresCatalogRepository {
              )
              INSERT INTO ferrex.catalog_viewers AS v
                 (account_id,library_id,item_id,plays,last_play,position_ms,finished)
-             VALUES($1,$2,$3,$4,now(),$5,$6)
+             VALUES($1,$2,$8,$4,now(),$5,$6)
              ON CONFLICT(account_id,library_id,item_id) DO UPDATE SET
                 plays=v.plays+excluded.plays,last_play=excluded.last_play,
                 position_ms=excluded.position_ms,finished=excluded.finished",
-            account,library,item,increment,ms,evidence.finished,evidence.lease
+            account,library,item,increment,ms,evidence.finished,evidence.lease,origin
         ).execute(&mut *tx).await?;
         Ok(())
     }

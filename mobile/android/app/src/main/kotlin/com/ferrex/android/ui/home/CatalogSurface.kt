@@ -51,7 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The movie/series index remains the sole source of their persisted routes.
- * Personal pages live only for the selected library and the current grant. */
+ * Catalog pages follow the selected library and the current grant. */
 internal enum class LibraryTypeChoice(val label: String, val preset: String? = null) {
     Movies("Movies"), Series("Series"), PersonalVideos("Personal Videos"),
     Music("Music", "music"), Anime("Anime", "mixed_video");
@@ -65,6 +65,8 @@ internal enum class LibraryTypeChoice(val label: String, val preset: String? = n
             }
         }
         fun forFolder(folder: CatalogFolder) = when (folder.family) {
+            "movies" -> Movies
+            "tvshows" -> Series
             "music" -> Music
             "mixed_video" -> Anime
             else -> PersonalVideos
@@ -231,6 +233,7 @@ internal fun PersonalPlayback(libraries: PersonalLibraries, remote: com.ferrex.a
             key(playing) {
             CatalogPlayer(playing, screen.detail?.summary?.title.orEmpty(), remote, screen.detail?.media,
                 order = screen.order, trim = screen.trim, send = { libraries.send(screen.visit, it) },
+                saveTiming = { libraries.browser.saveTiming(screen.visit, playing, it) },
                 back = { libraries.send(screen.visit, CatalogCommand.Back) },
                 revoke = { if (libraries.browser.state.value.playback === playing) libraries.browser.revoke() })
             }
@@ -335,7 +338,8 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
                 }
                 val action = catalogAction(title.kind, title.available, true, true)
                 val playable = detail.choices.any { it.playable } &&
-                    (screen.shelves.isNotEmpty() || action in setOf(CatalogAction.AUDIO, CatalogAction.VIDEO))
+                    (screen.shelves.isNotEmpty() || action in setOf(CatalogAction.AUDIO, CatalogAction.VIDEO) ||
+                        (screen.seriesOrders && action == CatalogAction.VIEWING))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (screen.shelves.isNotEmpty()) PlaylistButton(libraries)
                     if ((screen.controls?.offlineDays?.toInt() ?: 0) > 0 &&
@@ -354,15 +358,15 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
                         }
                     }
                     val primary = com.ferrex.presentation.ffi.catalogPrimaryOrder(detail.orderings, detail.media?.viewer?.watchOrder)
-                    if (title.kind in setOf("tv.series", "tv.franchise") && screen.selected?.family == "mixed_video") {
-                        if (title.kind == "tv.series") detail.media?.viewer?.let { viewer ->
+                    if (title.kind in setOf("tv.series", "tv.franchise") && (screen.seriesOrders || screen.selected?.family == "mixed_video")) {
+                        if (title.kind == "tv.series" && !screen.seriesOrders) detail.media?.viewer?.let { viewer ->
                             TextButton(enabled = ready, onClick = { send(CatalogCommand.EpisodeTitles) }) {
                                 Text(if (viewer.hideEpisodeTitles) "Show unwatched titles and images" else "Hide unwatched titles and images")
                             }
                         }
                         val options = detail.orderings.filter { it != "season" && it != "extras" }
                         if (options.isNotEmpty()) {
-                            Text("Play and Up Next")
+                            Text(if (screen.seriesOrders) "Up Next" else "Play and Up Next")
                             options.forEach { key ->
                                 FilterChip(selected = key == primary, enabled = ready,
                                     onClick = { send(CatalogCommand.ChooseOrder(key)) },
@@ -370,7 +374,7 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
                             }
                         }
                     }
-                    if (primary != null) {
+                    if (primary != null && !screen.seriesOrders) {
                         val label = when (primary) {
                             "album" -> "Play album"
                             "episode" -> "Play season"
@@ -403,7 +407,7 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
             }
             detail.media?.viewer?.let { viewer ->
                 item {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!screen.seriesOrders) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         FilterChip(enabled = ready, selected = viewer.favorite, onClick = {
                             send(CatalogCommand.EditViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue))
                         }, label = { Text(if (viewer.favorite) "Favorited" else "Favorite") })
@@ -414,7 +418,7 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
                             }, label = { Text("$score ★") })
                         }
                     }
-                    if (screen.selected?.family == "mixed_video") {
+                    if (screen.seriesOrders || screen.selected?.family == "mixed_video") {
                         val tags = requireNotNull(detail.media)
                         val choices = remember(tags) { dialogueChoices(tags.languages, tags.subtitles,
                             viewer.dialogue ?: viewer.inheritedDialogue) }
@@ -535,7 +539,7 @@ internal fun CatalogBrowseControls(libraries: PersonalLibraries) {
     if (route is CatalogRoute.Children) {
         BackHandler { send(CatalogCommand.Back) }
         TextButton(onClick = { send(CatalogCommand.Back) }) { Text("‹ Back · " + schemeLabel(route.scheme)) }
-    } else if (route is CatalogRoute.Titles && screen.shelves.isNotEmpty()) {
+    } else if (route is CatalogRoute.Titles && (screen.seriesOrders || screen.shelves.isNotEmpty())) {
         var query by remember(libraries, route.library, screen.search) { mutableStateOf(screen.search) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             OutlinedTextField(value = query, onValueChange = { if (it.toByteArray().size <= 256) query = it },
@@ -544,6 +548,7 @@ internal fun CatalogBrowseControls(libraries: PersonalLibraries) {
                 Text("Search")
             }
         }
+        if (screen.seriesOrders) return
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (screen.controls?.resumeQueue == true) {
@@ -603,7 +608,9 @@ internal fun MusicPlaybackBar() {
             Surface(Modifier.fillMaxSize()) {
                 key(stream) {
                     CatalogPlayer(stream, title, null, screen.detail?.media, order = screen.order,
-                        send = session::send, music = session, back = stop, revoke = stop)
+                        send = session::send, music = session,
+                        saveTiming = { session.browser.saveTiming(screen.visit, stream, it) },
+                        back = stop, revoke = stop)
                 }
             }
         }

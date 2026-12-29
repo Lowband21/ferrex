@@ -692,7 +692,8 @@ internal class AndroidConnectedPlaybackRoot(
                 }
             } else if (route != null && binding != null && current(binding) &&
                 library.state.value.scope?.let { LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(it) } == true) {
-                seriesQueueSource.read(route, library.state.value, queueWatch?.state?.value ?: emptyQueueWatch)
+                seriesQueueSource.read(route, library.state.value, queueWatch?.state?.value ?: emptyQueueWatch,
+                    host.episodeSequence(route))
             } else null
         }, start = { route, current, complete ->
             val actual = host.activeRoute

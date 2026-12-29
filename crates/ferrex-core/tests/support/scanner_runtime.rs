@@ -716,6 +716,8 @@ impl StaticFolderScanActor {
             generated_listing_hash: compute_listing_hash(&[]),
             total_entries: discovered.len() + children.len(),
             folder_missing: false,
+            anime_profile: false,
+            anime_names: Vec::new(),
         };
         Self {
             plan,

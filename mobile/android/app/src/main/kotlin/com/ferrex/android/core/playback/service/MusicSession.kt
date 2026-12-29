@@ -124,6 +124,7 @@ internal class MusicSession(
     private var verification: Job? = null
     private var recording: Job? = null
     private var preparing: Job? = null
+    private var alarm: Job? = null
     private var ahead: PreparedRecording? = null
     private var attempted = false
     private var retired: CatalogStream? = null
@@ -410,10 +411,34 @@ internal class MusicSession(
         if (!current() || leaving) return
         if (command is CatalogCommand.Step) { finish(command); return }
         val visit = browser.state.value.visit
-        cancelAhead()
-        attempted = false
+        if (command !is CatalogCommand.QueuePage) {
+            cancelAhead()
+            attempted = false
+        }
         scope.launch {
             browser.act(visit, command)
+            if (command is CatalogCommand.Sleep && browser.state.value.visit == visit) {
+                alarm?.cancel()
+                val minutes = browser.state.value.order?.sleepMinutes
+                if (minutes != null && minutes > 0u) alarm = scope.launch {
+                    // Independent of network saves, activity lifetime and song changes.
+                    delay(minutes.toLong() * 60_000L)
+                    while (isActive) {
+                        // A sequential transition temporarily has no active screen.
+                        if (leaving) { delay(100); continue }
+                        if (browser.state.value.order?.sleepMinutes != minutes) break
+                        if (current() && browser.takeSleepPause()) {
+                            cancelAhead()
+                            attempted = false
+                            player.pause()
+                            flush = true
+                            MusicOutput.changed?.invoke()
+                            break
+                        }
+                        delay(250)
+                    }
+                }
+            }
             MusicOutput.changed?.invoke()
         }
     }

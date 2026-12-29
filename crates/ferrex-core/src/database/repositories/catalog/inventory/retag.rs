@@ -13,11 +13,13 @@ impl PostgresCatalogRepository {
         let library = run.library.0;
         let item = prior.item.ok_or_else(invalid)?.0;
         let current = &incoming.candidate;
+        if prior.moved_recording(current) {
+            return Ok(prior.verified_move(incoming));
+        }
         let stamp = &current.observed;
         let mut verified = false;
         let mut proposed = None;
-        if prior.observed != *stamp
-            && prior.root == current.root
+        if prior.root == current.root
             && prior.relative == current.relative
             && let Some(local) = &incoming.item
             && !local.metadata_invalid

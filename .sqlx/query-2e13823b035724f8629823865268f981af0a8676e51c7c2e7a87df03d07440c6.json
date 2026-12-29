@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.revision AS \"revision?\",o.scheme AS \"scheme?\",o.dialogue AS \"dialogue?\"\n                 FROM ferrex.series s\n                 JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled\n                    AND l.anime_profile AND l.library_type='tvshows' AND l.private_owner_id IS NULL\n                 LEFT JOIN ferrex.profile_series_orders o ON o.series_id=s.id AND o.account_id=$1\n                WHERE s.library_id=$2 AND s.id=$3 AND current_setting('ferrex.catalog_anime',true)='on'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "scheme?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "dialogue?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "2e13823b035724f8629823865268f981af0a8676e51c7c2e7a87df03d07440c6"
+}

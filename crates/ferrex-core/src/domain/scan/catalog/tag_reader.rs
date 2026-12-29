@@ -394,6 +394,7 @@ mod tests {
                         unique_stem: true,
                         single_owner: false,
                         cue_sheet: None,
+                        lyric_files: Vec::new(),
                     };
                     let key = music::album_key(&candidate, &tags).unwrap();
                     let (original, count) =

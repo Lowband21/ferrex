@@ -43,14 +43,6 @@ impl PostgresCatalogRepository {
                 fields.extend(row.edition);
             }else{
                 if row.video.as_deref()==Some("true"){fields.push("Video".into());}
-                if let Some(mut name)=row.artist.or(row.lead){
-                    if let Some(second)=row.second{
-                        name.push_str(", ");
-                        name.push_str(&second);
-                    }
-                    fields.push(name);
-                }
-                fields.extend(row.album);
                 if let Some(track)=row.track {
                     fields.push(match row.disc{
                         Some(disc)=>format!("{disc}.{track}"),
@@ -61,6 +53,14 @@ impl PostgresCatalogRepository {
                     let seconds=ms.saturating_add(500)/1000;
                     fields.push(format!("{}:{:02}",seconds/60,seconds%60));
                 }
+                if let Some(mut name)=row.artist.or(row.lead){
+                    if let Some(second)=row.second{
+                        name.push_str(", ");
+                        name.push_str(&second);
+                    }
+                    fields.push(name);
+                }
+                fields.extend(row.album);
             }
             let line=fields.join(" · ").chars().filter(|c|!c.is_control()).take(124).collect::<String>();
             if !line.trim().is_empty(){entry.byline=Some(line);}

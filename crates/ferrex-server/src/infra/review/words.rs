@@ -346,6 +346,7 @@ pub fn note(
         Source::Name => "the name of the file",
         Source::Folder => "the name of the folder",
         Source::Nfo => "the NFO file",
+        Source::Ferrex => "the .ferrex.json file",
         Source::Plexmatch => ".plexmatch",
         Source::Program => program.unwrap_or("the program that brought it"),
         Source::Somebody => "an earlier choice",
@@ -384,6 +385,18 @@ mod tests {
         },
         types::LibraryId,
     };
+
+    #[test]
+    fn catalog_profile_review_names_local_release_evidence() {
+        let id = Told {
+            from: Source::Ferrex,
+            value: ProviderId::Tmdb(17),
+        };
+        assert_eq!(
+            note(None, &Said::default(), &id),
+            "TMDB 17 in the .ferrex.json file"
+        );
+    }
 
     fn film(tmdb_id: u64, year: u16, minutes: u32, length: Fit) -> Candidate {
         Candidate {

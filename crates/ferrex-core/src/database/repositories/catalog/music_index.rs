@@ -43,10 +43,11 @@ impl PostgresCatalogRepository {
         corpus: &AuthorizedCorpus,
         library: LibraryId,
         track: Uuid,
-    ) -> Result<Option<Lyrics>> {
+    ) -> Result<Vec<LyricTrack>> {
         let mut tx = self.authorized(corpus, library).await?;
         let row = sqlx::query!(
-            r#"SELECT n.notes->'lyrics' AS "lyrics?"
+            r#"SELECT n.notes->'lyrics' AS "lyrics?",n.notes->>'lyric_language' AS "language?",
+                       n.notes->'lyric_tracks' AS "tracks?"
                  FROM ferrex.catalog_music_audio r
                  JOIN ferrex.libraries l ON l.id=r.library_id AND l.enabled AND l.private_owner_id IS NULL
                  LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=r.library_id AND n.item_id=r.id
@@ -54,11 +55,17 @@ impl PostgresCatalogRepository {
             library.0, track
         ).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
         tx.commit().await?;
-        Ok(row
-            .lyrics
-            .filter(|v| !v.is_null())
-            .map(serde_json::from_value)
-            .transpose()?)
+        let mut result = Vec::new();
+        if let Some(sheet) = row.lyrics.filter(|v| !v.is_null()) {
+            result.push(LyricTrack {
+                language: row.language.unwrap_or_else(|| "und".into()),
+                sheet: serde_json::from_value(sheet)?,
+            });
+        }
+        if let Some(tracks) = row.tracks.filter(|v| !v.is_null()) {
+            result.extend(serde_json::from_value::<Vec<LyricTrack>>(tracks)?);
+        }
+        Ok(result)
     }
 
     pub async fn music_rows(

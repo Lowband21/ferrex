@@ -44,7 +44,13 @@ internal sealed interface CatalogCommand {
     data class Playlist(val list: CatalogPlaylist, val entry: String?) : CatalogCommand
     data class EditViewer(val favorite: Boolean, val rating: UByte, val lyricOffsetMs: Int, val dialogue: String?) : CatalogCommand
     data class Step(val previous: Boolean = false, val automatic: Boolean = false,
-                    val slot: ULong? = null, val alternate: String? = null, val clock: Long = 0) : CatalogCommand
+                    val slot: ULong? = null, val alternate: String? = null, val clock: Long = 0,
+                    val reading: CatalogLyricSelection? = null) : CatalogCommand
+    data object UndoQueue : CatalogCommand
+    data class QueuePage(val offset: UInt?) : CatalogCommand
+    data class PlayNext(val number: ULong) : CatalogCommand
+    data class SkipThemes(val enabled: Boolean) : CatalogCommand
+    data class Sleep(val minutes: UInt?) : CatalogCommand
     data object Shuffle : CatalogCommand
     data object Repeat : CatalogCommand
     data class Remove(val slot: ULong) : CatalogCommand
@@ -90,6 +96,14 @@ internal data class CatalogScreen(
             libraries.any { it.enabled && it.family in setOf("movies", "tvshows", "series") }) return null
         return browseLibraries.firstOrNull { !it.isPrivate }
     }
+    val trackRows: Boolean get() {
+        if (selected?.family != "music") return false
+        val scheme = (visit.route as? CatalogRoute.Children)?.scheme ?: shelf
+        val rows = page?.titles ?: return false
+        return (scheme == "album" || scheme == "songs") &&
+            rows.isNotEmpty() && rows.all { it.kind == "music.recording" }
+    }
+
     val trim: Float get() {
         val media = detail?.media ?: return 1f
         if (media.video || selected?.family != "music") return 1f
@@ -106,6 +120,13 @@ internal data class CatalogScreen(
             "genres", "studios", "premieres", "formats", "staff", "cast", "years", "languages", "subtitles")
         else -> emptyList()
     }
+    // Existing Series keep their one library picker entry and normal cache.
+    fun seriesProfile(id: String?): CatalogFolder? = libraries.singleOrNull {
+        it.id == id && it.enabled && !it.isPrivate && it.family == "tvshows" &&
+            it.id in controls?.animeProfiles.orEmpty()
+    }
+    val seriesOrders get() = selected?.family == "tvshows"
+
     val selected: CatalogFolder? get() {
         val id = when (val route = visit.route) {
             is CatalogRoute.Titles -> route.library
@@ -115,7 +136,7 @@ internal data class CatalogScreen(
             is CatalogRoute.Sharing -> route.library
             else -> return null
         }
-        return browseLibraries.singleOrNull { it.id == id }
+        return browseLibraries.singleOrNull { it.id == id } ?: seriesProfile(id)
     }
     val managed get() = personalLibraries.filter { it.id in controls?.owned.orEmpty() }
     override fun toString() = "CatalogScreen"
@@ -251,6 +272,8 @@ internal class CatalogBrowser(
     private val ordinary: suspend (ContentId, String, String?, () -> Boolean) -> Boolean,
     private val dismiss: () -> Unit,
 ) {
+    /** An indexed Series episode plays through the regular watch owner. */
+    var seriesPlayer: (suspend (ContentId, String, String, Boolean, () -> Boolean) -> Boolean)? = null
     private val nav = CatalogNavigationHandle()
     private val grant = network.grant
     private val mutable = MutableStateFlow(CatalogScreen(nav.visit()))
@@ -276,7 +299,7 @@ internal class CatalogBrowser(
     }
 
     suspend fun select(folder: CatalogFolder) {
-        if (!network.current() || closed || folder !in state.value.browseLibraries || state.value.playback != null) return
+        if (!network.current() || closed || (folder !in state.value.browseLibraries && folder != state.value.seriesProfile(folder.id)) || state.value.playback != null) return
         deselect()
         act(nav.visit(), CatalogCommand.Go(CatalogRoute.Titles(folder.id)))
     }
@@ -310,6 +333,7 @@ internal class CatalogBrowser(
     }
 
     fun close() {
+        seriesPlayer = null
         closed = true
         clear()
     }
@@ -328,6 +352,31 @@ internal class CatalogBrowser(
         if (network.current()) reverify(null)
     }
     private fun current(serial: ULong) = !closed && nav.visit().serial == serial && network.current()
+
+    /** Keep the playing occurrence and queue. Only the signed-in viewer
+     * can save this offset, using the revision that was on their screen. */
+    suspend fun saveTiming(visit: CatalogVisit, playing: CatalogStream, offset: Int): Boolean {
+        val session = directory ?: return false
+        val detail = state.value.detail ?: return false
+        val viewer = detail.media?.viewer ?: return false
+        val target = detail.summary.target
+        fun active() = current(visit.serial) && state.value.playback === playing && playing.current() &&
+            state.value.detail?.summary?.target == target
+        if (!active() || offset !in -30_000..30_000 || target.library != state.value.selected?.id ||
+            detail.summary.kind != "music.recording" || detail.media?.lyrics == null) return false
+        return try {
+            val call = session.editViewer(target, viewer.revision, viewer.favorite, viewer.rating, offset, viewer.dialogue)
+            val saved = (network.send(call).value as? CatalogValue.Detail)?.detail ?: return false
+            if (!active() || saved.summary.target != target || saved.media?.viewer?.lyricOffsetMs != offset) return false
+            mutable.value = state.value.copy(detail = saved)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (active() && error is CatalogFailure && error.status in listOf(401, 403, 404, 410)) revoke()
+            false
+        }
+    }
 
     suspend fun cover(visit: CatalogVisit, title: CatalogTitle): ByteArray? {
         val session = directory ?: return null
@@ -559,10 +608,14 @@ internal class CatalogBrowser(
             detail.choices.any { choice -> choice.playable } }
     }
 
-    private fun window(): CatalogWindow? {
-        val cursor = lineup.window(0u, 0u)
-        return if (cursor.total == 0u) null else lineup.window(cursor.index.coerceAtLeast(10u) - 10u, 40u)
+    fun takeSleepPause(): Boolean {
+        val old = state.value
+        if (old.order?.sleepMinutes == null || !lineup.takeSleepPause()) return false
+        mutable.value = old.copy(order = window())
+        return true
     }
+
+    private fun window(): CatalogWindow? = lineup.queuePage()
 
     private suspend fun playTarget(visit: CatalogVisit, target: CatalogTarget, position: Long?) {
         if (!current(visit.serial) || nav.visit() != visit) return
@@ -616,7 +669,7 @@ internal class CatalogBrowser(
         if (old.visit != visit || old.playback?.current() != true || old.selected?.family != "music" ||
             rows.any { it.target.library != old.selected?.id || it.kind != "music.recording" }) return false
         if (old.order == null && !lineup.insert(listOf(old.detail?.summary ?: return false), false)) return false
-        if (!lineup.insert(rows, next)) return false
+        if (!lineup.enqueue(rows, next)) return false
         mutable.value = old.copy(order = window())
         return true
     }
@@ -751,7 +804,7 @@ internal class CatalogBrowser(
         val target = when {
             step.alternate != null -> {
                 val link = detail.media?.related?.firstOrNull { it.item == step.alternate } ?: return
-                start = lineup.switchTime(detail.summary.target, link, step.clock.coerceAtLeast(0).toULong()).toLong()
+                start = lineup.switchTime(stream.plan, detail.summary.target, link, step.clock.coerceAtLeast(0).toULong(), step.reading).toLong()
                 CatalogTarget(detail.summary.target.library, link.item)
             }
             step.slot != null -> lineup.choose(step.slot)
@@ -779,11 +832,30 @@ internal class CatalogBrowser(
             is CatalogCommand.Order -> return startOrder(old, command.scheme)
             is CatalogCommand.Playlist -> return startOrder(old, "", command)
             is CatalogCommand.Step -> return step(old, command)
-            CatalogCommand.Shuffle, CatalogCommand.Repeat, is CatalogCommand.Remove, is CatalogCommand.Earlier -> {
+            is CatalogCommand.QueuePage -> {
+                if (old.playback?.current() != true) return
+                lineup.browseQueue(command.offset)
+                mutable.value = old.copy(order = window())
+                return
+            }
+            is CatalogCommand.SkipThemes -> {
+                if (old.playback?.current() != true || old.detail?.summary?.kind != "tv.episode") return
+                lineup.setSkipThemes(command.enabled)
+                mutable.value = old.copy(order = window())
+                return
+            }
+            CatalogCommand.Shuffle, CatalogCommand.Repeat, CatalogCommand.UndoQueue, is CatalogCommand.PlayNext,
+            is CatalogCommand.Sleep, is CatalogCommand.Remove, is CatalogCommand.Earlier -> {
                 if (old.playback?.current() != true) return
                 when (command) {
                     CatalogCommand.Shuffle -> lineup.shuffle(kotlin.random.Random.nextLong().toULong())
                     CatalogCommand.Repeat -> lineup.cycle()
+                    CatalogCommand.UndoQueue -> lineup.undo()
+                    is CatalogCommand.PlayNext -> lineup.playNext(command.number)
+                    is CatalogCommand.Sleep -> {
+                        if (old.selected?.family != "music") return
+                        lineup.setSleep(command.minutes)
+                    }
                     is CatalogCommand.Remove -> lineup.remove(command.slot)
                     is CatalogCommand.Earlier -> lineup.moveBefore(command.slot, command.before)
                     else -> return
@@ -794,7 +866,8 @@ internal class CatalogBrowser(
             else -> Unit
         }
         if (command is CatalogCommand.Browse && (shown.route !is CatalogRoute.Titles ||
-            command.view !in old.shelves || command.search.length > 256)) return
+            (command.view !in old.shelves && !(old.seriesOrders && command.view == "library")) ||
+            command.search.toByteArray().size > 256)) return
         if (command is CatalogCommand.Go && command.preset != null &&
             (command.route != CatalogRoute.Create || command.preset !in old.controls?.presets.orEmpty())) return
         val back = command == CatalogCommand.Back
@@ -846,6 +919,7 @@ internal class CatalogBrowser(
                     ?: requireNotNull(session).folders(model.parent)
                 is CatalogRoute.Children -> requireNotNull(session).children(CatalogTarget(route.library, route.parent), route.scheme)
                 is CatalogRoute.Titles -> if (managing) CatalogRequestHandle.directory(grant)
+                    else if (model.seriesProfile(route.library) != null) requireNotNull(session).browse(route.library, "series", model.search)
                     else if (model.shelves.isNotEmpty()) requireNotNull(session).browse(route.library, model.shelf, model.search)
                     else requireNotNull(session).page(route.library, 12u)
                 is CatalogRoute.Sharing -> requireNotNull(session).people(route.library, model.query)
@@ -1007,7 +1081,13 @@ internal class CatalogBrowser(
                         require(summary?.partCount == 1u)
                         plan.parts(grant, 0u, 1u).single().asset
                     } else null
-                    if (ordinary(reference, detail.summary.target.library, file) { current(token) }) {
+                    val player = seriesPlayer
+                    if (model.seriesOrders && player != null && file != null && command is CatalogCommand.Play) {
+                        require(detail.summary.kind == "tv.episode")
+                        val started = player(reference, detail.summary.target.library, file, command.replay) { current(token) }
+                        if (current(token)) mutable.value = if (started) model.copy(busy = false)
+                            else model.copy(busy = false, noticeKind = failure, notice = "Episode changed or unavailable. Refresh and try again.")
+                    } else if (ordinary(reference, detail.summary.target.library, file) { current(token) }) {
                         close()
                         dismiss()
                     } else if (current(token)) mutable.value = model.copy(busy = false, noticeKind = failure, notice = "Title unavailable. Refresh and try again.")

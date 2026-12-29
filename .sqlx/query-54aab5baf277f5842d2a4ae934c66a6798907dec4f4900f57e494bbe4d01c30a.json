@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT related_id AS \"id!\" FROM ferrex.catalog_recording_links\n                        WHERE library_id=$1 AND item_id=$2 AND aligned AND NOT video LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "54aab5baf277f5842d2a4ae934c66a6798907dec4f4900f57e494bbe4d01c30a"
+}

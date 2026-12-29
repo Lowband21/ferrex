@@ -61,15 +61,17 @@ pub(super) async fn resource(
         .lease_deadline(&corpus, &request, session.session_id)
         .await
         .map_err(status)?;
-    let (resource, deadline) = if let Some(kbps) = path.kbps {
+    let (resource, deadline) = if path.kbps.is_some() || resource.cue.is_some()
+    {
         if !catalog_features(state.config()).music
             || !resource.music
             || !resource.media_type.starts_with("audio/")
         {
             return Err(StatusCode::NOT_FOUND);
         }
-        let converted =
-            conversions.listen(&state, &request, kbps, resource).await?;
+        let converted = conversions
+            .prepare(&state, &request, path.kbps, resource)
+            .await?;
         // Cold conversion can outlive a grant or a library change.
         let fresh = repo
             .lease_deadline(&corpus, &request, session.session_id)

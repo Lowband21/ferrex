@@ -122,7 +122,9 @@ internal object SavedMedia {
         val grant = network.grant
         val directory = network.send(CatalogRequestHandle.directory(grant)).value as CatalogValue.Directory
         val session = directory.session
-        val enabled = session.libraries(grant).filter { it.family == "music" || it.family == "mixed_video" }
+        val enabled = session.libraries(grant).filter {
+            it.enabled && !it.isPrivate && (it.family == "music" || it.family == "mixed_video")
+        }
         store.reconcile(grant, enabled.map { it.id }, session.controls(grant).offlineDays)
         if (!owns(store) || !network.current()) throw CatalogFailure(403)
         return session
@@ -137,10 +139,24 @@ internal object SavedMedia {
                 if (network != null) refresh.withLock {
                     val directory = current(store, network)
                     publish(store)
+                    var deferred = false
                     while (owns(store) && network.current()) {
                         val event = store.pending() ?: break
-                        val report = network.send(directory.synchronize(network.grant, event))
+                        val request = directory.synchronize(network.grant, event)
+                        val report = try {
+                            network.send(request)
+                        } catch (failure: CatalogFailure) {
+                            val code = failure.status ?: throw failure
+                            if (!owns(store) || !network.current() || code !in 100..599) throw failure
+                            store.deferUnavailable(event.operationId, code.toUShort())
+                            deferred = true
+                            continue
+                        }
+                        if (!owns(store) || !network.current()) throw CatalogFailure(403)
                         store.acknowledge((report.value as CatalogValue.Synced).receipt)
+                    }
+                    if (deferred) update(store) {
+                        it.copy(notice = "Some plays are waiting for unavailable media. Reconnect to retry.")
                     }
                 }
                 publish(store)

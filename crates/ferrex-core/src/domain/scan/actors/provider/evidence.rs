@@ -32,6 +32,7 @@ pub enum Source {
     Name,
     Folder,
     Nfo,
+    Ferrex,
     Plexmatch,
     /// The program that put it there.
     Program,

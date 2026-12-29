@@ -3146,6 +3146,7 @@ impl ApiService for TestApiService {
                 access_token: token,
                 expires_in: 21600,
                 playback_defaults: None,
+                episode_sequence: None,
             }),
             Some(Err(message)) => Err(RepositoryError::QueryFailed(message)),
             None => Err(RepositoryError::QueryFailed(

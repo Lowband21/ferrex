@@ -1169,13 +1169,31 @@ internal fun TvHomeScreen(
             else -> return
         })
     }
-    fun playResolved(detail: DetailLoadResult, home: HomePlayCapture? = null) {
+    fun playResolved(detail: DetailLoadResult, home: HomePlayCapture? = null, fromStart: Boolean = false) {
         val page = DetailPageMapper.toPage(detail, watchState = watchRepository?.state?.value ?: watchState,
             networkActionsEnabled = detailConnectionUi.networkActionsEnabled, networkActionMessage = detailConnectionUi.networkActionMessage)
         val action = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume && it.enabled && it.playbackContract != null }
             ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play && it.enabled && it.playbackContract != null }
-        if (action?.playbackContract != null) launchPlayback(home?.start(action.playbackContract) ?: action.playbackContract)
+        if (action?.playbackContract != null) {
+            val contract = home?.start(action.playbackContract) ?: action.playbackContract
+            launchPlayback(if (fromStart) contract.copy(startPositionSeconds = null, startOver = true) else contract)
+        }
         else playbackNotice = page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback is unavailable. Use Retry in Details."
+    }
+    SideEffect {
+        personal?.browser?.seriesPlayer = play@{ reference, library, file, replay, valid ->
+            val authority = collectionAuthority ?: return@play false
+            val caller = nav.caller
+            fun current() = valid() && nav.isCurrent(caller) && childScreen == TvHomeChild.Grid &&
+                connections?.visible != true && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
+            val detail = com.ferrex.android.core.browse.resolveCatalogViewing(
+                collectionOccurrenceResolver, authority, reference, library, file, ::current
+            ) as? DetailLoadResult.Episode ?: return@play false
+            refreshVisibleWatchState(detail, ::current)
+            if (!current()) return@play false
+            playResolved(detail, fromStart = replay)
+            true
+        }
     }
     val browsePlayActions = remember(repositoryState, watchState, browseBinding, state.online,
         playbackSession, playbackTicketTransport, playbackStreamUrlFactory, streamingHttpClient) {

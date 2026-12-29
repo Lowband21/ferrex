@@ -11,6 +11,8 @@ use super::identity_evidence::read_sidecar;
     Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
 )]
 pub struct EpisodeSidecar {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anime: Option<Box<crate::api::types::catalog::AnimeTags>>,
     pub address: Option<EpisodeAddress>,
     pub title: Option<String>,
     pub tmdb_id: Option<u64>,

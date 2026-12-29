@@ -802,7 +802,7 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
                 "-i",
                 "anullsrc=r=44100:cl=mono",
                 "-t",
-                "1",
+                if page_boundary { "4" } else { "1" },
                 "-metadata",
                 "artist=Local Ensemble",
                 "-metadata",
@@ -953,6 +953,87 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
     assert_eq!(facts, (0, 0));
     if !page_boundary {
         listening_transfer_roundtrip(&console, &pool, ids[0]).await?;
+
+        // Publishing a disc sheet retires the combined stream on the bridge
+        // as well as in Ferrex. Each new song must serve just its own interval.
+        fs::write(
+            first.join("Silent.cue"),
+            concat!(
+                "FILE \"Silent.flac\" WAVE\n",
+                "TRACK 01 AUDIO\nTITLE \"Left\"\nINDEX 01 00:00:00\n",
+                "TRACK 02 AUDIO\nTITLE \"Right\"\nINDEX 01 00:00:37\n"
+            ),
+        )?;
+        fs::write(first.join("Silent.fr.lrc"), "[00:00.75]Test\n")?;
+        scanner
+            .full(&CatalogSource {
+                id: LibraryId(ids[0]),
+                family: ferrex_core::api::types::catalog::LibraryFamily::Music,
+                roots: vec![first.clone()],
+                watch: false,
+            })
+            .await?;
+        let withdrawn = metadata(console.server.get(&stream).await.json());
+        assert_eq!(withdrawn["error"]["code"], 70);
+        let split = metadata(
+            console
+                .server
+                .get(&path("search3", "query=&songCount=10"))
+                .await
+                .json(),
+        );
+        let rows = split["searchResult3"]["song"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let id = row["id"].as_str().unwrap();
+            assert_ne!(id, item);
+            assert!(row.get("size").is_none());
+            assert_eq!(row["suffix"], "flac");
+            let response = console
+                .server
+                .get(&path("stream", &format!("id={id}&format=raw")))
+                .add_header("range", "bytes=0-25")
+                .await;
+            response.assert_status(StatusCode::PARTIAL_CONTENT);
+            let header = response.as_bytes();
+            assert_eq!(&header[..4], b"fLaC");
+            // The low 36 bits of this STREAMINFO field are the exact sample count.
+            let count = u64::from_be_bytes(header[18..26].try_into().unwrap())
+                & ((1u64 << 36) - 1);
+            assert_eq!(
+                count,
+                if row["title"] == "Left" {
+                    37 * 588
+                } else {
+                    38 * 588
+                }
+            );
+            if row["title"] == "Right" {
+                let data = metadata(
+                    console
+                        .server
+                        .get(&path("getLyricsBySongId", &format!("id={id}")))
+                        .await
+                        .json(),
+                );
+                let sheets =
+                    data["lyricsList"]["structuredLyrics"].as_array().unwrap();
+                assert_eq!(sheets.len(), 2);
+                assert_eq!(sheets[0]["line"][0]["start"], 7);
+                assert_eq!(sheets[1]["lang"], "fr");
+                assert_eq!(sheets[1]["line"][0]["start"], 257);
+                let response = console
+                    .server
+                    .get(&path(
+                        "stream",
+                        &format!("id={id}&format=aac&maxBitRate=128"),
+                    ))
+                    .add_header("range", "bytes=4-7")
+                    .await;
+                response.assert_status(StatusCode::PARTIAL_CONTENT);
+                assert_eq!(response.as_bytes().as_ref(), b"ftyp");
+            }
+        }
     }
     if page_boundary {
         // Keep the FLAC audio identical. Vary only the four-byte title
@@ -964,11 +1045,26 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
             .position(|b| b.eq_ignore_ascii_case(b"title=Here"))
             .expect("generated title")
             + 6;
-        for i in 0..502 {
+        for i in 0..500 {
             bytes[tag..tag + 4]
                 .copy_from_slice(format!("{:04}", i / 2).as_bytes());
             fs::write(first.join(format!("Copy{i:04}.flac")), &bytes)?;
         }
+        // The last two songs share one physical file. Real provider parsers
+        // must handle a size that is unknown until lossless conversion.
+        let image = first.join("Image");
+        fs::create_dir(&image)?;
+        fs::write(image.join("Disc.flac"), &bytes)?;
+        fs::write(
+            image.join("Disc.cue"),
+            concat!(
+                "FILE \"Disc.flac\" WAVE\n",
+                "TRACK 01 AUDIO\nTITLE \"First interval\"\nINDEX 01 00:00:00\n",
+                "TRACK 02 AUDIO\nTITLE \"Tail interval\"\nINDEX 01 00:02:00\n"
+            ),
+        )?;
+        fs::write(image.join("Disc.lrc"), "[00:02.50]Test\n")?;
+        fs::write(image.join("Disc.fr.lrc"), "[00:02.75]Essai\n")?;
         let source = CatalogSource {
             id: LibraryId(ids[0]),
             family: ferrex_core::api::types::catalog::LibraryFamily::Music,
@@ -1135,7 +1231,7 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
             "-i",
             "anullsrc=r=44100:cl=mono",
             "-t",
-            "12",
+            "30",
             "-metadata",
             "artist=Signal",
             "-metadata",
@@ -1148,6 +1244,50 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
         ])
         .status()?;
     assert!(next.success());
+    let paired = Command::new("ffmpeg")
+        .current_dir(&music)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=256x144:rate=12:duration=30",
+            "-i",
+            "Rest.flac",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "mpeg4",
+            "-threads",
+            "1",
+            "-c:a",
+            "copy",
+            "-metadata",
+            "title=Quiet video",
+            "-metadata",
+            "artist=Signal",
+            "Rest screen.mkv",
+        ])
+        .status()?;
+    assert!(paired.success());
+    for filename in ["Rest.flac", "Rest screen.mkv"] {
+        fs::write(
+            music.join(format!("{filename}.ferrex.json")),
+            r#"{"recording":"quiet-pair","same_timeline":true}"#,
+        )?;
+    }
+    fs::write(
+        music.join("Rest.lrc"),
+        "[00:00.00]Start\n[00:01.00]Second\n",
+    )?;
+    fs::write(
+        music.join("Rest.fr.lrc"),
+        "[00:00.00]Début\n[00:01.00]Deux\n",
+    )?;
     fs::write(
         music.join("Tone.lrc"),
         "[00:00.00]Start\n[00:01.00]Second\n",
@@ -1227,7 +1367,7 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
                 watch: false,
             })
             .await?;
-        assert_eq!(report.published, if name == "Records" { 2 } else { 1 });
+        assert_eq!(report.published, if name == "Records" { 3 } else { 1 });
     }
 
     let account: uuid::Uuid =
@@ -1276,7 +1416,15 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
     .bind(account)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(total, 3);
+    // The two linked presentations have their own bookmarks, but the
+    // switch to video and back must retain just one listening identity.
+    assert_eq!(total, 4);
+    let sessions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ferrex.catalog_history h JOIN ferrex.catalog_items i
+           ON i.library_id=h.library_id AND i.id=h.item_id
+          WHERE h.account_id=$1 AND i.title IN ('Quiet','Quiet video')"
+    ).bind(account).fetch_one(&pool).await?;
+    assert_eq!(sessions, 1);
     let states=sqlx::query_as::<_,(String,bool,i64,i64)>(
         "SELECT i.title,v.finished,v.plays,v.position_ms FROM ferrex.catalog_viewers v
            JOIN ferrex.catalog_items i ON i.library_id=v.library_id AND i.id=v.item_id

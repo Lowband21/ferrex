@@ -82,6 +82,25 @@ class FerrexTrackSelectorTest {
         val stream = original.copy(stream = "?stream", soundtracks = listOf(named(1, "English"), named(2, "English 2")))
         assertEquals(2u, playing(stream, audio("a:English", "en", 2, "English"), audio("a:English 2", "en", 2, "English 2"), at = 1))
     }
+    @Test fun seriesLanguagesFollowTheEpisodeUnlessTheViewerChoseTracksByHand() {
+        val selector = selector()
+        try {
+            val defaults = PlaybackDefaults("en", null, "auto")
+            val en = audio("dub", "en", 2)
+            val ja = audio("original", "ja", 2)
+            val signs = TrackGroup("signs", Format.Builder().setId("signs").setSampleMimeType("application/x-subrip")
+                .setLanguage("en").setLabel("Signs & Songs").build())
+            val full = subtitle("all", "en")
+            selector.prepare(defaults, null, dialogue = "ja/en")
+            assertEquals("original" to "all", select(selector, en, ja, signs, full))
+            selector.prepare(defaults, null, dialogue = "en/en")
+            assertEquals("dub" to "signs", select(selector, ja, en, full, signs))
+            assertEquals("original" to "all", select(selector, ja, full, signs))
+            selector.prepare(defaults, PlaybackTrackPreferences("ja", null, true, "off"), dialogue = "en/en")
+            assertEquals("original" to null, select(selector, en, ja, signs, full))
+        } finally { selector.release() }
+    }
+
     @Test fun languagePrecedesSurroundAndStereoFitsTheRouteBeforeOutput() {
         val selector = selector()
         try {

@@ -142,6 +142,7 @@ fn audio() -> OpenPlan {
         delivery: Delivery::CatalogResource,
         lease: Some(Lease {
             id: id(0x38),
+            linked_listening: false,
             expires_at: "2023-11-15T02:13:20Z".parse().unwrap(),
         }),
         position: Some(SavedPosition {

@@ -5,6 +5,8 @@ use super::*;
 /// Current account's management options. Empty when signed in for viewing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogControls {
+    /// Visible Films and Series libraries with anime matching enabled.
+    pub anime_profiles: Vec<String>,
     /// May create a watched private library at the configured server root.
     pub create: bool,
     /// Server-approved ordinary library families.
@@ -104,6 +106,11 @@ impl CatalogSession {
         self.authority.check(current)?;
         let controls = self.controls.as_ref().ok_or(Refusal::Unsupported)?;
         Ok(CatalogControls {
+            anime_profiles: controls
+                .anime_profiles
+                .iter()
+                .map(|id| id.0.to_string())
+                .collect(),
             create: controls.create,
             offline_days: controls.offline_days,
             resume_queue: controls.resume_queue,

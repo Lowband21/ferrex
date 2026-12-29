@@ -11,7 +11,6 @@ use crate::{
 };
 use ferrex_core::player_prelude::{EpisodeID, MediaID};
 use ferrex_player_api::services::api::ApiService;
-use ferrex_player_foundation::repository::RepositoryResult;
 use ferrex_player_playback::update::{
     Neighbor, PlaybackEpisodeNavigator, PlaybackUiShell, PlaybackUpdateContext,
     PlaybackUpdatePort, PlaybackWatchProgressPort, PlaybackWindowEvent,
@@ -57,20 +56,49 @@ type Library = ferrex_player_repository::accessor::Accessor<
     ferrex_player_repository::accessor::ReadOnly,
 >;
 
+type EpisodeSequence = ferrex_core::api::types::catalog::EpisodeSequence;
+
+pub(crate) fn episode_sequence(state: &State) -> Option<&Arc<EpisodeSequence>> {
+    let player = &state.domains.player.state;
+    if activity(state) == Activity::Party
+        || !matches!(
+            player.playback_context,
+            ferrex_player_playback::channel_mode::PlaybackContext::Ordinary
+        )
+    {
+        return None;
+    }
+    player.current_source.as_ref()?.episode_sequence()
+}
+
 struct PlayerEpisodeNavigator {
     accessor: Library,
+    sequence: Option<Arc<EpisodeSequence>>,
     auto_play_next: bool,
     /// An episode whose series could not be loaded by the time it ended.
     unknown_end: Option<EpisodeID>,
 }
 
 impl PlayerEpisodeNavigator {
-    fn beside(
-        &self,
-        current: EpisodeID,
-        find: fn(&Library, EpisodeID) -> RepositoryResult<Option<EpisodeID>>,
-    ) -> Neighbor {
-        match find(&self.accessor, current) {
+    fn beside(&self, current: EpisodeID, forward: bool) -> Neighbor {
+        let result = if let Some(order) = &self.sequence {
+            ferrex_player_media::selectors::ticket_neighbor(
+                &self.accessor,
+                current,
+                order,
+                forward,
+            )
+        } else if forward {
+            crate::domains::media::selectors::next_episode_by_order_with_repo(
+                &self.accessor,
+                current,
+            )
+        } else {
+            crate::domains::media::selectors::previous_episode_by_order_with_repo(
+                &self.accessor, current,
+            )
+        };
+        match result {
             Ok(known) => known.into(),
             Err(_) if self.unknown_end == Some(current) => Neighbor::End,
             Err(_) => Neighbor::Unknown,
@@ -80,17 +108,11 @@ impl PlayerEpisodeNavigator {
 
 impl PlaybackEpisodeNavigator for PlayerEpisodeNavigator {
     fn next_episode(&self, current: EpisodeID) -> Neighbor {
-        self.beside(
-            current,
-            crate::domains::media::selectors::next_episode_by_order_with_repo,
-        )
+        self.beside(current, true)
     }
 
     fn previous_episode(&self, current: EpisodeID) -> Neighbor {
-        self.beside(
-            current,
-            crate::domains::media::selectors::previous_episode_by_order_with_repo,
-        )
+        self.beside(current, false)
     }
 
     fn auto_advance_enabled(&self) -> bool {
@@ -351,9 +373,16 @@ pub fn update_player(
     }
     let legacy_progress =
         crate::domains::ui::playback_ui::ordinary::legacy::capture(state);
+    let sequence = episode_sequence(state).cloned();
+    let stop = sequence.as_ref().is_some_and(|order| {
+        matches!(state.domains.player.state.current_media_id,
+            Some(MediaID::Episode(id)) if order.stop_after.contains(&id.0))
+    });
     let navigator = PlayerEpisodeNavigator {
         accessor: state.domains.ui.state.repo_accessor.clone(),
-        auto_play_next: state.domains.settings.playback.auto_play_next
+        sequence,
+        auto_play_next: !stop
+            && state.domains.settings.playback.auto_play_next
             && activity(state) != Activity::Party,
         unknown_end: series::unknown_end(state),
     };

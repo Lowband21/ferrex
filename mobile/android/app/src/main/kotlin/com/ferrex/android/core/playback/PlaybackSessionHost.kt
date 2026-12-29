@@ -247,6 +247,11 @@ internal class PlaybackSessionHost(
         private set
     private val _state = MutableStateFlow<PlaybackPlayerState>(PlaybackPlayerState.Idle)
     val state = _state.asStateFlow()
+    internal fun episodeSequence(route: PlaybackRouteContract): EpisodeSequence? {
+        if (route != activeRoute || sharedPlayback() || context is ChannelExecutionContext) return null
+        val prepared = (state.value as? PlaybackPlayerState.Ready)?.prepared ?: return null
+        return prepared.episodeSequence.takeIf { prepared.route == route }
+    }
     private val _audioWarning = MutableStateFlow<String?>(null)
     val audioWarning = _audioWarning.asStateFlow()
     private val _note = MutableStateFlow<String?>(null)

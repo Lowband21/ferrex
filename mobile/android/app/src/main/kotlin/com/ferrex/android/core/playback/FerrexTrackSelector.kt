@@ -20,6 +20,7 @@ import com.ferrex.connectivity.FilmStart
 import com.ferrex.presentation.core.*
 import com.ferrex.presentation.ffi.resolvePlaybackAudioRole
 import com.ferrex.presentation.ffi.selectPlaybackTracks
+import com.ferrex.presentation.ffi.selectDialogue
 
 /** Runs before renderers start. Native explicit overrides are applied by Media3 after this policy. */
 internal class FerrexTrackSelector(context: Context,
@@ -31,6 +32,7 @@ internal class FerrexTrackSelector(context: Context,
     @Volatile private var defaults: PlaybackDefaults? = null
     @Volatile private var transferred: PlaybackTrackPreferences? = null
     @Volatile private var film: FilmStart? = null
+    @Volatile private var dialogue: String? = null
     private val manager = context.getSystemService(AudioManager::class.java)
     private val routeChanges = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { outputChanged(); invalidate() }
@@ -40,7 +42,9 @@ internal class FerrexTrackSelector(context: Context,
     private val spatializerChanges = if (Build.VERSION.SDK_INT >= 32) SpatializerChanges(manager, ::invalidate) else null
     init { manager.registerAudioDeviceCallback(routeChanges, Handler(Looper.getMainLooper())) }
 
-    fun prepare(defaults: PlaybackDefaults?, preferences: PlaybackTrackPreferences?, film: FilmStart? = null) {
+    fun prepare(defaults: PlaybackDefaults?, preferences: PlaybackTrackPreferences?, film: FilmStart? = null,
+        dialogue: String? = null) {
+        this.dialogue = dialogue
         this.defaults = defaults
         transferred = preferences
         this.film = film
@@ -113,6 +117,20 @@ internal class FerrexTrackSelector(context: Context,
         // Group identities can change during a metadata refresh without a new prepare call.
         // Read semantic intent from the retained explicit overrides before remapping them.
         val preference = captureTrackIntent(params, transferred, null)
+        // Resolve the stored language pair against this file. Overrides and
+        // transferred track choices belong to the current playback instead.
+        fun Address.trackChoice() = DialogueTrack(id, format.language, format.label,
+            format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+            format.selectionFlags and C.SELECTION_FLAG_FORCED != 0)
+        val preferred = dialogue?.takeIf {
+            chosenAudio == null && chosenText == null && film?.drawn == null &&
+                preference?.audioLanguage == null && preference?.subtitleLanguage == null &&
+                preference?.subtitleMode == null && preference?.subtitlesDisabled != true
+        }?.let { code ->
+            selectDialogue(code,
+                audio.filter { it.playable && audioRole(it.format) !in listOf(AudioTrackRole.COMMENTARY, AudioTrackRole.DESCRIPTION) }.map { it.trackChoice() },
+                candidates.filter { it.playable && it.format.roleFlags and C.ROLE_FLAG_COMMENTARY == 0 }.map { it.trackChoice() })
+        }
         val mode = when {
             preference?.subtitleMode == "auto" -> SubtitleMode.AUTO
             preference?.subtitleMode == "on" -> SubtitleMode.ON
@@ -139,9 +157,11 @@ internal class FerrexTrackSelector(context: Context,
                 a.format.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0, a.playable) },
             currentAudioId = audio.firstOrNull(::selected)?.id,
             currentSubtitleId = text.firstOrNull(::selected)?.id,
-            manualAudioId = chosenAudio, manualSubtitleId = chosenText ?: drawn?.id?.takeIf { settled },
+            manualAudioId = chosenAudio ?: preferred?.audio,
+            manualSubtitleId = chosenText ?: drawn?.id?.takeIf { settled } ?: preferred?.subtitle,
             manualAudioLanguage = preference?.audioLanguage, manualSubtitleLanguage = preference?.subtitleLanguage,
-            manualSubtitlesOff = C.TRACK_TYPE_TEXT in params.disabledTrackTypes ||
+            manualSubtitlesOff = (preferred != null && preferred.subtitle == null) ||
+                C.TRACK_TYPE_TEXT in params.disabledTrackTypes ||
                 (chosenText == null && (preference?.subtitleMode == "off" || preference?.subtitlesDisabled == true)),
         ))
         fun apply(type: Int, id: String?, addresses: List<Address>) {

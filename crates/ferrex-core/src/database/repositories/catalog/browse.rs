@@ -133,7 +133,13 @@ impl PostgresCatalogRepository {
                 SELECT i.library_id,i.id,i.kind,i.title,i.revision
                   FROM ferrex.catalog_entries i
                  WHERE NOT $7 AND i.library_id=$1
-                   AND ($5='' OR strpos(lower(i.title),lower($5))>0)
+                   AND ($5='' OR strpos(lower(i.title),lower($5))>0
+                     OR (i.kind='film.movie' AND i.id IN (
+                         SELECT a.movie_id FROM ferrex.profile_film_aliases a
+                          WHERE a.library_id=$1 AND strpos(lower(a.title),lower($5))>0))
+                     OR (i.kind='tv.series' AND i.id IN (
+                         SELECT a.series_id FROM ferrex.profile_series_aliases a
+                          WHERE a.library_id=$1 AND strpos(lower(a.title),lower($5))>0)))
             ), results AS NOT MATERIALIZED (
                    SELECT e.id, e.kind, e.title, e.revision,
                         CASE WHEN $4::text IN ('recent','resume') THEN -(extract(epoch FROM v.last_play)*1000000)::bigint

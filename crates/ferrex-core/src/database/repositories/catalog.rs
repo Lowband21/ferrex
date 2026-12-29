@@ -34,13 +34,14 @@ pub mod listens;
 mod music_index;
 mod offline;
 mod positions;
+mod profiles;
 mod spoilers;
 pub use music_index::{MusicIndexQuery, MusicRow};
 mod playlists;
 mod queues;
 mod resources;
 mod soundtracks;
-pub use resources::Resource;
+pub use resources::{CueWindow, Resource};
 mod subtitles;
 pub use subtitles::{Companions, TextTrack};
 

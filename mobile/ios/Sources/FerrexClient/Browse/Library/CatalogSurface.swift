@@ -16,6 +16,8 @@ enum LibraryTypeChoice: String, CaseIterable {
 
     init(folder: CatalogFolder) {
         switch folder.family {
+        case "tvshows": self = .series
+        case "movies": self = .movies
         case "music": self = .music
         case "mixed_video": self = .anime
         default: self = .personal
@@ -135,6 +137,17 @@ private extension CatalogTitle {
 }
 
 extension CatalogBrowser.Screen {
+    @MainActor var musicLayout: LibraryGrid.MusicLayout? {
+        guard let titles = page?.titles, !titles.isEmpty,
+              titles.allSatisfy({ $0.kind.hasPrefix("music.") }) else { return nil }
+        let scheme: String
+        if case .children(_, _, let ordering) = visit.route { scheme = ordering }
+        else { scheme = shelf }
+        if ["album", "songs"].contains(scheme),
+           titles.allSatisfy({ $0.kind == "music.recording" }) { return .tracks }
+        return .covers
+    }
+
     @MainActor var feedback: FerrexFeedback? {
         guard let notice else { return nil }
         switch noticeKind {
@@ -221,29 +234,31 @@ struct PersonalLibraryContent: View {
                 Text(ordering(scheme)).font(.headline)
                 Spacer()
             }.padding(12)
-        } else if case .titles = screen.visit.route, !browser.shelves.isEmpty {
+        } else if case .titles = screen.visit.route, !browser.shelves.isEmpty || browser.selected?.family == "tvshows" {
             HStack {
                 TextField("Search this library", text: $query)
                     .textFieldStyle(.roundedBorder).submitLabel(.search)
                     .onSubmit { browse(screen.shelf, screen) }
                 Button("Search") { browse(screen.shelf, screen) }
             }.padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if screen.controls?.resumeQueue == true && canPlay {
-                        Button("Resume queue") { Task { await browser.act(.resumeQueue, shown: screen.visit) } }
-                            .disabled(screen.busy).buttonStyle(.bordered)
-                        Button("Move playback here") { Task { await browser.act(.moveQueue, shown: screen.visit) } }
-                            .disabled(screen.busy).buttonStyle(.bordered)
-                    }
-                    Button("Playlists") { listsShown = true }.buttonStyle(.bordered)
-                    ForEach(browser.shelves, id: \.self) { name in
-                        Button(name == "top" ? "Most played" : name.capitalized) { browse(name, screen) }
-                            .buttonStyle(.bordered)
-                            .tint(screen.shelf == name ? BrowsePalette.accent : BrowsePalette.muted)
-                    }
-                }.padding(.horizontal)
-            }.padding(.vertical, 8)
+            if !browser.shelves.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if screen.controls?.resumeQueue == true && canPlay {
+                            Button("Resume queue") { Task { await browser.act(.resumeQueue, shown: screen.visit) } }
+                                .disabled(screen.busy).buttonStyle(.bordered)
+                            Button("Move playback here") { Task { await browser.act(.moveQueue, shown: screen.visit) } }
+                                .disabled(screen.busy).buttonStyle(.bordered)
+                        }
+                        Button("Playlists") { listsShown = true }.buttonStyle(.bordered)
+                        ForEach(browser.shelves, id: \.self) { name in
+                            Button(name == "top" ? "Most played" : name.capitalized) { browse(name, screen) }
+                                .buttonStyle(.bordered)
+                                .tint(screen.shelf == name ? BrowsePalette.accent : BrowsePalette.muted)
+                        }
+                    }.padding(.horizontal)
+                }.padding(.vertical, 8)
+            }
             if let terms = screen.page?.terms, !terms.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -305,7 +320,7 @@ struct PersonalLibraryContent: View {
             } else if !titles.isEmpty {
                 LibraryGrid(cards: titles.map(\.card), layout: layout, images: images,
                             viewportKey: layout.label, viewports: viewports,
-                            canOpen: { _ in true }, canPlay: { card in
+                            music: screen.musicLayout, canOpen: { _ in true }, canPlay: { card in
                                 canPlay && titles.contains { $0.target.item == card.key && $0.available && ["personal.video", "music.recording", "film.movie", "tv.episode"].contains($0.kind) }
                             }, onPlay: { card in
                                 guard let title = titles.first(where: { $0.target.item == card.key }) else { return }
@@ -318,7 +333,7 @@ struct PersonalLibraryContent: View {
                 LibraryPageButtons(browser: browser, screen: screen)
             } else if !screen.busy {
                 let owner = browser.managed.contains { $0.id == browser.selected?.id }
-                BrowseEmptyState(title: browser.shelves.isEmpty ? "No videos yet" : "No titles in this view",
+                BrowseEmptyState(title: browser.selected?.isPrivate == true ? "No videos yet" : "No titles in this view",
                                  message: owner && screen.controls?.scan == true ? "Scan the folders in Administration under Libraries." : "")
                     .padding(16)
             }
@@ -339,19 +354,21 @@ struct PersonalLibraryContent: View {
         let target = detail.summary.target
         if let album = detail.album { Text(album) }
         if let viewer = detail.media?.viewer {
-            HStack {
-                Button(viewer.favorite ? "Unfavorite" : "Favorite", systemImage: viewer.favorite ? "heart.fill" : "heart") {
-                    Task { await browser.act(.editViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue), shown: screen.visit) }
-                }
-                Menu {
-                    ForEach(0...5, id: \.self) { value in
-                        Button(value == 0 ? "Clear rating" : "\(value) / 5") {
-                            Task { await browser.act(.editViewer(viewer.favorite, UInt8(value), viewer.lyricOffsetMs, viewer.dialogue), shown: screen.visit) }
-                        }
+            if browser.selected?.family != "tvshows" {
+                HStack {
+                    Button(viewer.favorite ? "Unfavorite" : "Favorite", systemImage: viewer.favorite ? "heart.fill" : "heart") {
+                        Task { await browser.act(.editViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue), shown: screen.visit) }
                     }
-                } label: { Label(viewer.rating == 0 ? "Rate" : "\(viewer.rating) / 5", systemImage: "star") }
-            }.buttonStyle(.bordered).disabled(screen.busy)
-            if browser.selected?.family == "mixed_video", let tags = detail.media {
+                    Menu {
+                        ForEach(0...5, id: \.self) { value in
+                            Button(value == 0 ? "Clear rating" : "\(value) / 5") {
+                                Task { await browser.act(.editViewer(viewer.favorite, UInt8(value), viewer.lyricOffsetMs, viewer.dialogue), shown: screen.visit) }
+                            }
+                        }
+                    } label: { Label(viewer.rating == 0 ? "Rate" : "\(viewer.rating) / 5", systemImage: "star") }
+                }.buttonStyle(.bordered).disabled(screen.busy)
+            }
+            if browser.selected?.family == "mixed_video" || browser.selected?.family == "tvshows", let tags = detail.media {
                 let code = viewer.dialogue ?? viewer.inheritedDialogue
                 let choices = dialogueChoices(audio: tags.languages, subtitles: tags.subtitles, saved: code)
                 let current = choices.first(where: { $0.code == code })?.label ?? "Automatic"
@@ -436,10 +453,11 @@ struct PersonalLibraryContent: View {
             }.disabled(screen.busy)
         }
         if let order = catalogPrimaryOrder(available: detail.orderings, preference: detail.media?.viewer?.watchOrder) {
-            if ["tv.series", "tv.franchise"].contains(detail.summary.kind), browser.selected?.family == "mixed_video" {
+            let profile = browser.selected?.family == "tvshows"
+            if ["tv.series", "tv.franchise"].contains(detail.summary.kind), profile || browser.selected?.family == "mixed_video" {
                 let choices = detail.orderings.filter { $0 != "season" && $0 != "extras" }
                 if !choices.isEmpty {
-                    Menu("Play and Up Next · " + ordering(order)) {
+                    Menu((profile ? "Up Next · " : "Play and Up Next · ") + ordering(order)) {
                         ForEach(choices, id: \.self) { choice in
                             Button(ordering(choice)) {
                                 Task { await browser.act(.chooseOrder(choice), shown: screen.visit) }
@@ -448,10 +466,12 @@ struct PersonalLibraryContent: View {
                     }.disabled(screen.busy)
                 }
             }
-            let label = order == "album" ? "Play album" : order == "episode" ? "Play season" : "Play " + ordering(order).lowercased()
-            Button(label, systemImage: "play.fill") {
-                Task { await browser.act(.order(order), shown: screen.visit) }
-            }.buttonStyle(.borderedProminent).disabled(!canPlay || screen.busy)
+            if !profile {
+                let label = order == "album" ? "Play album" : order == "episode" ? "Play season" : "Play " + ordering(order).lowercased()
+                Button(label, systemImage: "play.fill") {
+                    Task { await browser.act(.order(order), shown: screen.visit) }
+                }.buttonStyle(.borderedProminent).disabled(!canPlay || screen.busy)
+            }
         }
         ForEach(detail.orderings, id: \.self) { scheme in
             Button(ordering(scheme), systemImage: "list.bullet") {
@@ -465,7 +485,8 @@ struct PersonalLibraryContent: View {
         let title = detail.summary
         let audio = title.kind == "music.recording" && detail.media?.video != true
         let action = catalogAction(kind: title.kind, available: title.available, audio: true, video: true)
-        let playable = canPlay && detail.choices.contains { $0.playable } && (!browser.shelves.isEmpty || action == .video || action == .audio)
+        let playable = canPlay && detail.choices.contains { $0.playable } && (!browser.shelves.isEmpty || action == .video || action == .audio ||
+            (browser.selected?.family == "tvshows" && action == .viewing))
         return PageScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let key = title.poster {
@@ -548,7 +569,8 @@ struct PersonalPlayback: View {
                 notes: screen.detail?.media, privateFolder: browser.selected?.isPrivate == true,
                 order: screen.order, send: { command in
                     Task { await browser.act(command, shown: screen.visit) }
-                }, minimize: minimize,
+                }, saveTiming: { await browser.saveTiming($0, visit: screen.visit, player: player) },
+                minimize: minimize,
                 back: { Task { await browser.act(.back, shown: screen.visit) } }, revoke: {
                     if browser.screen.playback === player { browser.revoke() }
                 })

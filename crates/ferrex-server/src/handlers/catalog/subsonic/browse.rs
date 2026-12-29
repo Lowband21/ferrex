@@ -120,7 +120,9 @@ fn named(row: &MusicRow) -> Value {
             value["type"] = json!("music");
             value["mediaType"] = json!("song");
             value["isVideo"] = json!(false);
-            value["size"] = json!(row.byte_len);
+            if let Some(len) = row.byte_len {
+                value["size"] = json!(len);
+            }
             value["duration"] =
                 json!(row.duration_ms.unwrap_or_default() / 1000);
             value["contentType"] = json!(mime);
@@ -310,13 +312,14 @@ async fn lyrics(state: &AppState, g: &Grant, track: Uuid) -> Reply<Value> {
         .music_lyrics(&g.corpus, g.library, track)
         .await
         .map_err(|_| 70_u16)?;
-    let structured:Vec<_> = lyrics.into_iter().map(|lyrics| {
+    let structured:Vec<_> = lyrics.into_iter().map(|track| {
+        let lyrics=track.sheet;
         let lines:Vec<_> = lyrics.lines.iter().enumerate().map(|(i,line)| {
             let mut value=json!({"value":line.text});
             if let Some(ms)=lyrics.seek_to(i,0) { value["start"]=json!(ms); }
             value
         }).collect();
-        json!({"lang":"und","synced":lyrics.lines.first().is_some_and(|l|l.at_ms.is_some()),"line":lines})
+        json!({"lang":track.language,"synced":lyrics.lines.first().is_some_and(|l|l.at_ms.is_some()),"line":lines})
     }).collect();
     Ok(json!({"lyricsList":{"structuredLyrics":structured}}))
 }

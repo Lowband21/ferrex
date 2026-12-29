@@ -61,8 +61,9 @@ Records/
 
 - Use album, album artist, track, disc and compilation tags. Ferrex reads ID3v2.3/2.4, Vorbis comments in FLAC, Ogg Vorbis and Opus, iTunes MP4 metadata and APEv2 text fields alongside the stream probe. Keep separate artist values when tagging a collaboration. Slashes and ampersands can be part of a name. Give separate editions distinct MusicBrainz release IDs when possible. For untagged release IDs, grouping uses the album folder and release tags. A CD or Disc folder can sit below the album. A recording can occur on several releases. Give two issues of the same album distinct release IDs and the same MusicBrainz release group ID. Open an album to compare editions while keeping each track list and cover separate.
 - Use a picture embedded in a track or local cover art, such as `cover.jpg` beside the media. For a multi-disc release, put a shared cover in the album folder or give each disc its own art. Use **Review** to choose a preferred cover from the files.
-- Supply lyrics in a same-stem UTF-8 `.lrc` or `.txt` file. Local lyrics take priority over embedded lyrics, including ID3 synchronized lyrics timed in milliseconds. Timed lines can be selected to seek. Check offsets after seeking or switching recordings. A cue sheet supplies indexes for seeking inside the source recording.
+- Supply lyrics in a same-stem UTF-8 `.lrc` or `.txt` file. Local lyrics take priority over embedded lyrics, including ID3 synchronized lyrics timed in milliseconds. Timed lines can be selected to seek. Check offsets after seeking or switching recordings.
 - Use local paths in M3U or M3U8. Paths must resolve to imported files in the same root. Repeated entries keep their order. Edit the original file to change an imported playlist. Saved and smart playlists belong to the viewer. To follow a tag, select a category and name, open Playlists and save a smart playlist. Matching songs and regular story episodes update after a rescan. A language filter checks each episode before including it.
+- In the album and song lists on desktop or phone, select a track name for details or use its play control. The first numbers give disc and track, then running time, when available. Start playback from the album details for the whole release, including tracks beyond the current page.
 - **Listen** plays audio. Open the linked video to watch it. Standalone videos appear under Videos. Add the following small file beside each member of a pair. For Music, keep the original extension before `.ferrex.json`.
 
 ```json
@@ -71,7 +72,13 @@ Records/
 
 The recording value is a library-local identifier of your choice. Use the same value for related versions. Leave `same_timeline` false for a performance with an introduction or a different cut. Switching at the current time requires an explicit match on both files and durations within 250 milliseconds. Other versions start independently.
 
+During live playback, **Versions** lists the available alternatives. **Watch here** and **Listen here** carry the clock between verified presentations. On a compatible server, they keep one listening session, credit the first item you played and update just this occurrence in the running queue. Playing the video separately starts its own session. A linked video with no lyrics can show sheets from a single verified recording. Multiple possible sources leave the choice unresolved. For independent edits, choosing the original again returns to its paused position while the same queue entry is current. Exit a party before changing versions.
+
 **Listen** starts the selected track from the beginning. Use **Resume track** for a paused song. Switching to a separate video edit preserves the paused track and its place in the album. Choose the linked recording again to return. With a verified shared timeline the switch follows the current time in either direction.
+
+Open the queue while listening to move or remove an entry. In a long queue use **Earlier** or **Later** to browse, then **Now playing** to return. **Play next** on a queued entry moves that exact occurrence. On iPhone swipe the entry to the right to see this option. On Android use **Edit**. **Undo queue edit** reverses your last addition, removal or move. It also works for a whole album added at once. If one of the additions is playing, choose another entry first. Shuffling or restoring the order clears Undo. These edits leave saved playlists alone.
+
+For a live Music queue, open **Sleep timer** from the queue. A timed pause works while the player is minimized and leaves your place ready to resume. **Finish this item** allows the current entry to end, even if repeat is on, and prevents the next entry from starting. Choosing another queue entry yourself cancels that setting. Timers stay on the playing device and end when you close the queue.
 
 **Resume queue** on a library reopens the last unfinished playback order for your account, including repeat mode, duplicate songs and the original order before shuffling. The server refreshes availability when reopening. A full sign-in is required. Starting on a second device gives it an independent queue. Stop playback on the first device if you want to hear only one output. Keep playlists for orders you want to retain permanently.
 
@@ -85,13 +92,27 @@ Choose **Spectrum** in the listening screen to see the levels from decoded audio
 
 **Original** sends the source to the player. The device must support its container and codec. For a limited connection, select stereo AAC at 128 or 256 kbps before playing. The first request prepares a seekable file. Allow extra time and free space in the conversion cache. Ferrex can run two audio conversions at once and keeps up to eight temporary outputs of 256 MiB each. Very long tracks can exceed the size or time limit. Select Original to retry. Keep the originals even when playback normally uses AAC.
 
+To choose between translations, put language files such as `Recording.fr.lrc` and `Recording.ja-Latn.lrc` alongside `Recording.flac`. For two files with the same stem, use the full name, for example `Recording.flac.fr.lrc`. Select **Language** or the globe in the player. Each sheet keeps its own lines, word timings and offset. To display two lines together in a single sheet, give both the same timestamp. On desktop, choose **Browse lyrics** to read ahead while the music continues. **Follow along** returns to the current line. Choosing a timed line also resumes tracking. These controls work on downloaded music. During online playback, adjust the timing in 100 millisecond steps and choose **Save timing** to remember the offset for your account on this recording. The adjustment applies to all its languages. Renew an existing download to pick up saved changes.
+
+The primary sheet and up to six additional languages share a size limit with the other local tags. Ferrex reads UTF-8 files up to 64 KiB apiece. Use a short language tag and leave the default untagged. A recording without an untagged sheet or embedded lyrics uses the first available language. The [OpenSubsonic lyrics response](https://opensubsonic.github.io/docs/responses/structuredlyrics/) also carries the available sheets.
+
+### Play a disc image as tracks
+
+Keep a UTF-8 CUE sheet beside the image. Use the same stem or one sheet in the folder. Each `FILE` must name a sibling file exactly. Two or more ordered audio tracks with valid `INDEX 01` starts and a known sample rate create separate songs. Each starts at its own index and ends at the next index or the end of the file. An `INDEX 00` lead-in stays with the preceding track. Plain text for an entire disc cannot be assigned to individual songs. Timed lyrics use the disc clock and are adjusted for each track.
+
+Search, albums, playlists, downloads and Music Assistant use the individual tracks. Every M3U entry for the disc expands to the current tracks in order, including repeated entries. Edits to the sheet update imported playlists. A personal playlist keeps the exact tracks you saved. The original file stays intact. Original quality for a disc track uses a temporary FLAC file made from the decoded interval. The AAC options use the same interval. The first request needs time and space for conversion. For unusually long tracks, check the conversion limits above.
+
+A title or performer change preserves the listen count and saved position. Changing an index creates new listening records for the affected intervals. Removing the sheet restores the full recording. Reinstating the original intervals restores their saved history. A player needs to reopen an interval after it has been withdrawn. Listening exports carry a `cue` field for each disc track. It gives the inclusive `first_frame` and, except for the last track, the exclusive `after_frame` at 75 frames per second. Import requires matching boundaries. Referring to the entire file cannot transfer history to one track.
+
 ### Edit tags without losing listening history
 
-On first import, Ferrex reads the audio of individual recordings up to 256 MiB to recognize tag edits. Allow time for the extra reads over a network share. It compares FLAC frames and stream information or MP3 data without the outer tags. On a Linux server it can also compare decoded samples for other audio containers. Each comparison has a 30-second budget. An unchanged file uses cached information.
+On first import, Ferrex reads each recording to recognize tag edits, including full disc images. Allow time for the extra reads over a network share. It compares FLAC frames and stream information or MP3 data without the outer tags. On a Linux server it can also compare decoded samples for other audio containers. Each verification has a time limit of 30 seconds to 10 minutes, depending on file size. A timeout leaves the file without proof for automatic history retention. An unchanged file uses cached information.
 
-When the complete audio matches and its format, duration and recording identifiers agree, editing tags at the same path keeps the track, history and playlist entries. Reopen active playback after a change.
+When the complete audio matches and its format, duration and recording identifiers agree, editing tags at the same path keeps the track, history and playlist entries. A watch event for an audio file also triggers verification if an editor kept the original size and timestamp. A routine scan reuses the cached result for an unchanged file. If the share does not deliver watch events, make sure the editor updates modification times. Reopen active playback after a change.
 
-If Ferrex cannot verify the change, it keeps the old track unavailable. For an audio replacement within 250 ms of the original duration, search for **changed file** in **Review**. Select one, choose **Preview keeping this recording’s history** and check the proposed file. Apply only if both files are the same recording. Scan the library again. Another change requires another review. You can withdraw confirmation before the scan. For a different recording, keep the new file at an unused path. Avoid reusing a previous track’s name for unrelated music.
+When a file moves, Ferrex checks the previous location and a unique filesystem identifier. An in-place tag edit followed by a rename can preserve history on a filesystem that keeps this identifier. The previous location must be gone and the complete recording must still match. Copies, hard links at a second path and moves to another drive are independent. To retag and move a recording using an editor that replaces files, scan after retagging, before moving it.
+
+If Ferrex cannot verify a change at the same path, it keeps the old track unavailable. For an audio replacement within 250 ms of the original duration, search for **changed file** in **Review**. Select one, choose **Preview keeping this recording’s history** and check the proposed file. Apply only if both files are the same recording. Scan the library again. Another change requires another review. You can withdraw confirmation before the scan. For a different recording, keep the new file at an unused path. Avoid reusing a previous track’s name for unrelated music.
 
 ### Share future plays with ListenBrainz
 
@@ -134,7 +155,7 @@ To convert another program’s export, save a UTF-8 JSON file in the following f
 }
 ```
 
-The optional MusicBrainz identifiers are `release_track_id`, `recording_id` and `release_id`. Prefer a release-track ID. A path is relative to a root of the selected library. Replace an old NAS prefix with the corresponding relative path. Both slash styles work. Ferrex compares the path to its inventory and never opens a supplied path. Absolute paths, network addresses and traversal are rejected. Where IDs and paths are absent, include title, artist, album and any disc and track numbers. Ambiguous entries need clearer evidence. Ratings run from 1 to 5 with 0 for unrated. Playlists reference recording indexes starting at 0. An archive is limited to 16 MiB, 60,000 recordings and 1,024 playlists.
+The optional MusicBrainz identifiers are `release_track_id`, `recording_id` and `release_id`. Prefer a release-track ID. A path is relative to a root of the selected library. Replace an old NAS prefix with the corresponding relative path. Both slash styles work. Ferrex compares the path to its inventory and never opens a supplied path. Absolute paths, network addresses and traversal are rejected. Where IDs and paths are absent, include title, artist, album and any disc and track numbers. Ambiguous entries need clearer evidence. Ratings run from 1 to 5 with 0 for unrated. Playlists reference recording indexes starting at 0. One archive can hold up to 16 MiB, 60,000 recordings and 1,024 playlists. The receiving library can be larger. When a full song list would exceed the limit, Ferrex exports only songs with plays, ratings, favorites or personal playlist entries. If that set is still too large, the export fails without dropping any of your listening data. Keep a database backup for a full migration.
 
 ### Try Android Auto with an active listening session
 
@@ -179,9 +200,35 @@ The device keeps encrypted media, local timing data, playback positions and unse
 
 A later position saved on another device wins a conflict. An eligible offline listen can still count. Finish playback and reconnect before signing out to send pending progress.
 
+If a source disappears or a disc is recut, its unsent plays can remain pending. Ferrex keeps them in order and continues syncing other titles. On reconnect it retries waiting plays with their original IDs. Restoring the exact source may help. A removed permit or a different cut cannot transfer its listens to a replacement. Access changes and connection failures stop the sync until Ferrex can check the account again.
+
 ## Anime
 
 For a collection that already uses **Films** and **Series**, turn on anime matching in each library you want to use. Provider lookup gains release-name evidence while existing library identities and watch state stay in place. Keep those folders where they are.
+
+### Order a series you already have
+
+On a Series library with anime matching enabled, scan once and choose **Anime orders** in that library’s header. Pick a series and use **Up Next** to select the order. **Standard view** returns to the regular library. Each viewer can choose independently. The episodes still play through the same video player and use the same watch history.
+
+For example, if a release file is named `[Studio] Harbor - 013v2 [1080p].mkv`, put this beside it in `[Studio] Harbor - 013v2 [1080p].ferrex.json`.
+
+```json
+{ "season": 2, "episode": "1", "absolute": "13", "chronological": 3 }
+```
+
+To search an existing series by another name, add `originaltitle`, `alternatetitle` or `romanizedtitle` to its `tvshow.nfo`, or use `aliases` in a release sidecar. Scan the library to update those names in Search and **Anime orders**. Search results still point to the existing series.
+
+For an existing Series episode, the same file can also supply a `markers` list with `kind`, `start_ms` and `end_ms`. Use times from the whole file. After scanning, **Skip opening**, **Skip ending** and **Skip recap** appear during those intervals on the regular player. Ferrex checks the probed file duration and the player clock. It ignores conflicting times, a missing duration and a skip to the very end. A gap or renumbering never transfers markers to a different file.
+
+An exact local number can resolve an absolute release without an online numbering service. Check that any NFO and local hints agree. An ambiguous fractional recap needs an explicit provider coordinate. The labels in this file can order episodes independently of their playback keys. Editing only a sort field and rescanning preserves the provider match, original file and completions. Use the ordinary matching tools for an identity correction. In a Films library, a file-specific title and release date can guide an unmatched film while existing identifiers, local NFO names and confirmed matches keep priority.
+
+Story and broadcast use the normal episode numbers where no sort key exists. Add `order`, `broadcast`, `disc_order`, `absolute`, `chronological` or `released` to give an episode a place. Unnumbered extras and optional episodes stay out of Up Next unless placed explicitly. An in-progress resume takes priority. Home, channel creation and the connected remote read the same saved preference. When you start playback, Ferrex sends that viewer’s order with the normal playback ticket. The player matches it against the episodes it has loaded from this series. If that list is incomplete, refresh the library before using Next. A series with more than 8,192 eligible episodes uses single-item playback. Desktop and Android pause automatic advancement across a numbering gap in aired order or between two placements of the same file. Manual Next on a connected remote follows this series even if another accessible library carries the same show. Existing channel sessions keep their published lineup. The Series profile uses the normal player’s treatment of combined files. The interval and alternate-cut options below apply to the mixed library.
+
+In **Anime orders**, each viewer can also choose a series language preference independently of the order. For example, choose Japanese with English subtitles or English with signs and songs. The player uses the languages and labels on each episode’s available tracks. If the dub is missing, it looks for full subtitles. A manual choice for the current session takes priority. Choose **Automatic** to return to account defaults.
+
+For an existing Films library, use the film’s own NFO or `aliases` in its `.ferrex.json` file to add searchable release names. Ferrex keeps the provider match and displays its usual title. Removing the names and rescanning removes them from search.
+
+### Films and series together
 
 For a new mixed collection choose **Anime**. Ferrex reads local release names, tags, chapters, `tvshow.nfo`, item NFO and optional JSON. Keep series in named folders. Use explicit seasons such as `Season 2` and `S02E01` where available. Check the classification of films, numbered specials and multi-episode files in **Review**. A file with multiple episodes and no verified boundaries plays as one file.
 
@@ -289,6 +336,12 @@ When two adjacent, whole-number episodes jump forward in a regular season, look 
 Set the same `episode_key` on each version of **one episode within the library**. For example, two sidecars can use `"episode_key":"crossing-013"` with `"cut":"Broadcast"` and `"cut":"Disc"`. Use a different key for every other episode, even in another series. Review exposes the same fields. A confirmed Shoko match supplies an AniDB episode key. A number or similar name alone never groups two files.
 
 Set `"preferred_cut":true` on one copy to choose it for generated watch orders. Available releases come first, then preference and release version. Open the details to see the other cuts. Finishing any version counts for the episode. Each version keeps its own resume point. Set a matching `timeline` string only for releases verified to share the exact clock. Even then, Ferrex requires the lengths to agree within 250 milliseconds before offering to switch in place. A different edit starts at its own beginning when switching. Very large groups of more than 17 files stay visible individually so you can repair them.
+
+### Skip themes during playback
+
+**Skip opening**, **Skip ending** and **Skip recap** work on the current episode’s timestamps. **Auto-skip themes** starts off. Enable it on the desktop playback controls or in the mobile or TV queue for a connected Anime session. It stays with this queue and has no control over a watch party.
+
+Automatic skips use the first normal entry into a marked opening or ending. They leave a recap, preview and post-credit scene alone. A rewind lets you watch a skipped theme. A theme that overlaps another marker, runs for less than 10 seconds or more than three minutes, or ends within two seconds of the end of the video remains a manual choice.
 
 ### Find and correct skip times
 

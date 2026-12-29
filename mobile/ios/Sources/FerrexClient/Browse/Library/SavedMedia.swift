@@ -57,6 +57,9 @@ actor SavedFiles {
     }
     func cover(_ key: String) throws -> Data? { try storage.cover(key: key) }
     func pending() throws -> CatalogOfflineEvent? { try storage.pending() }
+    func deferUnavailable(_ id: String, _ status: UInt16) throws {
+        try storage.deferUnavailable(operationId: id, status: status)
+    }
     func acknowledge(_ receipt: CatalogSync) throws { try storage.acknowledge(receipt: receipt) }
 }
 
@@ -203,13 +206,29 @@ final class DeviceDownloads {
                 let connection = try CatalogConnection(data: client, session: session)
                 let directory = try await self.reconcile(connection, ready)
                 await self.refresh(ready, self.page)
+                var deferred = false
                 while let report = try await ready.pending() {
                     try Task.checkCancellation()
                     guard self.files === ready else { return }
                     let request = try directory.synchronize(current: connection.grant, sample: report)
-                    let answer = try await connection.send(request)
-                    guard case .synced(let receipt) = answer.value else { throw NativeRequestError.undecodable }
-                    try await ready.acknowledge(receipt)
+                    do {
+                        let answer = try await connection.send(request)
+                        try Task.checkCancellation()
+                        try connection.data.requireCurrent(connection.session)
+                        guard self.files === ready else { return }
+                        guard case .synced(let receipt) = answer.value else { throw NativeRequestError.undecodable }
+                        try await ready.acknowledge(receipt)
+                    } catch NativeRequestError.http(let status) {
+                        try Task.checkCancellation()
+                        try connection.data.requireCurrent(connection.session)
+                        guard self.files === ready else { return }
+                        guard let code = UInt16(exactly: status) else { throw NativeRequestError.undecodable }
+                        try await ready.deferUnavailable(report.operationId, code)
+                        deferred = true
+                    }
+                }
+                if deferred, self.files === ready, !Task.isCancelled {
+                    self.notice = "Some plays are waiting for unavailable media. Reconnect to retry."
                 }
             } catch {
                 guard self.files === ready, !Task.isCancelled else { return }
@@ -222,7 +241,9 @@ final class DeviceDownloads {
         let answer = try await connection.send(CatalogRequestHandle.directory(grant: connection.grant))
         guard case .directory(let directory) = answer.value else { throw NativeRequestError.undecodable }
         let folders = try directory.libraries(current: connection.grant)
-        let enabled = folders.filter { $0.family == "music" || $0.family == "mixed_video" }.map(\.id)
+        let enabled = folders.filter {
+            $0.enabled && !$0.isPrivate && ($0.family == "music" || $0.family == "mixed_video")
+        }.map(\.id)
         let controls = try directory.controls(current: connection.grant)
         try await files.refresh(connection.grant, enabled, controls.offlineDays)
         try connection.data.requireCurrent(connection.session)

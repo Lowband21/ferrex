@@ -24,9 +24,23 @@ pub struct CatalogSlot {
     pub title: CatalogTitle,
 }
 
+/// Transient reader preferences for an explicit same-clock switch.
+/// Resolve by language on the new sheet since its position can differ.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogLyricSelection {
+    /// Selected language, or the primary sheet.
+    pub language: Option<String>,
+    /// Local timing adjustment in milliseconds.
+    pub adjustment_ms: i32,
+    /// Whether the sheet was visible before the switch.
+    pub visible: bool,
+}
+
 /// All rendering information for one bounded row window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogWindow {
+    /// First represented occurrence in the audible order, zero-based.
+    pub start: u32,
     /// Rows in audible order.
     pub rows: Vec<CatalogSlot>,
     /// Total rows, including those outside this window.
@@ -37,8 +51,43 @@ pub struct CatalogWindow {
     pub current: Option<u64>,
     /// Whether the order differs by a requested shuffle.
     pub shuffled: bool,
+    /// The last queue edit can be reversed without changing the active item.
+    pub can_undo: bool,
+    /// Local timer preset. Zero means finish this occurrence, None cancels.
+    pub sleep_minutes: Option<u32>,
+    /// The viewer opted this local queue into automatic theme skips.
+    pub skip_themes: bool,
+    /// Only for the current occurrence after an explicit switch.
+    pub reading: Option<CatalogLyricSelection>,
     /// End-of-track behavior.
     pub repeat: CatalogRepeat,
+}
+
+// Retain at most one removed title. Appending a whole album needs just
+// two serials. None of this local editing history travels with a Move.
+#[derive(Clone)]
+enum Inverse {
+    Added {
+        after: u64,
+    },
+    Removed {
+        row: Box<CatalogSlot>,
+        at: usize,
+        original: Option<usize>,
+    },
+    Moved {
+        number: u64,
+        from: usize,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Sleep {
+    End,
+    Pause {
+        minutes: u32,
+        at: std::time::Instant,
+    },
 }
 
 /// All changes apply to occurrences. Replacing the verified login discards
@@ -52,6 +101,11 @@ pub struct CatalogLineup {
     pub(super) repeat: CatalogRepeat,
     pub(super) resume: super::queues::Restart,
     return_to: Option<(u64, CatalogTarget, u64)>,
+    inverse: Option<Inverse>,
+    sleep: Option<Sleep>,
+    skip_themes: bool,
+    reading: Option<CatalogLyricSelection>,
+    browsing: Option<usize>,
 }
 
 impl CatalogLineup {
@@ -66,6 +120,7 @@ impl CatalogLineup {
     /// The window is bounded independently of the source.
     pub fn window(&self, start: u32, limit: u32) -> CatalogWindow {
         CatalogWindow {
+            start: start.min(self.rows.len() as u32),
             rows: self
                 .rows
                 .iter()
@@ -78,7 +133,28 @@ impl CatalogLineup {
             total: self.rows.len() as u32,
             repeat: self.repeat,
             shuffled: self.original.is_some(),
+            can_undo: self.can_undo(),
+            skip_themes: self.skip_themes,
+            reading: self.reading.clone(),
+            sleep_minutes: self.sleep.map(|timer| match timer {
+                Sleep::End => 0,
+                Sleep::Pause { minutes, .. } => minutes,
+            }),
         }
+    }
+
+    /// Queue browsing is local UI state. It must neither move playback nor
+    /// invalidate an already authorized next track.
+    pub fn queue_page(&self) -> Option<CatalogWindow> {
+        const PAGE: usize = 40;
+        let last = self.rows.len().checked_sub(1)?;
+        let focus = self.browsing.unwrap_or(self.index).min(last);
+        Some(self.window((focus / PAGE * PAGE) as u32, PAGE as u32))
+    }
+
+    /// Focus a queue page by absolute offset. None follows Now Playing.
+    pub fn browse_queue(&mut self, offset: Option<u32>) {
+        self.browsing = offset.map(|n| n as usize);
     }
 
     /// Add an ordered page. Reject the whole edit on a bad target, a
@@ -127,15 +203,32 @@ impl CatalogLineup {
             };
             original.splice(pos..pos, slots.iter().map(|v| v.number));
         }
+        self.inverse = None;
         self.rows.splice(at..at, slots);
         self.resume.changed();
+        true
+    }
+
+    /// A viewer addition is a single undoable edit, including a whole album.
+    /// Loading pages of the initial queue uses insert instead.
+    pub fn enqueue(&mut self, titles: Vec<CatalogTitle>, next: bool) -> bool {
+        let after = self.serial;
+        if !self.insert(titles, next) {
+            return false;
+        }
+        if after > 0 {
+            self.inverse = Some(Inverse::Added { after });
+        }
         true
     }
 
     /// Enqueue every occurrence in order, preserving duplicates and assigning
     /// fresh identities. A failed edit cannot leave half an album in the queue.
     pub fn extend_from(&mut self, source: &Self, next: bool) -> bool {
-        self.insert(source.rows.iter().map(|s| s.title.clone()).collect(), next)
+        self.enqueue(
+            source.rows.iter().map(|s| s.title.clone()).collect(),
+            next,
+        )
     }
 
     /// Leave the album cursor in place while watching a related cut.
@@ -147,23 +240,115 @@ impl CatalogLineup {
         to: &super::CatalogRelated,
         clock: u64,
     ) -> u64 {
-        if to.same_timeline {
-            self.return_to = None;
-            return clock;
-        }
         let Some(current) = self.current() else {
-            return 0;
+            return if to.same_timeline { clock } else { 0 };
         };
-        if &current.title.target == from {
-            self.return_to = Some((current.number, from.clone(), clock));
-        } else if self.return_to.as_ref().is_some_and(|(n, target, _)| {
+        if self.return_to.as_ref().is_some_and(|(n, target, _)| {
             current.number == *n
                 && target.library == from.library
                 && target.item == to.item
         }) {
             return self.return_to.take().map_or(0, |(_, _, ms)| ms);
         }
+        if to.same_timeline {
+            return clock;
+        }
+        if &current.title.target == from {
+            self.return_to = Some((current.number, from.clone(), clock));
+        }
         0
+    }
+
+    /// Select a specific cut from the running player. Preserve the occurrence
+    /// number and any other copy of this title, including in a shuffled order.
+    /// A different edit is a side trip and keeps the original occurrence.
+    pub fn switch_cut(
+        &mut self,
+        plan: &super::OpenedCatalogItem,
+        from: &CatalogTarget,
+        to: &super::CatalogRelated,
+        clock: u64,
+        reading: Option<CatalogLyricSelection>,
+    ) -> u64 {
+        let ms = self.switch_time(from, to, clock);
+        self.reading = None;
+        if !to.same_timeline
+            || self.current().is_none_or(|slot| &slot.title.target != from)
+            || from.reference().ok() != Some(plan.plan.manifest.target)
+            || from.item == to.item
+        {
+            return ms;
+        }
+        self.reading = reading.filter(|v| {
+            v.adjustment_ms.unsigned_abs() <= 30_000
+                && v.language.as_ref().is_none_or(|s| s.len() <= 64)
+        });
+        let row = &mut self.rows[self.index].title;
+        row.target.item.clone_from(&to.item);
+        row.title.clone_from(&to.title);
+        row.cover_path = None;
+        row.byline = None;
+        self.resume.changed();
+        if plan.plan.manifest.kind == super::ItemKind::Recording
+            && let Some(lease) =
+                plan.plan.lease.as_ref().filter(|l| l.linked_listening)
+        {
+            self.resume.switch(lease.id, ms);
+        }
+        ms
+    }
+
+    /// Local to the running order. Never follows a Move or a saved list.
+    pub fn set_skip_themes(&mut self, enabled: bool) {
+        self.skip_themes = enabled;
+    }
+
+    /// This is a request, never authorization to steer a shared player.
+    pub fn skip_themes(&self) -> bool {
+        self.skip_themes
+    }
+
+    /// Arm this output only. Do not persist or transfer a bedtime choice.
+    /// Stop after this item uses the normal end and completion reporting.
+    pub fn set_sleep(&mut self, minutes: Option<u32>) -> bool {
+        self.arm(minutes, std::time::Instant::now())
+    }
+
+    fn arm(&mut self, minutes: Option<u32>, now: std::time::Instant) -> bool {
+        if minutes.is_some() && self.current().is_none() {
+            return false;
+        }
+        self.sleep = match minutes {
+            None => None,
+            Some(0) => Some(Sleep::End),
+            Some(minutes @ (15 | 30 | 60)) => Some(Sleep::Pause {
+                minutes,
+                at: now
+                    + std::time::Duration::from_secs(u64::from(minutes) * 60),
+            }),
+            _ => return false,
+        };
+        true
+    }
+
+    /// Called by the playback owner, even when the controls are closed.
+    /// Exactly one tick pauses a timed queue. Resume remains manual.
+    pub fn take_sleep_pause(&mut self) -> bool {
+        self.due(std::time::Instant::now())
+    }
+
+    fn due(&mut self, now: std::time::Instant) -> bool {
+        if matches!(self.sleep, Some(Sleep::Pause { at, .. }) if now >= at) {
+            self.sleep = None;
+            return true;
+        }
+        false
+    }
+
+    fn clear_end(&mut self) {
+        if matches!(self.sleep, Some(Sleep::End)) {
+            self.sleep = None;
+        }
     }
 
     /// A choice is always a particular repeat, never a title search.
@@ -172,7 +357,10 @@ impl CatalogLineup {
             .rows
             .iter()
             .position(|r| r.number == number && r.title.available)?;
+        self.clear_end();
+        self.browsing = None;
         self.return_to = None;
+        self.reading = None;
         Some(self.rows[self.index].title.target.clone())
     }
 
@@ -197,6 +385,7 @@ impl CatalogLineup {
         }
         self.index = index;
         self.return_to = None;
+        self.reading = None;
         true
     }
 
@@ -208,11 +397,19 @@ impl CatalogLineup {
         automatic: bool,
     ) -> Option<CatalogTarget> {
         self.index = self.destination(previous, automatic)?;
+        if !automatic {
+            self.browsing = None;
+        }
+        self.clear_end();
         self.return_to = None;
+        self.reading = None;
         Some(self.rows[self.index].title.target.clone())
     }
 
     fn destination(&self, previous: bool, automatic: bool) -> Option<usize> {
+        if automatic && matches!(self.sleep, Some(Sleep::End)) {
+            return None;
+        }
         if automatic && self.repeat == CatalogRepeat::One {
             return self
                 .current()
@@ -263,7 +460,15 @@ impl CatalogLineup {
         if i == self.index {
             return false;
         }
-        self.rows.remove(i);
+        let row = self.rows.remove(i);
+        self.inverse = Some(Inverse::Removed {
+            row: Box::new(row),
+            at: i,
+            original: self
+                .original
+                .as_ref()
+                .and_then(|order| order.iter().position(|n| *n == number)),
+        });
         self.resume.changed();
         if i < self.index {
             self.index -= 1;
@@ -284,9 +489,27 @@ impl CatalogLineup {
         let Some(to) = self.rows.iter().position(|v| v.number == target) else {
             return false;
         };
-        if from == to {
+        self.relocate(number, from, to)
+    }
+
+    /// Move this occurrence, including a previously played one. It keeps
+    /// its identity and any duplicate elsewhere in the queue stays put.
+    pub fn play_next(&mut self, number: u64) -> bool {
+        let Some(from) = self.rows.iter().position(|s| s.number == number)
+        else {
+            return false;
+        };
+        if from == self.index || !self.rows[from].title.available {
             return false;
         }
+        self.relocate(number, from, self.index + 1)
+    }
+
+    fn relocate(&mut self, number: u64, from: usize, to: usize) -> bool {
+        if from == to || from + 1 == to {
+            return false;
+        }
+        self.inverse = Some(Inverse::Moved { number, from });
         let current = self.rows[self.index].number;
         let moved = self.rows.remove(from);
         self.resume.changed();
@@ -299,9 +522,61 @@ impl CatalogLineup {
         true
     }
 
+    fn can_undo(&self) -> bool {
+        match (&self.inverse, self.current()) {
+            (Some(Inverse::Added { after }), Some(current)) => {
+                current.number <= *after
+            }
+            (Some(_), Some(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// Reverse exactly one successful edit. Never remove or restart the
+    /// decoder's current occurrence, even if the item appears several times.
+    pub fn undo(&mut self) -> bool {
+        if !self.can_undo() {
+            return false;
+        }
+        let current = self.rows[self.index].number;
+        match self.inverse.take() {
+            Some(Inverse::Added { after }) => {
+                self.rows.retain(|slot| slot.number <= after);
+                if let Some(original) = &mut self.original {
+                    original.retain(|n| *n <= after);
+                }
+            }
+            Some(Inverse::Removed { row, at, original }) => {
+                if let (Some(order), Some(i)) = (&mut self.original, original) {
+                    order.insert(i, row.number);
+                }
+                self.rows.insert(at, *row);
+            }
+            Some(Inverse::Moved { number, from }) => {
+                let Some(at) =
+                    self.rows.iter().position(|s| s.number == number)
+                else {
+                    return false;
+                };
+                let row = self.rows.remove(at);
+                self.rows.insert(from, row);
+            }
+            None => return false,
+        }
+        self.index = self
+            .rows
+            .iter()
+            .position(|r| r.number == current)
+            .unwrap_or_default();
+        self.resume.changed();
+        true
+    }
+
     /// Toggle the unplayed tail between a deterministic shuffle and the
     /// original sequence. Preserve the current occurrence and edited rows.
     pub fn shuffle(&mut self, seed: u64) {
+        self.inverse = None;
+        self.browsing = None;
         self.resume.changed();
         if let Some(original) = self.original.take() {
             let current = self.current().map(|v| v.number);
@@ -395,6 +670,19 @@ mod tests {
             q.switch_time(&audio.target, &link(&video, false), 90000),
             0
         );
+        let other = title(7, true);
+        assert_eq!(
+            q.switch_time(&video.target, &link(&other, true), 5000),
+            5000
+        );
+        assert_eq!(
+            q.switch_time(&other.target, &link(&audio, false), 8000),
+            90000
+        );
+        assert_eq!(
+            q.switch_time(&audio.target, &link(&video, false), 90000),
+            0
+        );
         q.advance(false, false).unwrap();
         assert_eq!(q.switch_time(&video.target, &link(&audio, false), 2000), 0);
     }
@@ -451,6 +739,129 @@ mod tests {
         assert_eq!(playing.window(0, 20), before);
         assert!(playing.commit_upcoming(1, 3));
         assert_eq!(playing.upcoming().unwrap().number, 4);
+    }
+
+    #[test]
+    fn catalog_sleep_is_local_and_does_not_change_the_playback_cursor() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut q = CatalogLineup::default();
+        assert!(!q.arm(Some(30), now));
+        assert!(q.insert(vec![title(1, true), title(2, true)], false));
+        assert!(q.arm(Some(15), now));
+        assert!(!q.arm(Some(999), now));
+        assert_eq!(q.window(0, 0).sleep_minutes, Some(15));
+        assert!(!q.due(now + Duration::from_secs(899)));
+        assert!(q.commit_upcoming(1, 2));
+        assert!(q.due(now + Duration::from_secs(900)));
+        assert_eq!(q.current().unwrap().number, 2);
+        assert!(!q.due(now + Duration::from_secs(1000)));
+        assert!(q.arm(Some(60), now));
+        assert!(q.set_sleep(None));
+        assert!(!q.due(now + Duration::from_secs(3601)));
+    }
+
+    #[test]
+    fn catalog_sleep_after_item_cancels_prefetch_and_beats_repeat() {
+        let mut q = CatalogLineup::default();
+        assert!(q.insert(vec![title(1, true), title(1, true)], false));
+        assert_eq!(q.upcoming().unwrap().number, 2);
+        assert!(q.set_sleep(Some(0)));
+        assert!(!q.commit_upcoming(1, 2));
+        assert!(q.upcoming().is_none());
+        assert_eq!(q.cycle(), CatalogRepeat::All);
+        assert!(q.advance(false, true).is_none());
+        assert_eq!(q.cycle(), CatalogRepeat::One);
+        assert!(q.advance(false, true).is_none());
+        assert!(q.advance(false, false).is_some());
+        assert_eq!(q.window(0, 0).sleep_minutes, None);
+        assert_eq!(q.upcoming().unwrap().number, 2);
+    }
+
+    #[test]
+    fn catalog_queue_browsing_does_not_advance_or_replace_occurrences() {
+        let mut queue = CatalogLineup::default();
+        assert!(queue.queue_page().is_none());
+        assert!(queue.insert(vec![title(1, true); 10_001], false));
+        let upcoming = queue.upcoming().unwrap();
+        queue.browse_queue(Some(10_000));
+        let last = queue.queue_page().unwrap();
+        assert_eq!((last.start, last.rows.len(), last.index), (10_000, 1, 0));
+        assert!(queue.commit_upcoming(1, upcoming.number));
+        assert_eq!(queue.queue_page().unwrap().start, 10_000);
+        assert!(queue.play_next(last.rows[0].number));
+        assert_eq!(queue.upcoming().unwrap().number, 10_001);
+        assert!(queue.undo());
+        assert_eq!(queue.upcoming().unwrap().number, 3);
+        assert!(queue.remove(10_001));
+        assert_eq!(queue.queue_page().unwrap().start, 9960);
+        queue.browse_queue(None);
+        assert_eq!(queue.queue_page().unwrap().start, 0);
+        assert!(queue.choose(10_000).is_some());
+        assert!(!queue.play_next(10_000));
+        assert!(queue.play_next(1));
+        assert_eq!(queue.upcoming().unwrap().number, 1);
+        assert!(queue.undo());
+        assert!(queue.upcoming().is_none());
+        assert_eq!(queue.current().unwrap().number, 10_000);
+    }
+
+    #[test]
+    fn catalog_undo_uses_occurrences_and_restores_both_orders() {
+        let mut list = CatalogLineup::default();
+        assert!(list.insert(
+            vec![
+                title(1, true),
+                title(2, true),
+                title(1, true),
+                title(4, true)
+            ],
+            false
+        ));
+        assert!(!list.window(0, 10).can_undo);
+        let base = list.window(0, 10);
+        list.shuffle(847);
+        let shuffled = list.window(0, 10);
+        assert!(list.remove(3));
+        assert!(list.window(0, 10).can_undo);
+        assert!(!list.remove(1));
+        assert!(list.undo());
+        assert!(!list.undo());
+        assert_eq!(list.window(0, 10), shuffled);
+        list.shuffle(1);
+        assert_eq!(list.window(0, 10), base);
+        assert!(list.move_before(4, 1));
+        assert_eq!(list.choose(3), Some(title(1, true).target));
+        assert!(list.undo());
+        let exact = list.window(0, 10);
+        assert_eq!(exact.rows, base.rows);
+        assert_eq!(exact.current, Some(3));
+        assert_eq!(exact.index, 2);
+        assert!(list.remove(2));
+        list.shuffle(21);
+        assert!(!list.undo());
+    }
+
+    #[test]
+    fn catalog_undo_never_drops_active_or_reuses_an_outstanding_prefetch() {
+        let mut list = CatalogLineup::default();
+        assert!(list.insert(vec![title(1, true), title(2, true)], false));
+        list.shuffle(51);
+        let base = list.window(0, 10);
+        let batch = vec![title(2, true), title(2, true)];
+        assert!(list.enqueue(batch.clone(), true));
+        let next = list.upcoming().unwrap().number;
+        assert!(list.undo());
+        assert_eq!(list.window(0, 10), base);
+        assert!(list.enqueue(batch, true));
+        assert!(!list.commit_upcoming(1, next));
+        let next = list.upcoming().unwrap().number;
+        assert!(list.commit_upcoming(1, next));
+        assert!(!list.window(0, 10).can_undo);
+        assert!(!list.undo());
+        assert_eq!(list.current().unwrap().number, next);
+        list.shuffle(91);
+        assert_eq!(list.window(0, 10).total, 4);
     }
 
     #[test]

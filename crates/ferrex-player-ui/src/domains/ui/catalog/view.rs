@@ -192,7 +192,8 @@ fn card<'a>(
             && (matches!(
                 title.kind.as_str(),
                 "personal.video" | "music.recording"
-            ) || (s.local_video()
+            ) || ((s.local_video()
+                || (s.series_profile() && viewing::ready(state)))
                 && matches!(title.kind.as_str(), "film.movie" | "tv.episode")))
             && playback::supported(state)
             && playback::can_start(state)
@@ -559,6 +560,16 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
     }
     if let Some(detail) = s.detail.as_ref() {
         let title = &detail.summary;
+        if s.series_profile()
+            && title.kind == "tv.series"
+            && detail.media.as_ref().is_some_and(|n| n.viewer.is_some())
+        {
+            buttons.push(Control::new(
+                "dialogue",
+                "Change audio and subtitles",
+                Action::Dialogue,
+            ));
+        }
         let playable = playback::supported(state)
             && playback::can_start(state)
             && detail.choices.iter().any(|c| c.playable);
@@ -783,9 +794,54 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     });
                 }
                 CatalogAction::Viewing | CatalogAction::Episodes => {
+                    if s.series_profile()
+                        && title.kind == "tv.episode"
+                        && viewing::ready(state)
+                    {
+                        buttons.push(
+                            Control::new(
+                                "play",
+                                "Play / resume",
+                                Action::Play(false),
+                            )
+                            .primary(playable),
+                        );
+                    }
                     if matches!(title.kind.as_str(), "tv.series" | "tv.season")
                     {
                         let series = title.kind == "tv.series";
+                        if series && s.series_profile() {
+                            if let Some((scheme, _)) =
+                                sequence::preferred(detail)
+                            {
+                                buttons.push(Control::new(
+                                    "home-order",
+                                    match scheme {
+                                        "absolute" => "Up Next · Absolute",
+                                        "chronological" => {
+                                            "Up Next · Chronological"
+                                        }
+                                        "disc" => "Up Next · Disc",
+                                        "release" => "Up Next · Release",
+                                        "broadcast" => "Up Next · Broadcast",
+                                        _ => "Up Next · Story",
+                                    },
+                                    Action::WatchOrder,
+                                ));
+                            }
+                            for (key, label) in detail
+                                .orderings
+                                .iter()
+                                .filter(|o| *o != "season")
+                                .filter_map(|o| ordering_label(o))
+                            {
+                                buttons.push(Control::new(
+                                    key,
+                                    label,
+                                    Action::Ordered(key),
+                                ));
+                            }
+                        }
                         if detail.orderings.iter().any(|order| {
                             order == if series { "season" } else { "episode" }
                         }) {
@@ -980,7 +1036,7 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             .height(Length::Fill)
             .into();
     }
-    if s.is_collection()
+    if (s.is_collection() || s.series_profile())
         && !state.interface_mode.is_tenfoot()
         && matches!(s.nav.visit().route, CatalogRoute::Titles { .. })
     {
@@ -1266,7 +1322,7 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             let owner =
                 s.controls.scan && s.controls.owned.contains(&page.library);
             let place = SettingsSection::PersonalVideos.label();
-            let words = if s.is_collection() {
+            let words = if s.is_collection() || s.series_profile() {
                 if s.submitted.is_empty() {
                     "No titles here yet. Check the library scan or choose another view.".to_owned()
                 } else {
@@ -1314,8 +1370,13 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
                 }
                 rows = rows.push(line);
             }
+            let visit = s.token();
             body = body.push(
                 scrollable(container(rows).padding(horizontal))
+                    .id(s.grid.scroll_id.clone())
+                    .on_scroll(move |viewport| {
+                        UiMessage::Catalog(Message::Scrolled(visit, viewport))
+                    })
                     .height(Length::Fill),
             );
         } else {

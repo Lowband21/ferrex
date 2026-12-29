@@ -12,6 +12,10 @@ use std::{
     sync::LazyLock,
 };
 
+mod profile;
+pub(in crate::domain::scan) use profile::{
+    film_names, profile_episode, profile_film, profile_names,
+};
 mod release;
 #[cfg(test)]
 mod release_tests;

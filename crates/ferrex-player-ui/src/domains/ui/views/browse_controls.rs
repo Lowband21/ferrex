@@ -151,8 +151,8 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
     }
 }
 pub(super) fn result_count(state: &State) -> String {
-    if catalog::visible(state) {
-        return "Personal Videos".to_owned();
+    if let Some(label) = catalog::visible_library_label(state) {
+        return label.to_owned();
     }
     if destinations::awaiting_choice(state) {
         return String::new();
@@ -473,6 +473,14 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
         // Its line parts the first of the two from the room before them.
         group = group.push(header::cell_frame(count, false, false));
         group = group.push(row(layout));
+        if let Some((label, message)) = catalog::profile_toggle(state) {
+            group = group.push(action(
+                text(label).size(14.0 * scale).into(),
+                "browse-anime-order",
+                message,
+                scale,
+            ));
+        }
         if !catalog::visible(state) {
             group = group.push(save).push(sort).push(filter);
         }

@@ -40,6 +40,25 @@ public enum PlaybackTransportError: Error, Sendable, Equatable {
 /// invalid ticket or a revoked lifetime still ends playback at once.
 struct PlaybackTicketUnavailable: Error, Sendable {}
 
+/// A file-relative interval from this episode's authorized ticket.
+public struct EpisodeMarker: Decodable, Equatable, Sendable {
+    public let kind: String
+    public let startMs: UInt64
+    public let endMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case kind, startMs = "start_ms", endMs = "end_ms"
+    }
+
+    public func active(seconds: Double, duration: Double?) -> Bool {
+        guard let duration, duration.isFinite, seconds.isFinite,
+              ["opening", "ending", "recap"].contains(kind),
+              startMs < endMs, endMs <= 86_400_000 else { return false }
+        let end = Double(endMs) / 1000
+        return seconds >= Double(startMs) / 1000 && seconds < end && end < duration
+    }
+}
+
 /// Decode the `data` field of GET /api/v1/stream/{media}/ticket?transport=cookie_v1.
 /// The request itself must use the active authenticated session. This value is
 /// never persisted or used as account authority.
@@ -50,6 +69,13 @@ public struct PlaybackCookieTicket: Decodable, Sendable, CustomStringConvertible
     let cookieName: String
     /// What this account hears and reads unless the viewer says otherwise.
     let defaults: Defaults?
+    let episodeSequence: EpisodeSequence?
+
+    struct EpisodeSequence: Decodable, Sendable {
+        let episodes: [String]
+        let dialogue: String?
+        let markers: [EpisodeMarker]?
+    }
 
     struct Defaults: Decodable, Equatable, Sendable {
         let language: String?
@@ -67,6 +93,7 @@ public struct PlaybackCookieTicket: Decodable, Sendable, CustomStringConvertible
         case transport
         case cookieName = "cookie_name"
         case defaults = "playback_defaults"
+        case episodeSequence = "episode_sequence"
     }
 
     public var description: String { "PlaybackCookieTicket([REDACTED])" }

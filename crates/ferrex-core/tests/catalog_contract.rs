@@ -2207,3 +2207,225 @@ async fn anime_spoiler_choice_follows_unwatched_episodes_across_orders(
         "The culprit"
     );
 }
+
+#[path = "fixtures/profile_order.rs"]
+mod profile_order;
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_aligned_video_keeps_one_listen_and_one_occurrence(
+    pool: PgPool,
+) {
+    let library = library(&pool, LibraryFamily::Music).await;
+    let a = account(&pool, "aligned_a").await;
+    let b = account(&pool, "aligned_b").await;
+    let repo = PostgresCatalogRepository::new(pool.clone());
+    let song = item(&pool, library, ItemKind::Recording, "Studio").await;
+    let video = item(&pool, library, ItemKind::Recording, "With picture").await;
+    for (target, content, picture) in [
+        (song, Content::Audio, false),
+        (video, Content::AudioVideo, true),
+    ] {
+        let cut = edition(&pool, target).await;
+        rendition(&pool, target, cut, content, &[PartId::generate()]).await;
+        sqlx::query("INSERT INTO ferrex.catalog_media_notes(library_id,item_id,notes,search_text,link_key,verified_timeline)
+                     VALUES($1,$2,$3,'','example',true)")
+            .bind(library.0).bind(target.item.0)
+            .bind(serde_json::json!({"music":{"video":picture,"duration_ms":42000}}))
+            .execute(&pool).await.unwrap();
+    }
+    let audio = repo
+        .open(&a, &open(song, Presentation::Audio))
+        .await
+        .unwrap();
+    let film = repo
+        .open(&a, &open(video, Presentation::Video))
+        .await
+        .unwrap();
+    let other = repo
+        .open(&b, &open(video, Presentation::Video))
+        .await
+        .unwrap();
+    let source = audio.lease.as_ref().unwrap().id;
+    let dest = film.lease.as_ref().unwrap().id;
+    assert!(audio.lease.as_ref().unwrap().linked_listening);
+    let id = Uuid::new_v4();
+    let publish = QueueAction::Remember {
+        id,
+        sequence: 1,
+        lease: source,
+        content: Uuid::new_v4(),
+        at: 1,
+        repeat: QueueRepeat::Off,
+        order: Some(QueueOrder {
+            items: vec![song.item; 3],
+            original: vec![2, 0, 1],
+        }),
+    };
+    repo.play_queue(&a, library, &publish).await.unwrap();
+    let checkpoint = |plan: &OpenPlan, revision, offset_ms| {
+        save(
+            plan,
+            Locator::Time {
+                part: plan.manifest.parts[0].id,
+                offset_ms,
+            },
+            revision,
+        )
+    };
+    let progress = |lease, played| PlaybackEvidence {
+        lease,
+        finished: false,
+        played_ms: Some(played),
+    };
+    repo.save_playback(
+        &a,
+        &checkpoint(&audio, 0, 10000),
+        Some(&progress(source, 10000)),
+    )
+    .await
+    .unwrap();
+    let switch = |lease, revision| QueueAction::Switch {
+        id,
+        sequence: 2,
+        from: source,
+        lease,
+        revision,
+        position_ms: 31000,
+    };
+    let claim = switch(dest, 0);
+    assert!(repo.play_queue(&b, library, &claim).await.is_err());
+    assert!(
+        repo.play_queue(&a, library, &switch(other.lease.unwrap().id, 0))
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.play_queue(&a, library, &switch(dest, 1))
+            .await
+            .is_err()
+    );
+    // The server re-checks current evidence even for a formerly valid link.
+    for (verified, duration) in
+        [(false, 42000_i64), (true, 42251), (true, 42000)]
+    {
+        sqlx::query("UPDATE ferrex.catalog_media_notes SET verified_timeline=$1,
+                     notes=jsonb_set(notes,'{music,duration_ms}',to_jsonb($2::bigint))
+                     WHERE library_id=$3 AND item_id=$4")
+            .bind(verified).bind(duration).bind(library.0).bind(video.item.0).execute(&pool).await.unwrap();
+        if !verified || duration > 42250 {
+            assert!(repo.play_queue(&a, library, &claim).await.is_err());
+        }
+    }
+    // The user sought to 31s after listening to 10s. Seeking earns nothing.
+    let answer = QueueResponse::Switched {
+        from: source,
+        lease: dest,
+        position_ms: 31000,
+    };
+    assert_eq!(repo.play_queue(&a, library, &claim).await.unwrap(), answer);
+    assert_eq!(repo.play_queue(&a, library, &claim).await.unwrap(), answer);
+    assert!(
+        repo.save_playback(
+            &a,
+            &checkpoint(&audio, 1, 11000),
+            Some(&progress(source, 11000))
+        )
+        .await
+        .is_err()
+    );
+    repo.save_playback(
+        &a,
+        &checkpoint(&film, 0, 32000),
+        Some(&progress(dest, 1000)),
+    )
+    .await
+    .unwrap();
+    let facts = repo
+        .detail(&a, song)
+        .await
+        .unwrap()
+        .media
+        .unwrap()
+        .viewer
+        .unwrap();
+    assert_eq!(facts.plays, 0);
+    let QueueResponse::Window(page) = repo
+        .play_queue(&a, library, &QueueAction::Latest)
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (page.at, page.position_ms, page.sequence),
+        (1, Some(32000), 2)
+    );
+    assert_eq!(page.original, [2, 0, 1]);
+    assert_eq!(
+        page.titles.iter().map(|v| v.target).collect::<Vec<_>>(),
+        [song, video, song]
+    );
+    repo.save_playback(
+        &a,
+        &checkpoint(&film, 1, 41000),
+        Some(&progress(dest, 11000)),
+    )
+    .await
+    .unwrap();
+    let first = repo
+        .detail(&a, song)
+        .await
+        .unwrap()
+        .media
+        .unwrap()
+        .viewer
+        .unwrap();
+    let second = repo
+        .detail(&a, video)
+        .await
+        .unwrap()
+        .media
+        .unwrap()
+        .viewer
+        .unwrap();
+    assert_eq!((first.plays, second.plays), (1, 0));
+    let back = repo
+        .open(&a, &open(song, Presentation::Audio))
+        .await
+        .unwrap();
+    let last = back.lease.as_ref().unwrap().id;
+    let back_claim = QueueAction::Switch {
+        id,
+        sequence: 3,
+        from: dest,
+        lease: last,
+        revision: back.position.as_ref().unwrap().revision,
+        position_ms: 41000,
+    };
+    repo.play_queue(&a, library, &back_claim).await.unwrap();
+    assert!(repo.play_queue(&a, library, &claim).await.is_err());
+    repo.save_playback(
+        &a,
+        &checkpoint(&back, 1, 0),
+        Some(&PlaybackEvidence {
+            lease: last,
+            played_ms: Some(1000),
+            finished: true,
+        }),
+    )
+    .await
+    .unwrap();
+    let history = sqlx::query_as::<_, (Uuid,Uuid,i64,bool)>(
+        "SELECT session_id,item_id,played_ms,finished FROM ferrex.catalog_history WHERE library_id=$1")
+        .bind(library.0).fetch_all(&pool).await.unwrap();
+    assert_eq!(history, [(source, song.item.0, 22000, true)]);
+    let first = repo
+        .detail(&a, song)
+        .await
+        .unwrap()
+        .media
+        .unwrap()
+        .viewer
+        .unwrap();
+    assert_eq!((first.plays, first.finished), (1, true));
+}

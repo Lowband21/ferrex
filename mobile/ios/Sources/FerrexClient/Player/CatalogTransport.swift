@@ -34,6 +34,9 @@ struct CatalogPlayerScreen: View {
     var privateFolder = true
     var order: CatalogWindow?
     var send: @MainActor (CatalogBrowser.Command) -> Void = { _ in }
+    var saveTiming: (@MainActor (Int32) async -> Bool)? = nil
+    @State private var savingTiming = false
+    @State private var timingFailed = false
     @State private var showQueue = false
     var minimize: (@MainActor () -> Void)? = nil
     let back: @MainActor () -> Void
@@ -43,12 +46,69 @@ struct CatalogPlayerScreen: View {
     @State private var adjustment: Int32 = 0
     @State private var showSpectrum = false
     @State private var showLyrics = true
+    @State private var sheetIndex = 0
+
+    private var selectedSheet: LyricTrack? {
+        guard let notes, notes.lyricTracks.indices.contains(sheetIndex - 1) else { return nil }
+        return notes.lyricTracks[sheetIndex - 1]
+    }
+
+    private func chooseSheet(_ index: Int, in notes: CatalogNotes) {
+        sheetIndex = index
+        cues = CatalogCues(notes: notes, sheet: UInt32(index))
+        follows = true
+        showSpectrum = false
+        showLyrics = true
+    }
+
+    @ViewBuilder private var lyricMenu: some View {
+        if let notes, !notes.lyricTracks.isEmpty {
+            Menu {
+                Button(notes.lyricLanguage ?? "Original") { chooseSheet(0, in: notes) }
+                ForEach(notes.lyricTracks.indices, id: \.self) { i in
+                    Button(notes.lyricTracks[i].language) { chooseSheet(i + 1, in: notes) }
+                }
+            } label: {
+                Label(selectedSheet?.language ?? notes.lyricLanguage ?? "Original", systemImage: "globe")
+            }.accessibilityLabel("Lyric language")
+        }
+    }
     @State private var follows = true
 
-    private var cue: CatalogCue? {
-        let position = player.seconds
+    private var cue: CatalogCue? { cue(at: player.seconds) }
+
+    private func cue(at position: Double) -> CatalogCue? {
         guard position.isFinite, position >= 0, position < Double(Int64.max) / 1000 else { return nil }
         return cues?.current(sourceMs: UInt64(position * 1000), adjustmentMs: adjustment)
+    }
+
+    @ViewBuilder private var picture: some View {
+        if let decoder = player.videoDecoder {
+            CatalogDecodedLayer(video: decoder.view)
+        } else {
+            CatalogVideoLayer(engine: player.engine)
+        }
+    }
+
+    private func videoLyrics(_ lyrics: Lyrics) -> some View {
+        VStack(spacing: 6) {
+            picture
+            if lyrics.lines.first?.atMs != nil {
+                TimelineView(.animation(minimumInterval: 0.05, paused: phase != .active || !player.playing)) { _ in
+                    let current = cue(at: player.lyricSeconds)
+                    if let line = current?.line, lyrics.lines.indices.contains(Int(line)) {
+                        lineText(lyrics.lines[Int(line)], active: current)
+                            .font(.headline).lineLimit(2).multilineTextAlignment(.center)
+                    } else {
+                        Color.clear
+                    }
+                }.frame(height: 52)
+            } else {
+                ScrollView {
+                    Text(lyrics.lines.map(\.text).joined(separator: "\n")).frame(maxWidth: .infinity)
+                }.frame(maxHeight: 108)
+            }
+        }
     }
 
     var body: some View {
@@ -79,14 +139,22 @@ struct CatalogPlayerScreen: View {
                     } else { Text("Disc tracks") }
                 }.disabled(!player.ready || player.leaving || player.uncertain)
             }
-            if let link = notes?.related.first {
-                let label = notes?.episode != nil
-                    ? (link.sameTimeline ? "Switch to " : "Start ") + link.title
-                    : (link.sameTimeline
-                       ? (link.video ? "Watch here" : "Listen here")
-                       : (link.video ? "Start video cut" : "Start recording"))
-                Button(label) { transition(.switchCut(link.item, UInt64(max(0, player.seconds) * 1000))) }
-                    .disabled(player.leaving || !player.ready)
+            if order != nil, player.watchParty?.controlling != true, let links = notes?.related,
+               let first = links.first {
+                Group {
+                    if links.count == 1 {
+                        Button(versionAction(first)) { selectVersion(first) }
+                    } else {
+                        Menu("Versions (\(links.count))") {
+                            ForEach(links.indices, id: \.self) { index in
+                                let link = links[index]
+                                let label = notes?.episode != nil ? versionAction(link) : link.title + " · " + versionAction(link)
+                                Button("\(index + 1). \(label)") { selectVersion(link) }
+                            }
+                        }
+                    }
+                }
+                .disabled(player.leaving || !player.ready || player.uncertain)
             }
             HStack {
                 if notes?.lyrics != nil {
@@ -95,6 +163,7 @@ struct CatalogPlayerScreen: View {
                         showSpectrum = false
                     }
                 }
+                lyricMenu
                 if player.listening && !player.playback.video {
                     Button(showSpectrum ? "Hide spectrum" : "Spectrum") { showSpectrum.toggle() }
                 }
@@ -102,14 +171,16 @@ struct CatalogPlayerScreen: View {
             Group {
                 if showSpectrum && player.listening && !player.playback.video {
                     PlayingSpectrum(player: player, active: phase == .active)
-                } else if showLyrics, let lyrics = notes?.lyrics {
-                    sheet(lyrics)
                 } else if player.playback.video {
-                    if let decoder = player.videoDecoder {
-                        CatalogDecodedLayer(video: decoder.view)
-                    } else {
-                        CatalogVideoLayer(engine: player.engine)
-                    }
+                    if showLyrics, let lyrics = selectedSheet?.sheet ?? notes?.lyrics { videoLyrics(lyrics) }
+                    else { picture }
+                } else if showLyrics, let lyrics = selectedSheet?.sheet ?? notes?.lyrics {
+                    // Redraw only the visible timed sheet at the faster
+                    // rate. The clock is the player, including after a seek.
+                    TimelineView(.animation(minimumInterval: 0.05,
+                                            paused: phase != .active || !player.playing || lyrics.lines.first?.atMs == nil)) { _ in
+                        sheet(lyrics, now: cue(at: player.lyricSeconds))
+                    }.id(sheetIndex)
                 } else if let cover = player.cover {
                     Image(uiImage: cover)
                         .resizable().scaledToFit()
@@ -181,10 +252,25 @@ struct CatalogPlayerScreen: View {
         .task(id: player.playback.part) {
             cues = nil
             adjustment = 0
+            savingTiming = false
+            timingFailed = false
             scrubbing = nil
-            if let notes { cues = CatalogCues(notes: notes); adjustment = notes.viewer?.lyricOffsetMs ?? 0 }
-            showLyrics = !player.playback.video
+            if let notes {
+                let language = order?.reading?.language?.lowercased()
+                let sheet = notes.lyricTracks.firstIndex { $0.language.lowercased() == language }
+                chooseSheet((sheet ?? -1) + 1, in: notes)
+                adjustment = order?.reading?.adjustmentMs ?? notes.viewer?.lyricOffsetMs ?? 0
+            }
+            showLyrics = order?.reading?.visible ?? !player.playback.video
             if !player.listening { await player.run(revoke) }
+        }
+        .onChange(of: player.seconds) { _, seconds in
+            guard order?.skipThemes == true, notes?.episode != nil, phase == .active, scrubbing == nil,
+                  player.watchParty?.controlling != true, player.ready, player.playing, !player.leaving, !player.uncertain,
+                  seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) / 1000,
+                  let duration = player.playback.durationMs,
+                  let end = cues?.automaticTheme(sourceMs: UInt64(seconds * 1000), durationMs: duration) else { return }
+            player.seekHere(Double(end) / 1000)
         }
         .onChange(of: player.ended) { _, ended in
             if ended, let party = player.watchParty, party.controlling {
@@ -215,6 +301,22 @@ struct CatalogPlayerScreen: View {
         }
     }
 
+    private func versionAction(_ link: CatalogRelated) -> String {
+        if notes?.episode != nil { return (link.sameTimeline ? "Switch to " : "Start ") + link.title }
+        return link.sameTimeline
+            ? (link.video ? "Watch here" : "Listen here")
+            : (link.video ? "Start video cut" : "Start recording")
+    }
+
+    private func selectVersion(_ link: CatalogRelated) {
+        guard player.watchParty?.controlling != true, !player.leaving, player.ready, !player.uncertain else { return }
+        let reading = notes?.lyrics.map { _ in
+            CatalogLyricSelection(language: selectedSheet?.language ?? notes?.lyricLanguage,
+                                  adjustmentMs: adjustment, visible: showLyrics && !showSpectrum)
+        }
+        transition(.switchCut(link.item, UInt64(max(0, player.lyricSeconds) * 1000), reading))
+    }
+
     private func transition(_ step: CatalogBrowser.Step) {
         showQueue = false
         Task { if await player.finish() { send(.step(step)) } }
@@ -232,10 +334,7 @@ struct CatalogPlayerScreen: View {
         .sheet(isPresented: $showQueue) {
             NavigationStack {
                 FerrexList {
-                    Button(order.shuffled ? "Restore order" : "Shuffle") { send(.shuffle) }
-                    Button(order.repeat == .off ? "Repeat off" : order.repeat == .all ? "Repeat all" : "Repeat one") {
-                        send(.repeatMode)
-                    }
+                    queueActions(order)
                     ForEach(order.rows.indices, id: \.self) { index in
                         let row = order.rows[index]
                         if row.number == order.current {
@@ -243,6 +342,11 @@ struct CatalogPlayerScreen: View {
                         } else {
                             Button(row.title.title) { transition(.choose(row.number)) }
                                 .disabled(!row.title.available)
+                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                    if row.title.available {
+                                        Button("Play next") { send(.playNext(row.number)) }.tint(.indigo)
+                                    }
+                                }
                                 .swipeActions {
                                     Button("Remove", role: .destructive) { send(.remove(row.number)) }
                                     if index > 0 {
@@ -251,9 +355,45 @@ struct CatalogPlayerScreen: View {
                                 }
                         }
                     }
-                }.navigationTitle("Queue")
+                }.id(order.start).navigationTitle("Queue")
                     .toolbar { Button("Done") { showQueue = false } }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func queueActions(_ order: CatalogWindow) -> some View {
+        let after = order.start + UInt32(order.rows.count)
+        if order.start > 0 || after < order.total {
+            HStack {
+                Button("Earlier") { if order.start > 0 { send(.queuePage(order.start - 1)) } }
+                    .disabled(order.start == 0)
+                Spacer()
+                Text("\(order.start + 1)–\(after) of \(order.total)").font(.caption.monospacedDigit())
+                Spacer()
+                Button("Later") { send(.queuePage(after)) }.disabled(after == order.total)
+            }.buttonStyle(.borderless)
+            Button("Now playing") { send(.queuePage(nil)) }
+        }
+        if notes?.episode != nil {
+            Toggle("Auto-skip themes", isOn: Binding(get: { order.skipThemes }, set: { send(.skipThemes($0)) }))
+        }
+        if let minutes = order.sleepMinutes {
+            Button(minutes == 0 ? "Finish this item · Cancel" : "Cancel \(minutes) min sleep timer") {
+                send(.sleep(nil))
+            }
+        } else if player.listening {
+            Menu("Sleep timer", systemImage: "moon.zzz") {
+                Button("Finish this item") { send(.sleep(0)) }
+                Button("15 minutes") { send(.sleep(15)) }
+                Button("30 minutes") { send(.sleep(30)) }
+                Button("60 minutes") { send(.sleep(60)) }
+            }
+        }
+        if order.canUndo { Button("Undo queue edit") { send(.undoQueue) } }
+        Button(order.shuffled ? "Restore order" : "Shuffle") { send(.shuffle) }
+        Button(order.repeat == .off ? "Repeat off" : order.repeat == .all ? "Repeat all" : "Repeat one") {
+            send(.repeatMode)
         }
     }
 
@@ -267,8 +407,7 @@ struct CatalogPlayerScreen: View {
         return Text(content)
     }
 
-    private func sheet(_ lyrics: Lyrics) -> some View {
-        let now = cue
+    private func sheet(_ lyrics: Lyrics, now: CatalogCue?) -> some View {
         let active = now?.line.map { Int($0) }
         let timed = lyrics.lines.first?.atMs != nil
         return VStack(spacing: 8) {
@@ -280,6 +419,7 @@ struct CatalogPlayerScreen: View {
                             if timed {
                                 Button {
                                     if let ms = cues?.seekTo(line: UInt32(index), adjustmentMs: adjustment) {
+                                        follows = true
                                         player.seek(Double(ms) / 1000)
                                     }
                                 } label: {
@@ -301,6 +441,20 @@ struct CatalogPlayerScreen: View {
                 }
             }
             if timed {
+                if let saveTiming, let saved = notes?.viewer?.lyricOffsetMs,
+                   savingTiming || saved != adjustment {
+                    Button(savingTiming ? "Saving…" : timingFailed ? "Couldn’t save timing · Retry" : "Save timing") {
+                        let value = adjustment
+                        let part = player.playback.part
+                        savingTiming = true
+                        Task {
+                            let success = await saveTiming(value)
+                            guard player.playback.part == part else { return }
+                            timingFailed = !success
+                            savingTiming = false
+                        }
+                    }.disabled(savingTiming)
+                }
                 HStack {
                     Button("−") { adjustment = max(-30_000, adjustment - 100) }
                         .accessibilityLabel("Show lyrics 100 milliseconds later")

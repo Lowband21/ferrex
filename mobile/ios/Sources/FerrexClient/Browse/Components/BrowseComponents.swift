@@ -202,13 +202,14 @@ struct BrowsePosterCard: View {
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
     var sweep: Date? = nil
+    var square = false
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         Button { open?() } label: {
             VStack(alignment: .leading, spacing: 6) {
-                BrowseArtwork(key: card.poster, images: images)
-                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                BrowseArtwork(key: card.poster, images: images, symbol: square ? "music.note" : "film")
+                    .aspectRatio(square ? 1 : 2.0 / 3.0, contentMode: .fit)
                     .modifier(LibrarySweep(start: sweep))
                     .overlay(alignment: .bottomLeading) {
                         if let badge = card.watch?.badge {

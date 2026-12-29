@@ -21,10 +21,34 @@ import java.io.IOException
 private const val PLAYBACK_TAG = "PlaybackTicket"
 const val PLAYBACK_TICKET_QUERY_PARAMETER = "access_token"
 
+@Serializable
+data class EpisodeMarker(
+    val kind: String,
+    @SerialName("start_ms") val startMs: Long,
+    @SerialName("end_ms") val endMs: Long,
+) {
+    fun active(positionMs: Long, durationMs: Long): Boolean =
+        (kind == "opening" || kind == "ending" || kind == "recap") &&
+            startMs >= 0 && startMs <= positionMs && positionMs < endMs &&
+            endMs < durationMs && endMs <= 86_400_000L
+}
+
+/** Scoped to one prepared file. The series bundle supplies all display and file details. */
+@Serializable
+data class EpisodeSequence(
+    val episodes: List<String>,
+    @SerialName("stop_after") val stopAfter: List<String> = emptyList(),
+    val dialogue: String? = null,
+    val markers: List<EpisodeMarker> = emptyList(),
+) {
+    override fun toString() = "EpisodeSequence(" + episodes.size + ")"
+}
+
 data class PlaybackTicket(
     val token: String,
     val expiresInSeconds: Long,
     val playbackDefaults: PlaybackDefaults? = null,
+    val episodeSequence: EpisodeSequence? = null,
 )
 
 interface PlaybackTicketTransport {
@@ -83,7 +107,8 @@ class OkHttpPlaybackTicketTransport(
                     PLAYBACK_TAG,
                     "Fetched playback ticket for media=$mediaId expiresIn=${data.expiresInSeconds}s",
                 )
-                ApiResult.Success(PlaybackTicket(token = token, expiresInSeconds = data.expiresInSeconds, playbackDefaults = data.playbackDefaults))
+                ApiResult.Success(PlaybackTicket(token = token, expiresInSeconds = data.expiresInSeconds,
+                    playbackDefaults = data.playbackDefaults, episodeSequence = data.episodeSequence))
             }
         } catch (e: IOException) {
             ApiResult.NetworkError(safeNetworkMessage(e, "Network unavailable"))
@@ -126,4 +151,5 @@ private data class PlaybackTicketApi(
     @SerialName("access_token") val accessToken: String,
     @SerialName("expires_in") val expiresInSeconds: Long = 0,
     @SerialName("playback_defaults") val playbackDefaults: PlaybackDefaults? = null,
+    @SerialName("episode_sequence") val episodeSequence: EpisodeSequence? = null,
 )

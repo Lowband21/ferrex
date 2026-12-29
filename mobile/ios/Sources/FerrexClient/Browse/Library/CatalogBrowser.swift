@@ -18,11 +18,14 @@ final class CatalogBrowser {
         case room(MusicRoom, RoomAction, MusicRoom? = nil)
         case editViewer(Bool, UInt8, Int32, String?)
         case resumeQueue, moveQueue
-        case order(String), chooseOrder(String), episodeTitles, step(Step), shuffle, repeatMode, remove(UInt64), earlier(UInt64, UInt64)
+        case sleep(UInt32?)
+        case queuePage(UInt32?), playNext(UInt64)
+        case skipThemes(Bool)
+        case order(String), chooseOrder(String), episodeTitles, step(Step), shuffle, repeatMode, undoQueue, remove(UInt64), earlier(UInt64, UInt64)
     }
 
     enum Step {
-        case previous, next, ended, choose(UInt64), switchCut(String, UInt64)
+        case previous, next, ended, choose(UInt64), switchCut(String, UInt64, CatalogLyricSelection?)
     }
 
     enum NoticeKind { case confirmation, warning, failedAction }
@@ -80,6 +83,8 @@ final class CatalogBrowser {
         downloads?.start(connection, title: detail.summary, kbps: audioKbps, album: detail.orderings.contains("album"))
     }
 
+    typealias SeriesPlayer = @MainActor (BrowseDetailRoute, String, Bool, @MainActor () -> Bool) async -> Bool
+    @ObservationIgnored var seriesPlayer: SeriesPlayer?
     private let viewing: Viewing
     private let dismiss: @MainActor () -> Void
     private let permitted: @MainActor () -> Bool
@@ -149,6 +154,12 @@ final class CatalogBrowser {
         }
     }
 
+    // Indexed Series retain their one picker row and ordinary video identity.
+    func seriesProfile(_ id: String?) -> CatalogFolder? {
+        guard current, let id, screen.controls?.animeProfiles.contains(id) == true else { return nil }
+        return screen.libraries.first { $0.id == id && $0.enabled && !$0.isPrivate && $0.family == "tvshows" }
+    }
+
     var selected: CatalogFolder? {
         let id: String
         switch screen.visit.route {
@@ -156,7 +167,7 @@ final class CatalogBrowser {
             id = library
         default: return nil
         }
-        return browseLibraries.first { $0.id == id }
+        return browseLibraries.first { $0.id == id } ?? seriesProfile(id)
     }
 
     var canCreate: Bool { current && connection.session.fullAccess && screen.controls?.create == true }
@@ -195,7 +206,7 @@ final class CatalogBrowser {
     }
 
     func select(_ folder: CatalogFolder) async {
-        guard browseLibraries.contains(folder), screen.playback == nil else { return }
+        guard browseLibraries.contains(folder) || seriesProfile(folder.id) == folder, screen.playback == nil else { return }
         deselect()
         await act(.go(.titles(library: folder.id)), shown: screen.visit)
     }
@@ -214,6 +225,30 @@ final class CatalogBrowser {
 
     private func valid(_ visit: CatalogVisit) -> Bool {
         current && navigation.visit() == visit && !Task.isCancelled
+    }
+
+    /// Save a timing correction without navigating or stopping the queue.
+    func saveTiming(_ offset: Int32, visit: CatalogVisit, player: CatalogPlayer) async -> Bool {
+        guard let directory, let detail = screen.detail, let viewer = detail.media?.viewer,
+              detail.summary.kind == "music.recording", detail.media?.lyrics != nil,
+              (-30_000...30_000).contains(offset), valid(visit), screen.playback === player else { return false }
+        let target = detail.summary.target
+        do {
+            let request = try directory.editViewer(target: target, revision: viewer.revision, favorite: viewer.favorite,
+                                                   rating: viewer.rating, lyricOffsetMs: offset, dialogue: viewer.dialogue)
+            let result = try await connection.send(request)
+            guard valid(visit), screen.playback === player, screen.detail?.summary.target == target,
+                  case .detail(let saved) = result.value, saved.summary.target == target,
+                  saved.media?.viewer?.lyricOffsetMs == offset else { return false }
+            screen.detail = saved
+            return true
+        } catch {
+            if valid(visit), screen.playback === player,
+               case NativeRequestError.http(let status) = error, [401, 403, 404, 410].contains(status) {
+                revoke()
+            }
+            return false
+        }
     }
 
     private func clear(_ notice: String?, kind: NoticeKind = .warning) {
@@ -320,6 +355,9 @@ final class CatalogBrowser {
             return try directory.children(parent: CatalogTarget(library: library, item: parent), scheme: scheme)
         case .titles(let library):
             if managing { return try CatalogRequestHandle.directory(grant: connection.grant) }
+            if seriesProfile(library) != nil {
+                return try directory.browse(library: library, view: "series", query: screen.search)
+            }
             if screen.libraries.contains(where: { $0.id == library && ["music", "mixed_video"].contains($0.family) }) {
                 return try directory.browse(library: library, view: screen.shelf, query: screen.search)
             }
@@ -344,8 +382,7 @@ final class CatalogBrowser {
     }
 
     private var orderWindow: CatalogWindow? {
-        let cursor = lineup.window(start: 0, limit: 0)
-        return cursor.total > 0 ? lineup.window(start: max(10, cursor.index) - 10, limit: 40) : nil
+        lineup.queuePage()
     }
 
     private func playTarget(_ target: CatalogTarget, from visit: CatalogVisit, position: UInt64?) async {
@@ -435,7 +472,7 @@ final class CatalogBrowser {
             if output.screen.order == nil {
                 guard output.lineup.insert(titles: [active.summary], next: false) else { throw FeatureRequestError.Invalid }
             }
-            guard output.lineup.insert(titles: rows, next: next) else { throw FeatureRequestError.Invalid }
+            guard output.lineup.enqueue(titles: rows, next: next) else { throw FeatureRequestError.Invalid }
             output.screen.order = output.orderWindow
             screen.noticeKind = .confirmation
             screen.notice = next ? "Playing next" : "Added to queue"
@@ -558,9 +595,10 @@ final class CatalogBrowser {
         case .next: target = lineup.advance(previous: false, automatic: false)
         case .ended: target = lineup.advance(previous: false, automatic: true)
         case .choose(let number): target = lineup.choose(number: number)
-        case .switchCut(let item, let ms):
-            guard let related = detail.media?.related.first(where: { $0.item == item }) else { return }
-            start = lineup.switchTime(source: detail.summary.target, destination: related, clock: ms)
+        case .switchCut(let item, let ms, let reading):
+            guard let plan = player.plan, player.watchParty?.controlling != true,
+                  let related = detail.media?.related.first(where: { $0.item == item }) else { return }
+            start = lineup.switchTime(plan: plan, source: detail.summary.target, destination: related, clock: ms, reading: reading)
             target = CatalogTarget(library: detail.summary.target.library, item: item)
         }
         guard let target else {
@@ -585,11 +623,26 @@ final class CatalogBrowser {
         case .moveQueue: await resumeQueue(moving: true); return
         case .order(let scheme): await playOrder(scheme); return
         case .step(let choice): await step(choice, shown: shown); return
-        case .shuffle, .repeatMode, .remove, .earlier:
+        case .queuePage(let offset):
+            guard screen.playback != nil else { return }
+            lineup.browseQueue(offset: offset)
+            screen.order = orderWindow
+            return
+        case .skipThemes(let enabled):
+            guard screen.playback != nil, screen.detail?.summary.kind == "tv.episode" else { return }
+            lineup.setSkipThemes(enabled: enabled)
+            screen.order = orderWindow
+            return
+        case .shuffle, .repeatMode, .undoQueue, .sleep, .playNext, .remove, .earlier:
             guard screen.playback?.cancelUpcoming() == true else { return }
             switch command {
             case .shuffle: lineup.shuffle(seed: UInt64.random(in: 0...UInt64.max))
             case .repeatMode: _ = lineup.cycle()
+            case .undoQueue: _ = lineup.undo()
+            case .playNext(let number): _ = lineup.playNext(number: number)
+            case .sleep(let minutes):
+                guard output else { return }
+                _ = lineup.setSleep(minutes: minutes)
             case .remove(let number): _ = lineup.remove(number: number)
             case .earlier(let number, let target): _ = lineup.moveBefore(number: number, target: target)
             default: return
@@ -656,7 +709,9 @@ final class CatalogBrowser {
                 pages.removeLast()
                 call = pages[pages.count - 1]
             case .browse(let view, let text):
-                guard case .titles = visit.route, shelves.contains(view), text.utf8.count <= 256 else {
+                guard case .titles = visit.route,
+                      shelves.contains(view) || (selected?.family == "tvshows" && view == "library"),
+                      text.utf8.count <= 256 else {
                     throw FeatureRequestError.Invalid
                 }
                 model.shelf = view
@@ -945,6 +1000,12 @@ final class CatalogBrowser {
         screen = Screen(visit: playing, controls: model.controls, libraries: model.libraries,
                         detail: detail, shelf: model.shelf, search: model.search, playback: player, order: orderWindow)
         guard output else { return }
+        player.sleepDue = { [weak self, weak player] in
+            guard let self, let player, self.screen.playback === player, self.screen.order?.sleepMinutes != nil,
+                  self.lineup.takeSleepPause() else { return false }
+            self.screen.order = self.orderWindow
+            return true
+        }
         if player.playback.video {
             listeningStore?.showingMusic = true
             return
@@ -1048,9 +1109,15 @@ final class CatalogBrowser {
                 guard valid(visit) else { return }
                 var start = position
                 if let claim = try lineup.claimMove(current: grant, plan: plan) {
-                    guard listeningStore?.listening == nil else { throw NativeRequestError.notReady }
+                    // An aligned change stays inside this output browser.
+                    // A device transfer cannot displace another player.
+                    let currentOutput = listeningStore?.listening
+                    guard currentOutput == nil || (output && currentOutput === self) else {
+                        throw NativeRequestError.notReady
+                    }
                     let confirmed = try await connection.send(claim)
-                    guard valid(visit), case .queue(nil, let location?) = confirmed.value
+                    guard valid(visit), listeningStore?.listening === currentOutput,
+                          case .queue(nil, let location?) = confirmed.value
                     else { throw NativeRequestError.stale }
                     start = location
                 }
@@ -1088,6 +1155,18 @@ final class CatalogBrowser {
         let resolved = try await connection.data.resolve([ref], in: connection.session)
         guard valid(visit), let item = resolved[ref], item.libraryId == detail.summary.target.library,
               let route = item.detailRoute else { throw NativeRequestError.stale }
+        if let file, seriesProfile(route.library.value) != nil, let seriesPlayer {
+            guard case .play(let replay, _) = command, route.kind == .episode else { throw NativeRequestError.stale }
+            let started = await seriesPlayer(route, file, replay, { self.valid(visit) })
+            if navigation.visit() == visit, !closed {
+                screen.busy = false
+                if !started {
+                    screen.noticeKind = .failedAction
+                    screen.notice = "The episode changed or is unavailable. Refresh and try again."
+                }
+            }
+            return
+        }
         if await viewing(route, file, detail.summary.title, { self.valid(visit) }) {
             close()
             dismiss()

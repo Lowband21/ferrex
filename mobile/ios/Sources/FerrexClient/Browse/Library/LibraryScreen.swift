@@ -67,6 +67,11 @@ struct LibraryScreen: View {
                 store?.authority == session.scope.authority && navigator.caller == caller &&
                     store?.catalogPlayer?.presented != true
             }
+            next?.seriesPlayer = { [weak store] route, file, replay, valid in
+                guard let player = store?.catalogPlayer, navigator.caller == caller, valid() else { return false }
+                return await player.playCatalogTitle(route, file: file, caller: caller, replay: replay,
+                                                     current: { navigator.caller == caller && valid() })
+            }
             next?.listeningStore = store
             browser = next
             await next?.watch(opening: target, selectRegular: model.libraries.isEmpty)
@@ -145,6 +150,13 @@ struct LibraryHeader: View {
                                      selected: active == layout) {
                         if folder != nil { personalLayout = layout }
                         else { model.setLayout(layout) }
+                    }
+                }
+                if let browser, let profile = browser.seriesProfile(folder?.id ?? model.selectedLibrary?.id.value) {
+                    BrowseIconButton(symbol: "list.number", label: folder == nil ? "Anime orders" : "Standard view",
+                                     selected: folder != nil, enabled: !browser.screen.busy && browser.screen.playback == nil) {
+                        if folder != nil { browser.deselect() }
+                        else { Task { await browser.select(profile) } }
                     }
                 }
                 if folder == nil {
@@ -259,7 +271,9 @@ struct LibraryContent: View {
 /// library, query and layout; returning restores the same item (its index
 /// when the item is gone).
 struct LibraryGrid: View {
+    enum MusicLayout { case covers, tracks }
     let cards: [BrowseCard]
+    let music: MusicLayout?
     let layout: BrowseLayout
     let images: any BrowseImageSource
     let viewportKey: String
@@ -279,13 +293,14 @@ struct LibraryGrid: View {
 
     init(cards: [BrowseCard], layout: BrowseLayout, images: any BrowseImageSource, viewportKey: String,
          viewports: BrowseViewportRetention, groupIndex: LibraryGroupIndex? = nil,
-         cursor: LibraryCursor = LibraryCursor(),
+         music: MusicLayout? = nil, cursor: LibraryCursor = LibraryCursor(),
          canOpen: @escaping (BrowseCard) -> Bool = { $0.route != nil },
          canPlay: @escaping (BrowseCard) -> Bool = { $0.route != nil },
          canExplore: (@MainActor (BrowseCard) -> Bool)? = nil,
          onPlay: (@MainActor (BrowseCard) -> Void)? = nil,
          onOpen: @escaping @MainActor (BrowseCard) -> Void) {
         self.cards = cards
+        self.music = music
         self.layout = layout
         self.images = images
         self.viewportKey = viewportKey
@@ -310,6 +325,7 @@ struct LibraryGrid: View {
     }
 
     private var columns: [GridItem] {
+        if music == .tracks { return [GridItem(.flexible())] }
         switch layout {
         case .posters:
             let widths = Self.posterWidths(for: type)
@@ -324,7 +340,7 @@ struct LibraryGrid: View {
         ScrollViewReader { proxy in
             PageScrollView(proxy, shortcutRightInset: hasGroups ? LibraryGripArea.width : 16,
                            willReturnToTop: cursor.resumeScrolling) {
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: music == .tracks ? 8 : 16) {
                     ForEach(cards) { card in
                         cell(card)
                             .background {
@@ -426,15 +442,57 @@ struct LibraryGrid: View {
 
     @ViewBuilder
     private func cell(_ card: BrowseCard) -> some View {
-        switch layout {
-        case .posters: posterCell(card)
-        case .wide: wideCell(card)
+        if music == .tracks {
+            trackRow(card)
+        } else {
+            switch layout {
+            case .posters: posterCell(card)
+            case .wide: wideCell(card)
+            }
+        }
+    }
+
+    private func trackRow(_ card: BrowseCard) -> some View {
+        HStack(spacing: 12) {
+            Button { onOpen(card) } label: {
+                HStack(spacing: 12) {
+                    if !type.isAccessibilitySize {
+                        BrowseArtwork(key: card.poster, images: images, symbol: "music.note", width: 48)
+                            .frame(width: 48, height: 48)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(card.title)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(BrowsePalette.text)
+                        Text(card.subtitle)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(BrowsePalette.muted)
+                    }
+                    .lineLimit(type.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .disabled(!canOpen(card))
+            .buttonStyle(.plain)
+            .accessibilityHint("Open track details")
+            if let play = playAction(card) {
+                Button(action: play) {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Play \(card.title)")
+            }
         }
     }
 
     @ViewBuilder
     private func posterCell(_ card: BrowseCard) -> some View {
-        let front = BrowsePosterCard(card: card, images: images, open: openAction(card), sweep: sweep(for: card))
+        let front = BrowsePosterCard(card: card, images: images, open: openAction(card),
+                                     sweep: sweep(for: card), square: music == .covers)
         if let admitted = exploreAction(card) {
             front.modifier(TurnablePoster(title: card.title, target: card.route, route: .browse(.libraries),
                                           details: openAction(card), cover: card.poster,

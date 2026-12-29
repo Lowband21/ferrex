@@ -29,6 +29,28 @@ final class NativeFilmTests: XCTestCase {
         NativePlaybackTrack(id: id, title: title, name: "Track \(id)", selected: selected, language: nil, channels: nil)
     }
 
+    func testSeriesLanguagesResolveAgainstEachFileAndRespectManualChoices() throws {
+        let film = try NativeFilm(file: UUID())
+        let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "auto")
+        func native(_ id: String, _ language: String, _ title: String) -> NativePlaybackTrack {
+            NativePlaybackTrack(id: id, title: title, name: title, selected: false, language: language, channels: nil)
+        }
+        let dub = native("dub", "en", "English"), original = native("original", "ja", "Japanese")
+        let signs = native("signs", "en", "Signs & Songs"), full = native("all", "eng", "Full dialogue")
+        let first = film.preferences(account, nothing, audio: [dub, original], own: [signs, full], dialogue: "ja/en")
+        XCTAssertEqual(first.manualAudioId, "original")
+        XCTAssertEqual(first.manualSubtitleId, "all")
+        let next = film.preferences(account, nothing, audio: [original, dub], own: [full, signs], dialogue: "en/en")
+        XCTAssertEqual(next.manualAudioId, "dub")
+        XCTAssertEqual(next.manualSubtitleId, "signs")
+        let fallback = film.preferences(account, nothing, audio: [original], own: [signs, full], dialogue: "en/en")
+        XCTAssertEqual(fallback.manualSubtitleId, "all")
+        let custom = FilmLanguages(audioLanguage: "ja", subtitleLanguage: nil, subtitleMode: .off)
+        let explicit = film.preferences(account, custom, audio: [dub, original], own: [signs, full], dialogue: "en/en")
+        XCTAssertNil(explicit.manualAudioId)
+        XCTAssertTrue(explicit.manualSubtitlesOff)
+    }
+
     func testAFileListsItsTracksInTheServersWordsAndEveryFileBesideItOnce() throws {
         let film = try film(subtitles: [
             ["choice": ["track": 2], "language": "eng", "hearing_impaired": true, "delivery": ["from": "player"]],

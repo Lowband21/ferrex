@@ -367,3 +367,59 @@ fn catalog_offline_text_uses_the_video_permit_and_is_replaced_on_renewal() {
     assert!(!path.exists());
     assert_eq!(shelf.subtitles(key, &video.permit), Err(Error::Denied));
 }
+
+#[test]
+fn catalog_offline_missing_cut_does_not_block_other_listens() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut shelf = start(dir.path(), &secret);
+    let first = shelf.begin(copy(32), None).unwrap().key;
+    shelf.append(&first, &id(5), 0, &[0; 32]).unwrap();
+    let mut other = copy(32);
+    other.permit = id(6);
+    other.title.target.item = id(10);
+    let second = shelf.begin(other, None).unwrap().key;
+    shelf.append(&second, &id(6), 0, &[1; 32]).unwrap();
+    for (key, permit) in [(&first, 5), (&first, 5), (&second, 6)] {
+        shelf
+            .checkpoint(key, &id(permit), 0, 50_000, true, true)
+            .unwrap();
+    }
+    let waiting = shelf.pending().unwrap().unwrap();
+    for code in [401, 403, 409, 500] {
+        assert_eq!(
+            shelf.defer_unavailable(&waiting.operation_id, code),
+            Err(Error::Invalid)
+        );
+    }
+    assert_eq!(shelf.defer_unavailable(&id(77), 404), Err(Error::Invalid));
+    shelf.defer_unavailable(&waiting.operation_id, 404).unwrap();
+    let ready = shelf.pending().unwrap().unwrap();
+    assert_eq!(ready.target.item, id(10));
+    let original = CatalogSync {
+        operation_id: waiting.operation_id.clone(),
+        revision: Some(1),
+    };
+    assert_eq!(shelf.acknowledge(&original), Err(Error::Invalid));
+    shelf
+        .acknowledge(&CatalogSync {
+            operation_id: ready.operation_id,
+            revision: Some(1),
+        })
+        .unwrap();
+    assert!(shelf.pending().unwrap().is_none());
+    drop(shelf);
+
+    let mut shelf = start(dir.path(), &secret);
+    assert_eq!(shelf.pending().unwrap(), Some(waiting));
+    shelf.acknowledge(&original).unwrap();
+    let next = shelf.pending().unwrap().unwrap();
+    assert_eq!(next.expected_revision, 1);
+    assert_ne!(next.operation_id, original.operation_id);
+    shelf.defer_unavailable(&next.operation_id, 410).unwrap();
+    assert!(shelf.pending().unwrap().is_none());
+    shelf.reconcile(&grant(), &[id(3)], 1).unwrap();
+    assert_eq!(shelf.pending().unwrap(), Some(next));
+    shelf.reconcile(&grant(), &[], 1).unwrap();
+    assert!(shelf.pending().unwrap().is_none());
+}

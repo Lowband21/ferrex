@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT related_id AS \"item_id!\", title AS \"title!\", video AS \"video!\",\n                          aligned AS \"verified!\"\n                     FROM ferrex.catalog_recording_links\n                    WHERE library_id=$1 AND item_id=$2\n                    ORDER BY lower(title),related_id LIMIT 16",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "video!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "verified!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "ed43b2a4ea9e0bc4824be53b193e93fe0a0de25aca53df8a50a03ae3abadab01"
+}

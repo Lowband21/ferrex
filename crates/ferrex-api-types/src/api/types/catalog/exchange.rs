@@ -31,6 +31,10 @@ pub struct ListeningRecord {
     /// opened by the server. Exports leave this out for every account.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Indexes on a 75 Hz disc clock. A transfer cannot move listeners
+    /// between intervals or from a disc to an individual interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cue: Option<ListeningInterval>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -58,6 +62,15 @@ fn safe(s: &str, max: usize) -> bool {
     s.len() <= max && !s.chars().any(char::is_control)
 }
 
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListeningInterval {
+    pub first_frame: u64,
+    /// The last interval plays to EOF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_frame: Option<u64>,
+}
+
 impl ListeningRecord {
     /// Normalize separators only. No URL interpretation or path traversal.
     pub fn relative(value: &str) -> Option<String> {
@@ -73,6 +86,12 @@ impl ListeningRecord {
     pub fn valid(&self) -> bool {
         self.rating <= 5
             && self.plays <= 1_000_000_000
+            && self.cue.is_none_or(|cue| {
+                cue.first_frame <= i64::MAX as u64
+                    && cue.after_frame.is_none_or(|end| {
+                        end > cue.first_frame && end <= i64::MAX as u64
+                    })
+            })
             && ![self.release_track_id, self.recording_id, self.release_id]
                 .into_iter()
                 .flatten()

@@ -897,3 +897,167 @@ fn catalog_queue_preserves_duplicate_positions_and_rejects_an_invalid_permutatio
     reply["window"]["titles"][0]["target"]["library"] = json!(uid(8));
     assert!(decode(&reply).is_err());
 }
+
+#[test]
+fn catalog_profile_choices_are_scoped_to_visible_regular_series() {
+    let call = CatalogCall::directory(&grant()).unwrap();
+    let decode = |family, ids: Vec<String>, private: bool| {
+        let mut value: Value =
+            serde_json::from_slice(&directory(family)).unwrap();
+        let body = &mut value["data"]["value"];
+        body["controls"] = json!({"anime_profiles":ids,"create":false,"owned":[],"scan":false});
+        body["libraries"][0]["private"] = json!(private);
+        call.decode(
+            &grant(),
+            1,
+            200,
+            None,
+            &serde_json::to_vec(&value).unwrap(),
+        )
+    };
+    assert!(decode("tvshows", vec![uid(3), uid(3)], false).is_err());
+    assert!(decode("tvshows", vec![uid(9)], false).is_err());
+    assert!(decode("tvshows", vec![uid(3)], true).is_err());
+    assert!(decode("music", vec![uid(3)], false).is_err());
+    let CatalogData::Directory(profile) =
+        decode("tvshows", vec![uid(3)], false).unwrap().data
+    else {
+        panic!()
+    };
+    let target = CatalogTarget {
+        library: uid(3),
+        item: uid(4),
+    };
+    let viewer = ViewerFacts::default();
+    assert!(
+        session("tvshows")
+            .choose_order(&target, &viewer, "absolute".into())
+            .is_err()
+    );
+    assert!(profile.edit_viewer(&target, 0, true, 2, 0, None).is_err());
+    let language = Some("ja/en".to_string());
+    assert!(
+        session("tvshows")
+            .edit_viewer(&target, 0, false, 0, 0, language.clone())
+            .is_err()
+    );
+    let request = profile
+        .edit_viewer(&target, 0, false, 0, 0, language.clone())
+        .unwrap();
+    let Subject::Viewer(change) = request.subject else {
+        panic!()
+    };
+    assert_eq!(change.dialogue, language);
+    assert_eq!(change.watch_order, None);
+    let viewer = ViewerFacts {
+        dialogue: language,
+        revision: 1,
+        ..viewer
+    };
+    assert!(
+        profile
+            .choose_order(&target, &viewer, "extras".into())
+            .is_err()
+    );
+    let choice = profile
+        .choose_order(&target, &viewer, "chronological".into())
+        .unwrap();
+    let Subject::Viewer(edit) = choice.subject else {
+        panic!()
+    };
+    assert_eq!(edit.watch_order.as_deref(), Some("chronological"));
+    assert_eq!(edit.revision, 1);
+    assert_eq!(edit.dialogue, None);
+    assert!(!edit.favorite);
+    assert!(edit.hide_episode_titles.is_none());
+    let children = profile.children(&target, "chronological".into()).unwrap();
+    let child = json!({"library":uid(3),"item":uid(7)});
+    let mut row = title("tv.episode");
+    row["target"] = child.clone();
+    let mut value = json!({"parent": {"library":uid(3),"item":uid(4)},"revision":20,"entries":[
+       {"id":uid(7),"parent":{"library":uid(3),"item":uid(4)},"child":child,"scheme":"chronological","position":0}
+    ],"titles":[row]});
+    assert!(
+        children
+            .decode(&grant(), 0, 200, None, &answer(value.clone()))
+            .is_ok()
+    );
+    value["titles"][0]["kind"] = json!("tv.season");
+    assert!(
+        children
+            .decode(&grant(), 0, 200, None, &answer(value))
+            .is_err()
+    );
+}
+
+#[test]
+fn catalog_version_change_only_transfers_a_matching_music_occurrence() {
+    let mut plan = opened(
+        &review("music", "music.recording", Presentation::Audio),
+        manifest("music.recording", "audio", "audio"),
+    );
+    let song = CatalogTitle::from(
+        serde_json::from_value::<Summary>(title("music.recording")).unwrap(),
+    );
+    let link = CatalogRelated {
+        item: uid(12),
+        title: "Video".into(),
+        video: true,
+        same_timeline: true,
+    };
+    let mut lineup = CatalogLineup::default();
+    lineup.insert(vec![song.clone(), song.clone()], false);
+    let mut legacy = lineup.clone();
+    plan.plan.lease.as_mut().unwrap().linked_listening = true;
+    let mut video = plan.clone();
+    video.plan.manifest.target.item = ItemId(id(&link.item).unwrap());
+    video.plan.manifest.content = Content::AudioVideo;
+    video.plan.presentation = Presentation::Video;
+    video.plan.lease.as_mut().unwrap().id = id(&uid(14)).unwrap();
+    let sheet = CatalogLyricSelection {
+        language: Some("fr".into()),
+        adjustment_ms: 120,
+        visible: true,
+    };
+    assert_eq!(
+        lineup.switch_cut(
+            &plan,
+            &song.target,
+            &link,
+            6300,
+            Some(sheet.clone())
+        ),
+        6300
+    );
+    assert_eq!(lineup.window(0, 1).reading, Some(sheet));
+    let mut later = lineup.clone();
+    later.advance(false, false).unwrap();
+    assert!(later.window(0, 1).reading.is_none());
+    assert_eq!(lineup.current().unwrap().title.target.item, link.item);
+    assert_eq!(lineup.current().unwrap().number, 1);
+    assert_eq!(lineup.upcoming().unwrap().title, song);
+    let call = lineup.claim_move(&grant(), &video).unwrap().unwrap();
+    assert!(!call.request(&grant()).unwrap().read_only);
+    assert!(lineup.claim_move(&grant(), &video).unwrap().is_none());
+    let ok =
+        json!({"switched":{"from":uid(9),"lease":uid(14),"position_ms":6300}});
+    let decoded = call
+        .decode(&grant(), 1, 200, None, &answer(ok.clone()))
+        .unwrap();
+    assert!(matches!(
+        decoded.data,
+        CatalogData::Queue {
+            lineup: None,
+            position_ms: Some(6300)
+        }
+    ));
+    let mut wrong = ok;
+    wrong["switched"]["lease"] = json!(uid(24));
+    assert!(call.decode(&grant(), 1, 200, None, &answer(wrong)).is_err());
+    plan.plan.lease.as_mut().unwrap().linked_listening = false;
+    assert_eq!(
+        legacy.switch_cut(&plan, &song.target, &link, 7100, None),
+        7100
+    );
+    assert!(legacy.claim_move(&grant(), &video).unwrap().is_none());
+}

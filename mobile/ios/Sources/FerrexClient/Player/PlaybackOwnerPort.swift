@@ -35,6 +35,8 @@ protocol PlaybackOwnerPort: AnyObject {
     var engine: NativePlaybackEngine? { get }
     var position: PlaybackPosition? { get }
     var channelPosition: NativeChannelPosition? { get }
+    var episodeSequence: [String]? { get }
+    var episodeMarkers: [EpisodeMarker] { get }
     var sound: PlaybackSound? { get }
     var readiness: PlaybackReadiness? { get }
     func primaryDisplayReady(_ item: AVPlayerItem)
@@ -69,6 +71,8 @@ protocol PlaybackOwnerPort: AnyObject {
 
 extension PlaybackOwnerPort {
     var channelPosition: NativeChannelPosition? { nil }
+    var episodeSequence: [String]? { nil }
+    var episodeMarkers: [EpisodeMarker] { [] }
 }
 
 /// The live port over the product session's owner (`LiveSessionRuntime.owner`).
@@ -82,6 +86,8 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
 
     var phase: NativePlaybackState.Phase { owner.playback.phase }
     var channelPosition: NativeChannelPosition? { owner.channelPosition }
+    var episodeSequence: [String]? { owner.episodeSequence }
+    var episodeMarkers: [EpisodeMarker] { owner.episodeMarkers }
     var engine: NativePlaybackEngine? { owner.playback.engine }
     var sound: PlaybackSound? { owner.playback.sound }
     var readiness: PlaybackReadiness? { owner.playback.readiness }

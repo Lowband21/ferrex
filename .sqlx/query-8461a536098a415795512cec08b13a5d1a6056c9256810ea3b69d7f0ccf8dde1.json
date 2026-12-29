@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.id AS \"episode!\", e.file_id AS \"file!\", e.season_number AS \"season!\", e.episode_number AS \"number!\",\n                      (r.priority IS NULL) AS \"aired!\"\n                 FROM ferrex.episode_references e\n                 JOIN ferrex.profile_ranks($1) r ON r.id=e.id AND r.included\n                WHERE e.series_id=$2\n                ORDER BY r.priority NULLS LAST,e.season_number,e.episode_number,e.id\n                LIMIT 8193",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "episode!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "file!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "season!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "aired!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "8461a536098a415795512cec08b13a5d1a6056c9256810ea3b69d7f0ccf8dde1"
+}

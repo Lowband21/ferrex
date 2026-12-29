@@ -45,12 +45,13 @@ WITH history AS MATERIALIZED (
           AND f.is_available AND f.tombstoned_at IS NULL AND f.media_type='episode'
           AND (f.media_id=e.id OR EXISTS (SELECT 1 FROM episode_file_memberships m
               WHERE m.file_id=f.id AND m.episode_id=e.id))
+        LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=e.id
         WHERE r.id IS NULL AND a.completed AND e.series_id=a.series_id
-          AND e.tmdb_series_id=a.tmdb_series_id AND e.season_number>0
+          AND e.tmdb_series_id=a.tmdb_series_id AND coalesce(ranked.included,e.season_number>0)
           AND NOT EXISTS (SELECT 1 FROM user_resume_episodes w WHERE w.user_id=$1
               AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number
               AND w.episode_number=e.episode_number AND w.is_completed)
-        ORDER BY e.season_number,e.episode_number,e.discovered_at,e.id
+        ORDER BY ranked.priority NULLS LAST,e.season_number,e.episode_number,e.discovered_at,e.id
         LIMIT 1
     ) n ON true
     WHERE r.id IS NOT NULL OR n.id IS NOT NULL

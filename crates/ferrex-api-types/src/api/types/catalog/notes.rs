@@ -20,6 +20,12 @@ pub struct MediaNotes {
     pub anime: Option<AnimeTags>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lyrics: Option<Lyrics>,
+    /// Language of the primary sheet if it has an explicit language label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lyric_language: Option<String>,
+    /// Other local sheets retain independent timing and word spans.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lyric_tracks: Vec<LyricTrack>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
     /// Other presentations in this library, resolved after authorization.
@@ -76,6 +82,10 @@ pub struct MusicTags {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnimeTags {
+    /// File-clock hints from a Series profile. Only a playback ticket
+    /// can validate these against the actual file duration.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub candidate_markers: Vec<Marker>,
     pub series: Option<String>,
     pub aliases: Vec<String>,
     pub season: Option<u16>,
@@ -142,6 +152,63 @@ pub struct Marker {
     pub kind: MarkerKind,
     pub start_ms: u64,
     pub end_ms: u64,
+}
+
+/// An additional lyric sheet named by its language or script.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricTrack {
+    pub language: String,
+    pub sheet: Lyrics,
+}
+
+/// Accept bounded language labels such as ja, eng, zh-Hant and pt-BR.
+/// They are untrusted display text, never names for a filesystem lookup.
+pub fn lyric_language(label: &str) -> bool {
+    let mut parts = label.split('-');
+    label.len() <= 35
+        && parts.next().is_some_and(|s| {
+            (2..=3).contains(&s.len())
+                && s.bytes().all(|b| b.is_ascii_alphabetic())
+        })
+        && parts.all(|s| {
+            (1..=8).contains(&s.len())
+                && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+/// Limit the work sent to each playback surface.
+pub const MAX_LYRIC_TRACKS: usize = 6;
+
+impl MediaNotes {
+    pub fn valid_lyrics(&self) -> bool {
+        let Some(sheet) = &self.lyrics else {
+            return self.lyric_language.is_none()
+                && self.lyric_tracks.is_empty();
+        };
+        if !sheet.valid() || self.lyric_tracks.len() > MAX_LYRIC_TRACKS {
+            return false;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        self.lyric_language
+            .iter()
+            .chain(self.lyric_tracks.iter().map(|t| &t.language))
+            .all(|tag| {
+                lyric_language(tag) && seen.insert(tag.to_ascii_lowercase())
+            })
+            && self.lyric_tracks.iter().all(|track| track.sheet.valid())
+    }
+
+    /// A language-only collection still has a default for earlier clients.
+    pub fn ensure_primary_lyrics(&mut self) {
+        if self.lyrics.is_none() {
+            self.lyric_language = None;
+            if !self.lyric_tracks.is_empty() {
+                let track = self.lyric_tracks.remove(0);
+                self.lyrics = Some(track.sheet);
+                self.lyric_language = Some(track.language);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

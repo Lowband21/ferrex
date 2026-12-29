@@ -1062,13 +1062,31 @@ internal fun PhoneHomeScreen(
         )
     }
 
-    fun playResolved(detail: DetailLoadResult, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry, home: HomePlayCapture? = null) {
+    fun playResolved(detail: DetailLoadResult, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry, home: HomePlayCapture? = null, fromStart: Boolean = false) {
         val page = DetailPageMapper.toPage(detail, watchState = watchRepository?.state?.value ?: watchState,
             networkActionsEnabled = detailConnectionUi.networkActionsEnabled, networkActionMessage = detailConnectionUi.networkActionMessage)
         val action = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume && it.enabled && it.playbackContract != null }
             ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play && it.enabled && it.playbackContract != null }
-        if (action?.playbackContract != null) launchPlayback(home?.start(action.playbackContract) ?: action.playbackContract, entered)
+        if (action?.playbackContract != null) {
+            val contract = home?.start(action.playbackContract) ?: action.playbackContract
+            launchPlayback(if (fromStart) contract.copy(startPositionSeconds = null, startOver = true) else contract, entered)
+        }
         else showPlaybackFailure(page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback unavailable")
+    }
+    SideEffect {
+        personal?.browser?.seriesPlayer = play@{ reference, library, file, replay, valid ->
+            val authority = collectionRetentionAuthority ?: return@play false
+            val entered = companionPlayEntry.takeIf { it.current(routes) } ?: return@play false
+            fun current() = valid() && connections?.visible != true && entered.current(routes) &&
+                shell?.isAdmitted() != false && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
+            val detail = com.ferrex.android.core.browse.resolveCatalogViewing(
+                collectionOccurrenceResolver, authority, reference, library, file, ::current
+            ) as? DetailLoadResult.Episode ?: return@play false
+            refreshVisibleWatchState(detail, ::current)
+            if (!current()) return@play false
+            playResolved(detail, entered, fromStart = replay)
+            true
+        }
     }
     fun playCard(card: LibraryMediaCard) {
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)

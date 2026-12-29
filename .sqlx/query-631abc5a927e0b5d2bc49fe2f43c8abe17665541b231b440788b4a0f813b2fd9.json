@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.relative_path AS \"path!\" FROM ferrex.catalog_local_bindings b\n               JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id\n              WHERE b.library_id=$1 AND a.root_path=$2 AND b.dependencies && $3\n              UNION\n             SELECT a.relative_path FROM ferrex.catalog_assets a\n               JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id\n              WHERE a.library_id=$1 AND a.root_path=$2 AND a.relative_path=ANY($3)\n                AND a.media_type LIKE 'audio/%'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "631abc5a927e0b5d2bc49fe2f43c8abe17665541b231b440788b4a0f813b2fd9"
+}

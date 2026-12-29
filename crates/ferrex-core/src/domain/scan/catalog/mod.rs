@@ -8,8 +8,10 @@ mod lyrics;
 pub(crate) mod m3u;
 mod music;
 mod tag_reader;
-pub(super) use anime::profile_address;
 pub use anime::{EpisodeSlice, Theme};
+pub(super) use anime::{
+    film_names, profile_address, profile_episode, profile_film, profile_names,
+};
 pub use music::VideoLink;
 mod metadata;
 pub use crate::infra::media::catalog_file as path;
@@ -57,7 +59,7 @@ fn clean(raw: &str, limit: usize) -> Option<String> {
     .then(|| value.to_owned())
 }
 
-fn consider(path: &Path, filters: &ScannerFileFilterPolicy) -> bool {
+pub(super) fn consider(path: &Path, filters: &ScannerFileFilterPolicy) -> bool {
     let Some(extension) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -96,6 +98,7 @@ pub struct Candidate {
     unique_stem: bool,
     single_owner: bool,
     cue_sheet: Option<PathBuf>,
+    lyric_files: Vec<(String, PathBuf)>,
 }
 
 #[derive(Debug)]
@@ -148,6 +151,8 @@ pub(crate) async fn list_selected(
     let mut directories = Vec::new();
     let mut playlists = Vec::new();
     let mut cues = Vec::new();
+    let mut lyric_files: HashMap<String, Vec<(String, PathBuf)>> =
+        HashMap::new();
     let mut files = Vec::new();
     let mut stems = HashMap::new();
     while let Some(entry) = listing.next_entry().await? {
@@ -172,6 +177,14 @@ pub(crate) async fn list_selected(
             cues.push(path);
         } else if kind.is_file()
             && family == LibraryFamily::Music
+            && let Some((name, tag)) = lyrics::named(&path)
+        {
+            lyric_files
+                .entry(name.to_owned())
+                .or_default()
+                .push((tag.to_owned(), path));
+        } else if kind.is_file()
+            && family == LibraryFamily::Music
             && m3u::matches(&path)
         {
             if selected.is_none_or(|files| files.contains(&path)) {
@@ -186,7 +199,31 @@ pub(crate) async fn list_selected(
     }
     let single_owner = files.len() == 1;
     if let Some(selected) = selected {
-        files.retain(|p| selected.contains(p));
+        // One CUE may name several sources or change which sheet belongs
+        // to each. A new translation can be qualified by filename or stem.
+        let music = family == LibraryFamily::Music;
+        let sheet = music
+            && selected.iter().any(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+            });
+        if !sheet {
+            let names: HashSet<_> = selected
+                .iter()
+                .filter(|_| music)
+                .filter_map(|p| lyrics::named(p).map(|(name, _)| name))
+                .collect();
+            files.retain(|p| {
+                selected.contains(p)
+                    || (!names.is_empty()
+                        && [p.file_name(), p.file_stem()]
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|n| n.to_str())
+                            .any(|n| names.contains(n)))
+            });
+        }
     }
     let mut candidates = Vec::with_capacity(files.len());
     for relative in files {
@@ -198,7 +235,44 @@ pub(crate) async fn list_selected(
             .find(|p| p.file_stem() == relative.file_stem())
             .or_else(|| if cues.len() == 1 { cues.first() } else { None })
             .cloned();
+        let mut translations = Vec::new();
+        if !lyric_files.is_empty() {
+            // A same-stem language suffix can also be the literal title of
+            // another file. Its own primary sheet always takes precedence.
+            let mut tags = HashSet::new();
+            for name in [
+                relative.file_name(),
+                relative.file_stem().filter(|_| unique_stem),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.to_str())
+            {
+                let Some(mut rows) = lyric_files.remove(name) else {
+                    continue;
+                };
+                rows.sort();
+                for (tag, path) in rows {
+                    if !stems.contains_key(path.file_stem().unwrap_or_default())
+                        && tags.insert(tag.to_ascii_lowercase())
+                    {
+                        translations.push((tag, path));
+                    }
+                    if translations.len()
+                        >= crate::api::types::catalog::MAX_LYRIC_TRACKS + 1
+                    {
+                        break;
+                    }
+                }
+                if translations.len()
+                    >= crate::api::types::catalog::MAX_LYRIC_TRACKS + 1
+                {
+                    break;
+                }
+            }
+        }
         candidates.push(Candidate {
+            lyric_files: translations,
             cue_sheet,
             root: root.to_owned(),
             relative,
@@ -290,12 +364,18 @@ impl Candidate {
                         metadata.fields.title =
                             Some(music.cue_tracks[0].title.clone());
                     }
-                    metadata.fields.notes =
-                        Some(crate::api::types::catalog::MediaNotes {
-                            music: Some(music),
-                            lyrics,
-                            ..Default::default()
-                        });
+                    let mut notes = crate::api::types::catalog::MediaNotes {
+                        music: Some(music),
+                        lyrics,
+                        ..Default::default()
+                    };
+                    lyrics::languages(
+                        &self,
+                        &mut metadata.sidecars,
+                        &mut notes,
+                    )
+                    .await;
+                    metadata.fields.notes = Some(notes);
                 }
                 LibraryFamily::MixedVideo => {
                     match anime::load(
@@ -329,6 +409,8 @@ impl Candidate {
                     > crate::api::types::catalog::MAX_NOTES_BYTES
             {
                 notes.lyrics = None;
+                notes.lyric_tracks.clear();
+                notes.lyric_language = None;
                 if serde_json::to_vec(notes)?.len()
                     > crate::api::types::catalog::MAX_NOTES_BYTES
                 {

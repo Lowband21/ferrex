@@ -30,9 +30,10 @@ pub(in crate::domain::scan) fn is_scan_sidecar(path: &Path) -> bool {
                     | ".plexmatch"
                     | ".ferrex-episode-order"
                     | ".ferrex-embedded-episodes"
-            ) || path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("nfo"))
+            ) || name.ends_with(".ferrex.json")
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("nfo"))
         })
 }
 

@@ -496,11 +496,8 @@ fn present<'a>(
         if window == WindowKind::Main
             && crate::domains::ui::catalog::loading(state)
         {
-            floating = floating.push(toast(
-                kit,
-                News::Plain,
-                "Loading personal videos…",
-            ));
+            floating =
+                floating.push(toast(kit, News::Plain, "Loading library…"));
         }
         if playing_here
             && let Some(id) = news.playback

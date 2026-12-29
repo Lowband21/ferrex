@@ -116,6 +116,35 @@ impl Said {
         self.read_as(&best);
     }
 
+    pub(super) async fn anime_film(&mut self, path: &Path) -> Result<()> {
+        if !self.ids.is_empty()
+            || self.title.as_ref().is_some_and(|t| {
+                !matches!(t.from, Source::Name | Source::Folder)
+            })
+        {
+            return Ok(());
+        }
+        if let Some((title, year)) =
+            crate::domain::scan::catalog::profile_film(path)
+                .await
+                .map_err(|_| {
+                    MediaError::InvalidMedia(
+                        "invalid local film evidence".into(),
+                    )
+                })?
+        {
+            self.otherwise = self.readings();
+            self.read_as(&Reading {
+                title,
+                year: year.or(self.year()),
+                from: Source::Ferrex,
+            });
+        } else {
+            self.anime_release(path, true);
+        }
+        Ok(())
+    }
+
     /// What a film file says by its name, its folder and the files beside it.
     pub async fn of_film(path: &Path, own_folder: bool) -> Result<Self> {
         let mut said = Self::of_film_name(path, own_folder)?;
@@ -871,6 +900,27 @@ mod tests {
 #[cfg(test)]
 mod anime_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn catalog_profile_film_prefers_recorded_name_and_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("[Test] Old [BD].mkv");
+        std::fs::write(
+            file.with_extension("ferrex.json"),
+            r#"{"title":"Moon Harbor","released":"2024-08-01"}"#,
+        )
+        .unwrap();
+        let mut said = Said::default();
+        said.anime_film(&file).await.unwrap();
+        assert_eq!(said.title(), Some("Moon Harbor"));
+        assert_eq!(said.year(), Some(2024));
+        said.title = Some(Told {
+            value: "Local".into(),
+            from: Source::Nfo,
+        });
+        said.anime_film(&file).await.unwrap();
+        assert_eq!(said.title(), Some("Local"));
+    }
 
     #[test]
     fn release_tags_can_supply_a_name_but_never_override_a_known_title() {

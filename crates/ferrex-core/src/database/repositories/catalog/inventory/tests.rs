@@ -57,7 +57,8 @@ async fn stale_probe_and_stale_sweep_cannot_publish(pool: PgPool) {
             &first,
             Inspected {
                 previous: None,
-                result
+                result,
+                changed: false,
             },
             &mut report
         )

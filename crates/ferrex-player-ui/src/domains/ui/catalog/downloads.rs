@@ -49,6 +49,7 @@ impl Drop for Device {
 
 #[derive(Clone)]
 pub enum Event {
+    Lyrics(u64, u32, LyricAction),
     Toggle,
     Page(u32),
     Cancel,
@@ -322,6 +323,31 @@ pub(super) fn handle(
     }
     let d = &mut state.catalog.downloads;
     match action {
+        Event::Lyrics(attempt, sheet, action) => {
+            use crate::domains::player::{
+                messages::PlayerMessage, update::update_player,
+            };
+            let Some(reader) = d.reader.as_mut().filter(|r| {
+                r.attempt == attempt
+                    && r.lyrics.sheet == sheet
+                    && r.input.valid()
+                    && !r.input.item.playback.video
+                    && state.domains.player.state.playback_attempt == attempt
+            }) else {
+                return none();
+            };
+            let Some(notes) = reader.input.item.media.as_ref() else {
+                return none();
+            };
+            let offset = notes.viewer.as_ref().map_or(0, |v| v.lyric_offset_ms);
+            if let Some(at) = reader.lyrics.act(notes, sheet, action, offset) {
+                return update_player(
+                    state,
+                    PlayerMessage::SeekTo(std::time::Duration::from_millis(at)),
+                );
+            }
+            return none();
+        }
         Event::Restored(store) if d.opening => {
             d.opening = false;
             d.store = store.filter(|s| s.current());

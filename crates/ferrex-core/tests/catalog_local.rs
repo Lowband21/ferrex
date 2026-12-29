@@ -1004,11 +1004,12 @@ async fn tagged_discs_share_a_release_and_videos_stay_out_of_the_audio_order(
         .unwrap();
     assert_eq!(videos.titles.len(), 1);
     assert!(
-        tracks.titles[0].byline.as_deref().is_some_and(|line| line
-            .contains("Test Ensemble")
-            && line.contains("Listening Test")
-            && line.contains("1.1")
-            && line.contains("0:02")),
+        tracks.titles[0]
+            .byline
+            .as_deref()
+            .is_some_and(|line| line.contains("Test Ensemble")
+                && line.contains("Listening Test")
+                && line.starts_with("1.1 · 0:02")),
         "compact music listings distinguish multiple releases and tracks: {:?}",
         tracks.titles[0].byline
     );
@@ -1103,6 +1104,13 @@ async fn tagged_discs_share_a_release_and_videos_stay_out_of_the_audio_order(
     assert_eq!(media.related.len(), 1);
     assert_eq!(media.related[0].item, videos.titles[0].target.item);
     assert!(media.related[0].video && media.related[0].same_timeline);
+    let visual = repo
+        .detail(&corpus, videos.titles[0].target)
+        .await
+        .unwrap()
+        .media
+        .unwrap();
+    assert_eq!(visual.lyrics.unwrap().line_at(1234, 0), Some(1));
     let imported = repo
         .playlists(&corpus, library, &PlaylistAction::Index { after: None })
         .await
@@ -1389,6 +1397,62 @@ async fn tagged_discs_share_a_release_and_videos_stay_out_of_the_audio_order(
     assert!(after.summary.available);
     assert_eq!(after.summary.title, "Different candidate");
     assert!(after.media.unwrap().viewer.unwrap().favorite);
+
+    #[cfg(unix)]
+    {
+        // An editor writes new tags in place and changes the filename in
+        // one operation. The old path vanished but the audio has not.
+        generate(
+            &root,
+            "../tags.flac",
+            &[
+                "-i",
+                "B.flac",
+                "-map",
+                "0:a:0",
+                "-c:a",
+                "copy",
+                "-metadata",
+                "title=Moved and tagged",
+            ],
+        );
+        fs::copy(base.join("tags.flac"), root.join("B.flac")).unwrap();
+        let moved = root.join("Moved.flac");
+        fs::rename(root.join("B.flac"), &moved).unwrap();
+        let result = scan.full(&source).await.unwrap();
+        assert_eq!(result.quarantined, 0);
+        let live = repo.detail(&corpus, target).await.unwrap();
+        assert!(live.summary.available);
+        assert_eq!(live.summary.title, "Moved and tagged");
+        assert!(live.media.unwrap().viewer.unwrap().favorite);
+
+        // Neither a second path to the same file nor a reused file key
+        // with different samples may inherit the original favorite.
+        let duplicate = root.join("Link.flac");
+        fs::hard_link(&moved, &duplicate).unwrap();
+        scan.full(&source).await.unwrap();
+        let copies = repo
+            .page(&corpus, &browse(library, "songs", "Moved and tagged"))
+            .await
+            .unwrap();
+        assert_eq!(copies.entries.len(), 2);
+        let link = copies.entries.iter().find(|e| e.target != target).unwrap();
+        let extra = repo.detail(&corpus, link.target).await.unwrap();
+        assert!(!extra.media.unwrap().viewer.unwrap().favorite);
+
+        // Use an independent file from here. Its identity is unambiguous.
+        let old = root.join("A.flac");
+        let original = tracks.titles[1].target;
+        fs::copy(&moved, &old).unwrap();
+        fs::rename(&old, root.join("Reused.flac")).unwrap();
+        scan.full(&source).await.unwrap();
+        let available = repo
+            .page(&corpus, &browse(library, "songs", "Moved and tagged"))
+            .await
+            .unwrap();
+        assert_eq!(available.entries.len(), 3);
+        assert!(available.entries.iter().all(|e| e.target != original));
+    }
     assert!(disabled.detail(&corpus, target).await.is_err());
     assert!(
         disabled
@@ -2508,4 +2572,118 @@ async fn catalog_soundtrack_follows_both_grants_and_exact_release(
             .themes
             .is_empty()
     );
+}
+
+#[path = "fixtures/catalog_cue_tracks.rs"]
+mod catalog_cue_tracks;
+
+#[cfg(target_os = "linux")]
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_verification_follows_in_place_writes(pool: PgPool) {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("music");
+    fs::create_dir(&root).unwrap();
+    generate(
+        &root,
+        "Proof.wav",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono:d=1",
+            "-c:a",
+            "pcm_s16le",
+            "-metadata",
+            "title=Before",
+        ],
+    );
+    let account = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,'listener','Listener')")
+        .bind(account).execute(&pool).await.unwrap();
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let repo = PostgresCatalogRepository::new(pool.clone());
+    let library = repo
+        .register(
+            &access.resolve_corpus(account).await.unwrap(),
+            &base,
+            &RegisterLibrary {
+                name: "Music".into(),
+                family: LibraryFamily::Music,
+                roots: vec!["music".into()],
+                watch_for_changes: false,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let corpus = access.resolve_corpus(account).await.unwrap();
+    let source = repo.scan_source(&corpus, library).await.unwrap();
+    let scan = CatalogScanner::new(
+        repo.clone(),
+        ScannerFileFilterPolicy::default(),
+        MediaTools::default(),
+        Duration::ZERO,
+    );
+    let path = root.join("Proof.wav");
+    let events = std::slice::from_ref(&path);
+    let initial = scan.full(&source).await.unwrap();
+    assert_eq!(initial.published, 1);
+    let page = repo
+        .page(&corpus, &browse(library, "songs", ""))
+        .await
+        .unwrap();
+    let target = page.entries[0].target;
+    assert_eq!(page.entries[0].title, "Before");
+    let directory = root.join("Other");
+    fs::create_dir(&directory).unwrap();
+    let sibling = directory.join("Another.wav");
+    fs::copy(&path, &sibling).unwrap();
+    let added = scan
+        .changed(&source, std::slice::from_ref(&sibling))
+        .await
+        .unwrap();
+    assert_eq!(added.inspected, 2, "a new file needs a full walk");
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let overwrite = |data: &[u8]| {
+        fs::write(&path, data).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+    };
+    let mut data = fs::read(&path).unwrap();
+    let title = data.windows(6).position(|w| w == b"Before").unwrap();
+    data[title..title + 6].copy_from_slice(b"Edited");
+    overwrite(&data);
+    assert_eq!(scan.full(&source).await.unwrap().unchanged, 2);
+    let edit = scan.changed(&source, events).await.unwrap();
+    assert_eq!((edit.inspected, edit.published), (1, 1));
+    let edited = repo.detail(&corpus, target).await.unwrap();
+    assert!(edited.summary.available);
+    assert_eq!(edited.summary.title, "Edited");
+    assert_eq!(scan.changed(&source, events).await.unwrap().unchanged, 1);
+
+    // One changed sample at the end is enough. A routine scan after
+    // quarantine must never restore availability from the old cache.
+    let last = data.len() - 2;
+    data[last] ^= 1;
+    overwrite(&data);
+    assert_eq!(scan.changed(&source, events).await.unwrap().quarantined, 1);
+    assert_eq!(scan.full(&source).await.unwrap().quarantined, 1);
+    let pending = repo.detail(&corpus, target).await.unwrap();
+    assert!(!pending.summary.available);
+    data[last] ^= 1;
+    overwrite(&data);
+    assert_eq!(scan.full(&source).await.unwrap().quarantined, 0);
+    let restored = repo.detail(&corpus, target).await.unwrap();
+    assert!(restored.summary.available);
+    assert_eq!(restored.summary.title, "Edited");
+
+    fs::remove_file(&sibling).unwrap();
+    let removed = scan.changed(&source, &[sibling]).await.unwrap();
+    assert_eq!((removed.inspected, removed.unavailable), (1, 1));
 }

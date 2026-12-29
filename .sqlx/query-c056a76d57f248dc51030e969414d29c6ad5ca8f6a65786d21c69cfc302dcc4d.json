@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_playlists SET imported_items=$3\n                         WHERE library_id=$1 AND id=$2 AND imported_items IS DISTINCT FROM $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c056a76d57f248dc51030e969414d29c6ad5ca8f6a65786d21c69cfc302dcc4d"
+}

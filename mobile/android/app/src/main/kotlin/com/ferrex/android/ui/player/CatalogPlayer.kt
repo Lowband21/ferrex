@@ -13,7 +13,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import com.ferrex.connectivity.CatalogCues
+import com.ferrex.connectivity.CatalogLyricSelection
 import com.ferrex.connectivity.CatalogNotes
+import com.ferrex.connectivity.CatalogRelated
 import com.ferrex.connectivity.CatalogWindow
 import com.ferrex.android.core.browse.CatalogCommand
 import com.ferrex.connectivity.MarkerKind
@@ -59,6 +61,7 @@ import kotlinx.coroutines.launch
 internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRuntime?, notes: CatalogNotes? = null,
     order: CatalogWindow? = null, send: (CatalogCommand) -> Unit = {}, music: DeviceMusic? = null,
     trim: Float = 1f,
+    saveTiming: (suspend (Int) -> Boolean)? = null,
     renderers: (android.content.Context) -> androidx.media3.exoplayer.RenderersFactory = { FerrexRenderersFactory(it) },
     back: () -> Unit, revoke: () -> Unit) {
     val context = LocalContext.current
@@ -80,14 +83,22 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
     var conversion by remember(stream) { mutableStateOf<RenderedVideo?>(null) }
     var dialogueApplied by remember(stream) { mutableStateOf(false) }
     var languageNotice by remember(stream) { mutableStateOf<String?>(null) }
-    var adjustment by remember(stream) { mutableIntStateOf(notes?.viewer?.lyricOffsetMs ?: 0) }
+    val reading = remember(stream) { order?.reading }
+    var adjustment by remember(stream) { mutableIntStateOf(reading?.adjustmentMs ?: notes?.viewer?.lyricOffsetMs ?: 0) }
     var showSpectrum by remember(music) { mutableStateOf(false) }
     var isPlaying by remember(stream) { mutableStateOf(false) }
-    var showLyrics by remember(stream) { mutableStateOf(!stream.playback.video) }
+    var showLyrics by remember(stream) { mutableStateOf(reading?.visible ?: !stream.playback.video) }
+    var savingTiming by remember(stream) { mutableStateOf(false) }
+    var timingFailed by remember(stream) { mutableStateOf(false) }
     var follows by remember(stream) { mutableStateOf(true) }
-    val cues = remember(notes) { notes?.let { CatalogCues(it) } }
+    var sheet by remember(stream) {
+        val index = notes?.lyricTracks?.indexOfFirst { it.language.equals(reading?.language, ignoreCase = true) } ?: -1
+        mutableIntStateOf(index + 1)
+    }
+    val selectedSheet = notes?.lyricTracks?.getOrNull(sheet - 1)
+    val cues = remember(notes, sheet) { notes?.let { CatalogCues(it, sheet.toUInt()) } }
     val cue = remember(cues, clock, adjustment) { cues?.current(clock.toULong(), adjustment) }
-    val lyrics = notes?.lyrics
+    val lyrics = selectedSheet?.sheet ?: notes?.lyrics
     var uncertain by remember(stream) { mutableStateOf(false) }
     var leaving by remember(stream) { mutableStateOf(false) }
     var unavailable by remember(stream) { mutableStateOf(false) }
@@ -95,6 +106,11 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
     var rendered by remember(stream) { mutableStateOf(false) }
     var pausedFlush by remember(stream) { mutableStateOf(false) }
     var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    // The foreground sheet samples the decoder independently of journal
+    // writes. Hidden and plain sheets do not keep the faster timer alive.
+    val clockInterval by rememberUpdatedState(
+        if (foreground && showLyrics && !showSpectrum && lyrics?.lines?.firstOrNull()?.atMs != null) 50L else 250L
+    )
     val onRevoke by rememberUpdatedState(revoke)
     val onBack by rememberUpdatedState(back)
 
@@ -260,11 +276,21 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
         }
     }
 
-    LaunchedEffect(player) {
+    LaunchedEffect(player, stream, cues) {
         while (isActive) {
-            delay(if (lyrics != null) 90 else 250)
+            delay(if (player.isPlaying) clockInterval else 250L)
             if (player.playbackState == Player.STATE_READY && !player.isLoading || player.isPlaying) {
                 clock = player.currentPosition.coerceAtLeast(0)
+                if (currentOrder?.skipThemes == true && foreground && rendered && !leaving && !uncertain &&
+                    player.isPlaying && player.isCurrentMediaItemSeekable && watchParty?.watching != true &&
+                    notes?.episode != null && stream.current()) {
+                    stream.playback.durationMs?.let { duration ->
+                        cues?.automaticTheme(clock.toULong(), duration)?.let { end ->
+                            stream.discontinuity()
+                            player.seekTo(end.toLong())
+                        }
+                    }
+                }
             }
             if (!stream.current()) {
                 invalidate()
@@ -326,7 +352,7 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                 isPlaying = player.isPlaying
                 uncertain = music.uncertain
                 leaving = music.leaving
-                delay(if (lyrics != null) 90 else 250)
+                delay(if (player.isPlaying) clockInterval else 250L)
             }
         }
     }
@@ -441,40 +467,14 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                         onClick = { finish(CatalogCommand.Step()) }) { Text("Next") }
                 }
                 if (queueOpen) {
-                    AlertDialog(onDismissRequest = { queueOpen = false }, title = { Text("Queue") },
-                        text = {
-                            LazyColumn {
-                                items(order.rows.size) { index ->
-                                    val slot = order.rows[index]
-                                    val active = slot.number == order.current
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(modifier = Modifier.weight(1f), enabled = !active && usable && slot.title.available,
-                                            onClick = { queueOpen = false; finish(CatalogCommand.Step(slot = slot.number)) }) {
-                                            Text(if (active) "Playing · " + slot.title.title else slot.title.title)
-                                        }
-                                        if (!active) {
-                                            if (index > 0) TextButton(onClick = {
-                                                send(CatalogCommand.Earlier(slot.number, order.rows[index - 1].number))
-                                            }) { Text("Up") }
-                                            TextButton(onClick = { send(CatalogCommand.Remove(slot.number)) }) { Text("Remove") }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { send(CatalogCommand.Shuffle) }) {
-                                Text(if (order.shuffled) "Restore" else "Shuffle")
-                            }
-                            TextButton(onClick = { send(CatalogCommand.Repeat) }) {
-                                Text("Repeat " + order.repeat.name.lowercase())
-                            }
-                        },
-                        confirmButton = { TextButton(onClick = { queueOpen = false }) { Text("Done") } })
+                    PlayingQueueDialog(order, usable, notes?.episode != null, music != null, stream.playback.video, send,
+                        choose = { queueOpen = false; finish(CatalogCommand.Step(slot = it)) },
+                        close = { queueOpen = false })
                 }
             }
-            notes?.related?.firstOrNull()?.takeUnless { following }?.let { link ->
-                val label = when {
+            if (!following && stream is CatalogStream && order != null && notes != null && notes.related.isNotEmpty()) {
+                val versions = notes.related
+                fun label(link: CatalogRelated): String = when {
                     notes.episode != null && link.sameTimeline -> "Switch to " + link.title
                     notes.episode != null -> "Start " + link.title
                     link.sameTimeline && link.video -> "Watch here"
@@ -482,24 +482,67 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                     link.video -> "Start video cut"
                     else -> "Start recording"
                 }
-                TextButton(enabled = usable, onClick = {
-                    finish(CatalogCommand.Step(alternate = link.item, clock = player.currentPosition))
-                }) { Text(label) }
+                fun change(link: CatalogRelated) {
+                    val carry = lyrics?.let {
+                        CatalogLyricSelection(selectedSheet?.language ?: notes.lyricLanguage, adjustment, showLyrics && !spectrumVisible)
+                    }
+                    finish(CatalogCommand.Step(alternate = link.item, clock = player.currentPosition, reading = carry))
+                }
+                if (versions.size == 1) {
+                    val link = versions.single()
+                    TextButton(enabled = usable, onClick = { change(link) }) { Text(label(link)) }
+                } else {
+                    var expanded by remember(stream) { mutableStateOf(false) }
+                    Box {
+                        TextButton(enabled = usable, onClick = { expanded = true }) {
+                            Text("Versions (" + versions.size + ")")
+                        }
+                        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                            versions.forEachIndexed { index, link ->
+                                val choice = if (notes.episode != null) label(link) else link.title + " · " + label(link)
+                                DropdownMenuItem(text = { Text((index + 1).toString() + ". " + choice) },
+                                    enabled = usable, onClick = { expanded = false; change(link) })
+                            }
+                        }
+                    }
+                }
             }
             if (lyrics != null) {
-                TextButton(onClick = {
-                    showLyrics = spectrumVisible || !showLyrics
-                    showSpectrum = false
-                }) { Text(if (showLyrics && !spectrumVisible) "Hide lyrics" else "Lyrics") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        showLyrics = spectrumVisible || !showLyrics
+                        showSpectrum = false
+                    }) { Text(if (showLyrics && !spectrumVisible) "Hide lyrics" else "Lyrics") }
+                    if (notes != null && notes.lyricTracks.isNotEmpty()) {
+                        val label = selectedSheet?.language ?: notes.lyricLanguage ?: "Original"
+                        TextButton(onClick = {
+                            sheet = (sheet + 1) % (notes.lyricTracks.size + 1)
+                            follows = true
+                            showSpectrum = false
+                            showLyrics = true
+                        }) { Text("Language · $label") }
+                    }
+                }
             }
+            val compact = stream.playback.video && showLyrics && lyrics?.lines?.firstOrNull()?.atMs != null
             if (spectrumVisible && music != null) {
                 SpectrumView(music.meter, usable && isPlaying, Modifier.fillMaxWidth().weight(1f))
+            } else if (compact && lyrics != null) {
+                val line = cue?.line?.toInt()?.let { lyrics.lines.getOrNull(it) }
+                val words = buildAnnotatedString {
+                    if (cue != null && cue.word.isNotEmpty()) {
+                        append(cue.prior)
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary)) { append(cue.word) }
+                        append(cue.rest)
+                    } else append(line?.text.orEmpty())
+                }
+                Text(words, maxLines = 2, style = MaterialTheme.typography.titleMedium, modifier = Modifier.heightIn(min = 48.dp))
             } else if (showLyrics && lyrics != null && cues != null) {
                 val active = cue?.line?.toInt()
                 val rows = rememberLazyListState()
                 val timed = lyrics.lines.firstOrNull()?.atMs != null
-                LaunchedEffect(active, follows) {
-                    if (active != null && follows) rows.scrollToItem((active - 2).coerceAtLeast(0))
+                LaunchedEffect(active, follows, sheet) {
+                    if (follows) rows.scrollToItem(((active ?: 0) - 2).coerceAtLeast(0))
                 }
                 LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), state = rows,
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -516,9 +559,23 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                             style = if (active == index) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
                             color = if (active == index || !timed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth().clickable(enabled = timed && usable && player.isCurrentMediaItemSeekable) {
-                                cues.seekTo(index.toUInt(), adjustment)?.let { player.seekTo(it.toLong()) }
+                                cues.seekTo(index.toUInt(), adjustment)?.let { follows = true; player.seekTo(it.toLong()) }
                             }.padding(vertical = 6.dp))
                     }
+                }
+                if (timed && saveTiming != null && notes?.viewer != null &&
+                    (savingTiming || adjustment != notes.viewer?.lyricOffsetMs)) {
+                    TextButton(enabled = !savingTiming, onClick = {
+                        val selected = adjustment
+                        savingTiming = true
+                        scope.launch {
+                            try { timingFailed = !saveTiming(selected) } finally { savingTiming = false }
+                        }
+                    }) { Text(when {
+                        savingTiming -> "Saving…"
+                        timingFailed -> "Couldn’t save timing · Retry"
+                        else -> "Save timing"
+                    }) }
                 }
                 if (timed) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { adjustment = (adjustment - 100).coerceAtLeast(-30_000) }) { Text("−") }
@@ -540,7 +597,7 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                         else player.seekTo(marker.endMs.toLong())
                     }) { Text(label) }
             }
-            val frame = if (spectrumVisible || (showLyrics && lyrics != null)) Modifier.height(132.dp) else Modifier.weight(1f)
+            val frame = if (spectrumVisible || (!compact && showLyrics && lyrics != null)) Modifier.height(132.dp) else Modifier.weight(1f)
             val art = music?.art?.image?.collectAsState()?.value
             val poster = remember(art) { art?.let { android.graphics.drawable.BitmapDrawable(context.resources, it.bitmap) } }
             key(player) { AndroidView(factory = { PlayerView(it).apply {
@@ -596,4 +653,100 @@ private fun ExoPlayer.applyDialogue(code: String, tracks: Tracks): String? {
         choice.missingAudio -> "Preferred audio unavailable. Using another track with subtitles."
         else -> null
     }
+}
+
+@Composable
+private fun PlayingQueueDialog(
+    order: CatalogWindow,
+    usable: Boolean,
+    episode: Boolean,
+    music: Boolean,
+    video: Boolean,
+    send: (CatalogCommand) -> Unit,
+    choose: (ULong) -> Unit,
+    close: () -> Unit,
+) {
+    val after = order.start + order.rows.size.toUInt()
+    AlertDialog(
+        onDismissRequest = close,
+        title = {
+            Column {
+                Text("Queue")
+                if (order.start > 0u || after < order.total) {
+                    Text("${order.start + 1u}–$after of ${order.total}", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(enabled = order.start > 0u,
+                            onClick = { send(CatalogCommand.QueuePage(order.start - 1u)) }) { Text("Earlier") }
+                        TextButton(onClick = { send(CatalogCommand.QueuePage(null)) }) { Text("Now playing") }
+                        TextButton(enabled = after < order.total,
+                            onClick = { send(CatalogCommand.QueuePage(after)) }) { Text("Later") }
+                    }
+                }
+            }
+        },
+        text = {
+            key(order.start) {
+                LazyColumn {
+                    if (episode) item {
+                        FilterChip(selected = order.skipThemes,
+                            onClick = { send(CatalogCommand.SkipThemes(!order.skipThemes)) },
+                            label = { Text("Auto-skip themes") })
+                    }
+                    if (music) item {
+                        val minutes = order.sleepMinutes
+                        if (minutes != null) {
+                            TextButton(onClick = { send(CatalogCommand.Sleep(null)) }) {
+                                Text(if (minutes == 0u) "Finish this item · Cancel" else "Cancel $minutes min sleep timer")
+                            }
+                        } else if (!video) {
+                            var timers by remember { mutableStateOf(false) }
+                            Box {
+                                TextButton(onClick = { timers = true }) { Text("Sleep timer") }
+                                DropdownMenu(expanded = timers, onDismissRequest = { timers = false }) {
+                                    listOf(0u, 15u, 30u, 60u).forEach { amount ->
+                                        DropdownMenuItem(
+                                            text = { Text(if (amount == 0u) "Finish this item" else "$amount minutes") },
+                                            onClick = { timers = false; send(CatalogCommand.Sleep(amount)) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (order.canUndo) item {
+                        TextButton(onClick = { send(CatalogCommand.UndoQueue) }) { Text("Undo queue edit") }
+                    }
+                    items(order.rows.size) { index ->
+                        val slot = order.rows[index]
+                        val active = slot.number == order.current
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(modifier = Modifier.weight(1f), enabled = !active && usable && slot.title.available,
+                                onClick = { choose(slot.number) }) {
+                                Text(if (active) "Playing · " + slot.title.title else slot.title.title)
+                            }
+                            if (!active) {
+                                var edit by remember(slot.number) { mutableStateOf(false) }
+                                Box {
+                                    TextButton(onClick = { edit = true }) { Text("Edit") }
+                                    DropdownMenu(expanded = edit, onDismissRequest = { edit = false }) {
+                                        if (slot.title.available) DropdownMenuItem(text = { Text("Play next") },
+                                            onClick = { edit = false; send(CatalogCommand.PlayNext(slot.number)) })
+                                        if (index > 0) DropdownMenuItem(text = { Text("Move up") }, onClick = {
+                                            edit = false
+                                            send(CatalogCommand.Earlier(slot.number, order.rows[index - 1].number))
+                                        })
+                                        DropdownMenuItem(text = { Text("Remove") },
+                                            onClick = { edit = false; send(CatalogCommand.Remove(slot.number)) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { send(CatalogCommand.Shuffle) }) { Text(if (order.shuffled) "Restore" else "Shuffle") }
+            TextButton(onClick = { send(CatalogCommand.Repeat) }) { Text("Repeat " + order.repeat.name.lowercase()) }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Done") } })
 }

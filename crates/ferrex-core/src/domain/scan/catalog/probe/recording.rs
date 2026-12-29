@@ -5,8 +5,11 @@ use super::*;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-const MAX_BYTES: i64 = 256 * 1024 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(30);
+// Disc images are routinely larger than an individual converted song.
+// Limit time and resident memory without declaring a prefix a match.
+fn budget(bytes: u64) -> Duration {
+    Duration::from_secs(bytes.div_ceil(8 * 1024 * 1024).clamp(30, 600))
+}
 
 pub(super) async fn identify(
     tools: &MediaTools,
@@ -15,24 +18,23 @@ pub(super) async fn identify(
     stamp: &Observation,
     facts: &StreamFacts,
 ) -> Option<String> {
-    if !(1..=MAX_BYTES).contains(&stamp.byte_len)
-        || !facts.duration_ms.is_some_and(|d| d > 0)
-    {
+    if stamp.byte_len <= 0 || !facts.duration_ms.is_some_and(|d| d > 0) {
         return None;
     }
     let mut file = open_checked(root, relative, stamp).await.ok()?;
+    let timeout = budget(stamp.byte_len as u64);
     let digest = match (facts.media_type.as_str(), facts.audio_codec.as_deref())
     {
         ("audio/flac", Some("flac")) | ("audio/mpeg", Some("mp3")) => {
             let flac = facts.media_type == "audio/flac";
             tokio::time::timeout(
-                TIMEOUT,
+                timeout,
                 frames(&mut file, stamp.byte_len as u64, flac),
             )
             .await
             .ok()??
         }
-        _ => samples(tools, file).await?,
+        _ => samples(tools, file, timeout).await?,
     };
     (super::super::path::observe(root, relative)
         .await
@@ -150,7 +152,11 @@ async fn frames(
 // Avoid structural assumptions about streaming or interleaved containers.
 // Require a single complete decode on the already checked descriptor.
 #[cfg(target_os = "linux")]
-async fn samples(tools: &MediaTools, file: tokio::fs::File) -> Option<String> {
+async fn samples(
+    tools: &MediaTools,
+    file: tokio::fs::File,
+    timeout: Duration,
+) -> Option<String> {
     let args = [
         "-nostdin",
         "-v",
@@ -186,7 +192,7 @@ async fn samples(tools: &MediaTools, file: tokio::fs::File) -> Option<String> {
         &tools.ffmpeg,
         Some(file.into_std().await),
         &args,
-        TIMEOUT,
+        timeout,
         256,
         256,
     )
@@ -209,7 +215,11 @@ async fn samples(tools: &MediaTools, file: tokio::fs::File) -> Option<String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn samples(_: &MediaTools, _: tokio::fs::File) -> Option<String> {
+async fn samples(
+    _: &MediaTools,
+    _: tokio::fs::File,
+    _: Duration,
+) -> Option<String> {
     None
 }
 
@@ -232,5 +242,59 @@ impl StreamFacts {
             && a.recording_id
                 .zip(b.recording_id)
                 .is_none_or(|(first, last)| first == last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A change beyond the previous cutoff must be visible even on a
+    /// silent disc. Use a sparse PCM fixture to keep disk usage small.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "two full 257 MiB verification passes with FFmpeg"]
+    async fn catalog_verification_reads_the_last_sample_of_a_large_image() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let name = Path::new("disc.wav");
+        let bytes = 257_u32 * 1024 * 1024;
+        let mut file = std::fs::File::create(root.join(name)).unwrap();
+        let mut header = b"RIFF".to_vec();
+        header.extend((36 + bytes).to_le_bytes());
+        header.extend(b"WAVEfmt ");
+        header.extend(16_u32.to_le_bytes());
+        header.extend([1, 0, 2, 0]);
+        header.extend(44100_u32.to_le_bytes());
+        header.extend(176400_u32.to_le_bytes());
+        header.extend([4, 0, 16, 0]);
+        header.extend(b"data");
+        header.extend(bytes.to_le_bytes());
+        file.write_all(&header).unwrap();
+        file.set_len(u64::from(bytes) + 44).unwrap();
+        let tools = MediaTools::default();
+        let probe = || async {
+            let stamp =
+                crate::domain::scan::catalog::path::observe(&root, name)
+                    .await
+                    .unwrap();
+            tools.inspect(&root, name, &stamp, true).await.unwrap()
+        };
+        let first = probe().await;
+        assert!(first.same_recording(&first));
+        file.seek(SeekFrom::End(-2)).unwrap();
+        file.write_all(&[1, 0]).unwrap();
+        let last = probe().await;
+        assert!(last.same_recording(&last));
+        assert!(!first.same_recording(&last));
+    }
+
+    #[test]
+    fn catalog_verification_gives_disc_images_room_without_unbounded_work() {
+        let mib = 1024 * 1024;
+        assert_eq!(budget(20 * mib).as_secs(), 30);
+        assert_eq!(budget(700 * mib).as_secs(), 88);
+        assert_eq!(budget(u64::MAX).as_secs(), 600);
     }
 }

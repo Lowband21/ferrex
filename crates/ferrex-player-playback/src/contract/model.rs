@@ -176,6 +176,9 @@ pub struct PlaybackSource {
     film: Option<OpenFilm>,
     track_intent: Option<TrackPreferenceIntent>,
     dialogue: Option<String>,
+    episode_sequence: Option<
+        std::sync::Arc<ferrex_core::api::types::catalog::EpisodeSequence>,
+    >,
     playback_defaults:
         Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
     uri: Url,
@@ -205,6 +208,7 @@ impl PlaybackSource {
             film: None,
             uri,
             playback_defaults: None,
+            episode_sequence: None,
             track_intent: None,
             dialogue: None,
             title: None,
@@ -250,6 +254,22 @@ impl PlaybackSource {
 
     pub(crate) fn dialogue(&self) -> Option<&str> {
         self.dialogue.as_deref()
+    }
+
+    pub fn with_episode_sequence(
+        mut self,
+        sequence: Option<ferrex_core::api::types::catalog::EpisodeSequence>,
+    ) -> Self {
+        self.episode_sequence = sequence.map(std::sync::Arc::new);
+        self
+    }
+
+    pub fn episode_sequence(
+        &self,
+    ) -> Option<
+        &std::sync::Arc<ferrex_core::api::types::catalog::EpisodeSequence>,
+    > {
+        self.episode_sequence.as_ref()
     }
 
     pub fn with_playback_defaults(

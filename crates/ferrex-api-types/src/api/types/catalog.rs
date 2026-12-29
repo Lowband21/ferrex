@@ -47,6 +47,22 @@ pub use offline::*;
 mod notes;
 pub use notes::*;
 
+/// The account's play order on this copy of an ordinary series.
+/// Sent with the file ticket. These IDs never grant access to another
+/// episode and never replace the canonical coordinates in watch history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpisodeSequence {
+    /// Validated against the exact file named by the current ticket.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// Preferred audio and subtitle languages, resolved against each file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<String>,
+    pub episodes: Vec<Uuid>,
+    /// Manual Next can cross a gap. Automatic advancement should wait.
+    pub stop_after: Vec<Uuid>,
+}
+
 /// Required on every catalog operation, including resource requests.
 pub const VERSION_HEADER: &str = "x-ferrex-catalog-version";
 pub const VERSION: &str = "1";
@@ -328,6 +344,9 @@ pub struct Children {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lease {
     pub id: Uuid,
+    /// The server can join two separately authorized, aligned Music leases.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linked_listening: bool,
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -521,6 +540,9 @@ pub struct ScopedPosition {
 /// Rights offered by the current login. Recheck at execution time.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryControls {
+    /// Existing visible Films and Series using anime release evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anime_profiles: Vec<LibraryId>,
     /// Legacy private-library action. A normal preset never implies this.
     pub create: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

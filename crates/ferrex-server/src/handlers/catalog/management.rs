@@ -130,6 +130,7 @@ pub(super) async fn controls(
         Vec::new()
     };
     Ok(LibraryControls {
+        anime_profiles: Vec::new(),
         offline_days: offline::days(state, session, permissions),
         resume_queue: catalog_features(state.config()).music
             || catalog_features(state.config()).anime,

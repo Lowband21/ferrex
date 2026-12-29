@@ -64,6 +64,12 @@ impl FolderScanCommand {
 /// Summary of filesystem entries to process.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FolderListingPlan {
+    /// Snapshot the release parser for this listing and its cursor.
+    #[serde(default)]
+    pub anime_profile: bool,
+    /// Local names, read once and used only for an enabled series profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anime_names: Vec<String>,
     /// The seasons of a series.
     pub directories: Vec<PathBuf>,
     /// Folders that nobody scans. A film or an episode in one of them is lost.
@@ -144,6 +150,22 @@ impl FolderScanState {
 /// Trait describing behaviour required from folder scan actors.
 #[async_trait]
 pub trait FolderScanActor: Send + Sync {
+    async fn refresh_film_names(
+        &self,
+        _library: crate::types::ids::LibraryId,
+        _files: &[String],
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    async fn refresh_profile(
+        &self,
+        _library: crate::types::ids::LibraryId,
+        _files: &[(uuid::Uuid, crate::api::types::catalog::AnimeTags)],
+    ) -> Result<()> {
+        Ok(())
+    }
+
     async fn plan_listing(
         &self,
         job: &FolderScanJob,
@@ -610,6 +632,38 @@ impl DefaultFolderScanActor {
 
 #[async_trait]
 impl FolderScanActor for DefaultFolderScanActor {
+    async fn refresh_film_names(
+        &self,
+        library: crate::types::ids::LibraryId,
+        files: &[String],
+    ) -> Result<()> {
+        if let Some(profiles) = self.profiles.get() {
+            for chunk in files.chunks(256) {
+                let mut updated = Vec::with_capacity(chunk.len());
+                for path in chunk {
+                    let names = crate::domain::scan::catalog::film_names(
+                        Path::new(path),
+                    )
+                    .await;
+                    updated.push((path.clone(), names));
+                }
+                profiles.refresh_film_names(library, &updated).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn refresh_profile(
+        &self,
+        library: crate::types::ids::LibraryId,
+        files: &[(uuid::Uuid, crate::api::types::catalog::AnimeTags)],
+    ) -> Result<()> {
+        if let Some(profiles) = self.profiles.get() {
+            profiles.refresh_episode_orders(library, files).await?;
+        }
+        Ok(())
+    }
+
     async fn plan_listing(
         &self,
         job: &FolderScanJob,
@@ -851,7 +905,7 @@ impl FolderScanActor for DefaultFolderScanActor {
             .chain(&media_files)
             .filter_map(|path| path.file_name())
             .collect();
-        let tracked_entries: Vec<_> = entries
+        let mut tracked_entries: Vec<_> = entries
             .iter()
             .filter(|entry| {
                 tracked_names.contains(std::ffi::OsStr::new(&entry.name))
@@ -861,8 +915,41 @@ impl FolderScanActor for DefaultFolderScanActor {
             .cloned()
             .chain(trailer_entries)
             .collect();
+        let anime_profile = match self.profiles.get() {
+            Some(profiles) => {
+                profiles.anime_profile(context.library_id()).await?
+            }
+            None => false,
+        };
+        let mut anime_names = Vec::new();
+        if anime_profile {
+            if let Some(root) = context.series_root_path() {
+                anime_names = crate::domain::scan::catalog::profile_names(
+                    Path::new(root.as_str()),
+                )
+                .await;
+                for alias in &anime_names {
+                    tracked_entries.push(ListingEntry {
+                        name: format!("ferrex/anime-name/{}", alias),
+                        is_dir: false,
+                        size: 0,
+                        modified_ms: 0,
+                    });
+                }
+            }
+            // A switch on an unchanged collection is itself a reason to
+            // read release evidence. This name cannot occur in a directory.
+            tracked_entries.push(ListingEntry {
+                name: "ferrex/anime-profile/1".into(),
+                is_dir: false,
+                size: 0,
+                modified_ms: 0,
+            });
+        }
         let generated_listing_hash = compute_listing_hash(&tracked_entries);
         Ok(FolderListingPlan {
+            anime_profile,
+            anime_names,
             directories,
             unknown_folders,
             media_files,
@@ -890,14 +977,7 @@ impl FolderScanActor for DefaultFolderScanActor {
     ) -> Result<DiscoveredMedia> {
         let context = &job.context;
 
-        // Read the library preference at most once per folder. An ordinary
-        // video library keeps its standard parser when opt-in is absent.
-        let anime = match self.profiles.get() {
-            Some(profiles) if context.series_root_path().is_some() => {
-                profiles.anime_profile(context.library_id()).await?
-            }
-            _ => false,
-        };
+        let anime = plan.anime_profile;
         let only_hinted = if let FolderScanContext::Season(season) = context {
             let path = Path::new(season.season_folder_path.as_str());
             let root = Path::new(season.series_root_path.as_str());
@@ -988,7 +1068,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                         _ => None,
                     };
                     let series_path = Path::new(series_root_path.as_str());
-                    let sidecar = match episode_sidecar(
+                    let mut sidecar = match episode_sidecar(
                         file,
                         series_path,
                         default_season,
@@ -1002,6 +1082,30 @@ impl FolderScanActor for DefaultFolderScanActor {
                             continue;
                         }
                     };
+                    if anime {
+                        let Ok((address, mut tags)) =
+                            crate::domain::scan::catalog::profile_episode(
+                                series_path,
+                                file,
+                                default_season,
+                                sidecar.address,
+                                &mut sidecar.title,
+                            )
+                            .await
+                        else {
+                            leave_out(file, ScanExclusion::InvalidSidecar);
+                            continue;
+                        };
+                        for name in &plan.anime_names {
+                            if tags.aliases.len() < 32
+                                && !tags.aliases.contains(name)
+                            {
+                                tags.aliases.push(name.clone());
+                            }
+                        }
+                        sidecar.address = address;
+                        sidecar.anime = Some(tags);
+                    }
                     if only_hinted
                         && sidecar.address.is_none()
                         && !sidecar.has_catalog_id()
@@ -1504,6 +1608,31 @@ mod tests {
         let films = films.map(str::to_owned);
         assert_eq!(lost().await?, BTreeSet::from(films));
         assert_ne!(hash().await?, before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn catalog_profile_listing_tracks_release_sidecars() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Harbor (2020)");
+        fs::create_dir_all(&folder).await?;
+        fs::write(folder.join("Harbor.mkv"), b"fixture").await?;
+        let actor = DefaultFolderScanActor::new();
+        let job = movie_scan_job(temp.path(), &folder);
+        let original = actor.plan_listing(&job).await?;
+        fs::write(folder.join("stats.json"), b"{}").await?;
+        assert_eq!(
+            original.generated_listing_hash,
+            actor.plan_listing(&job).await?.generated_listing_hash
+        );
+        fs::write(folder.join("Harbor.ferrex.json"), br#"{"title":"New"}"#)
+            .await?;
+        let changed = actor.plan_listing(&job).await?;
+        assert_ne!(
+            original.generated_listing_hash,
+            changed.generated_listing_hash
+        );
+        assert_eq!(original.media_files, changed.media_files);
         Ok(())
     }
 

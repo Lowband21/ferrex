@@ -1,10 +1,57 @@
 //! Timestamped and plain text supplied alongside a recording. Do not
 //! infer timings for plain text or fetch missing lines from the network.
 use crate::api::types::catalog::{
-    LyricLine, LyricWord, Lyrics, MAX_NOTES_BYTES,
+    LyricLine, LyricTrack, LyricWord, Lyrics, MAX_LYRIC_TRACKS,
+    MAX_NOTES_BYTES, MediaNotes, lyric_language,
 };
 
 pub(super) const LIMIT: usize = 64 * 1024;
+
+use std::path::{Path, PathBuf};
+
+/// Only actual siblings admitted by the folder walk are considered.
+/// Never try language codes by opening guessed files across a share.
+pub(super) fn named(path: &Path) -> Option<(&str, &str)> {
+    if !path.extension()?.to_str()?.eq_ignore_ascii_case("lrc") {
+        return None;
+    }
+    let (file, tag) = path.file_stem()?.to_str()?.rsplit_once('.')?;
+    (!file.is_empty() && lyric_language(tag)).then_some((file, tag))
+}
+
+pub(super) async fn languages(
+    candidate: &super::Candidate,
+    dependencies: &mut Vec<PathBuf>,
+    notes: &mut MediaNotes,
+) {
+    if candidate.lyric_files.is_empty() {
+        return;
+    }
+    for (tag, path) in &candidate.lyric_files {
+        dependencies.push(path.to_owned());
+        let Ok(Some(bytes)) =
+            super::path::read_bounded(&candidate.root, path, LIMIT).await
+        else {
+            continue;
+        };
+        let Some(sheet) = parse(&bytes) else {
+            continue;
+        };
+        notes.lyric_tracks.push(LyricTrack {
+            language: tag.clone(),
+            sheet,
+        });
+        if !serde_json::to_vec(&*notes)
+            .is_ok_and(|raw| raw.len() <= MAX_NOTES_BYTES)
+        {
+            notes.lyric_tracks.pop();
+        }
+        notes.ensure_primary_lyrics();
+        if notes.lyric_tracks.len() >= MAX_LYRIC_TRACKS {
+            break;
+        }
+    }
+}
 
 fn decimal(raw: &str) -> Option<u64> {
     if raw.is_empty() || !raw.bytes().all(|x| x.is_ascii_digit()) {
@@ -168,6 +215,38 @@ pub(super) fn parse(raw: &[u8]) -> Option<Lyrics> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_lyric_file_names_are_local_and_labels_are_bounded() {
+        for tag in ["ja", "eng", "zh-Hant", "pt-BR", "ja-Latn"] {
+            let name = format!("directory/disc.flac.{tag}.lrc");
+            assert_eq!(named(Path::new(&name)), Some(("disc.flac", tag)));
+        }
+        for name in [
+            "disc.lrc",
+            "disc.03.lrc",
+            "disc.a-.lrc",
+            "disc.de.txt",
+            "disc.abc-123456789.lrc",
+        ] {
+            assert!(named(Path::new(name)).is_none());
+        }
+        let mut notes = MediaNotes::default();
+        let track = LyricTrack {
+            language: "fr".into(),
+            sheet: parse(b"[00:01.00]test").unwrap(),
+        };
+        notes.lyric_tracks.push(track.clone());
+        assert!(!notes.valid_lyrics());
+        notes.ensure_primary_lyrics();
+        assert!(notes.valid_lyrics());
+        assert_eq!(notes.lyric_language.as_deref(), Some("fr"));
+        notes.lyric_tracks.push(LyricTrack {
+            language: "FR".into(),
+            ..track
+        });
+        assert!(!notes.valid_lyrics());
+    }
 
     #[test]
     fn repeated_lines_translation_offset_and_word_boundaries() {

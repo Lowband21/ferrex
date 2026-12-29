@@ -12,6 +12,29 @@ import XCTest
 /// request handles, player, range loader, seek and position writer run together.
 @MainActor
 final class CatalogFlowTests: XCTestCase {
+    func testUndoAndSleepKeepDuplicateOccurrencesSeparate() {
+        let library = UUID().uuidString.lowercased()
+        func song() -> CatalogTitle {
+            CatalogTitle(target: CatalogTarget(library: library, item: UUID().uuidString.lowercased()),
+                         kind: "music.recording", title: "Track", revision: 1, available: true,
+                         coverPath: nil, byline: nil, gapFrom: nil)
+        }
+        let first = song()
+        let queue = CatalogLineupHandle()
+        XCTAssertTrue(queue.insert(titles: [first, first], next: false))
+        XCTAssertTrue(queue.enqueue(titles: [song(), first], next: true))
+        XCTAssertTrue(queue.window(start: 0, limit: 4).canUndo)
+        XCTAssertTrue(queue.undo())
+        XCTAssertEqual(queue.window(start: 0, limit: 4).rows.map(\.number), [1, 2])
+        XCTAssertTrue(queue.setSleep(minutes: 0))
+        XCTAssertEqual(queue.window(start: 0, limit: 0).sleepMinutes, 0)
+        XCTAssertNil(queue.upcoming())
+        XCTAssertFalse(queue.commitUpcoming(current: 1, next: 2))
+        XCTAssertTrue(queue.setSleep(minutes: nil))
+        XCTAssertTrue(queue.commitUpcoming(current: 1, next: 2))
+        XCTAssertFalse(queue.takeSleepPause())
+    }
+
     func testFileSubtitleIdentifiersAndFlags() throws {
         let token = String(repeating: "a", count: 64)
         let row: [String: Any] = ["id": token, "format": "ass", "title": "Signs", "language": "eng",
@@ -329,6 +352,53 @@ final class CatalogFlowTests: XCTestCase {
         return view.subviews.contains { containsVideo($0, for: engine) }
     }
 
+    func testAlbumTrackRowsKeepVideoAndArtistGridsSeparate() {
+        let track = CatalogTitle(target: CatalogTarget(library: "music", item: "item"),
+                                 kind: "music.recording", title: "Track", revision: 1, available: true,
+                                 coverPath: nil, byline: "1.2 · 3:15 · Artist", gapFrom: nil)
+        var screen = CatalogBrowser.Screen(visit: CatalogVisit(serial: 1, route: .titles(library: "music")))
+        screen.shelf = "songs"
+        screen.page = CatalogPage(library: "music", revision: 1, titles: [track], terms: [])
+        XCTAssertEqual(screen.musicLayout, .tracks)
+        screen.shelf = "library"
+        screen.visit = CatalogVisit(serial: 2, route: .children(library: "music", parent: "a", scheme: "album"))
+        XCTAssertEqual(screen.musicLayout, .tracks)
+        screen.visit = CatalogVisit(serial: 3, route: .children(library: "music", parent: "a", scheme: "music_videos"))
+        XCTAssertEqual(screen.musicLayout, .covers)
+        screen.page = nil
+        XCTAssertNil(screen.musicLayout)
+    }
+
+    func testSeriesPlayerUsesTheTicketAndWaitsForMissingEntries() async throws {
+        let library = UUID().uuidString.lowercased()
+        let show = UUID().uuidString.lowercased()
+        func row(_ season: UInt32, _ episode: UInt32) -> DetailEpisode {
+            DetailEpisode(id: UUID().uuidString.lowercased(), library: library, series: show,
+                          seasonNumber: season, episodeNumber: episode, title: "Episode",
+                          file: DetailPlaybackFile(id: UUID().uuidString.lowercased(), fileName: "test.mkv"))
+        }
+        let first = row(1, 1)
+        let special = row(0, 1)
+        let last = row(2, 1)
+        let current = DetailPlaybackSubject(media: first.id, kind: .episode, library: library,
+                                            file: try XCTUnwrap(first.file), series: show)
+        let episodes = [first, special, last]
+        func build(_ sequence: [String]?) async -> PlayerEpisodeQueue? {
+            await PlayerEpisodeQueue.build(episodes, current: current, series: show,
+                                           library: library, sequence: sequence)
+        }
+        let original = await build(nil)
+        XCTAssertEqual(original?.entries.map(\.id), [first.id, last.id])
+        let order = [last.id, first.id, special.id]
+        let viewer = await build(order)
+        XCTAssertEqual(viewer?.entries.map(\.id), order)
+        XCTAssertEqual(viewer?.index, 1)
+        let missing = await build([first.id, UUID().uuidString, last.id])
+        XCTAssertNil(missing)
+        let duplicate = await build([first.id, last.id, first.id])
+        XCTAssertNil(duplicate)
+    }
+
     func testOrdinaryMusicAndAnimeUseTheLibraryPickerWithoutPersonalControls() async throws {
         for kind in [LibraryTypeChoice.music, .anime] {
             let server = Server(movie: Data())
@@ -609,7 +679,7 @@ final class CatalogFlowTests: XCTestCase {
                                   body: try JSONSerialization.data(withJSONObject: json))
         }
 
-        for film in [true, false] {
+        for (film, profile) in [(true, false), (false, false), (false, true)] {
             let fixture = CorpusDataFixture()
             await fixture.ready()
             fixture.data.makeRequestID = { LibraryFixtures.id(0xbeef) }
@@ -626,18 +696,21 @@ final class CatalogFlowTests: XCTestCase {
             let file = LibraryFixtures.id(0xf2)
             let choice: [String: Any] = ["edition": edition, "rendition": rendition, "content": "video",
                                          "available": true, "whole_file": true]
-            let controls: [String: Any] = ["create": false, "scan": false, "owned": [String]()]
+            let controls: [String: Any] = ["create": false, "scan": false, "owned": [String](),
+                                           "anime_profiles": profile ? [shows] : []]
             fixture.json.answer(base + "libraries", try reply(["access": access, "controls": controls, "libraries": folders]))
             fixture.json.answer(base + "page", try reply(["library": library, "revision": 1, "entries": [summary]]))
             fixture.json.answer(base + "detail", try reply(["summary": summary, "renditions": [choice],
                 "orderings": [], "artwork": [], "credits": [], "more_credits": false]))
-            if film {
+            if film || profile {
                 let part: [String: Any] = ["id": LibraryFixtures.id(0xe3), "asset": file, "asset_revision": 1,
                                            "extent": ["kind": "whole"], "duration_ms": 60_000]
                 let manifest: [String: Any] = ["target": target, "kind": kind, "edition": edition,
                     "rendition": rendition, "content": "video", "revision": 1, "parts": [part]]
                 fixture.json.answer(base + "open", try reply(["manifest": manifest, "presentation": "video",
                                                                "delivery": "film_ticket"]))
+            }
+            if film {
                 fixture.json.answer(resolve, corpus: ClientCoreCorpus.movieReference)
             } else {
                 let answer = try JSONSerialization.jsonObject(with: ClientCoreCorpus.mediaReferences.body)
@@ -658,12 +731,29 @@ final class CatalogFlowTests: XCTestCase {
                 opened = true
                 return true
             }, dismiss: {})
+            browser.seriesPlayer = { route, asset, replay, current in
+                XCTAssertTrue(profile)
+                XCTAssertTrue(current())
+                XCTAssertTrue(replay)
+                XCTAssertEqual(route.item, ItemKey(kind: .episode, media: item, series: LibraryFixtures.id(0x201), library: shows))
+                XCTAssertEqual(asset, file)
+                opened = true
+                return true
+            }
             await browser.act(.refresh, shown: browser.screen.visit)
-            await browser.act(.go(.titles(library: library)), shown: browser.screen.visit)
+            XCTAssertTrue(browser.browseLibraries.isEmpty)
+            XCTAssertNil(browser.seriesProfile(films))
+            if profile {
+                await browser.select(try XCTUnwrap(browser.seriesProfile(shows)))
+                XCTAssertEqual(browser.selected?.id, shows)
+            } else {
+                XCTAssertNil(browser.seriesProfile(shows))
+                await browser.act(.go(.titles(library: library)), shown: browser.screen.visit)
+            }
             let selected = try XCTUnwrap(browser.screen.page?.titles.first)
             XCTAssertEqual(selected.target.item, item)
             await browser.act(.go(.detail(library: library, item: item)), shown: browser.screen.visit)
-            await browser.act(film ? .play(replay: false) : .inspect, shown: browser.screen.visit)
+            await browser.act(film || profile ? .play(replay: profile) : .inspect, shown: browser.screen.visit)
             XCTAssertTrue(opened, browser.screen.notice ?? "")
             XCTAssertNil(browser.screen.playback)
             XCTAssertEqual(fixture.json.paths().last, resolve)

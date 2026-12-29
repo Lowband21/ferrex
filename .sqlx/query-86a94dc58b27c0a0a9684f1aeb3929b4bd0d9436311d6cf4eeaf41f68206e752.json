@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.item_id,l.manifest_revision FROM ferrex.catalog_leases l\n                     JOIN ferrex.catalog_editions e ON e.library_id=l.library_id AND e.id=l.edition_id\n                       AND e.item_id=l.item_id AND e.revision=l.manifest_revision\n                     WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.policy_revision=$4\n                       AND l.corpus_revision=$5 AND l.expires_at>clock_timestamp() FOR SHARE OF l",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "manifest_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "86a94dc58b27c0a0a9684f1aeb3929b4bd0d9436311d6cf4eeaf41f68206e752"
+}

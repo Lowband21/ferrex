@@ -8,13 +8,68 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(PartialEq, Eq, Hash)]
 enum Identity {
     Issue(Uuid),
-    Relative(String),
+    Relative(String, Option<ListeningInterval>),
     Recording(Uuid),
     Pair(Uuid, Uuid),
     Tags(String, String, String, u16, Option<u16>),
 }
 
-type Index = HashMap<Identity, Option<usize>>;
+enum Hit {
+    Missing,
+    One(std::sync::Arc<Track>),
+    Ambiguous,
+}
+
+/// Build the index from the transfer, never from the size of the destination.
+/// Keep at most one small candidate per requested key. Never stop on the first
+/// match: a later release or copy may make that evidence ambiguous.
+pub(super) struct Index(HashMap<Identity, Hit>);
+
+impl Index {
+    pub(super) fn requested(archive: &ListeningArchive) -> Self {
+        Self(
+            archive
+                .recordings
+                .iter()
+                .flat_map(keys)
+                .map(|key| (key, Hit::Missing))
+                .collect(),
+        )
+    }
+
+    pub(super) fn observe(&mut self, track: &Track) {
+        let mut candidate = None;
+        for key in keys(&track.facts) {
+            let Some(hit) = self.0.get_mut(&key) else {
+                continue;
+            };
+            *hit = match hit {
+                Hit::Missing => {
+                    let one = candidate.get_or_insert_with(|| {
+                        // Do not retain any local path, title or tag strings.
+                        let f = &track.facts;
+                        std::sync::Arc::new(Track {
+                            id: track.id,
+                            revision: track.revision,
+                            facts: ListeningRecord {
+                                release_track_id: f.release_track_id,
+                                recording_id: f.recording_id,
+                                release_id: f.release_id,
+                                cue: f.cue,
+                                rating: f.rating,
+                                favorite: f.favorite,
+                                plays: f.plays,
+                                ..Default::default()
+                            },
+                        })
+                    });
+                    Hit::One(one.clone())
+                }
+                _ => Hit::Ambiguous,
+            }
+        }
+    }
+}
 
 fn normalized(s: &str) -> String {
     s.trim().nfc().collect::<String>().to_lowercase()
@@ -29,7 +84,7 @@ fn keys(row: &ListeningRecord) -> impl Iterator<Item = Identity> {
         row.path
             .as_deref()
             .and_then(ListeningRecord::relative)
-            .map(|p| Identity::Relative(p.nfc().collect())),
+            .map(|p| Identity::Relative(p.nfc().collect(), row.cue)),
         row.recording_id
             .zip(row.release_id)
             .map(|(r, a)| Identity::Pair(r, a)),
@@ -49,61 +104,69 @@ fn keys(row: &ListeningRecord) -> impl Iterator<Item = Identity> {
 }
 
 fn compatible(a: &ListeningRecord, b: &ListeningRecord) -> bool {
-    [
-        (a.release_track_id, b.release_track_id),
-        (a.release_id, b.release_id),
-        (a.recording_id, b.recording_id),
-    ]
-    .into_iter()
-    .all(|(one, other)| one.zip(other).is_none_or(|(one, other)| one == other))
+    a.cue == b.cue
+        && [
+            (a.release_track_id, b.release_track_id),
+            (a.release_id, b.release_id),
+            (a.recording_id, b.recording_id),
+        ]
+        .into_iter()
+        .all(|(one, other)| {
+            one.zip(other).is_none_or(|(one, other)| one == other)
+        })
 }
 
 /// A duplicate strong key can be narrowed by an exact path. Conflicting
 /// identifiers are never resolved by an artist or title alone.
-fn resolve(
+fn resolve<'a>(
     row: &ListeningRecord,
-    index: &Index,
-    local: &[Track],
-) -> std::result::Result<Option<usize>, ()> {
+    index: &'a Index,
+) -> std::result::Result<Option<&'a Track>, ()> {
     let mut ambiguous = false;
     for key in keys(row) {
-        let Some(hit) = index.get(&key) else { continue };
-        let Some(i) = *hit else {
-            ambiguous = true;
-            continue;
+        let track = match index.0.get(&key) {
+            Some(Hit::One(track)) => track.as_ref(),
+            Some(Hit::Ambiguous) => {
+                ambiguous = true;
+                continue;
+            }
+            _ => continue,
         };
-        let other = &local[i].facts;
+        let other = &track.facts;
         if !compatible(row, other) {
             return Err(());
         }
         if ambiguous
-            && !matches!(key, Identity::Relative(_) | Identity::Pair(..))
+            && !matches!(key, Identity::Relative(..) | Identity::Pair(..))
         {
             return Err(());
         }
         if matches!(key, Identity::Recording(_)) && row.release_id.is_some() {
             return Ok(None);
         }
-        return Ok(Some(i));
+        return Ok(Some(track));
     }
     if ambiguous { Err(()) } else { Ok(None) }
 }
 
-pub(super) fn plan(
+#[cfg(test)]
+fn plan(
     archive: &ListeningArchive,
     local: &[Track],
 ) -> crate::error::Result<Plan> {
+    let mut index = Index::requested(archive);
+    for track in local {
+        index.observe(track);
+    }
+    finish(archive, &index)
+}
+
+pub(super) fn finish(
+    archive: &ListeningArchive,
+    index: &Index,
+) -> crate::error::Result<Plan> {
     if !archive.valid() {
         return Err(invalid());
-    }
-    let mut index = Index::new();
-    for (i, track) in local.iter().enumerate() {
-        for key in keys(&track.facts) {
-            index
-                .entry(key)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(i));
-        }
     }
     let mut seen = std::collections::HashSet::new();
     let mut summary = ImportSummary {
@@ -127,8 +190,8 @@ pub(super) fn plan(
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(archive)?);
     for (n, row) in archive.recordings.iter().enumerate() {
-        let hit = resolve(row, &index, local);
-        let Ok(Some(i)) = hit else {
+        let hit = resolve(row, index);
+        let Ok(Some(track)) = hit else {
             if hit.is_err() {
                 summary.ambiguous += 1;
             } else {
@@ -141,7 +204,6 @@ pub(super) fn plan(
             hash.update(Uuid::nil().as_bytes());
             continue;
         };
-        let track = &local[i];
         let prior = &track.facts;
         let id = track.id;
         resolved.push(Some(id));
@@ -234,6 +296,58 @@ mod tests {
             plays: 3,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn catalog_transfer_intervals_cannot_follow_a_recut_or_a_whole_disc() {
+        let path = "Disc/image.flac";
+        let facts = ListeningRecord {
+            path: Some(path.into()),
+            cue: Some(ListeningInterval {
+                first_frame: 75,
+                after_frame: None,
+            }),
+            ..example()
+        };
+        let local = [Track {
+            id: Uuid::new_v4(),
+            revision: 0,
+            facts: facts.clone(),
+        }];
+        let mut restored = facts.clone();
+        restored.path = None;
+        assert_eq!(
+            plan(&file(vec![restored.clone()]), &local)
+                .unwrap()
+                .summary
+                .matched,
+            1
+        );
+        restored.cue.as_mut().unwrap().first_frame += 1;
+        assert_eq!(
+            plan(&file(vec![restored]), &local).unwrap().summary.matched,
+            0
+        );
+        let path_only = ListeningRecord {
+            path: Some(path.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan(&file(vec![path_only]), &local)
+                .unwrap()
+                .summary
+                .matched,
+            0
+        );
+        let mut joined = facts;
+        joined.cue = None;
+        assert_eq!(
+            plan(&file(vec![joined]), &local).unwrap().summary.matched,
+            0
+        );
+        let mut bad = local[0].facts.clone();
+        bad.cue.as_mut().unwrap().after_frame = Some(75);
+        assert!(!bad.valid());
     }
 
     #[test]

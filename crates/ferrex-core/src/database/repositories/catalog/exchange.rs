@@ -1,6 +1,7 @@
 //! Import one user's own portable listening history. Matching and preview
 //! use the same authorized inventory and a fresh snapshot at confirmation.
 use super::*;
+use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -105,8 +106,13 @@ impl PostgresCatalogRepository {
                         latest: row.latest,
                     }
                 } else {
-                    let local = tracks(&mut tx, account, id).await?;
-                    let plan = planning::plan(&archive, &local)?;
+                    let mut index = planning::Index::requested(&archive);
+                    visit_tracks(&mut tx, account, id, None, |track| {
+                        index.observe(&track);
+                        Ok(())
+                    })
+                    .await?;
+                    let plan = planning::finish(&archive, &index)?;
                     if let Some(check) = confirmed {
                         if check != plan.summary.check
                             || (plan.changes.is_empty()
@@ -131,18 +137,46 @@ impl PostgresCatalogRepository {
                 }
             }
         };
+        // An import can stream a large inventory. Lock the same authority
+        // rows as History only at commit. A change since this snapshot
+        // aborts a repeatable-read transaction, including all staged writes.
+        let current = sqlx::query!(
+            "SELECT p.revision, s.corpus_revision, s.server_id FROM account_content_policies p JOIN users u ON u.id=p.account_id CROSS JOIN content_access_server s WHERE p.account_id=$1 AND u.is_active FOR SHARE OF p,u,s",
+            account,
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            if err.as_database_error().is_some_and(|error| error.code().as_deref() == Some("40001")) {
+                conflict()
+            } else {
+                err.into()
+            }
+        })?
+        .ok_or_else(missing)?;
+        if current.server_id != corpus.server_id()
+            || current.revision != corpus.policy_revision()
+            || current.corpus_revision != corpus.corpus_revision()
+        {
+            return Err(missing());
+        }
         tx.commit().await?;
         Ok(result)
     }
 }
 
-async fn tracks(
+/// A library can be much larger than one exchange file. SQLx streams
+/// rows in the same repeatable-read transaction used by the preview.
+async fn visit_tracks(
     tx: &mut PgConnection,
     account: Uuid,
     library: Uuid,
-) -> Result<Vec<Track>> {
-    let rows = sqlx::query!(
+    limit: Option<i64>,
+    mut visit: impl FnMut(Track) -> Result<()>,
+) -> Result<()> {
+    let mut rows = sqlx::query!(
         r#"SELECT a.id AS "id!", i.title, s.relative_path,
+                  c.first_frame AS "first_frame?", c.after_frame AS "after_frame?",
                   n.notes #>> '{music,release_track_id}' AS track_mbid,
                   n.notes #>> '{music,recording_id}' AS recording_mbid,
                   n.notes #>> '{music,release_id}' AS album_mbid,
@@ -155,18 +189,15 @@ async fn tracks(
            FROM ferrex.catalog_music_audio a
            JOIN ferrex.catalog_items i ON i.library_id=a.library_id AND i.id=a.id
            JOIN ferrex.catalog_assets s ON s.library_id=a.library_id AND s.id=a.asset_id
+           LEFT JOIN ferrex.catalog_cue_tracks c ON c.library_id=a.library_id AND c.item_id=a.id AND c.active
            LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=a.library_id AND n.item_id=a.id
            LEFT JOIN ferrex.catalog_viewers v ON v.library_id=a.library_id AND v.item_id=a.id AND v.account_id=$1
            WHERE a.library_id=$2 ORDER BY a.id LIMIT $3"#,
-        account, library, (ARCHIVE_TRACKS + 1) as i64,
-    ).fetch_all(&mut *tx).await?;
-    if rows.len() > ARCHIVE_TRACKS {
-        return Err(invalid());
-    }
-    let mut local = Vec::with_capacity(rows.len());
-    for row in rows {
+        account, library, limit,
+    ).fetch(&mut *tx);
+    while let Some(row) = rows.try_next().await? {
         let id = row.id;
-        local.push(Track {
+        visit(Track {
             id,
             revision: row.revision,
             facts: ListeningRecord {
@@ -174,6 +205,12 @@ async fn tracks(
                 recording_id: row.recording_mbid.and_then(|v| v.parse().ok()),
                 release_id: row.album_mbid.and_then(|v| v.parse().ok()),
                 path: Some(row.relative_path),
+                cue: row.first_frame.zip(row.after_frame).map(
+                    |(first, after)| ListeningInterval {
+                        first_frame: first as u64,
+                        after_frame: u64::try_from(after).ok(),
+                    },
+                ),
                 title: row.title,
                 artist: row.artist.unwrap_or_default(),
                 album: row.album.unwrap_or_default(),
@@ -183,9 +220,9 @@ async fn tracks(
                 rating: row.rating as u8,
                 plays: u32::try_from(row.plays).map_err(|_| invalid())?,
             },
-        });
+        })?;
     }
-    Ok(local)
+    Ok(())
 }
 
 async fn export(
@@ -193,17 +230,7 @@ async fn export(
     account: Uuid,
     library: Uuid,
 ) -> Result<ListeningResult> {
-    let local = tracks(tx, account, library).await?;
-    let mut indexes = HashMap::new();
-    let mut recordings = Vec::with_capacity(local.len());
-    for track in local {
-        indexes.insert(track.id, recordings.len() as u32);
-        recordings.push(ListeningRecord {
-            path: None,
-            ..track.facts
-        });
-    }
-    let rows = sqlx::query!(
+    let mut rows = sqlx::query!(
         r#"SELECT p.name,p.rule IS NULL AS "manual!",
                   array(SELECT e.item_id FROM ferrex.catalog_playlist_entries e
                          WHERE e.library_id=p.library_id AND e.playlist_id=p.id ORDER BY e.position
@@ -211,41 +238,97 @@ async fn export(
            FROM ferrex.catalog_playlists p
            WHERE p.library_id=$1 AND p.owner_id=$2 AND p.missing_since IS NULL
            ORDER BY p.id LIMIT $3"#, library,account,(ARCHIVE_LISTS + 1) as i64
-    ).fetch_all(&mut *tx).await?;
-    if rows.len() > ARCHIVE_LISTS {
-        return Err(invalid());
+    ).fetch(&mut *tx);
+    let mut manual = Vec::new();
+    let mut required = std::collections::HashSet::new();
+    let mut total = 0;
+    let mut entries = 0;
+    while let Some(row) = rows.try_next().await? {
+        total += 1;
+        if total > ARCHIVE_LISTS {
+            return Err(invalid());
+        }
+        if row.manual && !row.entries.is_empty() {
+            entries += row.entries.len();
+            if entries > 250_000 {
+                return Err(invalid());
+            }
+            required.extend(row.entries.iter().copied());
+            manual.push((row.name, row.entries));
+        }
     }
-    let mut lists = Vec::new();
-    let total = rows.len();
-    for row in rows {
-        if !row.manual || row.entries.is_empty() {
+    drop(rows);
+    let snapshot = Uuid::new_v4();
+    // Preserve full exports for small libraries. On overflow retry with
+    // just the listener's data and all tracks referenced by manual lists.
+    // Never drop a rated or played song to fit the wire budget.
+    for compact in [false, true] {
+        let mut indexes = HashMap::new();
+        let mut recordings = Vec::new();
+        let mut bytes = 0;
+        let mut overflow = false;
+        let limit = (!compact).then_some((ARCHIVE_TRACKS + 1) as i64);
+        visit_tracks(tx, account, library, limit, |track| {
+            if overflow {
+                return Ok(());
+            }
+            let mut row = track.facts;
+            if compact
+                && !row.favorite
+                && row.rating == 0
+                && row.plays == 0
+                && !required.contains(&track.id)
+            {
+                return Ok(());
+            }
+            row.path = None;
+            bytes += serde_json::to_vec(&row)?.len() + 1;
+            if bytes > ARCHIVE_BYTES || recordings.len() == ARCHIVE_TRACKS {
+                if compact {
+                    return Err(invalid());
+                }
+                overflow = true;
+                return Ok(());
+            }
+            indexes.insert(track.id, recordings.len() as u32);
+            recordings.push(row);
+            Ok(())
+        })
+        .await?;
+        if overflow {
             continue;
         }
-        if let Some(entries) = row
-            .entries
+        let lists = manual
             .iter()
-            .map(|i| indexes.get(i).copied())
-            .collect::<Option<Vec<_>>>()
-        {
-            lists.push(ListeningList {
-                name: row.name,
-                entries,
-            });
+            .filter_map(|(name, ids)| {
+                let entries = ids
+                    .iter()
+                    .map(|id| indexes.get(id).copied())
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ListeningList {
+                    name: name.clone(),
+                    entries,
+                })
+            })
+            .collect::<Vec<_>>();
+        let omitted_lists = (total - lists.len()) as u32;
+        let archive = ListeningArchive {
+            format: 1,
+            source: "Ferrex".to_owned(),
+            snapshot,
+            recordings,
+            lists,
+        };
+        if !archive.valid() {
+            return Err(invalid());
         }
+        if serde_json::to_vec(&archive)?.len() > ARCHIVE_BYTES {
+            continue;
+        }
+        return Ok(ListeningResult::Export {
+            archive,
+            omitted_lists,
+        });
     }
-    let omitted_lists = (total - lists.len()) as u32;
-    let archive = ListeningArchive {
-        format: 1,
-        source: "Ferrex".to_owned(),
-        snapshot: Uuid::new_v4(),
-        recordings,
-        lists,
-    };
-    if !archive.valid() || serde_json::to_vec(&archive)?.len() > ARCHIVE_BYTES {
-        return Err(invalid());
-    }
-    Ok(ListeningResult::Export {
-        archive,
-        omitted_lists,
-    })
+    Err(invalid())
 }

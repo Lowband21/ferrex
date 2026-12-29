@@ -49,6 +49,15 @@ struct PlayerScreen: View {
             } else {
                 content
                 about
+                if !scrubbing, panel == nil, sheet == nil, let marker = controller.currentMarker {
+                    let generation = controller.playbackGeneration
+                    let label = marker.kind == "opening" ? "Skip opening" : marker.kind == "ending" ? "Skip ending" : "Skip recap"
+                    Button(label) { controller.skip(marker, generation: generation) }
+                        .buttonStyle(.ferrexFilled)
+                        .padding(.trailing, 20)
+                        .padding(.bottom, visible ? 124 : 28)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
                 if controller.channel == nil, let party = controller.party { WatchPartyStatus(party: party) }
             }
         }

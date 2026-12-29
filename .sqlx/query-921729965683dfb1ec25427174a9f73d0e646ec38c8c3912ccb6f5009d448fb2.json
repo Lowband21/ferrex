@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH changed AS (\n                    UPDATE ferrex.episode_file_memberships m\n                       SET source=coalesce(nullif(m.source,'null'::jsonb),'{}'::jsonb) ||\n                         jsonb_build_object('sidecar',\n                           coalesce(nullif(m.source->'sidecar','null'::jsonb),'{}'::jsonb) ||\n                           jsonb_build_object('anime',input.tags))\n                      FROM unnest($2::uuid[],$3::jsonb[]) input(id,tags)\n                      JOIN ferrex.media_files f ON f.id=input.id AND f.library_id=$1 AND f.media_type='episode'\n                      JOIN ferrex.libraries l ON l.id=f.library_id AND l.enabled AND l.anime_profile\n                           AND l.library_type='tvshows' AND l.private_owner_id IS NULL\n                      JOIN ferrex.episode_references e ON e.file_id=f.id\n                      JOIN ferrex.series s ON s.id=e.series_id AND s.library_id=l.id\n                     WHERE current_setting('ferrex.catalog_anime',true)='on'\n                       AND m.file_id=input.id AND m.episode_id=e.id\n                       AND m.source #> '{sidecar,anime}' IS DISTINCT FROM input.tags\n                 RETURNING m.episode_id\n                )\n                INSERT INTO ferrex.catalog_publications AS p(library_id,revision)\n                SELECT $1,1 WHERE EXISTS(SELECT FROM changed)\n                ON CONFLICT(library_id) DO UPDATE SET revision=p.revision+1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "921729965683dfb1ec25427174a9f73d0e646ec38c8c3912ccb6f5009d448fb2"
+}

@@ -8,7 +8,9 @@ use crate::{
     },
     domain::scan::{
         actors::folder::ScannerFileFilterPolicy,
-        catalog::{MediaTools, list_selected, m3u, path::safe_relative},
+        catalog::{
+            MediaTools, consider, list_selected, m3u, path::safe_relative,
+        },
     },
     error::{MediaError, Result},
 };
@@ -74,6 +76,20 @@ impl WalkControl {
         self.progress.borrow().clone()
     }
 
+    /// Long audio verification must also respond to a stop while
+    /// waiting for I/O, before the next file or progress checkpoint.
+    async fn inspecting<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T> {
+        let mut state = self.state.subscribe();
+        tokio::select! {
+            biased;
+            _ = state.wait_for(|s|*s==ScanState::Stopped) => Err(MediaError::Conflict("catalog_scan_stopped".into())),
+            result=work=>Ok(result),
+        }
+    }
+
     async fn checkpoint(&self) -> Result<()> {
         let mut state = self.state.subscribe();
         loop {
@@ -137,8 +153,8 @@ impl CatalogScanner {
     }
 
     /// Empty batches, overflow and structural changes fall back to a full
-    /// walk. A sidecar edit visits only its owning folders and cannot mark
-    /// files in another folder as missing.
+    /// walk. A known audio file or sidecar edit visits just its owning
+    /// folders and cannot mark files in another folder as missing.
     pub async fn changed(
         &self,
         source: &CatalogSource,
@@ -169,6 +185,7 @@ impl CatalogScanner {
         let run = self.repository.start_inventory(source).await?;
         let targeted = self.targeted(source, paths).await?;
         let full = targeted.is_none();
+        let notifications: HashSet<_> = paths.iter().collect();
         let mut todo: VecDeque<_> = match &targeted {
             Some(dirs) => dirs.keys().cloned().collect(),
             None => source
@@ -223,6 +240,7 @@ impl CatalogScanner {
                     .all(|key| seen.insert(key))
             };
             let inventory = &run;
+            let changed = &notifications;
             let inspections = futures::stream::iter(folder.candidates)
                 .map(|candidate| async move {
                     control.checkpoint().await?;
@@ -230,13 +248,25 @@ impl CatalogScanner {
                         self.budget.acquire().await.map_err(|_| {
                             MediaError::Internal("catalog_stopped".into())
                         })?;
+                    let notified = source.family == LibraryFamily::Music
+                        && !changed.is_empty()
+                        && changed.contains(
+                            &candidate.root.join(&candidate.relative),
+                        );
                     self.repository
-                        .inspect_asset(inventory, candidate, &self.tools)
+                        .inspect_asset(
+                            inventory,
+                            candidate,
+                            &self.tools,
+                            notified,
+                        )
                         .await
                 })
                 .buffered(if independent { 2 } else { 1 });
             futures::pin_mut!(inspections);
-            while let Some(inspected) = inspections.next().await {
+            while let Some(inspected) =
+                control.inspecting(inspections.next()).await?
+            {
                 let inspected = inspected?;
                 control.checkpoint().await?;
                 self.repository.admit(&run, inspected, &mut report).await?;
@@ -303,7 +333,12 @@ impl CatalogScanner {
         if paths.is_empty() || paths.len() > 512 {
             return Ok(None);
         }
-        let mut by_root: HashMap<&Path, Vec<String>> = HashMap::new();
+        #[derive(Default)]
+        struct Batch {
+            paths: Vec<String>,
+            recordings: HashSet<PathBuf>,
+        }
+        let mut by_root: HashMap<&Path, Batch> = HashMap::new();
         for path in paths {
             let Some(root) =
                 source.roots.iter().find(|root| path.starts_with(root))
@@ -313,40 +348,72 @@ impl CatalogScanner {
             let Ok(relative) = path.strip_prefix(root) else {
                 return Ok(None);
             };
-            if !safe_relative(relative)
-                || !relative.extension().and_then(|s| s.to_str()).is_some_and(
-                    |s| {
-                        matches!(
-                            s.to_ascii_lowercase().as_str(),
-                            "jpg"
-                                | "jpeg"
-                                | "png"
-                                | "webp"
-                                | "json"
-                                | "jsonld"
-                                | "lrc"
-                                | "txt"
-                                | "cue"
-                                | "m3u"
-                                | "m3u8"
-                                | "nfo"
-                        )
-                    },
-                )
+            if !safe_relative(relative) {
+                return Ok(None);
+            }
+            let batch = by_root.entry(root).or_default();
+            let companion = relative
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "jpg"
+                            | "jpeg"
+                            | "png"
+                            | "webp"
+                            | "json"
+                            | "jsonld"
+                            | "lrc"
+                            | "txt"
+                            | "cue"
+                            | "m3u"
+                            | "m3u8"
+                            | "nfo"
+                    )
+                });
+            if !companion {
+                if source.family != LibraryFamily::Music
+                    || !consider(relative, &self.filters)
+                {
+                    return Ok(None);
+                }
+                batch.recordings.insert(relative.to_owned());
+            }
+            // Deletion, renaming and removal of an imported list need
+            // full reconciliation, including the missing-file grace period.
+            if (!companion || m3u::matches(relative))
+                && !tokio::fs::symlink_metadata(path)
+                    .await
+                    .is_ok_and(|f| f.is_file())
             {
                 return Ok(None);
             }
-            by_root
-                .entry(root)
-                .or_default()
-                .push(relative.to_string_lossy().into_owned());
+            let Some(name) = relative.to_str() else {
+                return Ok(None);
+            };
+            batch.paths.push(name.to_owned());
         }
         let mut dirs = Targets::new();
-        for (root, paths) in by_root {
+        for (
+            root,
+            Batch {
+                paths,
+                mut recordings,
+            },
+        ) in by_root
+        {
             if source.family == LibraryFamily::Music {
-                for path in
-                    paths.iter().map(PathBuf::from).filter(|p| m3u::matches(p))
-                {
+                for path in paths.iter().map(PathBuf::from).filter(|p| {
+                    // A newly supplied sheet has no stored dependency yet.
+                    m3u::matches(p)
+                        || p.extension().and_then(|e| e.to_str()).is_some_and(
+                            |e| {
+                                e.eq_ignore_ascii_case("lrc")
+                                    || e.eq_ignore_ascii_case("cue")
+                            },
+                        )
+                }) {
                     if let Some(parent) = path.parent() {
                         dirs.entry((root.to_owned(), parent.to_owned()))
                             .or_default()
@@ -359,14 +426,40 @@ impl CatalogScanner {
                 .dependent_files(source.id, root, &paths)
                 .await?;
             for file in owners {
+                recordings.remove(&file);
                 if let Some(dir) = file.parent() {
                     dirs.entry((root.to_owned(), dir.to_owned()))
                         .or_default()
                         .insert(file);
                 }
             }
+            if !recordings.is_empty() {
+                // A new filename can change sibling art, short-stem
+                // sidecar ownership and earlier imported playlists.
+                return Ok(None);
+            }
         }
         // New directories have no recorded dependencies until their first walk.
         Ok((!dirs.is_empty()).then_some(dirs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn catalog_verification_stop_drops_a_pending_inspection() {
+        let control = WalkControl::default();
+        let (result, _) = tokio::join!(
+            control.inspecting(std::future::pending::<()>()),
+            async {
+                tokio::task::yield_now().await;
+                control.change(ScanState::Stopped);
+            }
+        );
+        assert!(matches!(result, Err(MediaError::Conflict(_))));
+        assert!(control.inspecting(async {}).await.is_err());
+        assert!(!control.change(ScanState::Running));
     }
 }

@@ -13,6 +13,11 @@ pub enum Transport {
     Choose(u64),
     Remove(u64),
     Earlier(u64, u64),
+    QueuePage(Option<u32>),
+    PlayNext(u64),
+    Undo,
+    Sleep(Option<u32>),
+    SkipThemes(bool),
     Shuffle,
     Repeat,
     Panel,
@@ -21,9 +26,12 @@ pub enum Transport {
     Pause,
     Stop,
     Offset(i32),
-    Line(u32),
+    SaveTiming,
+    Lyrics(u32, LyricAction),
     Index(u16),
     Skip,
+    ShowLyrics,
+    Alternatives,
     Alternative(String),
 }
 
@@ -35,8 +43,12 @@ pub(super) struct Program {
     pub(super) prepared: Option<(u64, Arc<dock::Continuation>)>,
     pub(super) seek: Option<u64>,
     pub(super) adjustment: i32,
+    pub(super) lyrics: lyrics::Reader,
+    pub(super) themes: ferrex_client_core::catalog::ThemeSkips,
     expanded: bool,
+    alternatives: bool,
     pub(super) spectrum: bool,
+    pub(super) show_lyrics: bool,
     pub(super) gain: ferrex_player_playback::contract::MusicGain,
 }
 
@@ -237,6 +249,7 @@ pub(super) fn resume(s: &mut Surface) -> Option<Task<DomainMessage>> {
         item: target.item,
     })?;
     s.sequence.adjustment = 0;
+    s.sequence.lyrics = Default::default();
     if let Some(next) = preloaded {
         // The request created by visit has not run. Its validated result and
         // first range are already here for this exact occurrence.
@@ -273,6 +286,19 @@ pub(super) fn transport(
     control: Transport,
 ) -> DomainUpdateResult {
     let at = clock(state);
+    let source = if matches!(
+        control,
+        Transport::Alternative(_) | Transport::Alternatives
+    ) && !crate::remote::party::active(state)
+    {
+        state
+            .catalog
+            .pending
+            .as_ref()
+            .and_then(|p| p.active.clone())
+    } else {
+        None
+    };
     let Some(s) = state.catalog.output_mut().filter(|s| s.is_collection())
     else {
         return none();
@@ -296,10 +322,29 @@ pub(super) fn transport(
         Transport::Stop => {
             return update_player(state, PlayerMessage::NavigateBack);
         }
+        Transport::ShowLyrics => {
+            program.show_lyrics = !program.show_lyrics;
+            program.alternatives = false;
+            program.expanded = false;
+            return none();
+        }
+        Transport::Alternatives => {
+            program.alternatives = source.is_some() && !program.alternatives;
+            program.expanded = false;
+            return none();
+        }
         Transport::Panel => {
+            program.alternatives = false;
             program.expanded = !program.expanded;
             return none();
         }
+        Transport::Lyrics(sheet, action) => {
+            let position = notes.and_then(|n| {
+                program.lyrics.act(n, sheet, action, program.adjustment)
+            });
+            return seek(state, position);
+        }
+        Transport::SaveTiming => return lyrics::save(s),
         Transport::Offset(step) => {
             program.adjustment = if step == 0 {
                 0
@@ -312,12 +357,6 @@ pub(super) fn transport(
             let to = notes
                 .and_then(|m| m.cue_tracks.iter().find(|t| t.number == number))
                 .map(|t| t.start_ms);
-            return seek(state, to);
-        }
-        Transport::Line(line) => {
-            let to = notes
-                .and_then(|m| m.lyrics.as_ref())
-                .and_then(|l| l.seek_to(line as usize, program.adjustment));
             return seek(state, to);
         }
         Transport::Skip => {
@@ -333,8 +372,33 @@ pub(super) fn transport(
             list.remove(slot);
             return none();
         }
+        Transport::QueuePage(offset) => {
+            list.browse_queue(offset);
+            return none();
+        }
+        Transport::PlayNext(slot) => {
+            list.play_next(slot);
+            return none();
+        }
         Transport::Earlier(slot, before) => {
             list.move_before(slot, before);
+            return none();
+        }
+        Transport::SkipThemes(enabled) => {
+            if detail.summary.kind == "tv.episode" {
+                list.set_skip_themes(enabled);
+            }
+            return none();
+        }
+        Transport::Sleep(minutes) => {
+            if list.set_sleep(minutes) && minutes == Some(0) {
+                program.prepared = None;
+                program.probing = None;
+            }
+            return none();
+        }
+        Transport::Undo => {
+            list.undo();
             return none();
         }
         Transport::Shuffle => {
@@ -346,15 +410,36 @@ pub(super) fn transport(
             return none();
         }
         Transport::Alternative(item) => {
+            program.alternatives = false;
+            let Some(source) = source else { return none() };
             let Some(alternate) =
                 notes.and_then(|m| m.related.iter().find(|r| r.item == item))
             else {
                 return none();
             };
-            program.seek = Some(list.switch_time(
+            let reading = notes.filter(|n| n.lyrics.is_some()).map(|n| {
+                let index = program.lyrics.sheet;
+                let language = if index == 0 {
+                    n.lyric_language.clone()
+                } else {
+                    Some(n.lyric_label(index).to_owned())
+                };
+                ferrex_client_core::catalog::CatalogLyricSelection {
+                    language,
+                    adjustment_ms: program.adjustment,
+                    visible: if n.video {
+                        program.show_lyrics
+                    } else {
+                        !program.spectrum
+                    },
+                }
+            });
+            program.seek = Some(list.switch_cut(
+                &source.plan,
                 &detail.summary.target,
                 alternate,
                 at.unwrap_or_default(),
+                reading,
             ));
             Some(CatalogTarget {
                 library: detail.summary.target.library.clone(),
@@ -367,12 +452,72 @@ pub(super) fn transport(
     update_player(state, PlayerMessage::NavigateBack)
 }
 
+fn episode_marker(state: &State) -> Option<(&'static str, u64, u64)> {
+    use ferrex_player_playback::contract::PlaybackState;
+    let ticket = crate::domains::player::update::episode_sequence(state)?;
+    if ticket.markers.is_empty() || ticket.markers.len() > 64 {
+        return None;
+    }
+    let snapshot = state.domains.player.state.playback_snapshot()?;
+    if !matches!(
+        snapshot.state,
+        PlaybackState::Playing | PlaybackState::Paused
+    ) {
+        return None;
+    }
+    let at = clock(state)?;
+    let length = snapshot.duration?;
+    let mark = ticket
+        .markers
+        .iter()
+        .find(|m| m.start_ms <= at && at < m.end_ms)?;
+    if mark.end_ms > 86_400_000 || Duration::from_millis(mark.end_ms) >= length
+    {
+        return None;
+    }
+    let label = match mark.kind {
+        MarkerKind::Opening => "Skip opening",
+        MarkerKind::Ending => "Skip ending",
+        MarkerKind::Recap => "Skip recap",
+        _ => return None,
+    };
+    Some((label, mark.start_ms, mark.end_ms))
+}
+
+pub(super) fn skip_episode_marker(
+    state: &mut State,
+    attempt: u64,
+    start: u64,
+    end: u64,
+) -> DomainUpdateResult {
+    if state.domains.player.state.playback_attempt != attempt
+        || !episode_marker(state)
+            .is_some_and(|(_, a, b)| a == start && b == end)
+    {
+        return none();
+    }
+    update_player(state, PlayerMessage::SeekTo(Duration::from_millis(end)))
+}
+
 pub(crate) fn overlay<'a>(
     state: &'a State,
     base: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
     if state.catalog.downloads.reader.is_some() {
         return downloads::overlay(state, base);
+    }
+    if let Some((label, start, end)) = episode_marker(state) {
+        let player = &state.domains.player.state;
+        let action = msg(Message::SkipEpisodeMarker {
+            attempt: player.playback_attempt,
+            start,
+            end,
+        });
+        let control = container(button(label).on_press(action))
+            .padding([if player.controls { 116.0 } else { 28.0 }, 28.0])
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill);
+        return Stack::new().push(base).push(control).into();
     }
     let Some(s) = state
         .catalog
@@ -388,7 +533,7 @@ pub(crate) fn overlay<'a>(
         .media
         .as_ref()
         .zip(at)
-        .map(|(n, t)| n.cue(t, program.adjustment))
+        .map(|(n, t)| n.cue_for(t, program.adjustment, program.lyrics.sheet))
         .unwrap_or_default();
     let send = |action| msg(Message::Transport(s.token(), action));
     let mut section = column![].spacing(10);
@@ -450,6 +595,20 @@ pub(crate) fn overlay<'a>(
                 .on_press(send(Transport::Repeat)),
             );
     }
+    if detail.summary.kind == "tv.episode"
+        && cursor.total > 0
+        && !crate::remote::party::active(state)
+    {
+        shown = true;
+        buttons = buttons.push(
+            button(if cursor.skip_themes {
+                "Auto-skip themes on"
+            } else {
+                "Auto-skip themes off"
+            })
+            .on_press(send(Transport::SkipThemes(!cursor.skip_themes))),
+        );
+    }
     if let Some(skip) = &now.skip {
         shown = true;
         let label = match skip.kind {
@@ -459,29 +618,75 @@ pub(crate) fn overlay<'a>(
         };
         buttons = buttons.push(button(label).on_press(send(Transport::Skip)));
     }
-    if let Some(link) = detail.media.as_ref().and_then(|n| n.related.first()) {
+    let music_video = detail.summary.kind == "music.recording" && !audio;
+    if music_video && detail.media.as_ref().is_some_and(|n| n.lyrics.is_some())
+    {
         shown = true;
-        let label = match (link.video, link.same_timeline) {
-            (_, true) if detail.summary.kind == "tv.episode" => {
-                "Switch version here"
-            }
-            (_, false) if detail.summary.kind == "tv.episode" => {
-                "Start other version"
-            }
-            (true, true) => "Watch here",
-            (false, true) => "Listen here",
-            (true, false) => "Start video cut",
-            (false, false) => "Start recording",
-        };
         buttons = buttons.push(
-            button(label)
-                .on_press(send(Transport::Alternative(link.item.clone()))),
+            button(if program.show_lyrics {
+                "Hide lyrics"
+            } else {
+                "Lyrics"
+            })
+            .on_press(send(Transport::ShowLyrics)),
         );
+    }
+    let links = detail
+        .media
+        .as_ref()
+        .filter(|_| !crate::remote::party::active(state))
+        .map_or(&[][..], |n| n.related.as_slice());
+    let action = |video, aligned| match (video, aligned) {
+        (_, true) if detail.summary.kind == "tv.episode" => "Switch here",
+        (_, false) if detail.summary.kind == "tv.episode" => "Start version",
+        (true, true) => "Watch here",
+        (false, true) => "Listen here",
+        (true, false) => "Start video cut",
+        (false, false) => "Start recording",
+    };
+    match links {
+        [] => {}
+        [link] => {
+            shown = true;
+            buttons = buttons.push(
+                button(action(link.video, link.same_timeline))
+                    .on_press(send(Transport::Alternative(link.item.clone()))),
+            );
+        }
+        versions => {
+            shown = true;
+            let label = if program.alternatives {
+                "Hide versions".to_owned()
+            } else {
+                format!("Versions ({})", versions.len())
+            };
+            buttons = buttons.push(
+                button(text(label)).on_press(send(Transport::Alternatives)),
+            );
+        }
     }
     if !shown {
         return base;
     }
     section = section.push(buttons.wrap());
+    if program.alternatives && links.len() > 1 {
+        let versions =
+            links.iter().enumerate().fold(
+                column![].spacing(4),
+                |rows, (i, link)| {
+                    let label = format!(
+                        "{}. {} · {}",
+                        i + 1,
+                        link.title,
+                        action(link.video, link.same_timeline)
+                    );
+                    rows.push(button(text(label)).on_press(send(
+                        Transport::Alternative(link.item.clone()),
+                    )))
+                },
+            );
+        section = section.push(scrollable(versions).height(160));
+    }
     if let Some(tracks) = detail
         .media
         .as_ref()
@@ -505,14 +710,62 @@ pub(crate) fn overlay<'a>(
             iced::widget::scrollable::Direction::Horizontal(Default::default()),
         ));
     }
-    if program.expanded {
+    if program.expanded
+        && let Some(window) = program.lineup.queue_page()
+    {
         let mut list = column![].spacing(4);
+        let start = window.start;
+        let end = start + window.rows.len() as u32;
+        if start > 0 || end < window.total {
+            let show = |offset| send(Transport::QueuePage(offset));
+            section = section.push(
+                row![
+                    button("Earlier").on_press_maybe(
+                        start.checked_sub(1).map(|n| show(Some(n))),
+                    ),
+                    text(format!("{}–{} of {}", start + 1, end, window.total)),
+                    button("Later").on_press_maybe(
+                        (end < window.total).then(|| show(Some(end))),
+                    ),
+                    button("Now playing").on_press(show(None)),
+                ]
+                .spacing(8),
+            );
+        }
+        if let Some(minutes) = cursor.sleep_minutes {
+            let timer = if minutes == 0 {
+                "Finish this item".to_owned()
+            } else {
+                format!("Sleep timer · {minutes} min")
+            };
+            list = list.push(
+                row![
+                    text(timer),
+                    button("Cancel timer")
+                        .on_press(send(Transport::Sleep(None))),
+                ]
+                .spacing(8),
+            );
+        } else if audio {
+            let set = |n| send(Transport::Sleep(Some(n)));
+            list = list.push(
+                row![
+                    text("Sleep timer"),
+                    button("Finish this item").on_press(set(0)),
+                    button("15 min").on_press(set(15)),
+                    button("30 min").on_press(set(30)),
+                    button("60 min").on_press(set(60)),
+                ]
+                .spacing(8),
+            );
+        }
+        if cursor.can_undo {
+            list = list.push(
+                button("Undo queue edit").on_press(send(Transport::Undo)),
+            );
+        }
         let mut before = None;
-        for item in program
-            .lineup
-            .window(cursor.index.saturating_sub(15), 60)
-            .rows
-        {
+        for item in window.rows {
             let n = item.number;
             let mut line = row![].spacing(6);
             if Some(n) == cursor.current {
@@ -530,6 +783,12 @@ pub(crate) fn overlay<'a>(
                                 .then(|| send(Transport::Choose(n))),
                         ),
                 );
+                if item.title.available {
+                    line = line.push(
+                        button("Play next")
+                            .on_press(send(Transport::PlayNext(n))),
+                    );
+                }
                 if let Some(prev) = before {
                     line = line.push(
                         button("Up")
@@ -544,42 +803,50 @@ pub(crate) fn overlay<'a>(
             list = list.push(line);
         }
         section = section.push(scrollable(list).height(210));
-    } else if audio
-        && !program.spectrum
-        && let Some(lyrics) =
-            detail.media.as_ref().and_then(|n| n.lyrics.as_ref())
+    } else if music_video
+        && program.show_lyrics
+        && !program.alternatives
+        && let Some(notes) = detail.media.as_ref()
+        && let Some(sheet) = notes.lyric_sheet(program.lyrics.sheet)
     {
-        if lyrics.lines.first().is_some_and(|l| l.at_ms.is_some()) {
-            let focus = now.line.unwrap_or_default() as usize;
-            for (i, line) in lyrics
-                .lines
-                .iter()
-                .enumerate()
-                .skip(focus.saturating_sub(2))
-                .take(5)
-            {
-                let active = now.line == Some(i as u32);
-                let words: Element<'_, DomainMessage> = if active
-                    && !now.word.is_empty()
-                {
-                    let spans: Vec<
-                        iced::widget::text::Span<'_, (), iced::Font>,
-                    > = vec![
-                        iced::widget::span(now.prior.clone()),
-                        iced::widget::span(now.word.clone())
-                            .color(crate::domains::ui::theme::design_accent()),
-                        iced::widget::span(now.rest.clone()),
-                    ];
-                    iced::widget::rich_text(spans).size(23).into()
-                } else {
-                    text(&line.text).size(if active { 23 } else { 17 }).into()
-                };
-                section = section.push(
-                    button(words)
-                        .on_press(send(Transport::Line(i as u32)))
-                        .style(crate::domains::ui::theme::Button::Text.style()),
+        let sheet_index = program.lyrics.sheet;
+        if sheet.lines.first().is_some_and(|l| l.at_ms.is_some()) {
+            let mut lyrics = row![].spacing(8);
+            if !notes.lyric_tracks.is_empty() {
+                lyrics = lyrics.push(
+                    button(text(notes.lyric_label(sheet_index))).on_press(
+                        send(Transport::Lyrics(
+                            sheet_index,
+                            LyricAction::Language,
+                        )),
+                    ),
                 );
             }
+            if let Some(line) =
+                now.line.and_then(|i| sheet.lines.get(i as usize))
+            {
+                lyrics = lyrics.push(text(&line.text).size(22));
+            }
+            section = section.push(lyrics);
+        } else if let Some(words) = program.lyrics.view(notes, &now, |action| {
+            send(Transport::Lyrics(sheet_index, action))
+        }) {
+            section = section.push(words);
+        }
+    } else if audio
+        && !program.alternatives
+        && !program.spectrum
+        && let Some(notes) = detail.media.as_ref()
+        && let Some(lyrics) = program.lyrics.view(notes, &now, |action| {
+            send(Transport::Lyrics(program.lyrics.sheet, action))
+        })
+    {
+        section = section.push(lyrics);
+        if notes
+            .lyric_sheet(program.lyrics.sheet)
+            .and_then(|l| l.lines.first())
+            .is_some_and(|l| l.at_ms.is_some())
+        {
             section = section.push(
                 row![
                     button("Later").on_press(send(Transport::Offset(-100))),
@@ -587,16 +854,25 @@ pub(crate) fn overlay<'a>(
                         .on_press(send(Transport::Offset(0))),
                     button("Earlier").on_press(send(Transport::Offset(100))),
                 ]
+                .push(
+                    notes
+                        .viewer
+                        .as_ref()
+                        .filter(|v| {
+                            v.lyric_offset_ms != program.adjustment
+                                || !program.lyrics.can_save()
+                        })
+                        .map(|_| {
+                            button(program.lyrics.save_label()).on_press_maybe(
+                                program
+                                    .lyrics
+                                    .can_save()
+                                    .then(|| send(Transport::SaveTiming)),
+                            )
+                        }),
+                )
                 .spacing(6),
             );
-        } else {
-            let words = lyrics
-                .lines
-                .iter()
-                .map(|l| l.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            section = section.push(scrollable(text(words)).height(210));
         }
     }
     let inset = if audio { 66.0 } else { 18.0 };

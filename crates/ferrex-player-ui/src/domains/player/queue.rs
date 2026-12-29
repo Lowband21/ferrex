@@ -155,8 +155,16 @@ pub(crate) fn refresh(state: &mut State) {
         Ok(Media::Episode(episode)) => Some(episode),
         _ => None,
     };
-    // G owns this selector's ordering and Specials policy.
+    let sequence = super::update::episode_sequence(state);
     let rows = episode.as_ref().map(|episode| {
+        if let Some(order) = sequence {
+            return ferrex_player_media::selectors::ticket_episode_rows(
+                repo,
+                watch.as_ref(),
+                episode.series_id,
+                order,
+            );
+        }
         crate::domains::media::selectors::series_episode_rows_with_repo(
             repo,
             watch.as_ref(),
@@ -636,6 +644,57 @@ fn patch_progress(state: &mut State) {
 mod tests {
     use super::*;
     use ferrex_presentation::queue::{QueueEntryStatus, QueueSource};
+    #[tokio::test]
+    async fn catalog_profile_queue_uses_the_ticket_after_the_library_arrives() {
+        use ferrex_core::api::types::catalog::EpisodeSequence;
+        use ferrex_player_playback::contract::PlaybackSource;
+        let (mut state, _, _, episodes) =
+            crate::domains::ui::views::tenfoot::detail::tests::series_detail_state(
+                2, 3, 0, false,
+            ).await;
+        state.domains.player.state.current_media_id =
+            Some(MediaID::Episode(episodes[0]));
+        state.domains.player.state.playback_attempt = 1;
+        refresh(&mut state);
+        let sequence = EpisodeSequence {
+            markers: Vec::new(),
+            dialogue: None,
+            episodes: vec![episodes[5].0, episodes[0].0, episodes[3].0],
+            stop_after: vec![episodes[0].0],
+        };
+        let player = &mut state.domains.player.state;
+        assert!(player.queue.is_some());
+        let source =
+            PlaybackSource::new("http://127.0.0.1:9/fixture".parse().unwrap());
+        player.set_playback_source(
+            source.clone().with_episode_sequence(Some(sequence.clone())),
+        );
+        refresh(&mut state);
+        let rows = &state.domains.player.state.queue_items;
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.media_id.unwrap().0)
+                .collect::<Vec<_>>(),
+            sequence.episodes,
+        );
+        let repo = &state.domains.ui.state.repo_accessor;
+        for (forward, expected) in [(true, 3), (false, 5)] {
+            assert_eq!(
+                ferrex_player_media::selectors::ticket_neighbor(
+                    repo,
+                    episodes[0],
+                    &sequence,
+                    forward,
+                )
+                .unwrap(),
+                Some(episodes[expected])
+            );
+        }
+        state.domains.player.state.set_playback_source(source);
+        refresh(&mut state);
+        assert_eq!(state.domains.player.state.queue_items.len(), 6);
+    }
+
     #[tokio::test]
     async fn current_queue_recovers_after_late_bundle_and_reflects_watch_changes_at_page_boundaries()
      {

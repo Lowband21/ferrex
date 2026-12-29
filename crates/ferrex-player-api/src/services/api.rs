@@ -47,6 +47,9 @@ pub struct PlaybackTicket {
     pub access_token: String,
     pub expires_in: i64,
     #[serde(default)]
+    pub episode_sequence:
+        Option<ferrex_core::api::types::catalog::EpisodeSequence>,
+    #[serde(default)]
     pub playback_defaults:
         Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
 }

@@ -1174,6 +1174,42 @@ private fun PlayerContent(
                 devices = localDevices,
             )
         }
+        val route = session.host.activeRoute
+        if (route != null && attached && !videoOnly && !tvDialogVisible && !queueOpen && !localNowPlayingOpen &&
+            channel == null && story?.open != true && filmPanel == null && !session.host.remoteControlSelected) {
+            val markers = session.host.episodeSequence(route)?.markers.orEmpty()
+            if (markers.size in 1..64) {
+                val launch = session.launchId
+                fun currentMarker(): com.ferrex.android.core.playback.EpisodeMarker? {
+                    if (session.launchId != launch || session.host.activeRoute != route ||
+                        session.host.episodeSequence(route)?.markers != markers || session.host.remoteControlSelected ||
+                        attachment?.let(session::attached) != true || session.player !== exoPlayer ||
+                        exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.isCurrentMediaItemSeekable ||
+                        !exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return null
+                    return markers.firstOrNull { it.active(exoPlayer.currentPosition, exoPlayer.duration) }
+                }
+                var marker by remember(exoPlayer, launch, markers) { mutableStateOf(currentMarker()) }
+                LaunchedEffect(exoPlayer, launch, markers, attachment) {
+                    while (true) {
+                        marker = currentMarker()
+                        delay(250L)
+                    }
+                }
+                marker?.let { expected ->
+                    val label = when (expected.kind) {
+                        "opening" -> "Skip opening"
+                        "ending" -> "Skip ending"
+                        else -> "Skip recap"
+                    }
+                    Button(onClick = {
+                        if (currentMarker() == expected) exoPlayer.seekTo(expected.endMs)
+                    }, modifier = Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = if (controlsVisible || chrome == PlayerChrome.Tv) 128.dp else 36.dp)) {
+                        Text(label)
+                    }
+                }
+            }
+        }
         if (!videoOnly && queueOpen) queue?.let { currentQueue ->
             PlaybackQueueSheet(currentQueue, chrome == PlayerChrome.Tv,
                 onDismiss = { queueOpen = false },

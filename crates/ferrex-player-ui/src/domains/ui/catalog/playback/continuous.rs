@@ -166,6 +166,7 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
     s.replay = true;
     s.sequence.prepared = None;
     s.sequence.probing = None;
+    s.sequence.lyrics = Default::default();
     s.sequence.adjustment = detail
         .media
         .as_ref()

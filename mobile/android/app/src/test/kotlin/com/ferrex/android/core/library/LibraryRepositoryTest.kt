@@ -180,6 +180,15 @@ class LibraryRepositoryTest {
         assertEquals(first,snapshot!!.facts.currentKey);assertEquals(next,snapshot!!.facts.next!!.mediaId)
         assertTrue(com.ferrex.presentation.ffi.queueWindow(snapshot!!.facts,0u,snapshot!!.items).canNext)
         assertEquals(route.targetMediaId,snapshot!!.routes[first]!!.targetMediaId)
+        val watch = com.ferrex.android.core.watch.WatchRepositoryState()
+        val publication = fixture.repository.state.value
+        val reverse = com.ferrex.android.core.playback.EpisodeSequence(listOf(next, first))
+        val custom = source.read(route, publication, watch, reverse)!!
+        assertEquals(next, custom.facts.previous?.mediaId)
+        assertNull(custom.facts.next)
+        val missing = reverse.copy(episodes = listOf(first, uuid(999).toString(), next))
+        assertNull(source.read(route, publication, watch, missing)!!.facts.next)
+        assertEquals(next, source.read(route, publication, watch)!!.facts.next?.mediaId)
     }
 
     @Test

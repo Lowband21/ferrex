@@ -354,6 +354,30 @@ async fn details_that_are_pushed_shut_stay_shut() {
 }
 
 #[tokio::test]
+async fn catalog_profile_browse_names_follow_the_selected_library() {
+    let mut state = signed_in();
+    state.domains.ui.state.view = ViewState::Library;
+    drop(choose(&mut state, LibraryId(FAMILY)));
+    let s = state.catalog.surface.as_mut().unwrap();
+    assert_eq!(s.library_label(), "Personal Videos");
+    let i = s
+        .folders
+        .iter()
+        .position(|folder| folder.id == FAMILY.to_string())
+        .unwrap();
+    s.folders[i].is_private = false;
+    for (kind, label) in [
+        ("music", "Music"),
+        ("mixed_video", "Anime"),
+        ("tvshows", "Series"),
+        ("movies", "Movies"),
+    ] {
+        s.folders[i].family = kind.to_owned();
+        assert_eq!(s.library_label(), label);
+    }
+}
+
+#[tokio::test]
 async fn an_empty_library_leads_to_the_page_that_fills_it() {
     let mut state = signed_in();
     state.domains.ui.state.view = ViewState::Library;

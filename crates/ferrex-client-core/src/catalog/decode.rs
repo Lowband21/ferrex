@@ -133,6 +133,19 @@ impl CatalogCall {
                                 .collect::<HashSet<_>>()
                                 .len()
                                 == controls.presets.len()
+                            && controls.anime_profiles.iter().all(|id| {
+                                seen.insert(id)
+                                    && libraries.iter().any(|l| {
+                                        l.id == *id
+                                            && l.enabled
+                                            && !l.private
+                                            && matches!(
+                                                l.family,
+                                                LibraryFamily::Movies
+                                                    | LibraryFamily::Series
+                                            )
+                                    })
+                            })
                             && controls.owned.iter().all(|id| {
                                 seen.insert(id)
                                     && libraries.iter().any(|l| {
@@ -321,7 +334,10 @@ impl CatalogCall {
                                             }
                                             (
                                                 Some(LibraryFamily::Series),
-                                                "episode",
+                                                "episode" | "story"
+                                                | "broadcast" | "disc"
+                                                | "release" | "chronological"
+                                                | "absolute" | "extras",
                                             ) => {
                                                 title.kind == "tv.episode"
                                                     && tv_children.insert(
@@ -475,10 +491,16 @@ impl CatalogCall {
                                                 == "tv.series")
                                     && v.watch_order.as_deref().is_none_or(
                                         |o| {
-                                            self.family
+                                            (self.family
                                                 == Some(
                                                     LibraryFamily::MixedVideo,
                                                 )
+                                                || (self.family
+                                                    == Some(
+                                                        LibraryFamily::Series,
+                                                    )
+                                                    && detail.summary.kind
+                                                        == "tv.series"))
                                                 && anime_order(o)
                                         },
                                     )
@@ -489,8 +511,12 @@ impl CatalogCall {
                                     .into_iter()
                                     .flatten()
                                     .all(|code| {
-                                        self.family
+                                        (self.family
                                             == Some(LibraryFamily::MixedVideo)
+                                            || (self.family
+                                                == Some(LibraryFamily::Series)
+                                                && detail.summary.kind
+                                                    == "tv.series"))
                                             && valid_dialogue(code)
                                     })
                             }) && (notes.rooms.is_empty()
@@ -501,16 +527,22 @@ impl CatalogCall {
                                     .music
                                     .as_ref()
                                     .is_none_or(|m| m.valid_cues())
-                                && notes
-                                    .lyrics
-                                    .as_ref()
-                                    .is_none_or(|l| l.valid())
+                                && notes.valid_lyrics()
+                                && (notes.lyrics.is_none()
+                                    || self.family
+                                        == Some(LibraryFamily::Music))
                                 && (notes.music.is_none()
                                     || self.family
                                         == Some(LibraryFamily::Music))
                                 && (notes.anime.is_none()
                                     || self.family
-                                        == Some(LibraryFamily::MixedVideo))
+                                        == Some(LibraryFamily::MixedVideo)
+                                    || (self.family
+                                        == Some(LibraryFamily::Series)
+                                        && matches!(
+                                            detail.summary.kind.as_str(),
+                                            "tv.episode" | "tv.series"
+                                        )))
                                 && notes.markers.len() <= 64
                                 && notes
                                     .markers

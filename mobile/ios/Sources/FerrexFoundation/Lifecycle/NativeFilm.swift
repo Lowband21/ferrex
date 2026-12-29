@@ -206,7 +206,8 @@ final class NativeFilm {
 
     /// What the rule every Ferrex app shares needs to choose among the player's tracks and the files beside the film.
     func preferences(_ account: PlaybackCookieTicket.Defaults, _ languages: FilmLanguages,
-                     audio: [NativePlaybackTrack], own: [NativePlaybackTrack]) -> TrackSelectionInput {
+                     audio: [NativePlaybackTrack], own: [NativePlaybackTrack],
+                     dialogue: String? = nil) -> TrackSelectionInput {
         let mode: SubtitleMode = switch languages.subtitleMode {
         case .auto?: .auto
         case .on?: .on
@@ -217,6 +218,22 @@ final class NativeFilm {
         let files = elsewhere.filter { if case .file = $0.subtitle.source { true } else { false } }
         var known: [(id: String, subtitle: FilmSubtitle?)] = zip(own, listed(own)).map { ($0.id, $1) }
         known += files.map { ($0.id, $0.subtitle) }
+        // A series remembers languages. Both engines assign new IDs for every file.
+        let choice: DialogueSelection? = {
+            guard let dialogue, soundtrack == nil, subtitle == nil, wanted == nil, start.drawn == nil,
+                  languages.audioLanguage == nil, languages.subtitleLanguage == nil, languages.subtitleMode == nil
+            else { return nil }
+            let sound = audio.map { DialogueTrack(id: $0.id, language: $0.language, title: $0.title ?? $0.name,
+                                                   preferred: $0.selected, forced: false) }
+            let reading = known.compactMap { id, one -> DialogueTrack? in
+                guard one?.commentary != true else { return nil }
+                let native = own.first { $0.id == id }
+                return DialogueTrack(id: id, language: one?.language ?? native?.language,
+                                     title: one?.title ?? native?.title ?? one?.name ?? native?.name,
+                                     preferred: one?.isDefault ?? native?.selected ?? false, forced: one?.forced ?? false)
+            }
+            return selectDialogue(code: dialogue, audio: sound, subtitles: reading)
+        }()
         return TrackSelectionInput(
             preferredLanguage: account.language, preferredSubtitleLanguage: nil, preferredRegion: account.region,
             subtitleMode: mode, audio: [],
@@ -226,12 +243,15 @@ final class NativeFilm {
                                        playable: one?.commentary != true || one?.choice == subtitle)
             },
             currentAudioId: nil, currentSubtitleId: nil,
-            manualAudioId: soundtrack.flatMap { chosen in zip(audio, indices(audio)).first { $0.1 == chosen }?.0.id },
+            manualAudioId: soundtrack.flatMap { chosen in zip(audio, indices(audio)).first { $0.1 == chosen }?.0.id }
+                ?? choice?.audio,
             manualAudioLanguage: languages.audioLanguage,
-            manualSubtitleId: subtitle.flatMap { chosen in known.first { $0.subtitle?.choice == chosen }?.id },
+            manualSubtitleId: subtitle.flatMap { chosen in known.first { $0.subtitle?.choice == chosen }?.id }
+                ?? choice?.subtitle,
             manualSubtitleLanguage: languages.subtitleLanguage,
             // A player cannot hide what is part of the picture.
-            manualSubtitlesOff: languages.subtitleMode == .off || start.drawn != nil)
+            manualSubtitlesOff: languages.subtitleMode == .off || start.drawn != nil ||
+                (choice != nil && choice?.subtitle == nil))
     }
 }
 

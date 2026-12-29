@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_index_watch_sequence SET sequence=sequence+1 WHERE account_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "257644abffe5db9645dc20d72d2f32203c816669bfac998f019471765ec3aac0"
+}

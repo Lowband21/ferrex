@@ -408,6 +408,13 @@ impl OpenFilm {
         // URLs and logs.
         Ok(PlaybackSource::new(address)
             .with_playback_defaults(ticket.playback_defaults)
+            .with_dialogue(
+                ticket
+                    .episode_sequence
+                    .as_ref()
+                    .and_then(|s| s.dialogue.clone()),
+            )
+            .with_episode_sequence(ticket.episode_sequence)
             .with_header("Authorization", format!("Bearer {}", token.as_str()))
             .with_film(self))
     }

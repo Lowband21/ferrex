@@ -18,7 +18,8 @@ use disk::Disk;
 pub use disk::random_key;
 use ferrex_client_core::{
     catalog::{
-        CatalogDownload, CatalogOfflineEvent, CatalogSync, CatalogTitle,
+        CatalogDownload, CatalogOfflineEvent, CatalogSync, CatalogTarget,
+        CatalogTitle,
     },
     feature::FeatureGrant,
 };
@@ -119,6 +120,8 @@ pub struct Shelf {
     active: Arc<RwLock<playback::Active>>,
     closed: bool,
     current: Option<(FeatureGrant, Vec<String>, u8)>,
+    // One sync attempt only. A reconnect retries the original events.
+    deferred: Vec<CatalogTarget>,
 }
 
 impl std::fmt::Debug for CatalogDownloadEntry {
@@ -241,6 +244,7 @@ impl Shelf {
             start: (wall()?, Instant::now()),
             closed: false,
             current: None,
+            deferred: Vec::new(),
             active: Default::default(),
         };
         let now = shelf.now()?;
@@ -546,6 +550,7 @@ impl Shelf {
         self.index.pending.retain(|e| allowed(&e.target.library));
         self.index.lists.retain(|_, list| allowed(&list.library));
         self.current = Some((grant.clone(), enabled.to_vec(), days));
+        self.deferred.clear();
         self.index.last_use = now;
         if let Err(error) = self.persist() {
             self.close_playback();

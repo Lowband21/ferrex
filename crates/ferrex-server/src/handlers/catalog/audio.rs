@@ -1,8 +1,10 @@
 //! Seekable audio derivatives. Every range still passes the original resource
 //! and session checks. A cache key is never accepted as a playback credential.
+mod seek;
+
 use super::*;
 use ferrex_core::{
-    database::repositories::catalog::Resource,
+    database::repositories::catalog::{CueWindow, Resource},
     domain::scan::catalog::CONTAINERS,
 };
 use std::{
@@ -26,25 +28,27 @@ struct Key {
     part: Uuid,
     manifest: i64,
     asset: i64,
-    kbps: u16,
+    kbps: Option<u16>,
 }
 
 struct Output {
     dir: TempDir,
     len: u64,
+    content_type: &'static str,
 }
 
 impl Output {
     async fn resource(&self) -> Result<Resource, StatusCode> {
         // Reopening matters. Cloning the descriptor would share the seek
         // position between independent players and overlapping reads.
-        let file = tokio::fs::File::open(self.dir.path().join("audio.m4a"))
+        let file = tokio::fs::File::open(self.dir.path().join("listen"))
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok(Resource {
             file,
             byte_len: self.len,
-            media_type: "audio/mp4".into(),
+            media_type: self.content_type.into(),
+            cue: None,
             music: true,
         })
     }
@@ -91,14 +95,22 @@ impl Conversions {
         Ok(slot)
     }
 
-    pub(super) async fn listen(
+    /// Untouched single files can be sent as-is. A disc descriptor never
+    /// crosses this boundary, including for original quality or pinning.
+    pub(super) async fn prepare(
         &self,
         state: &AppState,
         request: &ResourceRequest,
-        kbps: u16,
+        kbps: Option<u16>,
         source: Resource,
     ) -> Result<Resource, StatusCode> {
-        if !matches!(kbps, 128 | 256) {
+        if kbps.is_none() && source.cue.is_none() {
+            return Ok(source);
+        }
+        if !source.music || !source.media_type.starts_with("audio/") {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if !matches!(kbps, None | Some(128 | 256)) {
             return Err(StatusCode::BAD_REQUEST);
         }
         let slot = self
@@ -122,6 +134,7 @@ impl Conversions {
                     Path::new(&state.config().ffmpeg.ffmpeg_path),
                     &cache,
                     source.file,
+                    source.cue,
                     kbps,
                 )
                 .await
@@ -134,8 +147,50 @@ impl Conversions {
 async fn encode(
     ffmpeg: &Path,
     cache: &Path,
+    mut input: tokio::fs::File,
+    cue: Option<CueWindow>,
+    kbps: Option<u16>,
+) -> Result<Output, StatusCode> {
+    use tokio::io::AsyncSeekExt;
+
+    // A cache miss late in a lossless disc image should not reread the
+    // preceding tracks over the share. Keep the same deadline and worker
+    // for the seek and a possible recovery pass.
+    let run = async {
+        if cfg!(target_os = "linux")
+            && kbps.is_none()
+            && let Some(window) = cue
+            && let Some(plan) = seek::Seek::plan(&mut input, window).await
+            && let Ok(copy) = input.try_clone().await
+        {
+            match transcode(ffmpeg, cache, copy, cue, kbps, Some(plan)).await {
+                Ok(output) if plan.complete(&output).await => {
+                    return Ok(output);
+                }
+                Err(status) if status != StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+                    return Err(status);
+                }
+                _ => {}
+            }
+            input
+                .rewind()
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
+        transcode(ffmpeg, cache, input, cue, kbps, None).await
+    };
+    tokio::time::timeout(Duration::from_secs(45), run)
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+}
+
+async fn transcode(
+    ffmpeg: &Path,
+    cache: &Path,
     input: tokio::fs::File,
-    kbps: u16,
+    cue: Option<CueWindow>,
+    kbps: Option<u16>,
+    seek: Option<seek::Seek>,
 ) -> Result<Output, StatusCode> {
     let failed = |_| StatusCode::INTERNAL_SERVER_ERROR;
     tokio::fs::create_dir_all(cache).await.map_err(failed)?;
@@ -143,7 +198,7 @@ async fn encode(
         .prefix("listen-")
         .tempdir_in(cache)
         .map_err(failed)?;
-    let path = dir.path().join("audio.m4a");
+    let path = dir.path().join("listen");
     let mut process = tokio::process::Command::new(ffmpeg);
     // Use the already-checked descriptor. Reject external manifests and
     // network protocols. The temporary result is published only after exit.
@@ -170,40 +225,62 @@ async fn encode(
             CONTAINERS,
             "-threads",
             "1",
-            "-i",
-            address,
-            "-map",
-            "0:a:0",
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-            "-vn",
-            "-sn",
-            "-dn",
+        ]);
+    if let Some(plan) = seek {
+        process.args(["-copyts", "-ss", &plan.seconds.to_string()]);
+    }
+    process.args([
+        "-i",
+        address,
+        "-map",
+        "0:a:0",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-abort_on",
+        "empty_output",
+        "-threads",
+        "1",
+        "-fs",
+        &(MAX_BYTES + 1).to_string(),
+    ]);
+    if let Some(window) = cue {
+        // After a seek, trim in the original sample clock. Without
+        // a verified clock count samples from the first decoded frame.
+        let axis = if seek.is_some() { "pts" } else { "sample" };
+        let mut filter = format!("atrim=start_{axis}={}", window.first);
+        if let Some(after) = window.after {
+            filter.push_str(&format!(":end_{axis}={after}"));
+        }
+        filter.push_str(",asetpts=PTS-STARTPTS");
+        process.args(["-af", &filter]);
+    }
+    let content_type = if let Some(rate) = kbps {
+        process.args([
             "-c:a",
             "aac",
-            "-threads",
-            "1",
             "-ac",
             "2",
             "-ar",
             "48000",
             "-b:a",
-            &format!("{kbps}k"),
-            "-fs",
-            &(MAX_BYTES + 1).to_string(),
+            &format!("{rate}k"),
             "-movflags",
             "+faststart",
             "-f",
             "ipod",
-        ])
-        .arg(&path);
-    let status =
-        tokio::time::timeout(Duration::from_secs(45), process.status())
-            .await
-            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
-            .map_err(failed)?;
+        ]);
+        "audio/mp4"
+    } else {
+        process.args(["-c:a", "flac", "-f", "flac"]);
+        "audio/flac"
+    };
+    process.arg(&path);
+    let status = process.status().await.map_err(failed)?;
     if !status.success() {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
@@ -211,17 +288,18 @@ async fn encode(
     if len == 0 || len >= MAX_BYTES {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    Ok(Output { dir, len })
+    Ok(Output {
+        dir,
+        len,
+        content_type,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn catalog_conversion_can_seek_on_two_independent_reads() {
-        use tokio::io::{AsyncReadExt, AsyncSeekExt};
-        let dir = tempfile::tempdir().unwrap();
+    fn silent_second() -> Vec<u8> {
         // One second of silent mono PCM with a WAV header.
         let mut wav = b"RIFF".to_vec();
         wav.extend(16_036_u32.to_le_bytes());
@@ -234,12 +312,72 @@ mod tests {
         wav.extend(b"data");
         wav.extend(16_000_u32.to_le_bytes());
         wav.resize(16_044, 0);
+        wav
+    }
+
+    #[tokio::test]
+    async fn catalog_cue_ranges_reassemble_sample_for_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wav = silent_second();
+        // Impulses straddle a CD-frame boundary at a non-integral rate.
+        let boundary = (37 * 8_000 + 37) / 75;
+        for (sample, value) in [
+            (0, 11i16),
+            (boundary - 1, 234),
+            (boundary, -345),
+            (7999, 12),
+        ] {
+            let byte = 44 + sample * 2;
+            wav[byte..byte + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        let path = dir.path().join("input.wav");
+        tokio::fs::write(&path, &wav).await.unwrap();
+        let mut joined = Vec::new();
+        for (first, after, samples) in [
+            (0, Some(boundary as u64), boundary),
+            (boundary as u64, None, 8000 - boundary),
+        ] {
+            let input = tokio::fs::File::open(&path).await.unwrap();
+            let output = encode(
+                Path::new("ffmpeg"),
+                dir.path(),
+                input,
+                Some(CueWindow { first, after }),
+                None,
+            )
+            .await
+            .unwrap();
+            let track = output.resource().await.unwrap();
+            assert_eq!(track.media_type, "audio/flac");
+            assert!(track.cue.is_none());
+            let decoded = tokio::process::Command::new("ffmpeg")
+                .args([
+                    "-v", "error", "-nostdin", "-i", "pipe:0", "-f", "s16le",
+                    "pipe:1",
+                ])
+                .stdin(Stdio::from(track.file.into_std().await))
+                .output()
+                .await
+                .unwrap();
+            assert!(decoded.status.success());
+            assert_eq!(decoded.stdout.len(), samples * 2);
+            joined.extend(decoded.stdout);
+        }
+        assert_eq!(joined, &wav[44..]);
+    }
+
+    #[tokio::test]
+    async fn catalog_conversion_can_seek_on_two_independent_reads() {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let dir = tempfile::tempdir().unwrap();
+        let wav = silent_second();
         let path = dir.path().join("quiet.wav");
         tokio::fs::write(&path, wav).await.unwrap();
         let file = tokio::fs::File::open(&path).await.unwrap();
-        let output = encode(Path::new("ffmpeg"), dir.path(), file, 128)
-            .await
-            .unwrap();
+        let output =
+            encode(Path::new("ffmpeg"), dir.path(), file, None, Some(128))
+                .await
+                .unwrap();
         let mut first = output.resource().await.unwrap();
         let mut second = output.resource().await.unwrap();
         assert_eq!(first.media_type, "audio/mp4");
@@ -263,7 +401,7 @@ mod tests {
             part: Uuid::new_v4(),
             manifest: 1,
             asset: 1,
-            kbps: 128,
+            kbps: Some(128),
         };
         let first = cache.reserve(key).await.unwrap();
         assert!(Arc::ptr_eq(&first, &cache.reserve(key).await.unwrap()));

@@ -2248,6 +2248,7 @@ impl TmdbMetadataActor {
         let dedicated_folder = command.analyzed.node != ScanNodeKind::MovieFile;
         let library_id = command.analyzed.library_id;
         let subject = Subject::Film;
+        let anime_profile = self.anime(library_id).await?;
         let path_norm = command.analyzed.path_norm.as_str();
         let chosen =
             self.matches.chosen(library_id, subject, path_norm).await?;
@@ -2273,8 +2274,8 @@ impl TmdbMetadataActor {
                 if known.is_none() {
                     known = self.matches.before(library_id, path_norm).await?;
                 }
-                if known.is_none() && self.anime(library_id).await? {
-                    said.anime_release(&path, true);
+                if known.is_none() && anime_profile {
+                    said.anime_film(&path).await?;
                 }
                 choose(&*self.tmdb, subject, &said, known, None).await?
             }
@@ -2335,6 +2336,15 @@ impl TmdbMetadataActor {
                 &command.analyzed.fingerprint,
             )
             .await?;
+        if anime_profile && let Some(profiles) = self.profiles.get() {
+            let names = crate::domain::scan::catalog::film_names(&path).await;
+            profiles
+                .refresh_film_names(
+                    library_id,
+                    &[(command.analyzed.path_norm.clone(), names)],
+                )
+                .await?;
+        }
         command.analyzed.analysis.tmdb_id_hint = Some(tmdb_id);
         let AnalyzeScanHierarchy::Movie(ref mut hierarchy) =
             command.analyzed.hierarchy

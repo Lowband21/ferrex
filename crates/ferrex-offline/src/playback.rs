@@ -199,7 +199,32 @@ impl Shelf {
         if *days == 0 {
             return Ok(None);
         }
-        Ok(self.index.pending.front().cloned())
+        Ok(self
+            .index
+            .pending
+            .iter()
+            .find(|event| !self.deferred.contains(&event.target))
+            .cloned())
+    }
+
+    /// A withdrawn interval or missing file must not block unrelated
+    /// listens. Leave this event and its entire revision chain in storage.
+    /// Only a fresh directory check permits a retry. A route outage must
+    /// not cause an unbounded run of requests against the same endpoint.
+    pub fn defer_unavailable(
+        &mut self,
+        operation_id: &str,
+        status: u16,
+    ) -> Result<()> {
+        let event = self.pending()?.ok_or(Error::Invalid)?;
+        if event.operation_id != operation_id
+            || !matches!(status, 404 | 410 | 422)
+            || self.deferred.len() >= 16
+        {
+            return Err(Error::Invalid);
+        }
+        self.deferred.push(event.target);
+        Ok(())
     }
 
     /// A conflict on one event invalidates the predicted revisions of all
@@ -214,8 +239,14 @@ impl Shelf {
         {
             return Err(Error::Invalid);
         }
+        let index = self
+            .index
+            .pending
+            .iter()
+            .position(|e| e.operation_id == event.operation_id)
+            .ok_or(Error::Invalid)?;
         let before = self.index.clone();
-        self.index.pending.pop_front();
+        self.index.pending.remove(index);
         if receipt.revision.is_none() {
             for next in &mut self.index.pending {
                 if next.target == event.target {

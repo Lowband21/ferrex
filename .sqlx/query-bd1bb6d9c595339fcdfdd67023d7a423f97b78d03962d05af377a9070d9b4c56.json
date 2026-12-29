@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_leases\n                        SET continued_session=$2,played_before_ms=$3,switched_from=$4,switch_ms=$5\n                      WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bd1bb6d9c595339fcdfdd67023d7a423f97b78d03962d05af377a9070d9b4c56"
+}

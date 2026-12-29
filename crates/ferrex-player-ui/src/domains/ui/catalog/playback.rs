@@ -52,7 +52,7 @@ pub(super) fn available(state: &State) -> bool {
 }
 
 pub struct Prepared {
-    plan: OpenedCatalogItem,
+    pub(super) plan: OpenedCatalogItem,
     pub(super) playback: CatalogPlayback,
     local: LocalResource,
     verified: Instant,
@@ -291,12 +291,31 @@ fn start_output(
         );
         return none();
     }
+    surface.sequence.lyrics = Default::default();
+    surface.sequence.show_lyrics = false;
+    surface.sequence.themes = Default::default();
     surface.sequence.adjustment = surface
         .detail
         .as_ref()
         .and_then(|d| d.media.as_ref())
         .and_then(|n| n.viewer.as_ref())
         .map_or(0, |v| v.lyric_offset_ms);
+    if let Some(reading) = surface.sequence.lineup.window(0, 0).reading
+        && let Some(notes) =
+            surface.detail.as_ref().and_then(|d| d.media.as_ref())
+        && notes.lyrics.is_some()
+    {
+        surface.sequence.show_lyrics = reading.visible;
+        surface.sequence.adjustment = reading.adjustment_ms;
+        if let Some(label) = reading.language
+            && let Some(index) = notes
+                .lyric_tracks
+                .iter()
+                .position(|t| t.language.eq_ignore_ascii_case(&label))
+        {
+            surface.sequence.lyrics.sheet = index as u32 + 1;
+        }
+    }
     if surface.controls.resume_queue
         && surface.is_collection()
         && surface.sequence.lineup.current().is_none()
@@ -584,9 +603,55 @@ fn remember(state: &State) -> Task<DomainMessage> {
     )
 }
 
+fn automatic_theme(state: &mut State) -> Option<Task<DomainMessage>> {
+    let owner = state.catalog.pending.as_ref()?;
+    if !owner.current(state)
+        || owner.last_ok.elapsed() >= Duration::from_secs(7)
+        || owner.uncertain
+        || owner.completed
+        || owner.attempt != state.domains.player.state.playback_attempt
+        || crate::remote::party::active(state)
+        || state.domains.player.state.playback_snapshot()?.state
+            != PlaybackState::Playing
+    {
+        return None;
+    }
+    let duration = owner.active.as_ref()?.playback.duration_ms?;
+    let at = sequence::clock(state)?;
+    let output = state.catalog.output_mut()?;
+    let detail = output.detail.as_ref()?;
+    let program = &mut output.sequence;
+    if detail.summary.kind != "tv.episode" || !program.lineup.skip_themes() {
+        return None;
+    }
+    let end = program
+        .themes
+        .observe(detail.media.as_ref()?, at, duration)?;
+    state.catalog.pending.as_mut()?.writer.discontinuity();
+    Some(
+        update_player(state, PlayerMessage::SeekTo(Duration::from_millis(end)))
+            .task,
+    )
+}
+
 pub(super) fn tick(state: &mut State) -> Task<DomainMessage> {
     observe(state, &PlayerMessage::PlaybackEventsReady);
     let resume = remember(state);
+    let theme = automatic_theme(state).unwrap_or_else(Task::none);
+    let pause = if state
+        .catalog
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.active.is_some())
+        && state
+            .catalog
+            .output_mut()
+            .is_some_and(|s| s.sequence.lineup.take_sleep_pause())
+    {
+        update_player(state, PlayerMessage::Pause).task
+    } else {
+        Task::none()
+    };
     let Some(session) = state
         .catalog
         .pending
@@ -600,7 +665,7 @@ pub(super) fn tick(state: &mut State) -> Task<DomainMessage> {
         return revoke(state);
     }
     subtitles::activate(session, &mut state.domains.player.state);
-    let write = Task::batch([session.write(false), resume]);
+    let write = Task::batch([session.write(false), resume, pause, theme]);
     if session.checking.is_some() || elapsed < Duration::from_secs(2) {
         return write;
     }

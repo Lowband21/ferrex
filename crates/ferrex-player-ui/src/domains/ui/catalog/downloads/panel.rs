@@ -204,26 +204,18 @@ pub(crate) fn overlay<'a>(
         );
     }
     if let Some(notes) = copy.media.as_ref()
-        && let Some(lyrics) = &notes.lyrics
         && let Some(clock) = sequence::clock(state)
     {
         let offset = notes.viewer.as_ref().map_or(0, |v| v.lyric_offset_ms);
-        let cue = notes.cue(clock, offset);
-        let focus = cue.line.unwrap_or_default() as usize;
-        for (index, line) in lyrics
-            .lines
-            .iter()
-            .enumerate()
-            .skip(focus.saturating_sub(2))
-            .take(5)
-        {
-            lines = lines.push(text(&line.text).size(
-                if cue.line == Some(index as u32) {
-                    24
-                } else {
-                    17
-                },
-            ));
+        let sheet = reader.lyrics.sheet;
+        let cue = notes.cue_for(clock, offset, sheet);
+        if let Some(lyrics) = reader.lyrics.view(notes, &cue, |action| {
+            event(
+                state.catalog.downloads.stamp,
+                Event::Lyrics(reader.attempt, sheet, action),
+            )
+        }) {
+            lines = lines.push(lyrics);
         }
     }
     Stack::new()

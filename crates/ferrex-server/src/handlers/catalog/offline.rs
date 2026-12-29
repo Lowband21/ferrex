@@ -45,16 +45,9 @@ pub(super) async fn issue(
         .resource(&corpus, &request.resource)
         .await
         .map_err(status)?;
-    let resource = if let Some(kbps) = request.audio_kbps {
-        if !resource.music || !resource.media_type.starts_with("audio/") {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        conversions
-            .listen(&state, &request.resource, kbps, resource)
-            .await?
-    } else {
-        resource
-    };
+    let resource = conversions
+        .prepare(&state, &request.resource, request.audio_kbps, resource)
+        .await?;
     repo.lease_deadline(&corpus, &request.resource, auth.session_id)
         .await
         .map_err(status)?;

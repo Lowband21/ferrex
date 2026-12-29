@@ -88,6 +88,15 @@ async fn fill(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+// The old-version upgrade case still needs fill() on its own.
+async fn fill_with_catalog(pool: &PgPool) -> Result<()> {
+    fill(pool).await?;
+    sqlx::raw_sql(include_str!("fixtures/catalog_backup.sql"))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// A fingerprint of every table and the state of every counter.
 async fn everything(pool: &PgPool) -> Result<BTreeMap<String, String>> {
     let tables: Vec<String> = sqlx::query_scalar(
@@ -237,7 +246,7 @@ fn settings(home: &Path) -> String {
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_lost_database_comes_back_by_itself(pool: PgPool) -> Result<()> {
-    fill(&pool).await?;
+    fill_with_catalog(&pool).await?;
     let before = everything(&pool).await?;
     let (home, store) = home_with(EVERY_5)?;
     fs::write(home.path().join("accounts.toml"), "anna = 1\n")?;
@@ -726,7 +735,7 @@ async fn a_file_that_finds_no_place_stops_the_restore(
 async fn an_interrupted_restore_counts_as_a_whole_or_not_at_all(
     pool: PgPool,
 ) -> Result<()> {
-    fill(&pool).await?;
+    fill_with_catalog(&pool).await?;
     let before = everything(&pool).await?;
     let (home, store) = home_with(EVERY_5)?;
     let cut_off = [
@@ -800,7 +809,7 @@ async fn cut_off_others(pool: &PgPool) -> Result<()> {
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_restore_that_was_cut_off_begins_anew(pool: PgPool) -> Result<()> {
-    fill(&pool).await?;
+    fill_with_catalog(&pool).await?;
     let that_day = everything(&pool).await?;
     let (home, store) = home_with(EVERY_5)?;
     Backups::default()
@@ -963,7 +972,7 @@ async fn starting_from_nothing_leaves_a_new_database_with_its_settings(
     pool: PgPool,
 ) -> Result<()> {
     let mut new = everything(&pool).await?;
-    fill(&pool).await?;
+    fill_with_catalog(&pool).await?;
     sqlx::raw_sql(
         "INSERT INTO settings_moved DEFAULT VALUES;
          INSERT INTO conversion_limits (limits, updated_by)

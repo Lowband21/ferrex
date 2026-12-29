@@ -171,6 +171,16 @@ fn controls(state: &State, id: LibraryId) -> Vec<Control> {
     } else {
         controls.push(sort);
     }
+    if let Some((label, message)) = catalog::profile_toggle(state) {
+        controls.push(control(
+            "browse-controls",
+            "anime-order",
+            label,
+            message,
+            private_mode.is_some(),
+            scale,
+        ));
+    }
     for control in &mut controls {
         if matches!(control.key.entity.as_str(), "wide" | "posters") {
             control.width = 164.0 * scale;

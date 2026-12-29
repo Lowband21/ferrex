@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.title AS \"title!\",e.kind AS \"kind!\",e.revision AS \"revision!\",e.available AS \"available!\",\n                      l.library_type AS \"family!\",i.published_on AS \"published_on?\",coalesce(b.album,disc.album) AS \"album?\"\n                 FROM ferrex.catalog_entries e JOIN ferrex.libraries l ON l.id=e.library_id AND l.enabled\n                 LEFT JOIN ferrex.catalog_items i ON i.library_id=e.library_id AND i.id=e.id\n                 LEFT JOIN ferrex.catalog_local_bindings b ON b.library_id=e.library_id AND b.item_id=e.id\n                 LEFT JOIN ferrex.catalog_cue_tracks c ON c.library_id=e.library_id AND c.item_id=e.id AND c.active\n                 LEFT JOIN ferrex.catalog_local_bindings disc ON disc.library_id=c.library_id AND disc.item_id=c.source_id\n                WHERE e.library_id=$1 AND e.id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "family!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 5,
+        "name": "published_on?",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 6,
+        "name": "album?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "bbb8ed2977cf767fb1a1cc3d2692e58cf75edf26cf522100a6e46928db2cf832"
+}

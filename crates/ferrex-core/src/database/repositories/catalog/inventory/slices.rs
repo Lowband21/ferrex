@@ -54,6 +54,9 @@ impl PostgresCatalogRepository {
     ) -> Result<()> {
         let library = item.library.0;
         let source = item.item.0;
+        if kind == ItemKind::Recording && notes.music.is_some() {
+            return Self::organize_cues(tx, item, fields, notes).await;
+        }
         if notes.anime.is_none() {
             return Self::organize_one(tx, item, kind, fields, notes).await;
         }
@@ -63,54 +66,12 @@ impl PostgresCatalogRepository {
         } else {
             Vec::new()
         };
-        let mut withdrawn=sqlx::query_scalar!(
+        let withdrawn=sqlx::query_scalar!(
             "UPDATE ferrex.catalog_episode_slices SET active=false
               WHERE library_id=$1 AND source_id=$2 AND active AND NOT (slice_key=ANY($3::text[]))
               RETURNING item_id",library,source,&keys
         ).fetch_all(&mut *tx).await?;
-        for id in &withdrawn {
-            Self::prune_placements(
-                tx,
-                ItemRef {
-                    library: item.library,
-                    item: ItemId(*id),
-                },
-                vec![],
-                vec![],
-            )
-            .await?;
-        }
-        if active {
-            withdrawn.push(source);
-        }
-        if !withdrawn.is_empty() {
-            // Visibility changes revoke delivery, not the timeline. Restoring
-            // an unchanged interval can resolve the same bookmark again.
-            sqlx::query!(
-                "DELETE FROM ferrex.catalog_leases
-                    WHERE library_id=$1 AND item_id=ANY($2)",
-                library,
-                &withdrawn
-            )
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query!(
-                "DELETE FROM ferrex.catalog_offline_permits
-                    WHERE library_id=$1 AND item_id=ANY($2)",
-                library,
-                &withdrawn
-            )
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query!(
-                "UPDATE ferrex.catalog_items SET title=title
-                    WHERE library_id=$1 AND id=ANY($2)",
-                library,
-                &withdrawn
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
+        Self::withdraw_ranges(tx, item, active, withdrawn).await?;
         if !active {
             return Self::organize_one(tx, item, kind, fields, notes).await;
         }
@@ -198,7 +159,61 @@ impl PostgresCatalogRepository {
         Ok(())
     }
 
-    async fn slice_art(
+    pub(super) async fn withdraw_ranges(
+        tx: &mut PgConnection,
+        item: ItemRef,
+        active: bool,
+        mut withdrawn: Vec<Uuid>,
+    ) -> Result<()> {
+        let library = item.library.0;
+        let source = item.item.0;
+        for id in &withdrawn {
+            Self::prune_placements(
+                tx,
+                ItemRef {
+                    library: item.library,
+                    item: ItemId(*id),
+                },
+                vec![],
+                vec![],
+            )
+            .await?;
+        }
+        if active {
+            withdrawn.push(source);
+        }
+        if !withdrawn.is_empty() {
+            // Visibility changes revoke delivery, not the timeline. Restoring
+            // an unchanged interval can resolve the same bookmark again.
+            sqlx::query!(
+                "DELETE FROM ferrex.catalog_leases
+                    WHERE library_id=$1 AND item_id=ANY($2)",
+                library,
+                &withdrawn
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "DELETE FROM ferrex.catalog_offline_permits
+                    WHERE library_id=$1 AND item_id=ANY($2)",
+                library,
+                &withdrawn
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "UPDATE ferrex.catalog_items SET title=title
+                    WHERE library_id=$1 AND id=ANY($2)",
+                library,
+                &withdrawn
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn slice_art(
         tx: &mut PgConnection,
         library: Uuid,
         source: Uuid,

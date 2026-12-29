@@ -34,7 +34,7 @@ impl PostgresCatalogRepository {
                      JOIN ferrex.catalog_editions e ON e.library_id=l.library_id AND e.id=l.edition_id
                        AND e.item_id=l.item_id AND e.revision=l.manifest_revision
                      WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.policy_revision=$4
-                       AND l.corpus_revision=$5 AND l.expires_at>clock_timestamp()",
+                       AND l.corpus_revision=$5 AND l.expires_at>clock_timestamp() FOR SHARE OF l",
                     lease,account,library.0,corpus.policy_revision(),corpus.corpus_revision()
                 ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
                 let mode = match repeat {
@@ -183,6 +183,89 @@ impl PostgresCatalogRepository {
                 ).execute(&mut *tx).await?;
                 tx.commit().await?;
                 return Ok(answer(old.position));
+            }
+            QueueAction::Switch {
+                id,
+                sequence,
+                from,
+                lease,
+                revision,
+                position_ms,
+            } => {
+                if family != LibraryFamily::Music {
+                    return Err(missing());
+                }
+                let answer = |ms: i64| QueueResponse::Switched {
+                    from: *from,
+                    lease: *lease,
+                    position_ms: ms as u64,
+                };
+                // Retrying a committed handoff cannot add time twice or
+                // resurrect a retired destination.
+                if let Some(ms) = sqlx::query_scalar!(
+                    r#"SELECT switch_ms AS "ms!" FROM ferrex.catalog_leases
+                        WHERE id=$1 AND switched_from=$2 AND account_id=$3 AND library_id=$4
+                          AND policy_revision=$5 AND corpus_revision=$6 AND expires_at>clock_timestamp()"#,
+                    lease,from,account,library.0,corpus.policy_revision(),corpus.corpus_revision()
+                ).fetch_optional(&mut *tx).await? {
+                    return Ok(answer(ms));
+                }
+                // Both sides are live resources for this login. A client
+                // clock can seek, but only acknowledged samples earn time.
+                let link=sqlx::query!(
+                    r#"SELECT coalesce(src.continued_session,src.id) AS "history!",
+                              greatest(src.played_before_ms,coalesce(h.played_ms,0)) AS "played!",
+                              dst.item_id, dst.manifest_revision,
+                              least($8::bigint,links.duration_ms - 1) AS "ms!"
+                         FROM ferrex.catalog_leases src
+                         JOIN ferrex.catalog_leases dst ON dst.id=$2 AND dst.account_id=src.account_id
+                           AND dst.library_id=src.library_id AND dst.continued_session IS NULL
+                         JOIN ferrex.catalog_recording_links links ON links.library_id=src.library_id
+                           AND links.item_id=src.item_id AND links.related_id=dst.item_id AND links.aligned
+                         JOIN ferrex.catalog_editions a ON a.library_id=src.library_id AND a.id=src.edition_id
+                           AND a.item_id=src.item_id AND a.revision=src.manifest_revision
+                         JOIN ferrex.catalog_editions b ON b.library_id=dst.library_id AND b.id=dst.edition_id
+                           AND b.item_id=dst.item_id AND b.revision=dst.manifest_revision
+                         LEFT JOIN ferrex.catalog_positions p ON p.account_id=dst.account_id AND p.library_id=dst.library_id
+                           AND p.item_id=dst.item_id AND p.edition_id=dst.edition_id
+                         LEFT JOIN ferrex.catalog_history h ON h.account_id=src.account_id
+                           AND h.session_id=coalesce(src.continued_session,src.id)
+                        WHERE src.id=$1 AND src.account_id=$3 AND src.library_id=$4 AND NOT coalesce(h.finished,false)
+                          AND src.policy_revision=$5 AND dst.policy_revision=$5
+                          AND src.corpus_revision=$6 AND dst.corpus_revision=$6
+                          AND src.expires_at>clock_timestamp() AND dst.expires_at>clock_timestamp()
+                          AND coalesce(p.revision,0)=$7
+                          AND NOT EXISTS (SELECT FROM ferrex.catalog_history past WHERE past.account_id=$3 AND past.session_id=$2)
+                          AND NOT EXISTS (SELECT FROM ferrex.catalog_play_queues q WHERE q.account_id=$3 AND q.lease_id=$2)
+                        FOR UPDATE OF src,dst"#,
+                    from,lease,account,library.0,corpus.policy_revision(),corpus.corpus_revision(),revision,*position_ms as i64
+                ).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
+                sqlx::query!(
+                    "UPDATE ferrex.catalog_leases
+                        SET continued_session=$2,played_before_ms=$3,switched_from=$4,switch_ms=$5
+                      WHERE id=$1",
+                    lease,link.history,link.played,from,link.ms
+                ).execute(&mut *tx).await?;
+                // The player need not have published an order before a
+                // very early switch. Preserve an existing order at once
+                // and require the next publication to send all edits.
+                sqlx::query!(
+                    "UPDATE ferrex.catalog_play_queues q
+                        SET items[q.cursor_index+1]=$5,active_item=$5,lease_id=$6,
+                            manifest_revision=$7,position_ms=$8,sequence=$9,
+                            content=$10,updated_at=clock_timestamp()
+                      WHERE q.account_id=$1 AND q.library_id=$2 AND q.id=$3 AND q.lease_id=$4
+                        AND q.sequence<$9",
+                    account,library.0,id,from,link.item_id,lease,link.manifest_revision,link.ms,sequence,Uuid::new_v4()
+                ).execute(&mut *tx).await?;
+                sqlx::query!(
+                    "DELETE FROM ferrex.catalog_leases WHERE id=$1",
+                    from
+                )
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(answer(link.ms));
             }
             QueueAction::Latest => (None, None, 0),
             QueueAction::More {

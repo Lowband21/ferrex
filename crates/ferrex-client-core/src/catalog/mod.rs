@@ -18,9 +18,9 @@ pub use playlists::*;
 mod tests;
 mod view;
 pub use ferrex_api_types::api::types::catalog::{
-    Credit, CueTrack, LyricLine, LyricWord, Lyrics, Marker, MarkerKind,
-    MusicRoom, Outputs, Presentation, RoomAction, ScanReport, UploadInfo,
-    ViewerFacts,
+    Credit, CueTrack, LyricLine, LyricTrack, LyricWord, Lyrics, Marker,
+    MarkerKind, MusicRoom, Outputs, Presentation, RoomAction, ScanReport,
+    UploadInfo, ViewerFacts,
 };
 pub use opening::*;
 pub use view::*;
@@ -482,8 +482,33 @@ impl CatalogSession {
         viewer: &ViewerFacts,
         scheme: String,
     ) -> Result<CatalogCall, Refusal> {
-        if !anime_order(&scheme) {
+        if !anime_order(&scheme) || !(0..i64::MAX).contains(&viewer.revision) {
             return Err(Refusal::Invalid);
+        }
+        let reference = target.reference()?;
+        if self
+            .controls
+            .as_ref()
+            .is_some_and(|c| c.anime_profiles.contains(&reference.library))
+        {
+            let call = self.call(
+                reference.library,
+                Subject::Viewer(ViewerEdit {
+                    target: reference,
+                    revision: viewer.revision,
+                    watch_order: Some(scheme),
+                    favorite: false,
+                    rating: 0,
+                    lyric_offset_ms: 0,
+                    dialogue: None,
+                    hide_episode_titles: None,
+                }),
+            )?;
+            return if call.family == Some(LibraryFamily::Series) {
+                Ok(call)
+            } else {
+                Err(Refusal::Unsupported)
+            };
         }
         let mut call = self.edit_viewer(
             target,
@@ -590,6 +615,17 @@ impl CatalogSession {
             hide_episode_titles: None,
         };
         let call = self.call(target.library, Subject::Viewer(edit))?;
+        if call.family == Some(LibraryFamily::Series)
+            && self
+                .controls
+                .as_ref()
+                .is_some_and(|c| c.anime_profiles.contains(&target.library))
+            && !favorite
+            && rating == 0
+            && lyric_offset_ms == 0
+        {
+            return Ok(call);
+        }
         if !matches!(
             call.family,
             Some(LibraryFamily::Music | LibraryFamily::MixedVideo)

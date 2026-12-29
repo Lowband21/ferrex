@@ -1146,8 +1146,58 @@ where
             .list_media_directly_under(library_id, &folder_path)
             .await
             .map_err(classify_media_error)?;
+        // Reconcile the cheap ordering evidence only for files which do
+        // not need a probe. A display edit never reassigns their watch keys.
+        let mut evidence = std::collections::HashMap::new();
+        if plan.anime_profile {
+            for media in &discovered {
+                if let AnalyzeScanHierarchy::Episode(episode) = &media.hierarchy
+                    && let super::context::EpisodeLink::Hint(hint) =
+                        &episode.episode
+                    && let Some(tags) =
+                        hint.sidecar.as_ref().and_then(|s| s.anime.as_deref())
+                {
+                    evidence.insert(media.path_norm.clone(), tags.clone());
+                }
+            }
+        }
         let mut delta = reconcile_direct_media(stored, discovered);
         delta.look_again_at(look_again_at);
+        if plan.anime_profile
+            && matches!(
+                context,
+                FolderScanContext::Movie(_)
+                    | FolderScanContext::MovieLibraryRoot(_)
+            )
+            && !delta.unchanged.is_empty()
+        {
+            let files = delta
+                .unchanged
+                .iter()
+                .map(|file| file.path_norm.clone())
+                .collect::<Vec<_>>();
+            self.actors
+                .folder
+                .refresh_film_names(library_id, &files)
+                .await
+                .map_err(classify_media_error)?;
+        }
+        if !evidence.is_empty() {
+            let refresh = delta
+                .unchanged
+                .iter()
+                .filter_map(|file| {
+                    evidence.remove(&file.path_norm).map(|tags| (file.id, tags))
+                })
+                .collect::<Vec<_>>();
+            if !refresh.is_empty() {
+                self.actors
+                    .folder
+                    .refresh_profile(library_id, &refresh)
+                    .await
+                    .map_err(classify_media_error)?;
+            }
+        }
         // A new file in a dedicated movie folder whose movie's current file
         // is gone from the listing (deleted now, or tombstoned earlier) is
         // that movie's replacement. A file added beside a present movie file
@@ -3811,6 +3861,8 @@ mod tests {
                 generated_listing_hash: unique_hash.clone(),
                 total_entries: 2,
                 folder_missing: false,
+                anime_profile: false,
+                anime_names: Vec::new(),
             },
             discovered: vec![MediaFileDiscovered {
                 library_id,
@@ -4149,6 +4201,8 @@ mod tests {
                 generated_listing_hash: "noop".into(),
                 total_entries: 0,
                 folder_missing: false,
+                anime_profile: false,
+                anime_names: Vec::new(),
             },
             discovered: vec![],
             children: vec![],
@@ -4376,6 +4430,8 @@ mod tests {
                 generated_listing_hash: listing_hash.clone(),
                 total_entries: 2,
                 folder_missing: false,
+                anime_profile: false,
+                anime_names: Vec::new(),
             },
             discovered: vec![MediaFileDiscovered {
                 library_id,
@@ -4526,6 +4582,8 @@ mod tests {
                 generated_listing_hash: listing_hash.clone(),
                 total_entries: 1,
                 folder_missing: false,
+                anime_profile: false,
+                anime_names: Vec::new(),
             },
             discovered: vec![MediaFileDiscovered {
                 library_id,
@@ -4685,6 +4743,8 @@ mod tests {
                 generated_listing_hash: "child-burst-listing".into(),
                 total_entries: CHILD_COUNT,
                 folder_missing: false,
+                anime_profile: false,
+                anime_names: Vec::new(),
             },
             discovered: vec![],
             children: children.clone(),
@@ -4822,6 +4882,8 @@ mod tests {
                     generated_listing_hash: listing_hash.clone(),
                     total_entries: 1,
                     folder_missing: false,
+                    anime_profile: false,
+                    anime_names: Vec::new(),
                 },
                 discovered: vec![],
                 children: vec![FolderScanContext::Season(
@@ -4986,6 +5048,8 @@ mod tests {
                 generated_listing_hash: listing_hash.clone(),
                 total_entries: 1,
                 folder_missing: false,
+                anime_profile: false,
+                anime_names: Vec::new(),
             },
             discovered: vec![],
             children: vec![season_context.clone()],
@@ -5244,6 +5308,8 @@ mod tests {
                 generated_listing_hash: "correlated-movie-listing".into(),
                 total_entries: 1,
                 folder_missing: false,
+                anime_profile: false,
+                anime_names: Vec::new(),
             },
             discovered: vec![MediaFileDiscovered {
                 library_id,

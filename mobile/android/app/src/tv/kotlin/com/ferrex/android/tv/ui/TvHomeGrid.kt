@@ -531,7 +531,7 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
                 })
             }
             val order = com.ferrex.presentation.ffi.catalogPrimaryOrder(detail.orderings, detail.media?.viewer?.watchOrder)
-            if (detail.summary.kind in setOf("tv.series", "tv.franchise") && screen.selected?.family == "mixed_video") {
+            if (detail.summary.kind in setOf("tv.series", "tv.franchise") && (screen.seriesOrders || screen.selected?.family == "mixed_video")) {
                 val options = detail.orderings.filter { it != "season" && it != "extras" }
                 if (order != null && options.isNotEmpty() && order in options) {
                     val following = options[(options.indexOf(order) + 1) % options.size]
@@ -540,7 +540,7 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
                     })
                 }
             }
-            if (order != null) add(TvActionPanelAction("play-group", "Play · " + schemeLabel(order),
+            if (order != null && !screen.seriesOrders) add(TvActionPanelAction("play-group", "Play · " + schemeLabel(order),
                 TvActionRole.Primary, enabled = !screen.busy) {
                 libraries.send(screen.visit, CatalogCommand.Order(order))
             })
@@ -576,16 +576,18 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
             })
         }
         detail?.media?.viewer?.let { viewer ->
-            add(TvActionPanelAction("favorite", if (viewer.favorite) "Remove favorite" else "Favorite",
-                TvActionRole.Cache, enabled = !screen.busy) {
-                libraries.send(screen.visit, CatalogCommand.EditViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue))
-            })
-            val rating = if (viewer.rating.toInt() == 0) "Rate" else viewer.rating.toString() + " / 5"
-            add(TvActionPanelAction("rate", rating, TvActionRole.Cache, enabled = !screen.busy) {
-                libraries.send(screen.visit, CatalogCommand.EditViewer(viewer.favorite,
-                    ((viewer.rating.toInt() + 1) % 6).toUByte(), viewer.lyricOffsetMs, viewer.dialogue))
-            })
-            if (screen.selected?.family == "mixed_video") {
+            if (!screen.seriesOrders) {
+                add(TvActionPanelAction("favorite", if (viewer.favorite) "Remove favorite" else "Favorite",
+                    TvActionRole.Cache, enabled = !screen.busy) {
+                    libraries.send(screen.visit, CatalogCommand.EditViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue))
+                })
+                val rating = if (viewer.rating.toInt() == 0) "Rate" else viewer.rating.toString() + " / 5"
+                add(TvActionPanelAction("rate", rating, TvActionRole.Cache, enabled = !screen.busy) {
+                    libraries.send(screen.visit, CatalogCommand.EditViewer(viewer.favorite,
+                        ((viewer.rating.toInt() + 1) % 6).toUByte(), viewer.lyricOffsetMs, viewer.dialogue))
+                })
+            }
+            if (screen.seriesOrders || screen.selected?.family == "mixed_video") {
                 val tags = requireNotNull(detail.media)
                 val choices = com.ferrex.presentation.ffi.dialogueChoices(tags.languages, tags.subtitles,
                     viewer.dialogue ?: viewer.inheritedDialogue)
@@ -666,6 +668,13 @@ internal fun tvGridTopActions(
     },
     TvButtonAction("browse-posters", "Posters", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Posters) {
         if (viewMode != BrowseViewMode.Posters) onViewModeChanged(BrowseViewMode.Posters)
+    },
+    personal?.screen?.seriesProfile(personal.screen.selected?.id ?: selectedLibrary?.id)?.let { profile ->
+        val active = personal.screen.seriesOrders
+        TvButtonAction("anime-order", if (active) "Standard view" else "Anime orders", TvActionRole.Cache,
+            enabled = !personal.screen.busy && personal.screen.playback == null) {
+            if (active) personal.browser.deselect() else personal.select(profile)
+        }
     },
     personal?.screen?.takeIf { it.earlier }?.let { page ->
         TvButtonAction("previous-page", "Previous", TvActionRole.Cache, enabled = !page.busy) {

@@ -121,9 +121,10 @@ final class CatalogPlayer {
     private var loader: CatalogResourceLoader
     let videoDecoder: LocalPlaybackEngine?
     @ObservationIgnored var playingOrder: CatalogLineupHandle?
+    @ObservationIgnored var sleepDue: (@MainActor () -> Bool)?
     @ObservationIgnored private var publishing: Task<Void, Never>?
     @ObservationIgnored private var lastQueueCheck: UInt64 = 0
-    private var plan: CatalogPlanHandle?
+    private(set) var plan: CatalogPlanHandle?
     @ObservationIgnored private var activeItem: AVPlayerItem?
     @ObservationIgnored private var nextItem: (PreparedRecording, CatalogResourceLoader, AVPlayerItem)?
     @ObservationIgnored private var preparing: Task<Void, Never>?
@@ -641,6 +642,7 @@ final class CatalogPlayer {
                 let wasPlaying = playing
                 playing = engine.timeControlStatus == .playing
                 if playing { rendered = true }
+                if !leaving, sleepDue?() == true { pause() }
                 recordOrder()
                 if wasPlaying && !playing { needsFlush = true }
                 sample()
@@ -764,6 +766,7 @@ final class CatalogPlayer {
         }
         while !Task.isCancelled && !stopped {
             guard current else { invalidate(); return }
+            if !leaving, sleepDue?() == true { pause() }
             if rendered { persistIfReady() }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
         }
@@ -868,10 +871,23 @@ final class CatalogPlayer {
         refreshTracks()
     }
 
-    private func sample() {
-        guard current, ready, seeking == nil, engine.currentItem === activeItem, engine.currentItem?.status == .readyToPlay else { return }
+    // UI-only samples never advance the journal. Freeze during a seek or
+    // a hand-off until this occurrence owns the ready decoder again.
+    private var measuredPosition: Double? {
+        guard current, ready, seeking == nil, engine.currentItem === activeItem,
+              engine.currentItem?.status == .readyToPlay else { return nil }
         let measured = engine.currentTime().seconds
-        guard measured.isFinite, measured >= 0, measured < Double(Int64.max) / 1000 else { return }
+        guard measured.isFinite, measured >= 0, measured < Double(Int64.max) / 1000 else { return nil }
+        return measured
+    }
+
+    var lyricSeconds: Double {
+        guard foreground, playing, !ended, !leaving, videoDecoder == nil else { return seconds }
+        return measuredPosition ?? seconds
+    }
+
+    private func sample() {
+        guard let measured = measuredPosition else { return }
         seconds = measured
         // Ready and the initial seek can both precede audio admission. A
         // rejected start must leave the previous position intact on exit.

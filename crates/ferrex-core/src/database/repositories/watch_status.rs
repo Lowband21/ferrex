@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
 struct AuthorizedEpisodeStatusRow {
+    included: bool,
     id: Uuid,
     season_number: i16,
     episode_number: i16,
@@ -316,10 +317,11 @@ impl PostgresWatchStatusRepository {
                AND ues.tmdb_series_id = er.tmdb_series_id
                AND ues.season_number = er.season_number
                AND ues.episode_number = er.episode_number
+            LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id
             WHERE er.tmdb_series_id = $2
-              AND er.season_number > 0
+              AND coalesce(ranked.included,er.season_number > 0)
               AND (ues.is_completed IS NULL OR ues.is_completed = false)
-            ORDER BY er.season_number ASC,
+            ORDER BY ranked.priority NULLS LAST, er.season_number ASC,
                      er.episode_number ASC,
                      er.discovered_at ASC,
                      er.id ASC
@@ -590,7 +592,15 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
             corpus.library_ids().iter().map(|id| id.0).collect();
         // Only available episode references participate in counts and next-up;
         // hidden copies of the same TMDB identity cannot expand this catalog.
-        let rows = sqlx::query_as!(AuthorizedEpisodeStatusRow,r#"SELECT DISTINCT ON (er.season_number, er.episode_number) er.id, er.season_number, er.episode_number, COALESCE(w.position, 0)::real AS "position!", COALESCE(w.duration, 0)::real AS "duration!", COALESCE(w.is_completed, false) AS "is_completed!" FROM episode_references er JOIN series s ON s.id = er.series_id JOIN media_files f ON f.id = er.file_id LEFT JOIN user_episode_state w ON w.user_id = $1 AND w.tmdb_series_id = er.tmdb_series_id AND w.season_number = er.season_number AND w.episode_number = er.episode_number WHERE er.tmdb_series_id = $2 AND s.library_id = ANY($3) AND f.library_id = s.library_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode' AND f.is_available AND er.tmdb_series_id=s.tmdb_id AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0 ORDER BY er.season_number, er.episode_number, er.id"#,corpus.account_id(),tmdb_series_id as i64,&ids).fetch_all(self.pool()).await?;
+        let rows = sqlx::query_file_as!(
+            AuthorizedEpisodeStatusRow,
+            "src/database/repositories/watch_status/available_episodes.sql",
+            corpus.account_id(),
+            tmdb_series_id as i64,
+            &ids
+        )
+        .fetch_all(self.pool())
+        .await?;
         if rows.is_empty() {
             return Err(MediaError::NotFound("Series not found".into()));
         }
@@ -635,23 +645,23 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                     }
                 });
             season.total += 1;
-            if season_number > 0 {
+            if row.included {
                 result.total_episodes += 1;
             }
             if completed {
                 season.watched += 1;
-                if season_number > 0 {
+                if row.included {
                     result.watched += 1;
                 }
             } else if matches!(status, EpisodeStatus::InProgress { .. }) {
                 season.in_progress += 1;
-                if season_number > 0 {
+                if row.included {
                     result.in_progress += 1;
                 }
             }
             season.episodes.insert(episode_number, status);
             season.is_completed = season.total == season.watched;
-            if !completed && season_number > 0 {
+            if !completed && row.included {
                 let reason =
                     if matches!(status, EpisodeStatus::InProgress { .. }) {
                         NextReason::ResumeInProgress
@@ -1977,9 +1987,11 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                AND ues.tmdb_series_id = er.tmdb_series_id
                AND ues.season_number = er.season_number
                AND ues.episode_number = er.episode_number
+            LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id
             WHERE er.tmdb_series_id = $2
+              AND coalesce(ranked.included,true)
               AND (ues.is_completed IS NULL OR ues.is_completed = false)
-            ORDER BY er.season_number ASC,
+            ORDER BY ranked.priority NULLS LAST, er.season_number ASC,
                      er.episode_number ASC,
                      er.discovered_at ASC,
                      er.id ASC

@@ -15,6 +15,7 @@ import com.ferrex.android.ui.components.FerrexStatusAction
 import com.ferrex.android.ui.components.PhonePageGrid
 import com.ferrex.android.ui.connections.PhonePoster
 import com.ferrex.android.ui.connections.PosterShape
+import com.ferrex.connectivity.CatalogTitle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -200,6 +202,13 @@ internal fun LibraryDestinationContent(
                 }
                 androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
             }
+            personal?.screen?.seriesProfile(personalFolder?.id ?: activeInfo?.id)?.let { profile ->
+                TextButton(enabled = !personal.screen.busy && personal.screen.playback == null, onClick = {
+                    if (personalFolder == null) personal.select(profile) else personal.browser.deselect()
+                }) {
+                    Text(if (personalFolder == null) "Anime orders" else "Standard view")
+                }
+            }
             downloads?.invoke()
             contextContent?.invoke()
             // The results own all of the remaining height; summary status floats over them (BrowseSummaryStatus).
@@ -348,6 +357,51 @@ internal fun LibraryPickerRows(libraries: List<LibraryChoice>, selectedId: Strin
 }
 
 @Composable
+private fun MusicTrackRow(libraries: PersonalLibraries, title: CatalogTitle) {
+    val visit = libraries.screen.visit
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClickLabel = "Track details") { libraries.open(visit, title) },
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceVariant,
+                androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                if (title.coverPath == null) Text("♪", style = MaterialTheme.typography.titleLarge)
+                else CatalogCover(libraries.browser, visit, title, Modifier.fillMaxSize())
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title.title, color = PhoneMediaColors.Primary, style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(title.kindLabel(), color = PhoneMediaColors.Secondary, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (title.available) {
+            TextButton(onClick = { libraries.open(visit, title, play = true) },
+                modifier = Modifier.semantics { contentDescription = "Play " + title.title }) { Text("Play") }
+        }
+    }
+}
+
+@Composable
+private fun MusicCover(libraries: PersonalLibraries, title: CatalogTitle, open: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant,
+            androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            if (title.coverPath == null) Text("♪", style = MaterialTheme.typography.headlineMedium)
+            else CatalogCover(libraries.browser, libraries.screen.visit, title, Modifier.fillMaxSize())
+        }
+        Text(title.title, style = MaterialTheme.typography.titleSmall, color = PhoneMediaColors.Primary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(title.kindLabel(), style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, layout: PhoneLibraryViewMode) {
     val screen = libraries.screen
     val selected = screen.selected ?: return
@@ -367,16 +421,25 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
             Text(if (!selected.isPrivate) "No titles in this view." else if (canScan) "No videos yet. Scan folders in Libraries & scans." else "No videos yet.",
                 color = PhoneMediaColors.Secondary, modifier = Modifier.padding(vertical = 16.dp))
         } else {
+            val tracks = screen.trackRows
             PhonePageGrid(
-                columns = GridCells.Fixed(columns), state = state,
+                columns = GridCells.Fixed(if (tracks) 1 else columns), state = state,
                 modifier = Modifier.fillMaxWidth().weight(1f), gridModifier = Modifier.testTag(FerrexQaTags.Phone.LibraryGrid),
                 contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (tracks) 6.dp else 16.dp),
             ) {
                 items(titles.size, key = { titles[it].target.item }) { index ->
                     val title = titles[index]
                     val open = { libraries.open(screen.visit, title) }
+                    if (tracks) {
+                        MusicTrackRow(libraries, title)
+                        return@items
+                    }
+                    if (selected.family == "music" && layout != PhoneLibraryViewMode.Wide) {
+                        MusicCover(libraries, title, open)
+                        return@items
+                    }
                     val poster = mobilePosterArt(null, null, "No poster", "browse", index.toString(), title.title)
                     val cover: (@Composable (Modifier) -> Unit)? = if (title.coverPath == null) null else { modifier ->
                         CatalogCover(libraries.browser, screen.visit, title, modifier)

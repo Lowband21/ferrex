@@ -24,6 +24,24 @@ pub trait LibraryRepository: Send + Sync {
         Ok(false)
     }
 
+    /// Alternate names are file-specific and never select a provider ID.
+    async fn refresh_film_names(
+        &self,
+        _library: LibraryId,
+        _files: &[(String, Vec<String>)],
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// A local ordering edit leaves the file, membership and watch key intact.
+    async fn refresh_episode_orders(
+        &self,
+        _library: LibraryId,
+        _files: &[(uuid::Uuid, crate::api::types::catalog::AnimeTags)],
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// List all libraries.
     async fn list_libraries(&self) -> Result<Vec<Library>>;
 

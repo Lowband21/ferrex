@@ -439,6 +439,12 @@ pub struct CatalogNotes {
     pub cue_tracks: Vec<CueTrack>,
     /// Supplied lyric text with optional timing.
     pub lyrics: Option<Lyrics>,
+    /// Explicit label for the default sheet.
+    #[serde(default)]
+    pub lyric_language: Option<String>,
+    /// Additional local languages. Each sheet has its own source clock.
+    #[serde(default)]
+    pub lyric_tracks: Vec<LyricTrack>,
     /// Confirmed intervals for the local edition.
     pub markers: Vec<Marker>,
     /// Authorized presentations of the same work.
@@ -566,6 +572,8 @@ impl From<MediaNotes> for CatalogNotes {
             languages: anime.languages,
             subtitles: anime.subtitles,
             lyrics: value.lyrics,
+            lyric_language: value.lyric_language,
+            lyric_tracks: value.lyric_tracks,
             markers: value.markers,
             related: value
                 .related

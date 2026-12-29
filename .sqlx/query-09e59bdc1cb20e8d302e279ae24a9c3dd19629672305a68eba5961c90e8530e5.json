@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH inputs AS MATERIALIZED (\n                    SELECT f.id,ARRAY(SELECT jsonb_array_elements_text(v.labels)) AS names\n                      FROM unnest($2::text[],$3::jsonb[]) v(path,labels)\n                      JOIN ferrex.media_files f ON f.library_id=$1 AND f.file_path=v.path AND f.media_type='movie'\n                      JOIN ferrex.libraries l ON l.id=f.library_id AND l.enabled AND l.anime_profile\n                           AND l.library_type='movies' AND l.private_owner_id IS NULL\n                     WHERE current_setting('ferrex.catalog_anime',true)='on'\n                 ), removed AS (\n                    DELETE FROM ferrex.profile_film_names n USING inputs i\n                     WHERE n.file_id=i.id AND cardinality(i.names)=0 RETURNING n.file_id\n                 ), changed AS (\n                    INSERT INTO ferrex.profile_film_names AS n(file_id,names)\n                    SELECT id,names FROM inputs WHERE cardinality(names)>0\n                    ON CONFLICT(file_id) DO UPDATE SET names=excluded.names\n                      WHERE n.names IS DISTINCT FROM excluded.names RETURNING file_id\n                 )\n                 INSERT INTO ferrex.catalog_publications AS p(library_id,revision)\n                 SELECT $1,1 WHERE EXISTS(SELECT FROM removed) OR EXISTS(SELECT FROM changed)\n                 ON CONFLICT(library_id) DO UPDATE SET revision=p.revision+1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "09e59bdc1cb20e8d302e279ae24a9c3dd19629672305a68eba5961c90e8530e5"
+}

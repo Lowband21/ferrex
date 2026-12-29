@@ -48,6 +48,7 @@ async def verify():
         assert not await client.get_album_list2(ltype="frequent", size=10)
         assert not await client.get_album_list2(ltype="alphabeticalByArtist", size=500, offset=500)
         ids = set()
+        intervals = {}
         for at, expected in [(0, 500), (500, 3), (1000, 0)]:
             result = await client.search3(
                 query="", artist_count=0, album_count=0, song_offset=at, song_count=500
@@ -55,8 +56,16 @@ async def verify():
             songs = result.song or []
             assert len(songs) == expected
             ids.update(song.id for song in songs)
+            for row in songs:
+                if row.title in {"First interval", "Tail interval"}:
+                    intervals[row.title] = row.id
         assert len(ids) == 503 and fixture["item"] in ids
-        print("Provider paged 503 distinct tracks")
+        assert len(set(intervals.values())) == 2
+        tail = await client.get_song(intervals["Tail interval"])
+        assert tail.duration == 2 and tail.suffix == "flac"
+        sheets = await client.get_lyrics_by_song_id(tail.id)
+        assert len(sheets) == 2 and all(sheet.synced for sheet in sheets)
+        print("Provider paged 503 distinct tracks including two disc intervals and two lyric sheets")
         song = await client.get_song(fixture["item"])
         assert song.title == "Here" and song.album_id and song.cover_art
         art = await client.get_cover_art(song.cover_art)
@@ -172,14 +181,18 @@ async def verify_provider(fixture, origin, folder):
         playlists = [p async for p in provider.get_library_playlists()]
         entries = await provider.get_playlist_tracks(playlists[0].item_id)
         assert [s.item_id for s in entries] == [track.item_id, track.item_id]
-        details = await provider.get_stream_details(track.item_id, MediaType.TRACK)
-        assert details.can_seek and details.allow_seek
-        stream = urlsplit(str(details.path))
-        assert stream.scheme == "http" and stream.netloc == origin.netloc
+        tail = next(s for s in songs if s.name == "Tail interval")
+        tail = await provider.get_track(tail.item_id)
+        assert tail.duration == 2 and tail.metadata.lrc_lyrics
         async with aiohttp.ClientSession(trust_env=False) as session:
-            async with session.get(str(details.path), headers={"Range": "bytes=0-3"}, allow_redirects=False) as response:
-                assert response.status == 206 and await response.read() == b"fLaC"
-        print("Music Assistant provider search, credits, artwork, timed lyrics, repeated entries and seeking passed")
+            for item in (track, tail):
+                details = await provider.get_stream_details(item.item_id, MediaType.TRACK)
+                assert details.can_seek and details.allow_seek
+                stream = urlsplit(str(details.path))
+                assert stream.scheme == "http" and stream.netloc == origin.netloc
+                async with session.get(str(details.path), headers={"Range": "bytes=0-3"}, allow_redirects=False) as response:
+                    assert response.status == 206 and await response.read() == b"fLaC"
+        print("Music Assistant provider search, credits, artwork, timed lyrics, repeated entries and disc seeking passed")
     finally:
         await asyncio.gather(*jobs)
         if getattr(provider, "conn", None):

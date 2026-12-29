@@ -887,6 +887,23 @@ async fn catalog_regular_desktop() {
             let generation = state.domains.player.state.playback_generation;
             let attempt = state.domains.player.state.playback_attempt;
             let original = state.catalog.pending.as_ref().unwrap().id;
+            let next =
+                surface(&state).sequence.lineup.upcoming().unwrap().number;
+            for (edit, expected) in [
+                (Transport::Sleep(Some(0)), None),
+                (Transport::Sleep(None), Some(next)),
+                (Transport::Remove(next), None),
+                (Transport::Undo, Some(next)),
+            ] {
+                let visit = surface(&state).token();
+                send(&mut state, Message::Transport(visit, edit)).await;
+                let queue = &surface(&state).sequence.lineup;
+                assert_eq!(queue.upcoming().map(|r| r.number), expected);
+                assert_eq!(
+                    state.catalog.pending.as_ref().unwrap().id,
+                    original
+                );
+            }
             let until = Instant::now();
             while state
                 .catalog
@@ -915,6 +932,53 @@ async fn catalog_regular_desktop() {
             advance(&mut state, false, 1000).await;
             eprintln!(
                 "Two authorized recordings reached one continuous player"
+            );
+            let visit = surface(&state).token();
+            send(
+                &mut state,
+                Message::Transport(
+                    visit,
+                    Transport::Lyrics(0, LyricAction::Language),
+                ),
+            )
+            .await;
+            send(
+                &mut state,
+                Message::Transport(visit, Transport::Offset(100)),
+            )
+            .await;
+            for (picture, expected) in [(true, "Quiet video"), (false, "Quiet")]
+            {
+                let s = surface(&state);
+                let visit = s.token();
+                let media = s.detail.as_ref().unwrap().media.as_ref().unwrap();
+                assert_eq!(media.related.len(), 1);
+                assert!(media.related[0].same_timeline);
+                let to = media.related[0].item.clone();
+                let clock = sequence::clock(&state).unwrap();
+                send(
+                    &mut state,
+                    Message::Transport(visit, Transport::Alternative(to)),
+                )
+                .await;
+                let s = surface(&state);
+                let detail = s.detail.as_ref().unwrap();
+                assert_eq!(detail.summary.title, expected, "{:?}", s.notice);
+                let slot = s.sequence.lineup.current().unwrap();
+                assert_eq!(slot.number, next);
+                assert_eq!(slot.title.target, detail.summary.target);
+                assert_eq!(s.sequence.lyrics.sheet, 1);
+                assert_eq!(s.sequence.adjustment, 100);
+                if picture {
+                    assert!(s.sequence.show_lyrics);
+                }
+                let media = detail.media.as_ref().unwrap();
+                assert_eq!(media.lyric_label(1), "fr");
+                assert_eq!(media.cue_for(clock, 100, 1).line, Some(1));
+                advance(&mut state, picture, clock + 1400).await;
+            }
+            eprintln!(
+                "Verified audio to video and back with the same occurrence and lyric sheet"
             );
         }
         stop(&mut state).await;
