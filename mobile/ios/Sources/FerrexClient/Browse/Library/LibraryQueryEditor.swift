@@ -52,8 +52,7 @@ struct LibraryQueryEditor: View {
             .scrollDismissesKeyboard(.interactively)
             .background(BrowsePalette.canvas)
             .ferrexFeedback(controls.error.map { FerrexFeedback("Sort and filter", $0, kind: .warningToast) })
-            .navigationTitle("Sort and filter")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Sort and filter")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     // The sheet's dismissal drops the draft.

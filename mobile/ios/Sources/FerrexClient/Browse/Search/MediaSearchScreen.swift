@@ -20,14 +20,15 @@ struct MediaSearchScreen: View {
                 .id(state.viewportKey)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(BrowsePalette.canvas)
+        .background { FerrexGround() }
         .ferrexFeedback(feedback)
         .sheet(isPresented: $recoveryOpen) {
             NavigationStack {
                 MediaSearchRecoveryRow(store: store, model: model, attempted: [])
                     .padding()
-                    .navigationTitle("Search recovery")
-                    .navigationBarTitleDisplayMode(.inline)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background { FerrexGround(pictured: false) }
+                    .ferrexPageTitle("Search recovery")
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("Done") { recoveryOpen = false }

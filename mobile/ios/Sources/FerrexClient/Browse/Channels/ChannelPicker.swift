@@ -54,7 +54,7 @@ struct ChannelPicker: View {
     private var input: MediaSearchRequest { MediaSearchRequest(text: query, tab: searchTab, cursor: cursor) }
 
     var body: some View {
-        List {
+        FerrexList {
             if allTitles {
                 Picker("Search in", selection: $tab) {
                     Text("Movies").tag(MediaSearchTab.movies)
@@ -75,8 +75,7 @@ struct ChannelPicker: View {
             }
         }
         .listBackToTop()
-        .navigationTitle(heading)
-        .navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle(heading)
         .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by title")
         .toolbar {
             if case .edit(let model) = purpose, model.kind == .manual {
@@ -204,7 +203,7 @@ private struct EpisodePicker: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
+        FerrexList {
             if !loaded { ProgressView("Checking episodes…") }
             else if episodes.isEmpty {
                 Text("No available episodes.")
@@ -215,7 +214,7 @@ private struct EpisodePicker: View {
             }
         }
         .listBackToTop()
-        .navigationTitle(row.title)
+        .ferrexPageTitle(row.title)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done (\(model.items.count))") { dismiss() }

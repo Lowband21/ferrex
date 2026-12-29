@@ -16,7 +16,7 @@ struct CollectionSaveSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            FerrexForm {
                 if features.session != editor.target.session {
                     Text("This session has changed.")
                 } else if let submission = editor.submission {
@@ -26,8 +26,7 @@ struct CollectionSaveSheet: View {
                 }
             }
             .listBackToTop()
-            .navigationTitle("Save to collection")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Save to collection")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(editor.submission == nil ? "Cancel" : "Done") { dismiss() }
@@ -171,6 +170,7 @@ struct OutstandingSaves: View {
                     }
                 }
             }
+            .listRowBackground(ShellPalette.bar)
         }
     }
 }

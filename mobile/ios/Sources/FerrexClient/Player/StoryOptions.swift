@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 struct StoryPauseToggle: View {
     let story: StoryController
@@ -11,6 +12,7 @@ struct StoryPauseToggle: View {
                     Text("This device only. Hiding keeps your Story history and edits.").font(.footnote)
                 }
             }
+            .toggleStyle(.ferrex)
             .accessibilityIdentifier("story-on-pause")
         }
     }

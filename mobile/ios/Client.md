@@ -18,6 +18,12 @@ Restore authenticated navigation before resolving content links. Recheck the act
 
 [Artwork](Sources/FerrexClient/Artwork/) reads image manifests and blobs and manages memory and disk caches. Test a cold launch, a warm cache, a changed image and a change of account. Check that a reused cell cannot display the previous item's image.
 
+## Colors and wallpaper
+
+People choose colors and a wallpaper in the desktop app, and the server keeps them with the account. [Look](Sources/FerrexClient/Look/) asks for them while the app is in front and keeps the last ones on the phone, so that they are there before the first frame and after signing out. A failed request changes nothing and is never shown.
+
+Take each color from a [FerrexColorRole](Sources/FerrexDesign/Palette/FerrexColorRole.swift) where it is drawn. A color in a stored property does not follow a change. Put a [FerrexGround](Sources/FerrexDesign/Layout/FerrexGround.swift) behind each page for the canvas and the wallpaper. Title pages, sheets and the player have no wallpaper. The system draws titles, lists and forms in white, black and gray whatever the look is, so set a title with [ferrexPageTitle](Sources/FerrexDesign/Layout/FerrexPageTitle.swift), and use a [FerrexList or FerrexForm](Sources/FerrexDesign/Layout/FerrexList.swift) in a sheet. The [page tests](AppTests/Look/LookPagesTests.swift) find what keeps an old color.
+
 ## Playback
 
 [Player](Sources/FerrexClient/Player/) asks the shared play-intent controller for the starting point. A normal resume reads current progress. An explicit start position, start over or retry retains the chosen position. Abandon the launch if the page or session has changed.

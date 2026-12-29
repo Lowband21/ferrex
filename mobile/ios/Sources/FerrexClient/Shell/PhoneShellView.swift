@@ -4,12 +4,13 @@ import FerrexPresentationCore
 
 /// The shell's colors, by FerrexDesign role.
 enum ShellPalette {
-    static let canvas = FerrexColorRole.canvas.color
-    static let bar = FerrexColorRole.drawer.color
-    static let text = FerrexColorRole.text.color
-    static let muted = FerrexColorRole.muted.color
-    static let line = FerrexColorRole.slateLine.color
-    static let accent = FerrexColorRole.accent.color
+    static var canvas: Color { FerrexColorRole.canvas.color }
+    static var bar: Color { FerrexColorRole.drawer.color }
+    static var text: Color { FerrexColorRole.text.color }
+    static var muted: Color { FerrexColorRole.muted.color }
+    static var line: Color { FerrexColorRole.slateLine.color }
+    static var accent: Color { FerrexColorRole.accent.color }
+    static var progress: Color { FerrexColorRole.progress.color }
 }
 
 /// The phone shell: a header over the current destination's frame stack, with
@@ -36,7 +37,7 @@ struct PhoneShellView: View {
                 DestinationBar(selected: model.view.destination, serverCalls: account?.server?.calls ?? 0) { model.select($0) }
             }
         }
-        .background { ShellPalette.canvas.ignoresSafeArea() }
+        .background { FerrexGround(pictured: !ShellRoute(model.view).bringsArtwork) }
         .foregroundStyle(ShellPalette.text)
         .accessibilityAction(.escape) { _ = model.escapeBack() }
         .background {

@@ -25,6 +25,8 @@ public struct FerrexClientRoot: View {
     public var body: some View {
         @Bindable var integrations = app.integrations
         let glance = ServerGlance(inFront: scenePhase == .active, watch: app.account.server.map { ObjectIdentifier($0) })
+        // A look at the Control Center does not stop a picture that is still loading.
+        let look = LookGlance(inFront: scenePhase != .background, visit: app.look?.visit)
         SessionGateView(model: app.session) {
             PhoneShellView(model: app.shell)
                 .environment(app.player)
@@ -38,6 +40,7 @@ public struct FerrexClientRoot: View {
         .environment(\.ferrexDetail, app.detail)
         .modifier(IncomingLinkFeedback(links: app.links))
         .background { LinkPresentationAnchor(links: app.links) }
+        .background { WindowTint(color: .ferrex(.accent)) }
         .onOpenURL { url in app.links.receive(url.absoluteString) }
         .onChange(of: app.shell.view.restore) { _, _ in app.links.resume() }
         .onChange(of: app.session.isBusy) { _, busy in if !busy { app.links.resume() } }
@@ -73,6 +76,9 @@ public struct FerrexClientRoot: View {
         .task(id: glance) {
             if glance.inFront { await app.account.server?.glance() }
         }
+        .task(id: look) {
+            if look.inFront { await app.look?.watch() }
+        }
         .onChange(of: scenePhase) { _, phase in
             // Android saves at onSaveInstanceState; iOS can end a suspended app
             // without notice, so the app saves whenever the scene leaves the foreground.
@@ -91,6 +97,39 @@ public struct FerrexClientRoot: View {
 private struct ServerGlance: Hashable {
     let inFront: Bool
     let watch: ObjectIdentifier?
+}
+
+/// The look is asked for when the app comes to the front or an account is ready.
+private struct LookGlance: Hashable {
+    let inFront: Bool
+    let visit: LookWatch.Visit?
+}
+
+/// Alerts and other parts of the system over the app take their color from the window.
+private struct WindowTint: UIViewRepresentable {
+    let color: Color
+
+    final class Anchor: UIView {
+        var color: UIColor? {
+            didSet { window?.tintColor = color }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.tintColor = color
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor {
+        let anchor = Anchor(frame: .zero)
+        anchor.isUserInteractionEnabled = false
+        anchor.accessibilityElementsHidden = true
+        return anchor
+    }
+
+    func updateUIView(_ anchor: Anchor, context: Context) {
+        anchor.color = UIColor(color)
+    }
 }
 
 /// A page can present its own sheet or confirmation without changing the

@@ -4,13 +4,14 @@ import FerrexDesign
 
 /// Settings colors, by FerrexDesign role (`FerrexColorRole`).
 enum SettingsPalette {
-    static let canvas = FerrexColorRole.canvas.color
-    static let text = FerrexColorRole.text.color
-    static let muted = FerrexColorRole.muted.color
-    static let line = FerrexColorRole.slateLine.color
-    static let accent = FerrexColorRole.accent.color
-    static let error = FerrexColorRole.error.color
-    static let success = FerrexColorRole.success.color
+    static var canvas: Color { FerrexColorRole.canvas.color }
+    static var text: Color { FerrexColorRole.text.color }
+    static var muted: Color { FerrexColorRole.muted.color }
+    static var line: Color { FerrexColorRole.slateLine.color }
+    static var accent: Color { FerrexColorRole.accent.color }
+    static var progress: Color { FerrexColorRole.progress.color }
+    static var error: Color { FerrexColorRole.error.color }
+    static var success: Color { FerrexColorRole.success.color }
 }
 
 /// A settings row: an icon, a title and an optional line of detail.
@@ -155,7 +156,7 @@ struct SettingsUnavailableView: View {
         .multilineTextAlignment(.center)
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { SettingsPalette.canvas.ignoresSafeArea() }
+        .background { FerrexGround() }
         .accessibilityElement(children: .combine)
         .settingsPage(title)
     }
@@ -178,12 +179,12 @@ struct SettingsShareSheet: UIViewControllerRepresentable {
 }
 
 extension View {
-    /// The settings list look: plain rows with hairline separators on the canvas.
+    /// The settings list look: plain rows with hairline separators on the page's ground.
     func settingsList() -> some View {
         listStyle(.plain)
             .scrollContentBackground(.hidden)
             .listBackToTop()
-            .background { SettingsPalette.canvas.ignoresSafeArea() }
+            .background { FerrexGround() }
     }
 
     /// One settings row's background and separator.
@@ -194,10 +195,24 @@ extension View {
 
     /// A settings page's title and navigation bar.
     func settingsPage(_ title: String) -> some View {
-        navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(SettingsPalette.canvas, for: .navigationBar)
+        ferrexPageTitle(title)
+            .modifier(SettingsBarGround())
             .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+}
+
+/// Covers what scrolls under the navigation bar. The picture goes on behind the bar, where
+/// the bar's own color would cut it off.
+private struct SettingsBarGround: ViewModifier {
+    func body(content: Content) -> some View {
+        let pictured = FerrexLook.current.picture != nil
+        let bar: Visibility = pictured ? .hidden : .automatic
+        content
+            .overlay(alignment: .top) {
+                if pictured { FerrexGround().frame(height: 0) }
+            }
+            .toolbarBackground(SettingsPalette.canvas, for: .navigationBar)
+            .toolbarBackground(bar, for: .navigationBar)
     }
 }
 

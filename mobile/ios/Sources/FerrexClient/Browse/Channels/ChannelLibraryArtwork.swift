@@ -1,5 +1,6 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexDesign
 import FerrexFoundation
 
 /// A library title can supply more than its search poster. Preserve each
@@ -38,8 +39,7 @@ struct ChannelLibraryArtwork: View {
             .frame(maxWidth: .infinity)
         }
         .background(ShellPalette.canvas)
-        .navigationTitle("Choose image")
-        .navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle("Choose image")
         .task(id: row.route) {
             options = nil
             guard isCurrent else { options = []; return }

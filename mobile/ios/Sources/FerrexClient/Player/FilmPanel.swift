@@ -22,7 +22,7 @@ struct QualityScale: View {
     /// No two steps are closer than this part of the line.
     private static let closest: CGFloat = 0.155
     /// What the connection does not carry.
-    private static let beyond = Color(red: 0.55, green: 0.60, blue: 0.62)
+    private static var beyond: Color { .ferrex(.unseen) }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {

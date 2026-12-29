@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FerrexDesign
 
 /// What the root shows before and after sign-in; the shell is its content.
 ///
@@ -49,7 +50,7 @@ struct SessionGateView<Content: View>: View {
     var body: some View {
         let covered = model.route != .content
         ZStack {
-            SessionPalette.canvas.ignoresSafeArea()
+            FerrexGround()
             if let key = model.contentKey {
                 content()
                     .id(key)
@@ -110,7 +111,7 @@ struct SessionSurface: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { SessionPalette.canvas.ignoresSafeArea() }
+        .background { FerrexGround() }
         .foregroundStyle(SessionPalette.text)
     }
 }

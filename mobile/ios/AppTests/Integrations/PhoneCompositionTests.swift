@@ -211,6 +211,39 @@ final class PhoneCompositionTests: XCTestCase {
         XCTAssertEqual(log.snapshot().app, [.requestFailed])
     }
 
+    /// The app asks for the look by itself, again and again. The recording that people share is not for that.
+    func testFailedQuestionsAboutTheLookAreNotRecorded() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let (preferences, suite) = makeSettingsStore()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let runtime = FakeSessionRuntime(state: .ready(SessionFixtures.identity()))
+        let app = ClientAppModel(composition: ClientComposition(
+            kind: .live, makeRuntime: { runtime }, clock: HostPresentationClock(), shellStore: nil,
+            restoreReader: nil, preferences: preferences, makeData: { _ in ClientData() },
+            makeDiagnostics: { PhoneDiagnostics(temporaryDirectory: root) },
+            looks: LookFiles(directory: root.appendingPathComponent("Look"))))
+        app.start()
+        let log = try XCTUnwrap(app.diagnostics?.log)
+        let look = try XCTUnwrap(app.look)
+        let before = log.snapshot().app
+        for status in [404, 403, 503, 0] {
+            runtime.response = NativeResponse(status: status)
+            if status == 0 { runtime.beforeReply = { throw NativeRequestError.unreachable } }
+            let asked = runtime.calls.count
+            let watch = Task { await look.watch() }
+            for _ in 0..<1_000 where runtime.calls.count == asked { try await Task.sleep(for: .milliseconds(2)) }
+            XCTAssertEqual(runtime.calls.dropFirst(asked), [.send("api/v1/users/me/look")])
+            watch.cancel()
+            await watch.value
+        }
+        XCTAssertEqual(log.snapshot().app, before)
+        _ = try? await app.session.send(NativeRequest(path: "api/v1/probe"))
+        XCTAssertEqual(log.snapshot().app, before + [.requestInterrupted])
+    }
+
     func testPhoneEntriesAndRecoveryRetireWhenAuthorityChanges() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let (preferences, suite) = makeSettingsStore()

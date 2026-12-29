@@ -43,4 +43,10 @@ enum ShellRoute: Equatable {
             self = .unavailable(frame.destination)
         }
     }
+
+    /// Whether the page shows artwork of its own instead of the picture behind the others.
+    var bringsArtwork: Bool {
+        if case .detail = self { return true }
+        return false
+    }
 }

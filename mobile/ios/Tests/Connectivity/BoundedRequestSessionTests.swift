@@ -95,6 +95,16 @@ final class BoundedRequestSessionTests: XCTestCase {
         }
     }
 
+    func testThePictureOfALookMayTakeMoreThanAMinute() async throws {
+        let session = ScriptedAnswer.session()
+        let answer = ScriptedAnswer(headers: ["Content-Type": "image/png"], bodyBytes: 16)
+        defer { session.invalidateAndCancel(); answer.unregister() }
+        for (folder, longer) in [("api/v1/", false), ("api/v1/users/me/look/pictures/", true)] {
+            _ = try await exchange(answer, in: session, folder: folder)
+            XCTAssertEqual(answer.patience > 60, longer, "\(folder) \(answer.patience)")
+        }
+    }
+
     // MARK: - Helpers
 
     /// 64 times the limit, 16 KiB at a time: refused once past the limit, and
@@ -113,9 +123,9 @@ final class BoundedRequestSessionTests: XCTestCase {
         XCTAssertLessThan(delivered, answer.bodyBytes / 2, "the transfer went on after the refusal", file: file, line: line)
     }
 
-    private func exchange(_ answer: ScriptedAnswer, in session: BoundedRequestSession, method: String = "GET",
-                          isCurrent: () -> Bool = { true }) async throws -> NativeExchange {
-        try await DirectConnectionHost.exchange(in: session, route: route, path: "api/v1/\(answer.id)", query: [],
+    private func exchange(_ answer: ScriptedAnswer, in session: BoundedRequestSession, folder: String = "api/v1/",
+                          method: String = "GET", isCurrent: () -> Bool = { true }) async throws -> NativeExchange {
+        try await DirectConnectionHost.exchange(in: session, route: route, path: folder + answer.id, query: [],
                                                 method: method, headers: [:], body: nil, limit: limit,
                                                 isCurrent: isCurrent)
     }
@@ -159,6 +169,7 @@ final class ScriptedAnswer: @unchecked Sendable {
     private var sent = 0
     private var responded = false
     private var halted = false
+    private var interval = 0.0
 
     init(status: Int = 200, headers: [String: String], bodyBytes: Int = 0,
          bodyDelay: DispatchTimeInterval = .seconds(0), pause: DispatchTimeInterval = .seconds(0)) {
@@ -179,6 +190,8 @@ final class ScriptedAnswer: @unchecked Sendable {
     var stopped: Bool { lock.withLock { halted } }
     /// Body bytes handed to the session.
     var delivered: Int { lock.withLock { sent } }
+    /// How long the last request waits for more, in seconds.
+    var patience: Double { lock.withLock { interval } }
 
     static func body(_ count: Int, from offset: Int = 0) -> Data {
         Data((offset..<(offset + count)).map { UInt8($0 % 251) })
@@ -196,7 +209,9 @@ final class ScriptedAnswer: @unchecked Sendable {
     fileprivate static func lookup(_ url: URL?) -> ScriptedAnswer? {
         url.flatMap { registry.answer($0.lastPathComponent) }
     }
-    fileprivate func markResponded() { lock.withLock { responded = true } }
+    fileprivate func markResponded(to request: URLRequest) {
+        lock.withLock { responded = true; interval = request.timeoutInterval }
+    }
     fileprivate func markStopped() { lock.withLock { halted = true } }
     fileprivate func record(_ count: Int) { lock.withLock { sent += count } }
 
@@ -227,7 +242,7 @@ final class ScriptedAnswerProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
-        answer.markResponded()
+        answer.markResponded(to: request)
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         queue.asyncAfter(deadline: .now() + answer.bodyDelay) { self.send(answer, from: 0) }
     }

@@ -46,6 +46,7 @@ enum NativeViewingPolicy {
     private static let reads = [
         "story/source/:id", "story/reels/:id",
         "users/me", "users/me/preferences", "users/me/permissions", "users/me/content-access",
+        "users/me/look", "users/me/look/pictures/:token",
         "catalog/libraries", "catalog/:id/:id/artwork/:token/:number",
         "catalog/:id/:id/:id/:id/:id/:number/:number",
         "native-capabilities", "home", "libraries", "libraries/:id", "libraries/:id/media",

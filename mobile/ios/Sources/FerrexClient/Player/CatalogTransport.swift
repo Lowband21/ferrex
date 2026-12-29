@@ -48,6 +48,7 @@ struct CatalogPlayerScreen: View {
                            in: 0...player.duration) { moving in
                         if !moving, let value = scrubbing { player.seek(value); scrubbing = nil }
                     }
+                    .tint(.ferrex(.progress))
                     .accessibilityLabel("Position")
                     Text(clock(player.duration))
                 }
@@ -70,7 +71,7 @@ struct CatalogPlayerScreen: View {
             HStack {
                 Button(player.leaving ? "Saving…" : player.writer.uncertain ? "Retry save" : "Save and back") {
                     Task { if await player.finish() { back() } }
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(.ferrexFilled)
                 if player.writer.uncertain { Button("Leave without saving", action: back) }
             }
             .disabled(player.leaving)

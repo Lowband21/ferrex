@@ -21,6 +21,29 @@ private struct FerrexPressableBody: View {
     }
 }
 
+/// The system's filled button with words that can be read: dark on the light fill, and
+/// light once it is off and gray.
+public struct FerrexFilledButtonStyle: PrimitiveButtonStyle {
+    public func makeBody(configuration: Configuration) -> some View {
+        FerrexFilledButton(configuration: configuration)
+    }
+}
+
+private struct FerrexFilledButton: View {
+    let configuration: PrimitiveButtonStyleConfiguration
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(configuration)
+            .buttonStyle(.borderedProminent)
+            .foregroundStyle(.ferrex(isEnabled ? .canvas : .text))
+    }
+}
+
+extension PrimitiveButtonStyle where Self == FerrexFilledButtonStyle {
+    public static var ferrexFilled: FerrexFilledButtonStyle { FerrexFilledButtonStyle() }
+}
+
 /// How an icon button shows that it is selected: a tinted glyph, plus an
 /// accent wash (header cells) or an accent rule under the cell (tabs).
 public enum FerrexSelectionStyle: Sendable {

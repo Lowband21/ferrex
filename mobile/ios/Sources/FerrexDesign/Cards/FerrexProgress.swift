@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The 2 pt progress strip under or across artwork (Android
-/// `MobileMediaProgressBar`): an untokened track with an accent fill.
+/// `MobileMediaProgressBar`).
 public struct FerrexProgressStrip: View {
     private let fraction: Double
     private let label: String?
@@ -15,12 +15,12 @@ public struct FerrexProgressStrip: View {
 
     public var body: some View {
         Rectangle()
-            .fill(.ferrex(.progressTrack))
+            .fill(.ferrex(.track))
             .frame(height: FerrexMetrics.progressStrip)
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
                     Rectangle()
-                        .fill(.ferrex(.accent))
+                        .fill(.ferrex(.progress))
                         .frame(width: proxy.size.width * fraction)
                 }
             }

@@ -40,7 +40,7 @@ struct StoryPanel: View {
                                 Text(prompt.title).font(.headline)
                                 Text(prompt.explanation)
                                 Button(prompt.action) { story.confirm(prompt) }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.ferrexFilled)
                                     .accessibilityIdentifier("story-confirm-scope")
                                 Button(prompt.recap ? "Back to video" : "Cancel", role: .cancel) { story.cancelConfirmation() }
                             } else if story.room != nil {
@@ -74,7 +74,7 @@ struct StoryPanel: View {
                                     .font(.callout)
                                 if story.canManage {
                                     Button("Turn on Story") { story.setEnabled(true) }
-                                        .buttonStyle(.borderedProminent)
+                                        .buttonStyle(.ferrexFilled)
                                 } else {
                                     Text("Sign in with full access to turn on Story.")
                                 }

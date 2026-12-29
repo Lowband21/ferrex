@@ -67,7 +67,7 @@ private struct WatchPartySheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            FerrexList {
                 if party.devicesOpen {
                     PlaybackDevices(party: party)
                 } else if party.checking && (!party.state.reconnecting || party.room == nil) {
@@ -113,10 +113,7 @@ private struct WatchPartySheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
-            .scrollContentBackground(.hidden)
-            .background(ShellPalette.canvas)
-            .navigationTitle(party.devicesOpen ? "Devices" : "Watch party")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle(party.devicesOpen ? "Devices" : "Watch party")
             .toolbar {
                 if !party.devicesOpen && !party.checking && (party.panel == .people || party.panel == .queue) {
                     ToolbarItem(placement: .topBarLeading) {

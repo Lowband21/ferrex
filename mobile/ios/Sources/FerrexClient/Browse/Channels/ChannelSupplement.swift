@@ -1,5 +1,6 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexDesign
 
 enum GuideSupplement: String, Identifiable {
     case activity = "Recent activity"
@@ -43,7 +44,7 @@ struct ChannelSupplement: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            FerrexList {
                 if features.session == directory.session {
                     switch kind {
                     case .activity: activity
@@ -60,8 +61,7 @@ struct ChannelSupplement: View {
                 }
             }
             .listBackToTop()
-            .scrollContentBackground(.hidden).background(ShellPalette.canvas)
-            .navigationTitle(kind.rawValue).navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle(kind.rawValue)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task(id: attempt) { await read() }
         }

@@ -160,6 +160,21 @@ final class WatchPartyTests: XCTestCase {
     }
 
     #if os(iOS)
+    @MainActor
+    func testTheSheetStandsOnTheGroundsOfTheLook() async throws {
+        let player = PlayerHarness()
+        let party = makeParty(player, peer: Peer(), file: PlayerHarness.file)
+        let screen = LookScreen(Color.black.watchPartySheet(party, player: false))
+        defer {
+            party.reset()
+            player.controller.close()
+            screen.close()
+        }
+        party.open()
+        await screen.settle(1.2)
+        await screen.checkGrounds("Watch party", hasWhite: true)
+    }
+
     /// The inset list can hide the titles and give two adjacent buttons very
     /// different heights. Check the displayed touch targets in that context.
     @MainActor

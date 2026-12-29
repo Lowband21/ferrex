@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 /// Keep the extra read inside the sheet. Selecting a portrait only requests
 /// local credits. A later selection or a new session invalidates the sheet.
@@ -99,8 +100,7 @@ struct ConnectionProfileSheet: View {
             }
             .background(DetailPalette.raised)
             .foregroundStyle(DetailPalette.text)
-            .navigationTitle("About")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("About")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }

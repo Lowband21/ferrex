@@ -39,7 +39,7 @@ struct ManagementSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            FerrexForm {
                 if form.session != form.source.session {
                     Text("The account or its access changed. Reopen settings.")
                 } else {
@@ -60,10 +60,10 @@ struct ManagementSheet: View {
                 }
             }
             .listBackToTop()
+            .toggleStyle(.ferrex)
             .disabled(busy)
             .ferrexFeedback(feedback)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle(title)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if busy { ProgressView().accessibilityLabel("Checking with the server") }
@@ -268,6 +268,7 @@ struct ManagementSheet: View {
                     Text(type.rawValue).tag(type)
                 }
             }
+            .ferrexMenuPicker()
             .disabled(!creating)
             if !personal {
                 libraryOptions

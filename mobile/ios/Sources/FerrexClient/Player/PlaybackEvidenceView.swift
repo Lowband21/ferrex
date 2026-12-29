@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexFoundation
 
 /// A live view of this item's existing owner state. Closing or replacing the
@@ -9,7 +10,7 @@ struct PlaybackEvidenceView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            FerrexList {
                 if let engine = owner.engine {
                     Section("Playback") {
                         row("Player", engine == .primary ? "AVPlayer" : "VLCKit")
@@ -45,8 +46,7 @@ struct PlaybackEvidenceView: View {
                 }
             }
             .onAppear { owner.refreshPlaybackSound() }
-            .navigationTitle("Playback details")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Playback details")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Refresh") { owner.refreshPlaybackSound() }

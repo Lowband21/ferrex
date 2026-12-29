@@ -312,7 +312,7 @@ private struct UpdatedLineupReview: View {
 
     private var updatedLineup: some View {
         ChannelActionLayout(actions: startAction) { inline in
-            List {
+            FerrexList {
                 if let message = review.choice.confirmation {
                     Text(message).foregroundStyle(GuideInk.quiet)
                 }
@@ -328,8 +328,7 @@ private struct UpdatedLineupReview: View {
                 if let inline { inline.listRowInsets(EdgeInsets()) }
             }
             .listBackToTop()
-            .navigationTitle("Updated lineup")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Updated lineup")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }

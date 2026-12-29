@@ -111,7 +111,7 @@ struct FerrexShelfEntry<Item> {
 public struct FerrexDivider: View {
     private let role: FerrexColorRole
 
-    public init(_ role: FerrexColorRole = .mediaLine) {
+    public init(_ role: FerrexColorRole = .line) {
         self.role = role
     }
 

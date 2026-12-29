@@ -457,7 +457,7 @@ struct DetailWatchSummaryView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let progress = summary.progress {
                 ProgressView(value: min(max(progress, 0), 1))
-                    .tint(DetailPalette.accent)
+                    .tint(DetailPalette.progress)
                     .accessibilityHidden(true)
             }
         }

@@ -27,7 +27,7 @@ struct HomeChannelCard: View {
                 art(wide: wide, size: size, title: title, hidden: unavailable)
                     .overlay(alignment: .bottom) {
                         if let progress, !unavailable {
-                            ProgressView(value: progress).tint(GuideInk.accent)
+                            ProgressView(value: progress).tint(GuideInk.progress)
                                 .accessibilityLabel("Channel progress")
                         }
                     }

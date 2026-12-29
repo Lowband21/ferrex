@@ -38,7 +38,7 @@ struct ChannelEditor: View {
             footer(label: "Review lineup", enabled: model.issue == nil) { prepare() }
         }
         return ChannelActionLayout(actions: action) { inline in
-            Form {
+            FerrexForm {
                 Section {
                     TextField("Channel name", text: $model.title)
                         .textInputAutocapitalization(.words).submitLabel(.done)
@@ -78,7 +78,6 @@ struct ChannelEditor: View {
             }
             .listBackToTop()
             .scrollDismissesKeyboard(.interactively)
-            .scrollContentBackground(.hidden).background(ShellPalette.canvas)
             .environment(\.editMode, $changingOrder)
             .onChange(of: canReorder) { _, available in
                 if !available { changingOrder = .inactive }
@@ -203,10 +202,12 @@ struct ChannelEditor: View {
                     Text("In order").tag(false)
                     Text("Shuffled rounds").tag(true)
                 }
+                .ferrexMenuPicker()
             }
             Picker("Turn length", selection: $model.turn) {
                 ForEach(model.turnOptions, id: \.self) { option in Text(option.rawValue).tag(option) }
             }
+            .ferrexMenuPicker()
             switch model.turn {
             case .item: EmptyView()
             case .episodes:
@@ -266,6 +267,7 @@ struct ChannelEditor: View {
                 let selected = model.filterLibraries.contains(library.id)
                 Toggle(library.name, isOn: Binding(get: { model.filterLibraries.contains(library.id) },
                                                    set: { model.selectLibrary(library.id, include: $0) }))
+                    .toggleStyle(.ferrex)
                     .disabled(!selected && model.filterLibraries.count == 50)
             }
             if model.libraries.isEmpty {
@@ -398,7 +400,7 @@ struct ChannelEditor: View {
 
     private func reviewList<Actions: View>(_ confirmation: ChannelConfirmation, inline: Actions?) -> some View {
         let view = confirmation.view
-        return List {
+        return FerrexList {
             Section {
                 Text(view.title).font(.title2.bold())
                 Text(model.personal
@@ -459,8 +461,7 @@ struct ChannelEditor: View {
             if let inline { inline.listRowInsets(EdgeInsets()) }
         }
         .listBackToTop()
-        .scrollContentBackground(.hidden).background(ShellPalette.canvas)
-        .navigationTitle("Review lineup").navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle("Review lineup")
         .ferrexFeedback(reviewFeedback(view))
         .navigationBarBackButtonHidden(busy || model.uncertain)
         .sheet(item: $episodes) { target in
@@ -551,7 +552,7 @@ private struct ChannelCollectionPicker: View {
     @State private var search = ""
 
     var body: some View {
-        List {
+        FerrexList {
             if model.collections.isEmpty {
                 Text(model.collectionsFailed ? "Collections couldn’t be loaded." : "No collections available.")
                 Button("Refresh collections", action: retry)
@@ -575,6 +576,6 @@ private struct ChannelCollectionPicker: View {
         }
         .listBackToTop()
         .searchable(text: $search, prompt: "Find a collection")
-        .navigationTitle("Choose collection")
+        .ferrexPageTitle("Choose collection")
     }
 }

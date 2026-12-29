@@ -78,7 +78,7 @@ struct ChannelImageEditor: View {
             .frame(maxWidth: .infinity)
             .disabled(busy)
         }
-        .navigationTitle(slot.title)
+        .ferrexPageTitle(slot.title)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { if dirty { discard = true } else { cancel() } }.disabled(saving)
@@ -160,6 +160,7 @@ struct ChannelImageEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(name).font(.subheadline).accessibilityHidden(true)
             Slider(value: value, in: range) { Text(name) }.frame(minHeight: 44)
+                .tint(GuideInk.progress)
                 .accessibilityValue(value.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
         }
     }
@@ -199,7 +200,7 @@ struct ChannelImageEditor: View {
                                     .frame(width: width, height: width / slot.ratio).clipShape(RoundedRectangle(cornerRadius: 8))
                                     .overlay(alignment: .topTrailing) {
                                         if selected {
-                                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.black, GuideInk.accent).padding(6)
+                                            Image(systemName: "checkmark.circle.fill").foregroundStyle(ShellPalette.canvas, GuideInk.accent).padding(6)
                                         }
                                     }
                                 Text(option.name).font(.caption).lineLimit(2).multilineTextAlignment(.leading)

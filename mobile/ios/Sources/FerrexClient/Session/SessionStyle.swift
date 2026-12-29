@@ -4,12 +4,11 @@ import FerrexPresentationCore
 
 /// The session screens' colors (by FerrexDesign role) and spacing (shipped tokens).
 enum SessionPalette {
-    static let canvas = FerrexColorRole.canvas.color
-    static let text = FerrexColorRole.text.color
-    static let muted = FerrexColorRole.muted.color
-    static let line = FerrexColorRole.slateLine.color
-    static let accent = FerrexColorRole.accent.color
-    static let error = FerrexColorRole.error.color
+    static var text: Color { FerrexColorRole.text.color }
+    static var muted: Color { FerrexColorRole.muted.color }
+    static var line: Color { FerrexColorRole.slateLine.color }
+    static var accent: Color { FerrexColorRole.accent.color }
+    static var error: Color { FerrexColorRole.error.color }
 
     static let screenHorizontal = CGFloat(FerrexTokens.spaceScreenPhoneHorizontal)
     static let screenVertical = CGFloat(FerrexTokens.spaceScreenPhoneVertical)

@@ -40,8 +40,7 @@ struct ServerPageView: View {
                 TimelineView(.everyMinute) { _ in
                     issueList(ServerClock(now: watch.now))
                 }
-                .navigationTitle("Server issues")
-                .navigationBarTitleDisplayMode(.inline)
+                .ferrexPageTitle("Server issues")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { showingIssues = false }
@@ -107,6 +106,7 @@ struct ServerPageView: View {
                     showingIssues = false
                     Task { await watch.refresh() }
                 }
+                .settingsRow()
             }
             ForEach(ServerRow.all(needs) { $0.key }) { row in
                 ServerNeedRow(need: row.value, clock: clock, watch: watch, rights: rights,
@@ -319,7 +319,7 @@ struct ServerSign: View {
 
 /// What needs somebody is amber, always together with a sign or a number.
 enum ServerInk {
-    static let calls = FerrexColorRole.warning.color
+    static var calls: Color { FerrexColorRole.warning.color }
 }
 
 /// Something that does not go away by itself, with what can be done about it.
@@ -544,7 +544,7 @@ private struct ServerProgress: View {
 
     var body: some View {
         ProgressView(value: share)
-            .tint(SettingsPalette.accent)
+            .tint(SettingsPalette.progress)
             .padding(.vertical, 3)
             .accessibilityHidden(true)
     }

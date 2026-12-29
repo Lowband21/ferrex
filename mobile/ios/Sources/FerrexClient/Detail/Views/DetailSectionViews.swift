@@ -417,7 +417,7 @@ struct DetailProgressLine: View {
         if let progress, progress > 0 {
             GeometryReader { proxy in
                 Rectangle()
-                    .fill(DetailPalette.accent)
+                    .fill(DetailPalette.progress)
                     .frame(width: proxy.size.width * min(progress, 1), height: 3)
                     .frame(maxHeight: .infinity, alignment: .bottom)
             }

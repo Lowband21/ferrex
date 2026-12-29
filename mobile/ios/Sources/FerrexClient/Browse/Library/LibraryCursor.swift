@@ -266,26 +266,29 @@ struct LibraryCursorRail: View {
     private func spine(track: CGFloat, y: CGFloat) -> some View {
         let open = cursor.expanded
         let ticks = min(index.stops, max(2, Int(track / 7)))
+        // Read before the canvas draws, so that another look draws it again.
+        let muted = BrowsePalette.muted
+        let accent = BrowsePalette.accent
         return Canvas { context, size in
             let x = size.width - 8
             if open {
                 context.fill(Path(CGRect(x: x - 0.5, y: 14, width: 1, height: track)),
-                             with: .color(BrowsePalette.muted.opacity(0.32)))
+                             with: .color(muted.opacity(0.32)))
                 for tick in 0..<ticks {
                     let top = 14 + CGFloat(tick) * track / CGFloat(max(1, ticks - 1))
                     let major = tick % 5 == 0 || tick == ticks - 1
                     let length: CGFloat = major ? 6 : 3
                     context.fill(Path(CGRect(x: x - length, y: top, width: length, height: 1)),
-                                 with: .color(BrowsePalette.muted.opacity(major ? 0.84 : 0.56)))
+                                 with: .color(muted.opacity(major ? 0.84 : 0.56)))
                 }
             }
             let thumb = open ? CGRect(x: x - 3, y: y - 13, width: 6, height: 26)
                              : CGRect(x: x - 2, y: y - 10, width: 4, height: 20)
             if open {
                 context.fill(Path(roundedRect: thumb.insetBy(dx: -3, dy: -3), cornerRadius: 6),
-                             with: .color(BrowsePalette.accent.opacity(0.18)))
+                             with: .color(accent.opacity(0.18)))
             }
-            context.fill(Path(roundedRect: thumb, cornerRadius: 3), with: .color(BrowsePalette.accent))
+            context.fill(Path(roundedRect: thumb, cornerRadius: 3), with: .color(accent))
         }
     }
 

@@ -29,6 +29,8 @@ public final class ClientAppModel {
     /// The player for Play from Detail; nil without a playback owner (inert
     /// and development compositions) or without detail pages.
     let player: PlayerController?
+    /// The colors and the picture of the account; nil in compositions that keep none.
+    let look: LookWatch?
     let kind: ClientComposition.Kind
     /// The composition's data that follows the session, when it has one.
     private let data: (any ClientDataSession)?
@@ -58,6 +60,12 @@ public final class ClientAppModel {
         let diagnostics = composition.makeDiagnostics?()
         self.diagnostics = diagnostics
         session.diagnostics = diagnostics?.log
+        look = composition.looks.map { files in
+            LookWatch(files: files, send: { [weak session] request in
+                guard let session else { throw NativeRequestError.stale }
+                return try await session.send(request, recorded: false)
+            })
+        }
         let data = composition.makeData(session)
         self.data = data.session
         let shell = PhoneShellModel(clock: composition.clock, store: composition.shellStore,
@@ -207,6 +215,7 @@ public final class ClientAppModel {
             if verifiedLogin != nil { account.endAccount() }
         }
         integrations.follow(state)
+        look?.follow(state)
         data?.follow(state)
         let phase = ShellSessionPhase(state)
         switch phase {

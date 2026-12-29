@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 /// Why playback stopped, with Retry when it can help and Close.
 struct PlayerFailurePanel: View {
@@ -23,7 +24,7 @@ struct PlayerFailurePanel: View {
             HStack(spacing: 16) {
                 if canRetry {
                     Button("Retry", action: retry)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.ferrexFilled)
                 }
                 Button("Close", action: close)
                     .buttonStyle(.bordered)

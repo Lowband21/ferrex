@@ -246,6 +246,8 @@ public final class DirectConnectionHost {
             else if path == "api/v1/story/edits/align" { request.timeoutInterval = 4_200 }
             else if path.hasPrefix("api/v1/story/edits") { request.timeoutInterval = 600 }
         }
+        // The picture behind the pages has a megabyte or two. A slow connection may pause on the way.
+        if path.hasPrefix("api/v1/users/me/look/pictures/") { request.timeoutInterval = 90 }
         request.httpMethod = method
         request.httpBody = body
         request.allHTTPHeaderFields = headers

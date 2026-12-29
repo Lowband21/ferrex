@@ -28,13 +28,12 @@ struct ChannelArtEditor: View {
                         .id(editor)
                 } else {
                     choices
-                        .navigationTitle("Channel artwork")
+                        .ferrexPageTitle("Channel artwork")
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                         }
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
             .background(ShellPalette.canvas)
         }
         .tint(GuideInk.accent)

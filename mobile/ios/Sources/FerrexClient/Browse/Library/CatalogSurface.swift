@@ -189,7 +189,7 @@ struct PersonalLibraryContent: View {
                 Button(action == .unsupported ? "Unsupported" : playable ? "Play or resume" : "Unavailable",
                        systemImage: "play.fill") {
                     Task { await browser.act(.play(replay: false), shown: screen.visit) }
-                }.buttonStyle(.borderedProminent).disabled(!playable || screen.busy)
+                }.buttonStyle(.ferrexFilled).disabled(!playable || screen.busy)
                 if playable {
                     Button("Play from start") {
                         Task { await browser.act(.play(replay: true), shown: screen.visit) }

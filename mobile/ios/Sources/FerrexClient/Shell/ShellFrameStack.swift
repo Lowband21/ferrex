@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexPresentationCore
 
 /// The current destination's stack, as Rust keeps it: the frame on top, keyed by
@@ -24,10 +25,13 @@ struct ShellFrameStack: View {
                 ForEach(layers(view, system: system), id: \.frame.id) { layer in
                     ShellContent(route: layer.route)
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        .offset(x: offset(layer, width: width))
+                        .clipped()
+                        // Behind the status bar too, where no header stands above the pages.
+                        .background { FerrexGround(pictured: !layer.route.bringsArtwork) }
+                        .modifier(PageSlide(distance: offset(layer, width: width)).ignoredByLayout())
                         .overlay {
                             if !layer.isTop {
-                                Color.black.opacity(belowShade(width: width)).allowsHitTesting(false)
+                                Color.black.opacity(belowShade(width: width)).ignoresSafeArea().allowsHitTesting(false)
                             }
                         }
                         .allowsHitTesting(layer.isTop)
@@ -44,7 +48,6 @@ struct ShellFrameStack: View {
                         .zIndex(2)
                 }
             }
-            .clipped()
             .allowsHitTesting(!committing)
         }
         // A drag the strip never finished (the strip left mid-drag, the frame
@@ -107,6 +110,21 @@ struct ShellFrameStack: View {
                     }
                 }
             }
+    }
+}
+
+/// Moves a page as it stands. An offset would place it anew, and then its ground would no
+/// longer reach the edge of the screen beside the notch.
+private struct PageSlide: GeometryEffect {
+    var distance: CGFloat
+
+    var animatableData: CGFloat {
+        get { distance }
+        set { distance = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: distance, y: 0))
     }
 }
 

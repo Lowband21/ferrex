@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexPresentationCore
 
 /// The same membership and explicit Follow action in the guide and on Detail.
@@ -109,7 +110,7 @@ struct FollowSeriesChoice: View {
     @State private var refresh = 0
 
     var body: some View {
-        List {
+        FerrexList {
             Section {
                 Text(row.title).font(.title2.bold())
                 if !row.subtitle.isEmpty { Text(row.subtitle) }
@@ -125,8 +126,7 @@ struct FollowSeriesChoice: View {
                 Button("Refresh") { refresh &+= 1 }
             }
         }
-        .navigationTitle("Follow a series")
-        .navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle("Follow a series")
         .task(id: refresh) { await loadSeries() }
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
+import os
 @testable import FerrexDesign
 
 final class DesignPaletteTests: XCTestCase {
@@ -48,6 +49,71 @@ final class DesignPaletteTests: XCTestCase {
             XCTAssertEqual(role.argb, FerrexARGB(argb), "\(role)")
         }
         XCTAssertEqual(FerrexStatusTone.primary.colors.content, FerrexARGB(0xFFF2_F2EB))
+    }
+
+    /// Every color token, by its name, its shipped value and the role that shows it.
+    private static let tokens: [(name: String, shipped: UInt32, role: FerrexColorRole)] = [
+        ("color.accent", 0xFF85_C6C8, .accent), ("color.background", 0xFF05_0A12, .background),
+        ("color.browse.badge_line", 0xFF52_656B, .badgeLine), ("color.browse.canvas", 0xFF0A_1117, .canvas),
+        ("color.browse.card", 0xFF11_1B23, .card), ("color.browse.card_line", 0xFF29_3C44, .cardLine),
+        ("color.browse.details_action", 0xFF1B_343C, .detailsAction), ("color.browse.drawer", 0xFF10_2129, .drawer),
+        ("color.browse.header", 0xFF08_1116, .header), ("color.browse.header_cell", 0xFF11_1D25, .headerCell),
+        ("color.browse.header_chosen", 0xFF2B_4852, .headerChosen), ("color.browse.header_context", 0xFF0D_171E, .headerContext),
+        ("color.browse.header_rule", 0xFF33_434C, .headerRule), ("color.browse.line", 0xFF30_454B, .line),
+        ("color.browse.muted", 0xFFB3_C0C2, .muted), ("color.browse.on_play_action", 0xFFF2_F2EB, .onPlayAction),
+        ("color.browse.panel", 0xFF14_232A, .panel), ("color.browse.play_action", 0xFFB7_7A53, .playAction),
+        ("color.browse.progress", 0xFF85_C6C8, .progress), ("color.browse.raised", 0xFF22_343B, .raised),
+        ("color.browse.sign_in", 0xFF28_5E68, .signIn), ("color.browse.text", 0xFFF2_F2EB, .text),
+        ("color.browse.track", 0xFF33_464B, .track), ("color.browse.unseen", 0xFF8D_9A9D, .unseen),
+        ("color.poster.fallback", 0xFF1E_293B, .posterFallback), ("color.poster.scrim", 0xCC02_0617, .posterScrim),
+        ("color.private.violet", 0xFFA7_8BFA, .privateViolet), ("color.private.violet_dim", 0xFF31_2E81, .privateVioletDim),
+        ("color.signal.blue", 0xFF38_BDF8, .signalBlue), ("color.signal.cyan_dim", 0xFF16_4E63, .signalCyanDim),
+        ("color.slate.black", 0xFF02_0617, .slateBlack), ("color.slate.elevated", 0xFF17_2033, .slateElevated),
+        ("color.slate.line", 0xFF33_4155, .slateLine), ("color.slate.surface", 0xFF11_1827, .slateSurface),
+        ("color.status.error", 0xFFFB_7185, .error), ("color.status.error_dim", 0xFF7F_1D1D, .errorDim),
+        ("color.status.success", 0xFF34_D399, .success), ("color.status.warning", 0xFFFB_BF24, .warning),
+        ("color.surface", 0xFF0B_1220, .surface), ("color.text.muted", 0xFF94_A3B8, .textMuted),
+        ("color.text.primary", 0xFFF8_FAFC, .textPrimary), ("color.text.secondary", 0xFFCB_D5E1, .textSecondary),
+        ("color.wash.focus", 0x3338_BDF8, .focusWash), ("color.wash.violet", 0x2EA7_8BFA, .violetWash),
+    ]
+
+    func testEveryTokenHasARoleThatFollowsALook() {
+        XCTAssertEqual(FerrexPalette(), .shipped)
+        var look: [String: FerrexARGB] = ["color.from.a.newer.server": FerrexARGB(0xFF00_0000)]
+        for (index, token) in Self.tokens.enumerated() {
+            XCTAssertEqual(FerrexPalette.shipped[token.role], FerrexARGB(token.shipped), token.name)
+            look[token.name] = FerrexARGB(0xFF40_0000 + UInt32(index))
+        }
+        let palette = FerrexPalette(look)
+        for (index, token) in Self.tokens.enumerated() {
+            XCTAssertEqual(palette[token.role], FerrexARGB(0xFF40_0000 + UInt32(index)), token.name)
+        }
+        XCTAssertEqual(palette[.outline], palette[.muted].withOpacity(0.5))
+        XCTAssertEqual(palette[.disabledContent], palette[.text].withOpacity(0.42))
+        XCTAssertEqual(palette[.drawerScrim], FerrexPalette.shipped[.drawerScrim])
+        let derived: Set<FerrexColorRole> = [.outline, .scrim, .headerDivider, .selectionWash, .disabledContent,
+                                             .disabledContainer, .disabledMuted, .drawerScrim]
+        XCTAssertEqual(derived.union(Self.tokens.map(\.role)), Set(FerrexColorRole.allCases))
+    }
+
+    /// Whoever read a color hears that it changed, and only then.
+    @MainActor
+    func testWhoeverReadAColorHearsOfAnotherLook() {
+        let look = FerrexLook()
+        let changes = OSAllocatedUnfairLock(initialState: 0)
+        func read() {
+            withObservationTracking { _ = look.palette[.accent] } onChange: { changes.withLock { $0 += 1 } }
+        }
+        read()
+        look.show(.shipped)
+        look.show(picture: nil)
+        XCTAssertEqual(changes.withLock { $0 }, 0)
+        look.show(FerrexPalette(["color.accent": FerrexARGB(0xFFB9_A7E8)]))
+        XCTAssertEqual(changes.withLock { $0 }, 1)
+        XCTAssertEqual(look.palette[.accent], FerrexARGB(0xFFB9_A7E8))
+        read()
+        look.show(.shipped)
+        XCTAssertEqual(changes.withLock { $0 }, 2)
     }
 
     /// Every role's SwiftUI color carries its ARGB channels in sRGB.

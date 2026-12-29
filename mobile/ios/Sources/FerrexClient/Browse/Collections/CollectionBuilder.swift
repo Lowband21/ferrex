@@ -80,7 +80,7 @@ struct CollectionBuilder: View {
             .scrollPosition(id: $model.scrollTarget)
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(BrowsePalette.canvas)
+        .background { FerrexGround() }
         .foregroundStyle(BrowsePalette.text)
         .tint(BrowsePalette.accent)
         .accessibilityAction(.escape) { model.leave() }

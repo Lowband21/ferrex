@@ -534,9 +534,12 @@ public final class SessionModel {
 
     /// One request through the verified session's route. Throws
     /// `NativeRequestError.notReady` while no session is verified.
-    public func send(_ request: NativeRequest) async throws -> NativeResponse {
+    ///
+    /// The diagnostics record a failure. Without `recorded` they do not, for what the app asks
+    /// again and again and nobody misses.
+    public func send(_ request: NativeRequest, recorded: Bool = true) async throws -> NativeResponse {
         let current = state.identity?.authority
-        let record = diagnostics?.eventReceiver()
+        let record = recorded ? diagnostics?.eventReceiver() : nil
         do {
             let response = try await runtime.send(request)
             if current != nil, current == state.identity?.authority, !Task.isCancelled,

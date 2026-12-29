@@ -1,5 +1,6 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexDesign
 
 /// Reordering acts on occurrences. Identical episodes and movies remain
 /// distinct, and an authored requirement follows its entry through moves.
@@ -107,8 +108,8 @@ struct EditUpcoming: View {
                     }
                 }
             }
-            .navigationTitle(reviewing ? "Review lineup" : "Edit upcoming")
-            .navigationBarTitleDisplayMode(.inline)
+            .background(ShellPalette.canvas)
+            .ferrexPageTitle(reviewing ? "Review lineup" : "Edit upcoming")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(reviewing && current && !failed ? "Edit" : "Cancel") {
@@ -135,7 +136,7 @@ struct EditUpcoming: View {
     }
 
     private func editor<Actions: View>(inline: Actions?) -> some View {
-        List {
+        FerrexList {
             VStack(alignment: .leading, spacing: 8) {
                 Text(fresh ? "This order applies to this run. Your saved lineup stays the same." :
                      "Only upcoming titles change. Your current programme and saved lineup stay the same.")

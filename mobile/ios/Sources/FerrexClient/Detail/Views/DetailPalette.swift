@@ -3,17 +3,18 @@ import FerrexDesign
 
 /// The detail slice's colors, by FerrexDesign role (`FerrexColorRole`).
 enum DetailPalette {
-    static let canvas = FerrexColorRole.canvas.color
-    static let raised = FerrexColorRole.drawer.color
-    static let text = FerrexColorRole.text.color
-    static let muted = FerrexColorRole.muted.color
-    static let line = FerrexColorRole.slateLine.color
-    static let accent = FerrexColorRole.accent.color
-    static let play = FerrexColorRole.playAction.color
-    static let success = FerrexColorRole.success.color
-    static let warning = FerrexColorRole.warning.color
-    static let danger = FerrexColorRole.error.color
-    static let artFallback = FerrexColorRole.posterFallback.color
+    static var canvas: Color { FerrexColorRole.canvas.color }
+    static var raised: Color { FerrexColorRole.drawer.color }
+    static var text: Color { FerrexColorRole.text.color }
+    static var muted: Color { FerrexColorRole.muted.color }
+    static var line: Color { FerrexColorRole.slateLine.color }
+    static var accent: Color { FerrexColorRole.accent.color }
+    static var progress: Color { FerrexColorRole.progress.color }
+    static var play: Color { FerrexColorRole.playAction.color }
+    static var success: Color { FerrexColorRole.success.color }
+    static var warning: Color { FerrexColorRole.warning.color }
+    static var danger: Color { FerrexColorRole.error.color }
+    static var artFallback: Color { FerrexColorRole.posterFallback.color }
 
     static func tone(_ tone: DetailTone) -> Color {
         switch tone {

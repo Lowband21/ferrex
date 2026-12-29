@@ -58,7 +58,7 @@ struct HomeScreen: View {
             }
             .refreshable { await model.refresh() }
         }
-        .background(BrowsePalette.canvas)
+        .background { FerrexGround() }
         .overlay(alignment: .top) {
             if !presentation.rows.isEmpty, presentation.status == .loading {
                 ProgressView().padding(8).background(.regularMaterial, in: Circle())
@@ -299,7 +299,7 @@ struct HomeContinueCard: View {
                             if let progress = card.progress {
                                 GeometryReader { geometry in
                                     Rectangle()
-                                        .fill(BrowsePalette.accent)
+                                        .fill(BrowsePalette.progress)
                                         .frame(width: geometry.size.width * progress, height: 3)
                                 }
                                 .frame(height: 3)

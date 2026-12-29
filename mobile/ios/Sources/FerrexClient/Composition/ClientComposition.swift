@@ -61,6 +61,8 @@ struct ClientComposition {
     /// Only a product launch subscribes to playback and system crash counts. Hosted tests
     /// may provide an isolated recorder with an independent temporary folder.
     var makeDiagnostics: (@MainActor () -> PhoneDiagnostics)? = nil
+    /// Where the look of each account is kept. Without it the app stays in the shipped one.
+    var looks: LookFiles? = nil
 
     /// The composition this process launches with: inert while FerrexApp
     /// hosts tests (decided before anything else), development only when a
@@ -92,7 +94,8 @@ struct ClientComposition {
                               owner.mobileDataLimit = { preferences.value(SettingsPreferenceKeys.mobileDataLimit) }
                               return LivePlaybackOwner(owner: owner)
                           },
-                          makeDiagnostics: { PhoneDiagnostics(sources: .playbackAndCrashCounts) })
+                          makeDiagnostics: { PhoneDiagnostics(sources: .playbackAndCrashCounts) },
+                          looks: LookFiles())
     }
 
     /// FerrexApp hosting tests: an inert runtime and nothing stored.

@@ -188,6 +188,7 @@ struct PlaceFinderView: View {
                 VStack(spacing: 4) { label; counter }
             }
             ProgressView(value: Double(index + 1), total: Double(count))
+                .tint(DetailPalette.progress)
                 .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
@@ -228,10 +229,9 @@ struct PlaceFinderView: View {
             Label("This is new", systemImage: "arrow.uturn.backward")
                 .frame(maxWidth: .infinity, minHeight: 26)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.ferrexFilled)
         .controlSize(.large)
         .tint(DetailPalette.play)
-        .foregroundStyle(.black)
         .disabled(blocked || finder.canRetry)
         .accessibilityHint(episodes ? "Check the previous episode from the start." : "Review the previous moment before playing.")
         .accessibilityIdentifier("detail-place-unfamiliar")
@@ -266,15 +266,14 @@ struct PlaceFinderView: View {
             .font(.callout).fixedSize(horizontal: false, vertical: true)
         Button { finder.select() } label: {
             HStack(spacing: 8) {
-                if finder.committing { ProgressView().tint(.black); Text("Checking start…") }
+                if finder.committing { ProgressView().tint(DetailPalette.text); Text("Checking start…") }
                 else { Label("Play from here", systemImage: "play.fill") }
             }
             .frame(maxWidth: .infinity, minHeight: 26)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.ferrexFilled)
         .controlSize(.large)
         .tint(DetailPalette.play)
-        .foregroundStyle(.black)
         .disabled(finder.loading || finder.committing || finder.canRetry)
         .accessibilityIdentifier("detail-place-play")
         HStack(spacing: 20) {

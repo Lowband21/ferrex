@@ -1,5 +1,6 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexDesign
 
 extension ChannelEpisodeRange {
     var descriptionForGuide: String {
@@ -89,7 +90,7 @@ struct ChannelEpisodeEditor: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            FerrexForm {
                 Section {
                     Text(choice.title ?? "Series").font(.title3.bold())
                     Picker("Include", selection: $scope) {
@@ -106,9 +107,8 @@ struct ChannelEpisodeEditor: View {
                 }
             }
             .listBackToTop()
-            .scrollContentBackground(.hidden).background(ShellPalette.canvas)
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Choose episodes").navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Choose episodes")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

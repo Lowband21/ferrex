@@ -593,7 +593,7 @@ struct PlayerScreen: View {
                     }
                 }
                 Spacer(minLength: 0)
-                PlayerRoutePicker(presented: $choosingRoute)
+                PlayerRoutePicker(active: .ferrex(.accent), presented: $choosingRoute)
                     .frame(width: 44, height: 44)
                     .onDisappear { choosingRoute = false }
             }

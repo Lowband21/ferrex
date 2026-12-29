@@ -1,11 +1,13 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexDesign
 
 /// The same visual cues appear in the directory, programme, and editor.
 enum GuideInk {
-    static let accent = Color(red: 0.52, green: 0.79, blue: 0.79)
-    static let raised = Color(red: 0.08, green: 0.14, blue: 0.17)
-    static let quiet = Color(red: 0.70, green: 0.76, blue: 0.77)
+    static var accent: Color { FerrexColorRole.accent.color }
+    static var progress: Color { FerrexColorRole.progress.color }
+    static var raised: Color { FerrexColorRole.panel.color }
+    static var quiet: Color { FerrexColorRole.muted.color }
 
     static func time(_ ms: UInt64) -> String {
         let seconds = ms / 1_000
@@ -142,7 +144,7 @@ struct ChannelProgress: View {
             VStack(alignment: .leading, spacing: 5) {
                 if let duration, duration > 0 {
                     ProgressView(value: Double(min(position, duration)), total: Double(duration))
-                        .tint(GuideInk.accent)
+                        .tint(GuideInk.progress)
                         .accessibilityHidden(true)
                     Text("Resume at \(GuideInk.time(position)) of \(GuideInk.time(duration))")
                 } else {

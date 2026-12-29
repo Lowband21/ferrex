@@ -171,11 +171,12 @@ private struct CollectionList: View {
                     } actions: {
                         Button("Retry") { revision &+= 1 }
                     }
+                    .listRowBackground(ShellPalette.bar)
                 }
             }
         }
         .scrollContentBackground(.hidden)
-        .background(ShellPalette.canvas)
+        .background { FerrexGround() }
         .tint(ShellPalette.accent)
         .ferrexFeedback(saveReports)
         .task(id: [revision, refreshSaves]) {

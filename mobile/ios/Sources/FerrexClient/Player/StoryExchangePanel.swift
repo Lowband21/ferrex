@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 /// An immediate replay keeps the picture in place. A miss should feel like
 /// one recoverable transport action, with no detour into history or settings.
@@ -28,7 +29,7 @@ struct StoryExchangePanel: View {
                             Label("Back 15 seconds", systemImage: "gobackward.15")
                                 .frame(minHeight: 32)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.ferrexFilled)
                         .accessibilityIdentifier("exchange-rewind")
                         if story.exchangeRetry {
                             Button("Try again") { story.prepareExchange() }

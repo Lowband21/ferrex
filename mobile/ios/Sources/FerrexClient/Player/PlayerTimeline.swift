@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FerrexDesign
 
 struct PlayerTimeline: View {
     let controller: PlayerController
@@ -22,6 +23,7 @@ struct PlayerTimeline: View {
                 interacted()
                 controller.seek(to: seconds)
             }
+            .tint(.ferrex(.progress))
             .frame(minWidth: 80, maxWidth: .infinity, minHeight: 44, maxHeight: 44)
             Text(duration == 0 ? "–:––" : "−" + PlayerClock.label(max(0, duration - shown)))
                 .accessibilityHidden(true)

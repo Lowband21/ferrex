@@ -1,5 +1,6 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexDesign
 
 extension ScheduleProgress {
     var channelLabel: String {
@@ -40,7 +41,7 @@ struct SourceSettings: View {
     }
 
     var body: some View {
-        Form {
+        FerrexForm {
             Section {
                 Text(model.names[source.sourceId] ?? (source.kind == .collection ? "Collection" : "Series"))
                     .font(.title2.bold())
@@ -71,6 +72,7 @@ struct SourceSettings: View {
             if model.options.repeat {
                 Section {
                     Toggle("Repeat when caught up", isOn: $rerun)
+                        .toggleStyle(.ferrex)
                         .disabled(progress == .ordinary)
                 } footer: {
                     Text(progress == .ordinary ? "Choose Independent for reruns."
@@ -88,8 +90,7 @@ struct SourceSettings: View {
                 dismiss()
             }
         }
-        .navigationTitle("Source settings")
-        .navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle("Source settings")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") {

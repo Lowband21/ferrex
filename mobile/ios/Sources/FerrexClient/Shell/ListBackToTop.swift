@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FerrexDesign
 
 extension View {
     /// Lists and forms recycle even the first row. Watch the viewport instead
@@ -16,6 +17,7 @@ private struct ListBackToTop: ViewModifier {
         content
             .background { ListReader(viewport: viewport).allowsHitTesting(false) }
             .modifier(BackToTop(depth: viewport.depth, scroll: viewport.returnToTop))
+            .onChange(of: FerrexLook.current.palette) { viewport.placeRowsAgain() }
     }
 }
 
@@ -46,6 +48,12 @@ final class ListViewport {
         let next = PageDepth(offset: list.contentOffset.y + insets.top,
                              height: list.bounds.height - insets.top - insets.bottom)
         if next != depth { depth = next }
+    }
+
+    /// Only a list that places its rows asks what color the lines between them have. The rows
+    /// on the screen stay where they are.
+    func placeRowsAgain() {
+        (list as? UICollectionView)?.collectionViewLayout.invalidateLayout()
     }
 
     func returnToTop(animated: Bool) {

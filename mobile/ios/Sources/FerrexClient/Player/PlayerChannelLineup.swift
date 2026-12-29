@@ -77,6 +77,7 @@ struct PlayerChannelLineup: View {
                 if let position = controller.position, let duration = position.duration,
                    duration.isFinite, position.seconds.isFinite, duration > 0 {
                     ProgressView(value: min(max(position.seconds, 0), duration), total: duration)
+                        .tint(GuideInk.progress)
                         .accessibilityLabel("Playback progress")
                 }
             } else {

@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 import FerrexFoundation
 
 struct TVSetupView: View {
@@ -6,7 +7,7 @@ struct TVSetupView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Form {
+        FerrexForm {
             LabeledContent("Server", value: SessionServerLabel.text(for: model.grant.server))
             switch model.step {
             case .confirm:
@@ -25,8 +26,7 @@ struct TVSetupView: View {
             }
         }
         .privacySensitive()
-        .navigationTitle("Set up a TV")
-        .navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle("Set up a TV")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Close") { model.cancel(); dismiss() }

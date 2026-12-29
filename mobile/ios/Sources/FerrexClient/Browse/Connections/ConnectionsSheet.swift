@@ -92,8 +92,7 @@ private struct ConnectionsVisit: View {
             }
             .foregroundStyle(ShellPalette.text)
             .ferrexFeedback(feedback)
-            .navigationTitle("Connections")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Connections")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: back) { Label("Back", systemImage: "chevron.left") }

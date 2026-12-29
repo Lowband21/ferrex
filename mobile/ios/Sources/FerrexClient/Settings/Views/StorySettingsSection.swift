@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 extension View {
     @MainActor
@@ -30,6 +31,7 @@ struct StorySettingsSection: View {
                                          detail: "This device only. Hiding keeps your Story history and edits.",
                                          symbol: "pause.circle")
                     }
+                    .toggleStyle(.ferrex)
                     .settingsRow()
                     StoryPreferenceRow(preference: preference, choice: choice).id(choice.id)
                 case .saving:

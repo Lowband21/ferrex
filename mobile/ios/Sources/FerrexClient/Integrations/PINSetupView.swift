@@ -19,7 +19,7 @@ struct PINSetupView: View {
     }
 
     var body: some View {
-        Form {
+        FerrexForm {
             Section {
                 LabeledContent("Server", value: SessionServerLabel.text(for: model.grant.server))
                 Text("A PIN lets you sign in to watch on this phone. Managing your account and approving a TV require a full sign-in.")
@@ -41,6 +41,7 @@ struct PINSetupView: View {
                 Section {
                     if let url = model.playerSignInURL {
                         Toggle("Use provider", isOn: $provider)
+                            .toggleStyle(.ferrex)
                             .onChange(of: provider) { _, _ in clear() }
                         if provider { Link("Sign in as the same person in a browser", destination: url) }
                     }
@@ -73,8 +74,7 @@ struct PINSetupView: View {
         }
         .ferrexFeedback(feedback)
         .privacySensitive()
-        .navigationTitle("PIN & device trust")
-        .navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle("PIN & device trust")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if model.busy { ProgressView().accessibilityLabel("Checking with the server") }

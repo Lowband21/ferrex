@@ -38,7 +38,7 @@ struct LibraryScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(BrowsePalette.canvas)
+        .background { FerrexGround() }
         // The last result must remain visible even if a refresh retired the selected folder.
         .ferrexFeedback(current?.screen.feedback)
         .onPreferenceChange(LibraryScrollGroup.self) { [label = $scrollGroup] in
@@ -154,7 +154,6 @@ struct LibraryHeader: View {
             }
         }
         .frame(minHeight: 52)
-        .background(BrowsePalette.canvas)
         .overlay(alignment: .bottom) { BrowseRule() }
     }
 }
@@ -517,8 +516,7 @@ struct LibraryChooserSheet: View {
             .listBackToTop()
             .scrollContentBackground(.hidden)
             .background(BrowsePalette.canvas)
-            .navigationTitle("Choose library")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Choose library")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
@@ -553,7 +551,7 @@ struct LibraryStatusSheet: View {
                             }
                         }
                     } else {
-                        Text("The server could not confirm access to this library.")
+                        Text("The server could not confirm access to this library.").listRowBackground(Color.clear)
                     }
                 } else {
                     Section {
@@ -587,8 +585,7 @@ struct LibraryStatusSheet: View {
             .scrollContentBackground(.hidden)
             .background(BrowsePalette.canvas)
             .ferrexFeedback(model.listError.map { FerrexFeedback("Library status", $0, kind: .warningToast) })
-            .navigationTitle("Library status")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Library status")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }

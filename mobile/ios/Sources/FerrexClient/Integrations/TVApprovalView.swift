@@ -15,7 +15,7 @@ struct TVApprovalView: View {
     }
 
     var body: some View {
-        Form {
+        FerrexForm {
             Section {
                 LabeledContent("Server", value: SessionServerLabel.text(for: approval.grant.server))
             }
@@ -86,8 +86,7 @@ struct TVApprovalView: View {
                                   kind: failure == .invalidCode ? .warningToast : .alert)
         })
         .privacySensitive()
-        .navigationTitle("Sign in to a TV")
-        .navigationBarTitleDisplayMode(.inline)
+        .ferrexPageTitle("Sign in to a TV")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Close") {

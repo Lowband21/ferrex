@@ -31,8 +31,7 @@ struct PlayerOptions: View {
         } else {
             NavigationStack {
                 contents
-                    .navigationTitle(choice.rawValue)
-                    .navigationBarTitleDisplayMode(.inline)
+                    .ferrexPageTitle(choice.rawValue)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                     }
@@ -52,10 +51,12 @@ struct PlayerOptions: View {
                 }
             }
         case .speed:
-            List([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { rate in
-                PlayerChoice(label: Self.rateLabel(rate), selected: rate == controller.owner.rate) {
-                    controller.setRate(rate, generation: generation)
-                    dismiss()
+            FerrexList {
+                ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { rate in
+                    PlayerChoice(label: Self.rateLabel(rate), selected: rate == controller.owner.rate) {
+                        controller.setRate(rate, generation: generation)
+                        dismiss()
+                    }
                 }
             }
         case .lineup:
@@ -66,11 +67,13 @@ struct PlayerOptions: View {
         case .episodes:
             if let queue = controller.episodes {
                 ScrollViewReader { proxy in
-                    List(queue.entries.indices, id: \.self) { index in
-                        let episode = queue.entries[index]
-                        PlayerChoice(label: episode.title, detail: episode.number, selected: index == queue.index) {
-                            dismiss()
-                            controller.jump(to: index, generation: generation)
+                    FerrexList {
+                        ForEach(queue.entries.indices, id: \.self) { index in
+                            let episode = queue.entries[index]
+                            PlayerChoice(label: episode.title, detail: episode.number, selected: index == queue.index) {
+                                dismiss()
+                                controller.jump(to: index, generation: generation)
+                            }
                         }
                     }
                     .listBackToTop()
@@ -78,10 +81,12 @@ struct PlayerOptions: View {
                 }
             }
         case .sizing:
-            List(PlayerSizing.allCases, id: \.self) { mode in
-                PlayerChoice(label: mode.rawValue, selected: display.sizing == mode) {
-                    display.sizing = mode
-                    dismiss()
+            FerrexList {
+                ForEach(PlayerSizing.allCases, id: \.self) { mode in
+                    PlayerChoice(label: mode.rawValue, selected: display.sizing == mode) {
+                        display.sizing = mode
+                        dismiss()
+                    }
                 }
             }
         case .details: EmptyView()
@@ -99,7 +104,7 @@ private struct PlayerTracks: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
+        FerrexList {
             if let tracks {
                 Section("Audio") {
                     if tracks.audio.isEmpty {
@@ -191,6 +196,7 @@ private struct PlayerChoice: View {
 /// System output routes only. Never give a receiver a file URL, a ticket,
 /// or an AVPlayer configured for external video playback.
 struct PlayerRoutePicker: UIViewRepresentable {
+    let active: Color
     @Binding var presented: Bool
 
     @MainActor
@@ -210,9 +216,10 @@ struct PlayerRoutePicker: UIViewRepresentable {
         let picker = AVRoutePickerView()
         picker.delegate = context.coordinator
         picker.tintColor = .white
-        picker.activeTintColor = UIColor(Color.ferrex(.accent))
         picker.prioritizesVideoDevices = false
         return picker
     }
-    func updateUIView(_ picker: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ picker: AVRoutePickerView, context: Context) {
+        picker.activeTintColor = UIColor(active)
+    }
 }

@@ -102,7 +102,7 @@ private struct ChannelList: View {
         }
         .environment(art)
         .task(id: directory?.visit) { await art.bind(directory, features: features) }
-        .background(ShellPalette.canvas)
+        .background { FerrexGround() }
         .tint(GuideInk.accent)
         .task {
             visit = UUID()
@@ -309,8 +309,7 @@ private struct ChannelList: View {
                 }
             }
             .background(ShellPalette.canvas)
-            .navigationTitle("New channel")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("New channel")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { creator = false } }
             }

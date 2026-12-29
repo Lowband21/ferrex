@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 /// The app's version and license, and the notices of the open-source
 /// components this build includes.
@@ -90,7 +91,7 @@ struct SettingsNoticeView: View {
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background { SettingsPalette.canvas.ignoresSafeArea() }
+        .background { FerrexGround() }
         .settingsPage(notice.name)
     }
 }

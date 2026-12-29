@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 struct VisibilityButton: View {
     let features: LiveFeatureData
@@ -38,7 +39,7 @@ private struct VisibilityEditor: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            FerrexForm {
                 if features.session != session {
                     Text("Your session changed. Reopen this item to continue.")
                 } else if let error {
@@ -54,8 +55,7 @@ private struct VisibilityEditor: View {
                 }
             }
             .disabled(saving)
-            .navigationTitle("Visibility")
-            .navigationBarTitleDisplayMode(.inline)
+            .ferrexPageTitle("Visibility")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }.disabled(saving)

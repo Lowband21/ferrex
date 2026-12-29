@@ -46,11 +46,78 @@ final class DesignRenderTests: XCTestCase {
         XCTAssertGreaterThan(heights[1], heights[0], "larger text must grow the layout")
     }
 
-    private func makeImage() throws -> CGImage {
+    /// Nothing in the catalog keeps a color when the look changes while it is on the screen.
+    @MainActor
+    func testTheCatalogFollowsAnotherLook() async throws {
+        let image = FerrexDecodedImage(cgImage: try makeImage(CGColor(red: 0.4, green: 0.4, blue: 0.4, alpha: 1)), scale: 1)
+        let screen = LookScreen(FerrexThemeRoot { ScrollView { DesignCatalog(image: image) } })
+        defer { screen.close() }
+        await screen.settle()
+        let scroll = try XCTUnwrap(screen.scrolls().max { $0.contentSize.height < $1.contentSize.height })
+        for place in stride(from: 0, to: scroll.contentSize.height, by: 700) {
+            scroll.contentOffset.y = place
+            await screen.settle(0.2)
+            let before = screen.pixels()
+            screen.change(to: LookSample.red, nil)
+            await screen.settle(0.5)
+            XCTAssertNil(screen.pixels().leftovers(of: before), "at \(place)")
+            screen.change(to: .shipped, nil)
+        }
+    }
+
+    /// A title takes its color from the look, and stands where the system would put its own.
+    @MainActor
+    func testATitleFollowsTheLookInThePlaceOfTheSystemsOwn() async {
+        let title = "Roles & permissions"
+        let pages = [AnyView(Color.black.navigationTitle(title).navigationBarTitleDisplayMode(.inline)),
+                     AnyView(Color.black.ferrexPageTitle(title))]
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            var white: [LookPixels] = []
+            var red: [LookPixels] = []
+            for page in pages {
+                let screen = LookScreen(NavigationStack { page }.preferredColorScheme(.dark))
+                defer { screen.close() }
+                screen.window.traitOverrides.preferredContentSizeCategory = size
+                screen.change(to: FerrexPalette(["color.browse.text": FerrexARGB(0xFFFF_FFFF)]), nil)
+                await screen.settle()
+                white.append(await screen.still())
+                XCTAssertEqual(screen.find(UINavigationBar.self)?.topItem?.title, title, "The next page tells where it goes back to")
+                screen.change(to: LookSample.red, nil)
+                red.append(await screen.still())
+            }
+            XCTAssertNil(white[1].difference(from: white[0]))
+            XCTAssertNotNil(red[1].difference(from: white[1]))
+            XCTAssertNil(red[1].leftovers(of: white[1]))
+        }
+    }
+
+    /// Lists and forms of the system are black and gray in every look.
+    @MainActor
+    func testAListAndAFormStandOnTheGroundsOfTheLook() async {
+        let rows = Section("Section") {
+            Text("Row")
+            Toggle("Switch", isOn: .constant(true)).toggleStyle(.ferrex)
+            Text("A ground of its own").listRowBackground(Color.white)
+        }
+        for list in [AnyView(FerrexList { rows }), AnyView(FerrexForm { rows })] {
+            let screen = LookScreen(list.foregroundStyle(.ferrex(.text)).preferredColorScheme(.dark), height: 300)
+            defer { screen.close() }
+            await screen.settle()
+            for palette in [FerrexPalette.shipped, LookSample.red, .shipped] {
+                screen.change(to: palette, nil)
+                let pixels = await screen.still()
+                XCTAssertGreaterThan(pixels.share(of: palette[.canvas]), 0.3)
+                XCTAssertGreaterThan(pixels.share(of: palette[.drawer]), 0.15)
+                XCTAssertGreaterThan(pixels.share(of: FerrexARGB(0xFFFF_FFFF)), 0.08)
+            }
+        }
+    }
+
+    private func makeImage(_ color: CGColor = CGColor(red: 0.52, green: 0.78, blue: 0.78, alpha: 1)) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(data: nil, width: 32, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
                                               space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(CGColor(red: 0.52, green: 0.78, blue: 0.78, alpha: 1))
+        context.setFillColor(color)
         context.fill(CGRect(x: 0, y: 0, width: 32, height: 48))
         return try XCTUnwrap(context.makeImage())
     }

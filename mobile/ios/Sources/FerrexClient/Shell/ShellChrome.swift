@@ -61,7 +61,6 @@ struct ShellHeader: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44)
-        .background { ShellPalette.canvas.ignoresSafeArea(edges: .top) }
         .overlay(alignment: .bottom) {
             Rectangle().fill(ShellPalette.line).frame(height: 1)
         }
@@ -207,7 +206,7 @@ struct ShellNowPlayingBar: View {
                 if let progress = playing.progress {
                     GeometryReader { geometry in
                         Rectangle()
-                            .fill(ShellPalette.accent)
+                            .fill(ShellPalette.progress)
                             .frame(width: geometry.size.width * CGFloat(progress), height: 2)
                     }
                     .frame(height: 2)
