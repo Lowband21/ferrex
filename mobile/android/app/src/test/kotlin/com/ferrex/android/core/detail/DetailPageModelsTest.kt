@@ -52,7 +52,8 @@ class DetailPageModelsTest {
         assertTrue(page.actions.any { it.kind == DetailPageActionKind.MarkWatched && it.targetWatched == true })
         assertEquals(DetailRailState.Available, page.rail(DetailRailKind.Cast)?.state)
         assertEquals(DetailRailState.Available, page.rail(DetailRailKind.Crew)?.state)
-        assertEquals(DetailRailState.Available, page.rail(DetailRailKind.Recommendations)?.state)
+        // Raw provider names have no authorized local destination, even in expanded Details.
+        assertEquals(listOf(DetailRailKind.Cast, DetailRailKind.Crew), page.rails.map { it.kind })
         assertTrue(page.imageKeys.contains(key("backdrop", BrowseImageCategory.Backdrop)))
         assertTrue(page.imageKeys.contains(key("poster", BrowseImageCategory.Poster)))
         assertTrue(page.imageKeys.contains(key("actor-profile", BrowseImageCategory.Profile)))
@@ -160,7 +161,7 @@ class DetailPageModelsTest {
         assertEquals(DetailRailState.Empty, page.rail(DetailRailKind.Seasons)?.state)
         assertEquals(DetailRailState.Unavailable, page.rail(DetailRailKind.Episodes)?.state)
         assertEquals(DetailRailState.Unavailable, page.rail(DetailRailKind.Cast)?.state)
-        assertEquals(DetailRailState.Unavailable, page.rail(DetailRailKind.Recommendations)?.state)
+        assertTrue(page.rails.none { it.title == "Recommendations" || it.title == "Similar" })
         assertEquals(DetailFreshnessKind.RecoverableError, page.recovery.freshness?.kind)
         assertTrue(page.actions.any { it.kind == DetailPageActionKind.RetryWatch })
         assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.RetryCache })

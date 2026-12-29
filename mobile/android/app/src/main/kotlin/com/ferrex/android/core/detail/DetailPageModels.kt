@@ -339,8 +339,6 @@ enum class DetailRailKind {
     Cast,
     GuestCast,
     Crew,
-    Recommendations,
-    Similar,
 }
 
 enum class DetailRailState {
@@ -923,8 +921,6 @@ object DetailPageMapper {
         val rails = listOf(
             castRail("movie:${movie.id}:cast", "Cast", DetailRailKind.Cast, movie.cast, imageResolutions),
             crewRail("movie:${movie.id}:crew", movie.crew, imageResolutions),
-            relatedRail("movie:${movie.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, movie.recommendations, imageResolutions),
-            relatedRail("movie:${movie.id}:similar", "Similar", DetailRailKind.Similar, movie.similar, imageResolutions),
         )
         val plan = memo(listOf(result, watchState), listOf(networkActionsEnabled, networkActionMessage, sectionInputs(rails))) {
             moviePlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
@@ -1048,8 +1044,6 @@ object DetailPageMapper {
             castRail("series:${series.id}:cast", "Cast", DetailRailKind.Cast, series.cast, imageResolutions),
             guestCastRail("series:${series.id}:guest-cast", guestStars(detail.episodes).toList(), imageResolutions),
             crewRail("series:${series.id}:crew", series.crew, imageResolutions),
-            relatedRail("series:${series.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, series.recommendations, imageResolutions),
-            relatedRail("series:${series.id}:similar", "Similar", DetailRailKind.Similar, series.similar, imageResolutions),
         )
         val plan = memo(listOf(result, watchState), listOf(networkActionsEnabled, networkActionMessage, sectionInputs(rails))) {
             seriesPlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
@@ -1738,46 +1732,6 @@ object DetailPageMapper {
                         itemKey = credit.personId ?: credit.personTmdbId?.toString() ?: credit.name,
                         imageResolutions = imageResolutions,
                     ),
-                )
-            },
-        )
-    }
-
-    private fun relatedRail(
-        stableKey: String,
-        title: String,
-        kind: DetailRailKind,
-        refs: List<DetailRelatedMediaRef>,
-        @Suppress("UNUSED_PARAMETER") imageResolutions: Map<ImageRequestKey, ImageResolution>,
-    ): DetailRail {
-        if (refs.isEmpty()) {
-            return DetailRail(
-                stableKey = stableKey,
-                kind = kind,
-                title = title,
-                state = DetailRailState.Unavailable,
-                cardKind = DetailRailCardKind.Text,
-                activationPolicy = DetailRailActivationPolicy.Disabled,
-                items = emptyList(),
-                unavailableMessage = "$title data is unavailable in this cached detail contract.",
-            )
-        }
-        return DetailRail(
-            stableKey = stableKey,
-            kind = kind,
-            title = title,
-            state = DetailRailState.Available,
-            cardKind = DetailRailCardKind.Text,
-            activationPolicy = DetailRailActivationPolicy.Disabled,
-            items = refs.map { ref ->
-                val label = ref.title ?: ref.tmdbId?.let { "TMDB $it" } ?: "Untitled related title"
-                DetailRailItem(
-                    stableId = ref.tmdbId?.toString() ?: label,
-                    title = label,
-                    subtitle = ref.tmdbId?.let { "TMDB $it" },
-                    badge = null,
-                    progress = null,
-                    art = noArt("$label artwork", "Related-media refs do not include visible artwork yet."),
                 )
             },
         )

@@ -484,7 +484,7 @@ class FerrexDetailPrimitivesTest {
         itemState: DetailImageState = DetailImageState.Ready("ready", staleOffline = false),
     ): DetailRail = DetailRail(
         stableKey = "related",
-        kind = DetailRailKind.Recommendations,
+        kind = DetailRailKind.Episodes,
         title = "Related",
         state = DetailRailState.Available,
         cardKind = DetailRailCardKind.Poster,

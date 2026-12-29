@@ -55,6 +55,8 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
         library.detailOnTv().use { screen ->
             fun checkFocus(title: String) = assertTrue("Expected $title, found " + screen.focused(), title in screen.focused().orEmpty())
             screen.picture("design-tv-inline-open")
+            assertEquals(0, library.titleReads)
+            assertFalse(screen.visible("Unverified from TMDB"))
             assertFalse(screen.visible("Menu · Connections"))
             assertTrue(screen.visible("Also directed by"))
             screen.press(KEYCODE_DPAD_DOWN)

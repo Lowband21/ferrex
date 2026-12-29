@@ -118,7 +118,7 @@ private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: Conn
                 itemsIndexed(films, key = { _, film -> film.key }) { index, film ->
                     Row(Modifier.width(if (one != null) space else unit),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Cover(film, credits, artwork, if (film.route.mediaType == BrowseMediaType.Episode) 128.dp else 94.dp, index, ::open)
+                        DetailCover(film, credits, artwork, if (film.route.mediaType == BrowseMediaType.Episode) 128.dp else 94.dp, index, ::open)
                         Caption(film, Modifier.weight(1f).testTag("credit-caption-$index"), single = true) { open(index) }
                     }
                 }
@@ -131,7 +131,7 @@ private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: Conn
                     val width = if (index == 0) leading else leading * .78f
                     Row(Modifier.fillMaxWidth().padding(start = (leading - width) / 2),
                         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Cover(film, credits, artwork, width, index, ::open)
+                        DetailCover(film, credits, artwork, width, index, ::open)
                         Caption(film, Modifier.weight(1f).testTag("credit-caption-$index"), single = true) { open(index) }
                     }
                 }
@@ -145,7 +145,7 @@ private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: Conn
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 itemsIndexed(films, key = { _, film -> film.key }) { index, film ->
                     Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Cover(film, credits, artwork, width, index, ::open)
+                        DetailCover(film, credits, artwork, width, index, ::open)
                         Caption(film, Modifier.fillMaxWidth(), single = false) { open(index) }
                     }
                 }
@@ -155,8 +155,8 @@ private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: Conn
 }
 
 @Composable
-private fun Cover(film: DetailFilm, credits: DetailCredits, artwork: ConnectionArtwork, width: Dp,
-    index: Int, choose: (Int) -> Unit) {
+internal fun DetailCover(film: DetailFilm, credits: DetailCredits, artwork: ConnectionArtwork, width: Dp,
+    index: Int, choose: (Int) -> Unit, tag: String = "credit-film") {
     val still = film.route.mediaType == BrowseMediaType.Episode
     val save: (() -> Unit)? = if (!credits.canSave || still) null else ({ credits.save(film) })
     val requester = remember { FocusRequester() }
@@ -164,7 +164,7 @@ private fun Cover(film: DetailFilm, credits: DetailCredits, artwork: ConnectionA
     val open = { choose(index) }
     PhonePoster(film.title, film, { credits.explore(film) }, open, save,
         shape = if (still) PosterShape.Landscape else PosterShape.Portrait) { actions ->
-        DetailFilmPoster(film, artwork, Modifier.width(width).testTag("credit-film-$index")
+        DetailFilmPoster(film, artwork, Modifier.width(width).testTag("$tag-$index")
             .focusRequester(requester).semantics(mergeDescendants = true) { contentDescription = film.label }
             .then(actions).clickable(role = Role.Button, onClickLabel = "Open details", onClick = open))
     }

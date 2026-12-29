@@ -4,10 +4,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.IntSize
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.detail.DetailPageKind
 import com.ferrex.android.core.detail.DetailPageModel
 import com.ferrex.android.core.detail.DetailRailCardKind
 import com.ferrex.android.core.detail.DetailRailItem
 import com.ferrex.android.core.detail.DetailRail
+import com.ferrex.android.core.search.ConnectionAction
 import com.ferrex.android.core.search.ConnectionEvidence
 import com.ferrex.android.core.search.ConnectionProfile
 import com.ferrex.android.core.image.ImageRequestKey
@@ -17,6 +19,7 @@ import com.ferrex.android.core.search.connectionOrigin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -27,6 +30,7 @@ internal data class DetailChoice(
     val returnTo: SearchMediaId? = null,
     val position: DetailPosition? = null,
     val portrait: DetailPortrait? = null,
+    val related: Boolean = false,
 )
 
 /** Only identifies the occurrence on this title. A provider ID identifies the person. */
@@ -57,6 +61,7 @@ internal class DetailFilm(
     val title: String,
     val timing: String,
     val credit: String?,
+    val reason: ConnectionAction? = null,
 ) {
     val key get() = id.type.jsonVariant + ":" + id.id
     val label get() = listOfNotNull(title, timing.takeIf(String::isNotBlank), credit).joinToString(". ")
@@ -107,6 +112,24 @@ internal fun ConnectionPage.forDetails(origin: JsonObject, person: Long?): Detai
     return null
 }
 
+private fun ConnectionAction.isTopic(origin: JsonObject): Boolean {
+    val topic = request["topic"] as? JsonPrimitive ?: return false
+    return label.isNotBlank() && topic.isString && topic.content.isNotBlank() &&
+        request["source"] == origin["source"] && "other" !in request &&
+        ("view" !in request || request["view"] == JsonPrimitive("explore"))
+}
+
+internal fun ConnectionPage.relatedFilms(origin: JsonObject, featured: DetailMatches?): List<DetailFilm> {
+    val seen = featured?.films.orEmpty().mapTo(mutableSetOf()) { it.id }
+    return related.mapNotNull { card ->
+        val link = card.open
+        val route = link.route() ?: return@mapNotNull null
+        if (card.title.isBlank() || connectionOrigin(route, null)?.get("source") == origin["source"] ||
+            card.reason?.isTopic(origin) == false || !seen.add(link.id)) return@mapNotNull null
+        DetailFilm(link.id, route, link.art(), card.title, card.subtitle.removePrefix("Film · "), null, card.reason)
+    }
+}
+
 internal enum class DetailRead { Loading, Ready, Empty, Failed }
 
 /** This visit owns its read and its image demand. Back creates a fresh visit
@@ -153,28 +176,39 @@ internal class DetailCredits(
         private set
     var request by mutableIntStateOf(0)
         private set
-    var reveal by mutableStateOf(restored?.returnTo != null && restored.person == person)
+    private var featured: DetailMatches? = null
+    private var titleRead = DetailRead.Loading
+    var related by mutableStateOf(emptyList<DetailFilm>())
         private set
-    private var returnFocus = reveal
+    private var relatedImages = emptySet<ImageRequestKey>()
+    var returnRelated by mutableStateOf(restored?.related == true && restored.returnTo != null)
+        private set
+    var reveal by mutableStateOf(!returnRelated && restored?.returnTo != null && restored.person == person)
+        private set
+    private var returnFocus = reveal || returnRelated
 
     fun focusOnce(film: DetailFilm): Boolean {
-        if (!returnFocus || request != 0 || restored?.returnTo != film.id || !current()) return false
+        if (!returnFocus || request != 0 || restored?.returnTo != film.id ||
+            restored.related != (film in related) || !current()) return false
         returnFocus = false
         return true
     }
 
-    fun position(window: IntSize): DetailPosition? {
+    fun position(window: IntSize, forRelated: Boolean = false): DetailPosition? {
         val saved = restored?.position ?: return null
-        if (request != 0 || saved.window != window || restored.person != person) return null
-        val films = matches?.films ?: return null
-        val target = startIndex
+        if (request != 0 || saved.window != window || restored.person != person || restored.related != forRelated) return null
+        val films = if (forRelated) related else matches?.films ?: return null
+        val target = if (forRelated) relatedIndex else startIndex
         if (films.getOrNull(target)?.id != restored.returnTo ||
             films.getOrNull(target - saved.distance)?.id != saved.first) return null
         return saved
     }
 
-    val startIndex get() = if (request != 0) 0 else
+    val startIndex get() = if (request != 0 || restored?.related == true) 0 else
         matches?.films?.indexOfFirst { it.id == restored?.returnTo }?.coerceAtLeast(0) ?: 0
+    val relatedIndex get() = if (request != 0 || restored?.related != true) 0 else
+        related.indexOfFirst { it.id == restored.returnTo }.coerceAtLeast(0)
+
     val visible get() = current() && (person != null || matches != null)
     val lead get() = matches?.lead ?: "More credits for"
     val title get() = matches?.title ?: name.orEmpty()
@@ -192,63 +226,110 @@ internal class DetailCredits(
         profile = null
         matches = null
         read = DetailRead.Loading
-        entry.detailImages = emptySet()
+        refreshImages()
+        returnRelated = false
         reveal = true
         request++
     }
 
     fun moved() {
         returnFocus = false
-        if (reveal) revealed()
+        if (reveal || returnRelated) revealed()
     }
 
     fun revealed() {
         if (!current()) return
         reveal = false
+        returnRelated = false
         entry.rememberChoice(DetailChoice(origin, person, portrait = portrait))
     }
 
-    suspend fun load() {
+    private suspend fun readPage(query: JsonObject, related: Boolean = false): ConnectionPage? = try {
+        entry.reader.page(entry.scope, query, related)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun status(page: ConnectionPage?, result: DetailMatches?) = when {
+        page == null -> DetailRead.Failed
+        result == null -> DetailRead.Empty
+        else -> DetailRead.Ready
+    }
+
+    // One title read belongs to the visit. Selecting a person can neither
+    // cancel this read nor overwrite the suggestions which came with it.
+    suspend fun loadTitle() {
+        if (!reveal && !returnRelated) delay(180)
+        if (!current()) return
+        val page = readPage(origin, related = true)
+        if (!current()) return
+        featured = page?.forDetails(origin, null)
+        titleRead = status(page, featured)
+        related = page?.relatedFilms(origin, featured).orEmpty()
+        if (person == null) showFeatured()
+    }
+
+    private fun showFeatured() {
+        matches = featured
+        read = titleRead
+        refreshImages()
+    }
+
+    suspend fun load(useTitle: Boolean) {
         val ticket = request
         val id = person
         if (ticket == 0 && restored != null && restored.person != id && current()) {
             entry.rememberChoice(DetailChoice(origin, id))
+        }
+        if (id == null && useTitle) {
+            if (current()) showFeatured()
+            return
         }
         val query = if (id == null) origin else buildJsonObject {
             put("source", buildJsonObject { put("person", id) })
         }
         if (id == null && !reveal) delay(180)
         if (!current() || request != ticket) return
-        val page = try {
-            entry.reader.page(entry.scope, query)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+        val page = readPage(query)
         if (!current() || request != ticket) return
         val result = page?.forDetails(origin, id)
         profile = page?.profile?.takeIf { it.id == id }
         matches = result
-        read = when {
-            page == null -> DetailRead.Failed
-            result == null -> DetailRead.Empty
-            else -> DetailRead.Ready
-        }
-        entry.detailImages = result?.films.orEmpty().mapNotNull { it.art }.toSet()
+        read = status(page, result)
+        refreshImages()
     }
 
-    fun permits(film: DetailFilm) = current() && !entry.visible && matches?.films?.any { it === film } == true &&
+    fun showImages(covers: List<DetailFilm>) {
+        if (!current()) return
+        relatedImages = covers.mapNotNullTo(mutableSetOf()) { it.art }
+        refreshImages()
+    }
+
+    private fun refreshImages() {
+        entry.detailImages = relatedImages + matches?.films.orEmpty().mapNotNull { it.art }
+    }
+
+    fun permits(film: DetailFilm) = current() && !entry.visible &&
+        (matches?.films?.contains(film) == true || film in related) &&
         film.route.libraryId?.let { ContentAccessAuthority.permits(entry.scope, it) } == true
 
     fun open(film: DetailFilm, position: DetailPosition? = null) {
         if (permits(film) && host().open(film.route)) {
-            entry.rememberChoice(DetailChoice(origin, person, film.id, position, portrait))
+            entry.rememberChoice(DetailChoice(origin, person, film.id, position, portrait, related = film in related))
         }
     }
 
     fun save(film: DetailFilm) {
         if (permits(film)) host().save?.invoke(film.route, film.title)
+    }
+
+    fun follow(film: DetailFilm, position: DetailPosition?) {
+        if (film !in related || !permits(film)) return
+        val reason = film.reason?.takeIf { it.isTopic(origin) } ?: return
+        entry.rememberChoice(DetailChoice(origin, person, film.id, position, portrait, related = true))
+        entry.openReason(reason)
     }
 
     fun explore(film: DetailFilm) = entry.openSuggestion(film, this)
@@ -260,7 +341,7 @@ internal class DetailCredits(
 }
 
 @Composable
-internal fun rememberDetailCredits(page: DetailPageModel?): DetailCredits? {
+internal fun rememberDetailCredits(page: DetailPageModel?, related: Boolean = false): DetailCredits? {
     val host = LocalDetailCreditHost.current ?: return null
     if (page == null || page.emptyState != null) return null
     val origin = connectionOrigin(page.route, null) ?: return null
@@ -274,10 +355,12 @@ internal fun rememberDetailCredits(page: DetailPageModel?): DetailCredits? {
     // staying on the same screen. Loading their portrait alone must not
     // restart the query, so key this by identities, not image state.
     val linked = remember(profiles) { profiles.map { rail -> rail.stableKey to rail.items.map { it.personTmdbId } } }
-    val credits = remember(entry, page.stableKey, page.title, linked) {
+    val useTitle = related && (page.kind == DetailPageKind.Movie || page.kind == DetailPageKind.Series)
+    val credits = remember(entry, page.stableKey, page.title, linked, useTitle) {
         DetailCredits(entry, origin, { current }, { profiles }, page.title)
     }
     DisposableEffect(credits) { onDispose(credits::retire) }
-    LaunchedEffect(credits, credits.request) { credits.load() }
+    if (useTitle) LaunchedEffect(credits) { credits.loadTitle() }
+    LaunchedEffect(credits, credits.request) { credits.load(useTitle) }
     return credits
 }

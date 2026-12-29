@@ -32,6 +32,15 @@ data class ConnectionPage(
     val coverage: ConnectionCoverage,
     val authority: ConnectionAuthority,
     val profile: ConnectionProfile? = null,
+    val related: List<RelatedTitle> = emptyList(),
+)
+
+@Serializable
+data class RelatedTitle(
+    val title: String,
+    val subtitle: String,
+    val open: ConnectionLink,
+    val reason: ConnectionAction? = null,
 )
 
 @Serializable
@@ -201,15 +210,19 @@ internal data class ConnectionTrail(
 }
 
 internal class ConnectionReader(private val transport: MediaSearchTransport) {
-    suspend fun page(scope: ServerCacheScope, request: JsonObject): ConnectionPage? {
+    suspend fun page(scope: ServerCacheScope, request: JsonObject, related: Boolean = false): ConnectionPage? {
         val expected = ContentAccessAuthority.snapshot(scope)?.connectionAuthority() ?: return null
         val wire = JsonObject(request + ("expected" to Json.encodeToJsonElement(expected)))
-        val result = transport.connections(scope, wire)
+        val result = if (related) transport.relatedConnections(scope, wire) else transport.connections(scope, wire)
         currentCoroutineContext().ensureActive()
         if (!ContentAccessAuthority.isCurrent(scope)) return null
         if (result is ApiResult.HttpError && (result.code == 403 || result.code == 409)) ContentAccessAuthority.stale(scope)
         val page = (result as? ApiResult.Success)?.data ?: return null
         if (page.authority != expected ||
+            page.related.any { card ->
+                (card.open.id.type != SearchMediaType.Movie && card.open.id.type != SearchMediaType.Series) ||
+                    card.open.route() == null || !ContentAccessAuthority.permits(scope, card.open.library)
+            } ||
             page.groups.any { it.interest?.expected?.let { grant -> grant != expected } == true } ||
             page.groups.any { group -> group.items.any { card ->
                 card.open?.let { it.route() == null || !ContentAccessAuthority.permits(scope, it.library) } == true

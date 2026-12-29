@@ -30,6 +30,8 @@ import java.io.IOException
 interface MediaSearchTransport {
     suspend fun connections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> =
         ApiResult.ServerError("Connections unavailable")
+    suspend fun relatedConnections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> =
+        connections(scope, request)
     suspend fun connectionInterest(scope: ServerCacheScope, change: ConnectionInterest): ApiResult<ConnectionInterest> =
         ApiResult.ServerError("Connections unavailable")
     suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> = ApiResult.ServerError("Discovery is unavailable")
@@ -172,6 +174,10 @@ class OkHttpMediaSearchTransport(
 
     override suspend fun connections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> =
         scopedDiscoveryApi(scope, "/api/v1/discovery/connections", json.encodeToString(request), byteLimit = 1_048_576)
+
+    override suspend fun relatedConnections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> =
+        scopedDiscoveryApi(scope, "/api/v1/discovery/connections", json.encodeToString(request),
+            query = mapOf("related" to "true"), byteLimit = 1_048_576)
 
     override suspend fun connectionInterest(scope: ServerCacheScope, change: ConnectionInterest): ApiResult<ConnectionInterest> =
         scopedDiscoveryApi(scope, "/api/v1/discovery/interests", json.encodeToString(change), byteLimit = 16_384)

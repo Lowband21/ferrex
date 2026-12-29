@@ -201,6 +201,4 @@ internal val DetailRailKind.section: SectionKind
         DetailRailKind.Cast -> SectionKind.CAST
         DetailRailKind.GuestCast -> SectionKind.GUEST_CAST
         DetailRailKind.Crew -> SectionKind.CREW
-        DetailRailKind.Recommendations -> SectionKind.RECOMMENDATIONS
-        DetailRailKind.Similar -> SectionKind.SIMILAR
     }

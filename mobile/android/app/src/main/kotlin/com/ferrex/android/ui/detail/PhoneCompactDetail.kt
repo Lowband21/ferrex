@@ -42,6 +42,7 @@ import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.connections.ConnectionArtwork
 import com.ferrex.android.ui.connections.DetailCredits
 import com.ferrex.android.ui.connections.DetailPortrait
+import com.ferrex.android.ui.connections.DetailRead
 import com.ferrex.android.ui.connections.rememberDetailCredits
 import com.ferrex.android.ui.connections.PhonePoster
 import com.ferrex.android.ui.connections.PosterShape
@@ -107,7 +108,7 @@ internal fun PhoneCompactDetail(
         page.seasonSelector?.let { detailWatchBar(it.actions, emptyList(), BarScope.EPISODES, BarRoom.COMPACT, barWidth) } ?: DetailWatchBar.Empty
     }
     val scroll = composition.listState ?: androidx.compose.foundation.lazy.rememberLazyListState()
-    val credits = rememberDetailCredits(page)
+    val credits = rememberDetailCredits(page, related = true)
     val rails = page.rails.filter { it.items.isNotEmpty() && !(it.kind == DetailRailKind.Seasons && page.seasonSelector != null) }
     val opening = rails.takeWhile { it.kind == DetailRailKind.Seasons || it.kind == DetailRailKind.Episodes ||
         it.kind == DetailRailKind.SiblingEpisodes }.size
@@ -145,6 +146,14 @@ internal fun PhoneCompactDetail(
                 else (target.size + scroll.layoutInfo.mainAxisItemSpacing).coerceAtMost(scroll.layoutInfo.viewportSize.height / 3)
             scroll.animateScrollToItem(creditIndex, -room)
         }
+        credits.revealed()
+    }
+    val relatedIndex = creditIndex - preceding + rails.size + if (credits?.visible == true) 1 else 0
+    LaunchedEffect(credits, credits?.related, credits?.read, relatedIndex) {
+        if (credits == null || !credits.returnRelated || credits.related.isEmpty() ||
+            credits.read == DetailRead.Loading) return@LaunchedEffect
+        val saved = credits.position(scroll.layoutInfo.viewportSize, forRelated = true)
+        scroll.requestScrollToItem(relatedIndex, -(saved?.top ?: offset))
         credits.revealed()
     }
     composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
@@ -301,6 +310,11 @@ internal fun PhoneCompactDetail(
             }
         }
         rails.drop(preceding).forEach { railItem(it) }
+        if (credits != null && credits.current() && credits.related.isNotEmpty()) {
+            item(key = "detail-related") {
+                PhoneRelatedRow(credits, ConnectionArtwork(imageResolutions, imageLoader), scroll, policy.shortHeight)
+            }
+        }
         item(key = "recovery") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp).testTag("phone-detail-details")) { Text(if (expanded) "Hide details" else "Details") }

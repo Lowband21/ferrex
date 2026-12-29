@@ -597,8 +597,6 @@ private fun DetailPageModel.aboutFacts(result: DetailLoadResult?): List<DetailFa
     if (kind == DetailPageKind.Movie || kind == DetailPageKind.Series) subtitle?.takeIf { it.isNotBlank() }?.let { add(DetailFactItem("Tagline", it)) }
     result.genres().takeIf { it.isNotEmpty() }?.let { add(DetailFactItem("Genres", it.joinToString(", "))) }
     addAll(facts.filter { it.value.isNotBlank() && it.label !in setOf("Target file", "TMDB", "TMDB series", "Episode key") })
-    rails.filter { it.kind == DetailRailKind.Recommendations || it.kind == DetailRailKind.Similar }.filter { it.items.isNotEmpty() }
-        .forEach { rail -> add(DetailFactItem(rail.title, rail.items.take(6).joinToString(", ") { it.title })) }
 }
 
 private fun DetailLoadResult?.genres(): List<String> = when (this) {

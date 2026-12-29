@@ -50,6 +50,188 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
         settle()
     }
 
+    private fun RenderedScreen.taggedItem(tag: String) = nodes().single {
+        it.config.getOrNull(SemanticsProperties.TestTag) == tag
+    }
+
+    private fun RenderedScreen.moveBy(tag: String, x: Float = 0f, y: Float = 0f) {
+        requireNotNull(taggedItem(tag).config[SemanticsActions.ScrollBy].action).invoke(x, y)
+        settle()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun aReasonAndItsFilmAreDifferentDestinationsWithOneTitleRead() {
+        val library = CreditLibrary().apply { suggestions = 5 }
+        val owner = library.at
+        library.screen().use { screen ->
+            screen.moveBy("phone-compact-detail", y = 8000f)
+            assertEquals("Cast in both · Willem Dafoe", screen.says("related-reason-0"))
+            screen.picture("related-android-posters")
+            screen.moveBy("phone-compact-detail", y = -8000f)
+            screen.moveBy("phone-compact-detail", y = 920f)
+            screen.chooseDafoe()
+            screen.moveBy("phone-compact-detail", y = 8000f)
+            assertTrue(screen.visible("More like this"))
+            assertTrue(screen.says("related-film-0").orEmpty().contains("The Lighthouse"))
+            assertTrue(screen.says("related-film-1").orEmpty().contains("The Fall"))
+            assertTrue(screen.says("related-film-0").orEmpty().contains("2019 · 109 min"))
+            assertEquals("Cast in both · Willem Dafoe", screen.says("related-reason-0"))
+            assertEquals("Story within a story", screen.says("related-reason-1"))
+            assertEquals(1, library.titleReads)
+            val before = screen.taggedItem("related-film-0").boundsInRoot
+            val reason = screen.taggedItem("related-reason-0").boundsInRoot
+            assertEquals(before.top, screen.taggedItem("related-film-1").boundsInRoot.top, 1f)
+            assertEquals(reason.top, screen.taggedItem("related-reason-1").boundsInRoot.top, 1f)
+            assertTrue(reason.height >= 48 * 3)
+            screen.tap("related-reason-0")
+            assertEquals(library.active.source, library.active.trail?.owner)
+            assertEquals(JsonPrimitive("cast:13"), library.requests.last()["topic"])
+            assertTrue(library.active.visible)
+            assertEquals(owner, library.at)
+            screen.press(KEYCODE_BACK)
+            assertFalse(library.active.visible)
+            assertEquals(before, screen.taggedItem("related-film-0").boundsInRoot)
+            assertEquals(1, library.titleReads)
+            screen.moveBy("related-films", x = 590f)
+            val tag = "related-film-2"
+            val target = screen.taggedItem(tag).boundsInRoot
+            assertTrue(screen.visible("Suggested by TMDB"))
+            assertNull(screen.says("related-reason-2"))
+            assertTrue(screen.says(tag).orEmpty().contains("Spirited Away"))
+            screen.picture("related-android-provider")
+            screen.tap(tag)
+            assertEquals("Spirited Away", library.currentTitle)
+            screen.tap("phone-detail-back")
+            screen.settle()
+            screen.picture("related-android-return")
+            val after = screen.taggedItem(tag).boundsInRoot
+            assertEquals(target.top, after.top, 1f)
+            assertEquals(target.left, after.left, 1f)
+            assertEquals(13L, library.active.detailChoice?.person)
+            assertEquals(3, library.titleReads)
+            val stale = requireNotNull(screen.taggedItem(tag).config[SemanticsActions.OnClick].action)
+            screen.tap(tag)
+            library.suggestions = 0
+            screen.tap("phone-detail-back")
+            screen.moveBy("phone-compact-detail", y = 8000f)
+            stale.invoke()
+            screen.settle()
+            assertEquals(owner, library.at)
+            assertFalse(screen.visible("More like this"))
+            assertTrue(library.saves.isEmpty())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun aLateTitleDoesNotReplaceTheSelectedPersonOrAddASecondRead() {
+        val held = CompletableDeferred<Unit>()
+        val library = CreditLibrary().apply { suggestions = 1; titleWait = held }
+        library.screen().use { screen ->
+            assertEquals(1, library.titleReads)
+            assertFalse(screen.visible("More like this"))
+            screen.chooseDafoe()
+            held.complete(Unit)
+            screen.settle()
+            assertEquals(13L, library.active.detailChoice?.person)
+            assertTrue(screen.visible("Also featuring"))
+            screen.moveBy("phone-compact-detail", y = 8000f)
+            assertTrue(screen.says("related-film-0").orEmpty().contains("The Lighthouse"))
+            assertEquals(1, library.titleReads)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun oneMatchHoldsItsPlaceThroughARealSlideThenOpensFromItsCaption() {
+        val library = CreditLibrary().apply { suggestions = 1 }
+        library.screen().use { screen ->
+            screen.moveBy("phone-compact-detail", y = 8000f)
+            screen.picture("related-android-single")
+            assertTrue(screen.says("related-film-0").orEmpty().contains("The Lighthouse"))
+            assertNull(screen.says("related-film-1"))
+            val start = screen.taggedItem("related-film-0").boundsInRoot
+            fun layout() = listOf("phone-related", "related-caption-0", "related-reason-0")
+                .map { screen.taggedItem(it).boundsInRoot }
+            val before = layout()
+            screen.touch(ACTION_DOWN, start.center.x, start.center.y)
+            screen.advanceFrames(3)
+            assertEquals(start, screen.taggedItem("related-film-0").boundsInRoot)
+            screen.advanceFrames(android.view.ViewConfiguration.getLongPressTimeout() / 16 + 28)
+            // The reversed poster hides the front control during a gesture.
+            // Measure the row and both neighboring controls while it is turned.
+            assertNull(screen.says("related-film-0"))
+            screen.touch(ACTION_MOVE, start.right + 50f, start.center.y)
+            screen.settle()
+            assertEquals(before, layout())
+            screen.picture("related-android-hold")
+            screen.touch(ACTION_UP, start.right + 50f, start.center.y)
+            screen.settle()
+            assertEquals(listOf("The Lighthouse"), library.saves)
+            assertEquals(start, screen.taggedItem("related-film-0").boundsInRoot)
+            assertEquals(before, layout())
+            val label = screen.taggedItem("related-caption-0").boundsInRoot.center
+            screen.touch(ACTION_DOWN, label.x, label.y)
+            screen.advanceFrames(3)
+            screen.touch(ACTION_UP, label.x, label.y)
+            screen.settle()
+            assertEquals("The Lighthouse", library.currentTitle)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-land-xxhdpi")
+    fun landscapeKeepsTheSharedFactBesideItsOwnPoster() {
+        val library = CreditLibrary().apply { suggestions = 5 }
+        library.screen(landscape = true).use { screen ->
+            screen.moveBy("phone-compact-detail", y = 8000f)
+            screen.picture("related-android-wide")
+            for (index in 0..1) {
+                val poster = screen.taggedItem("related-film-$index")
+                val fact = screen.taggedItem("related-reason-$index")
+                assertTrue(fact.boundsInRoot.left >= poster.boundsInRoot.right)
+                assertEquals(fact.size.height.toFloat(), fact.boundsInRoot.height, 1f)
+                assertEquals(poster.size.height.toFloat(), poster.boundsInRoot.height, 1f)
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-port-xxhdpi")
+    fun largeTypePreservesThePosterSlotButRevokingAccessRemovesBothActions() {
+        val library = CreditLibrary().apply { suggestions = 2; missingCover = true }
+        library.screen(narrow = true).use { screen ->
+            screen.moveBy("phone-compact-detail", y = 8000f)
+            // Read the section from its heading, even when the footer
+            // below it can scroll the upper part of the poster out of view.
+            val row = screen.taggedItem("phone-related")
+            if (row.size.height > row.boundsInRoot.height) {
+                screen.moveBy("phone-compact-detail", y = row.boundsInRoot.height - row.size.height - 6f)
+            }
+            assertTrue(screen.visible("More like this"))
+            screen.picture("related-android-large")
+            val owner = library.at
+            val card = screen.taggedItem("related-film-0")
+            val reason = screen.taggedItem("related-reason-0")
+            assertTrue(card.size.height > card.size.width)
+            assertEquals(card.size.height.toFloat(), card.boundsInRoot.height, 1f)
+            assertTrue(reason.boundsInRoot.width > 320f)
+            assertTrue(reason.boundsInRoot.height >= 48 * 3)
+            val save = card.config[SemanticsActions.CustomActions].single { it.label == "Save to collection" }
+            val action = requireNotNull(reason.config[SemanticsActions.OnClick].action)
+            library.allowed = false
+            screen.settle()
+            save.action()
+            action.invoke()
+            screen.settle()
+            assertFalse(library.active.visible)
+            assertTrue(library.saves.isEmpty())
+            assertEquals(owner, library.at)
+            assertFalse(screen.visible("More like this"))
+        }
+    }
+
     @Test
     @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
     fun fromDirectorToCastAndBackThroughAnotherFilmsDetails() {
@@ -272,7 +454,8 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
             screen.select("Done")
             assertTrue(screen.visible("No other titles in your library."))
             screen.tap("clear-credit")
-            assertNull(screen.says("phone-credit-row"))
+            // The person had no matches. The original title still has its featured director.
+            assertTrue(screen.visible("Also directed by"))
         }
     }
 

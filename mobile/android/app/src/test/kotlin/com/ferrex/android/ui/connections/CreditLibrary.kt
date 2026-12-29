@@ -29,11 +29,16 @@ internal class CreditLibrary : MediaSearchTransport {
     private val light = art.libraryCards[7]
     var at by mutableStateOf(hotel.route)
     val caller get() = if (at == hotel.route) "Home" else hotel.title
+    val currentTitle get() = art.libraryCards.single { it.route.mediaId == at.mediaId }.title
     var duplicate = false
     var allowed by mutableStateOf(true)
     var pending: CompletableDeferred<Unit>? = null
     var linked by mutableStateOf(true)
     var many = false
+    var suggestions = 0
+    var titleReads = 0
+    var titleWait: CompletableDeferred<Unit>? = null
+    var missingCover = false
     var failed = false
     var empty = false
     val requests = mutableListOf<JsonObject>()
@@ -55,6 +60,8 @@ internal class CreditLibrary : MediaSearchTransport {
             cast = if (first) listOf(cast(11, "Ralph Fiennes", "M. Gustave"), cast(null, "Tony Revolori", "Zero"),
                 cast(if (linked) 13L else null, "Willem Dafoe", "Jopling"), cast(14, "Saoirse Ronan", "Agatha"))
             else listOf(cast(22, "George Clooney", "Mr. Fox"), cast(13, "Willem Dafoe", "Rat")),
+            recommendations = listOf(DetailRelatedMediaRef(2001, "Unverified from TMDB")),
+            similar = listOf(DetailRelatedMediaRef(2002, null)),
             crew = buildList {
                 add(DetailCrewCredit(15, null, null, "Wes Anderson", "Director", "Directing", null, null, null))
                 if (duplicate) add(DetailCrewCredit(13, null, null, "Willem Dafoe", "Producer", "Production", null, null, null))
@@ -62,6 +69,38 @@ internal class CreditLibrary : MediaSearchTransport {
     }
 
     override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("No search")
+    override suspend fun relatedConnections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> {
+        titleReads++
+        val page = connections(scope, request)
+        if (page !is ApiResult.Success) return page
+        titleWait?.await()
+        if (suggestions == 0 || request["source"] != connectionOrigin(hotel.route, null)?.get("source")) return page
+        val cards = listOf(light, art.libraryCards[8], art.libraryCards[3], art.libraryCards[2], art.libraryCards[1])
+        fun reason(label: String, topic: String) = ConnectionAction(label, buildJsonObject {
+            put("source", request.getValue("source"))
+            put("topic", topic)
+            put("view", "explore")
+        })
+        val titles = (listOf(hotel, fox) + cards.take(suggestions) + light).map { card ->
+            val action = when (card) {
+                light -> reason("Cast in both · Willem Dafoe", "cast:13")
+                art.libraryCards[8] -> reason("Story within a story", "keyword:story within a story")
+                else -> null
+            }
+            val id = SearchMediaId(SearchMediaType.Movie, card.route.mediaId)
+            val minutes = when (card) {
+                light -> 109
+                art.libraryCards[8] -> 117
+                art.libraryCards[3] -> 125
+                else -> null
+            }
+            val timing = listOfNotNull(card.subtitle, minutes?.let { "$it min" }).joinToString(" · ")
+            RelatedTitle(card.title, "Film · $timing",
+                ConnectionLink(id, library, poster = card.imageKey?.iid.takeUnless { missingCover }), action)
+        }
+        return ApiResult.Success(page.data.copy(related = titles))
+    }
+
     override suspend fun connections(scope: ServerCacheScope, request: JsonObject): ApiResult<ConnectionPage> {
         requests.add(request)
         pending?.await()
@@ -76,6 +115,7 @@ internal class CreditLibrary : MediaSearchTransport {
             else -> "Willem Dafoe"
         }
         val posters = when {
+            request["topic"] == JsonPrimitive("cast:13") -> listOf(light, fox)
             person == 11L -> listOf(hotel)
             person == 15L -> listOf(hotel, fox)
             person != null -> listOf(hotel, fox, light, fox)
@@ -87,6 +127,7 @@ internal class CreditLibrary : MediaSearchTransport {
             val minutes = when (card) { hotel -> 100; fox -> 87; else -> 109 }
             val id = SearchMediaId(SearchMediaType.Movie, card.route.mediaId)
             val evidence = when {
+                request["topic"] == JsonPrimitive("cast:13") -> "Cast"
                 person == 15L -> "Director"
                 person != null -> "Cast"
                 many -> "Journey"
@@ -97,6 +138,8 @@ internal class CreditLibrary : MediaSearchTransport {
                 ConnectionLink(id, library, poster = card.imageKey?.iid), listOf(explore))
         }
         val credit = if (many) ConnectionGroup("similarity", "Journey", "A theme suggested by keywords or the synopsis", films, emptyList())
+        else if (request["topic"] == JsonPrimitive("cast:13"))
+            ConnectionGroup("credits", "Willem Dafoe · Cast", "Other titles with this connection", films, emptyList())
         else if (person == null)
             ConnectionGroup("credits", "Wes Anderson · Director", "Shared credit", films, emptyList())
         else ConnectionGroup("credits", "In your library", "Series and episode credits are listed separately.", films, emptyList())

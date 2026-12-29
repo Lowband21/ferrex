@@ -110,6 +110,11 @@ internal class ConnectionEntry(
         connectionOrigin(film.route, null)?.let { start(it, film.art) }
     }
 
+    fun openReason(reason: ConnectionAction) {
+        if (source == null || source["source"] != reason.request["source"]) return
+        start(reason.request, null)
+    }
+
     private fun start(root: JsonObject, cover: ImageRequestKey?, backdrop: ImageRequestKey? = null) {
         if (!current() || visible) return
         if (trails.size >= 6 && frame !in trails) trails.keys.minOrNull()?.let { trails.remove(it) }

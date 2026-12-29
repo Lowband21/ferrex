@@ -89,6 +89,48 @@ class ConnectionsTest {
         }
     }
 
+    @Test fun onlyThePhoneDetailReadRequestsVerifiedRelatedTitles() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val origin = server.url("/gateway/").toString()
+            val scope = verifiedTestScope(origin, user, listOf(library))
+            val grant = ContentAccessAuthority.snapshot(scope)!!.connectionAuthority()
+            val reader = reader(origin)
+            val root = connectionOrigin(MediaRouteArgs(BrowseMediaType.Movie, title, library, BrowseSourceSurface.HomeShelf), null)!!
+            val success = example.replace("SERVER", grant.server)
+            val action = JsonObject(root + ("topic" to JsonPrimitive("cast:13")))
+            fun response(inLibrary: String) = success.replace("\"groups\":", """
+                "related":[{"title":"Local series","subtitle":"Series · 2018",
+                    "open":{"media_id":{"Series":"$series"},"library_id":"$inLibrary"},
+                    "reason":{"label":"Cast in both · Willem Dafoe","request":$action}}],
+                "groups":
+            """)
+            server.enqueue(MockResponse().setBody(response(library)))
+            val film = checkNotNull(reader.page(scope, root, related = true)).related.single()
+            assertEquals("/gateway/api/v1/discovery/connections?related=true", server.takeRequest().path)
+            assertEquals(action, film.reason?.request)
+            assertEquals(series, film.open.route()?.seriesId)
+            assertEquals("Local series", film.title)
+            // An older server can return its ordinary credits with no optional row.
+            server.enqueue(MockResponse().setBody(success))
+            assertTrue(checkNotNull(reader.page(scope, root, related = true)).related.isEmpty())
+            // A mismatched card rejects the whole reply. Only the connection
+            // lifecycle can change the active grant after the stale report.
+            server.enqueue(MockResponse().setBody(response(season)))
+            val reports = mutableListOf<Long>()
+            val previous = ContentAccessAuthority.onStale
+            ContentAccessAuthority.onStale = { reports += it }
+            try {
+                assertNull(reader.page(scope, root, related = true))
+            } finally {
+                ContentAccessAuthority.onStale = previous
+            }
+            assertEquals(listOf(scope.authorizationEpoch), reports)
+            assertTrue(ContentAccessAuthority.isCurrent(scope))
+            assertEquals(3, server.requestCount)
+        }
+    }
+
     @Test fun aboutUsesTheSelectedPersonAndCurrentGrantAcrossBothReads() = runTest {
         MockWebServer().use { server ->
             server.start()
