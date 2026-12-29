@@ -5,6 +5,7 @@ mod bench;
 mod charts;
 mod controls;
 mod frame;
+mod look;
 mod pages;
 mod seam;
 mod security;

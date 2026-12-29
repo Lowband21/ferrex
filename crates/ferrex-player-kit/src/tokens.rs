@@ -4,7 +4,8 @@
 //! into whole logical pixels through [`Kit::px`]. One-pixel lines stay one
 //! pixel at every scale.
 
-use crate::color::{mix, step};
+use crate::color::mix;
+pub use ferrex_design::palette::Shade;
 use ferrex_design::palette::{Palette, Rgb};
 use iced::{Color, Font, Padding, font::Weight};
 use std::sync::{PoisonError, RwLock};
@@ -208,33 +209,6 @@ pub enum Ink {
     OnLead,
 }
 
-/// How far a block of data steps back from the first color. One hue, so a chart
-/// with parts sets them apart by gaps, order and names as well.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Shade {
-    /// The color itself, for what is happening now.
-    Full,
-    /// A first step back.
-    Strong,
-    /// What happened earlier.
-    Quiet,
-    /// A small part of a whole.
-    Deep,
-    /// The smallest part.
-    Faint,
-}
-
-impl Shade {
-    /// Shades for the parts of a whole. Neighbours differ clearly.
-    pub const PARTS: [Self; 5] = [
-        Self::Strong,
-        Self::Full,
-        Self::Deep,
-        Self::Faint,
-        Self::Quiet,
-    ];
-}
-
 /// The colors of words and signs, for styles without a [`Kit`].
 ///
 /// [`Ink`] says what each is for. Inside a component take [`Kit::ink`], which
@@ -286,30 +260,23 @@ pub mod word {
 /// be seen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Lines {
-    mark: Color,
-    live: Color,
-    amount: Color,
+    mark: Rgb,
+    live: Rgb,
+    amount: Rgb,
 }
 
 impl Lines {
     const DRAWN: Self = Self {
-        mark: shown(Palette::DRAWN.first),
-        live: shown(Palette::DRAWN.first),
-        amount: shown(Palette::DRAWN.third),
+        mark: Palette::DRAWN.first,
+        live: Palette::DRAWN.first,
+        amount: Palette::DRAWN.third,
     };
 
     fn of(palette: &Palette) -> Self {
-        let Palette {
-            first,
-            third,
-            pressed,
-            selected,
-            ..
-        } = *palette;
         Self {
-            mark: shown(first.lifted(pressed, 3.0)),
-            live: shown(first.lifted(selected, 4.5)),
-            amount: shown(third.lifted(pressed, 3.0)),
+            mark: palette.mark(),
+            live: palette.live(),
+            amount: palette.amount(),
         }
     }
 }
@@ -400,7 +367,7 @@ impl Kit {
             Ink::Soft => word::soft(),
             Ink::Dim if self.lit => word::dim_lit(),
             Ink::Dim => word::dim(),
-            Ink::Live => self.lines.live,
+            Ink::Live => shown(self.lines.live),
             // It is a fill. As a word on a selected surface it needs light.
             Ink::Lead if self.lit => mix(word::lead(), Color::WHITE, 0.18),
             Ink::Lead => word::lead(),
@@ -413,24 +380,17 @@ impl Kit {
 
     /// The line that marks a selection or the keyboard's place.
     pub fn mark(&self) -> Color {
-        self.lines.mark
+        shown(self.lines.mark)
     }
 
     /// What fills a slider, a switch or the way that something has come.
     pub fn amount(&self) -> Color {
-        self.lines.amount
+        shown(self.lines.amount)
     }
 
     /// A step of the first color for a block of data.
     pub fn shade(&self, shade: Shade) -> Color {
-        let (light, strength) = match shade {
-            Shade::Full => return self.lines.mark,
-            Shade::Strong => (0.77, 1.0),
-            Shade::Quiet => (0.65, 0.82),
-            Shade::Deep => (0.6, 0.85),
-            Shade::Faint => (0.51, 0.65),
-        };
-        step(self.lines.mark, light, strength)
+        shown(shade.of(self.lines.mark))
     }
 
     /// The typeface at a weight.

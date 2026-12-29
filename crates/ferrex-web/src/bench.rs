@@ -1,6 +1,7 @@
 //! The desk in this browser, and what it asks the browser to do.
 
 use crate::{
+    look,
     pages::settings,
     seam::Panes,
     sign_in::{self, State},
@@ -60,7 +61,7 @@ impl Bench {
 
     /// Waits for an answer. It is worth nothing if somebody came or went
     /// meanwhile, and an answer can take minutes on a bad connection.
-    async fn wait<T>(self, answer: impl Future<Output = T>) -> Option<T> {
+    pub async fn wait<T>(self, answer: impl Future<Output = T>) -> Option<T> {
         let visit = *self.visit.peek();
         let answer = answer.await;
         (*self.visit.peek() == visit).then_some(answer)
@@ -74,6 +75,7 @@ impl Bench {
         *self.visit.write() += 1;
         self.keeping_codes.set(false);
         if let State::In(Person { name, access }) = &state {
+            look::welcome(name);
             let place = Place {
                 server: web::host(),
                 person: name.clone(),

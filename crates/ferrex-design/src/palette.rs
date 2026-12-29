@@ -559,6 +559,74 @@ impl Palette {
     };
 }
 
+impl Palette {
+    /// The first color for lines and for blocks of data: what is chosen, where
+    /// the keyboard is, and what runs. Somebody can pick a dark one, and a line
+    /// needs light.
+    pub fn mark(&self) -> Rgb {
+        self.first.lifted(self.pressed, 3.0)
+    }
+
+    /// The first color for words and signs.
+    pub fn live(&self) -> Rgb {
+        self.first.lifted(self.selected, 4.5)
+    }
+
+    /// The third color for sliders, switches and progress.
+    pub fn amount(&self) -> Rgb {
+        self.third.lifted(self.pressed, 3.0)
+    }
+}
+
+/// How far a block of data steps back from the first color. One hue, so a chart
+/// with parts sets them apart by gaps, order and names as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Shade {
+    /// The color itself, for what is happening now.
+    Full,
+    /// A first step back.
+    Strong,
+    /// What happened earlier.
+    Quiet,
+    /// A small part of a whole. It is dark enough for words.
+    Deep,
+    /// The smallest part.
+    Faint,
+}
+
+impl Shade {
+    /// Shades for the parts of a whole. Neighbours differ clearly.
+    pub const PARTS: [Self; 5] = [
+        Self::Strong,
+        Self::Full,
+        Self::Deep,
+        Self::Faint,
+        Self::Quiet,
+    ];
+
+    /// This step of a color: a share of its light and a share of its strength.
+    ///
+    /// Mixed with a dark surface it would turn gray. This way a ramp of one hue
+    /// stays that hue down to its end.
+    pub fn of(self, color: Rgb) -> Rgb {
+        let (light, strength) = match self {
+            Self::Full => return color,
+            Self::Strong => (0.77, 1.0),
+            Self::Quiet => (0.65, 0.82),
+            Self::Deep => (0.6, 0.85),
+            Self::Faint => (0.51, 0.65),
+        };
+        let was = Lch::from(color);
+        Lch {
+            // Of a very light color, the deep step would not be dark any more.
+            light: light * was.light.min(0.86),
+            chroma: strength * was.chroma,
+            ..was
+        }
+        .rgb()
+    }
+}
+
 /// How many tones of a color a wallpaper is painted with.
 pub const PAINTS: usize = 17;
 
@@ -884,6 +952,28 @@ mod tests {
         for dark in [0x000000, 0x103048, 0x960c14].map(Rgb::hex) {
             let lifted = dark.lifted(ground, 4.5);
             assert!((4.5..6.0).contains(&lifted.contrast(ground)));
+        }
+    }
+
+    #[test]
+    fn a_step_back_keeps_the_hue() {
+        let drawn = Palette::DRAWN.mark();
+        let shades = Shade::PARTS.map(|shade| shade.of(drawn).to_string());
+        let ramp = ["#4d8e90", "#85c6c8", "#306566", "#294f50", "#3e7071"];
+        assert_eq!(shades, ramp);
+        for seed in seeds() {
+            let color = seed.color();
+            for shade in Shade::PARTS {
+                let [was, is] = [color, shade.of(color)].map(Lch::from);
+                assert!(is.light <= was.light + 0.002, "{seed:?}: {is:?}");
+                if is.chroma > 0.04 {
+                    let off = apart(is.hue, was.hue).abs();
+                    assert!(off < 6.0, "{seed:?}, {shade:?}: {is:?}");
+                }
+            }
+            let deep = Shade::Deep.of(color);
+            let text = Palette::DRAWN.text.contrast(deep);
+            assert!(text >= 4.5, "{seed:?}: {text}");
         }
     }
 

@@ -161,7 +161,8 @@ phones and televisions have no such setting.
 
 `GET /api/v1/users/me/look` answers with three things:
 
-- `chosen` is what somebody chose, or `null`. Only the desktop app needs it.
+- `chosen` is what somebody chose, or `null`. The desktop app and the console
+  in a browser make all their colors from it. Other apps do not need it.
 - `colors` has every color token of
   [`shipped.json`](../design/tokens/shipped.json) by its name, as `#RRGGBBAA`.
   If nobody has chosen anything, these are the shipped values. Ignore a name

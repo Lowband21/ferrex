@@ -4,17 +4,22 @@ use crate::{
     bench::Bench,
     controls::loading,
     frame::Frame,
+    look,
     sign_in::{SignIn, State},
     web,
 };
-use dioxus::prelude::*;
+use dioxus::{core::spawn_forever, prelude::*};
 use ferrex_console::desk::Message;
+
+/// The seconds until the page asks again how it should look.
+const LOOK_AGAIN: u32 = 60;
 
 /// Everything.
 #[component]
 pub fn App() -> Element {
     let bench = use_context_provider(Bench::new);
     let is_here = move || matches!(&*bench.state.peek(), State::In(_));
+    use_hook(look::recall);
     use_hook(web::follow_the_keyboard);
     use_hook(|| {
         web::ask_before_closing(move || {
@@ -31,6 +36,21 @@ pub fn App() -> Element {
                 bench.act(Message::Tick(web::now()));
             }
             web::sleep(1_000).await;
+        }
+    });
+    // Another person has other colors, and everybody can choose new ones in
+    // the desktop app. Time does not wait for the answer, which may never come.
+    use_future(move || async move {
+        let (mut visit, mut wait) = (None, 0);
+        loop {
+            let now = Some(*bench.visit.peek());
+            let due = now != visit || wait == 0;
+            if due && is_here() && web::is_visible() {
+                spawn_forever(look::follow(bench));
+                (visit, wait) = (now, LOOK_AGAIN);
+            }
+            web::sleep(1_000).await;
+            wait = wait.saturating_sub(1);
         }
     });
     // The server may only just start. Time does not wait for these looks,

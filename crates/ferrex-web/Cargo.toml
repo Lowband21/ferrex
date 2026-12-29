@@ -19,6 +19,7 @@ workspace = true
 dioxus = { version = "0.7.9", default-features = false, features = ["minimal", "web"] }
 ferrex-api-types = { path = "../ferrex-api-types" }
 ferrex-console = { path = "../ferrex-console" }
+ferrex-design = { path = "../ferrex-design" }
 ferrex-settings = { path = "../ferrex-settings" }
 js-sys = "0.3"
 serde.workspace = true
@@ -33,6 +34,7 @@ version = "0.3"
 features = [
   "AddEventListenerOptions",
   "Clipboard",
+  "CssStyleDeclaration",
   "Document",
   "DomRect",
   "Element",
@@ -60,6 +62,5 @@ features = [
 ]
 
 [dev-dependencies]
-ferrex-design.workspace = true
 ferrex-console = { path = "../ferrex-console", features = ["sample"] }
 dioxus-ssr = { version = "0.7.9", default-features = false }

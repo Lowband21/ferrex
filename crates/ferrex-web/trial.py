@@ -40,6 +40,7 @@ KINDS = {
 NOW = 1_798_225_080_000
 OURS = "x-ferrex-console"
 CONNECTIONS = "/api/v1/admin/connections"
+LOOK = "/api/v1/users/me/look"
 # What looks as if it could be pressed, but takes no keyboard. The cells of a table and the
 # row of a library only repeat a button.
 OUT_OF_REACH = """() => {
@@ -246,6 +247,10 @@ class Server(ThreadingHTTPServer):
         # What the account may do, if it is not everything.
         self.rights = None
         self.healthy = False
+        # What somebody has chosen in the desktop app.
+        self.look = None
+        # Who signs in, if it is not the person in the samples.
+        self.person = None
         # The next answer from these paths comes late.
         self.late = {}
 
@@ -306,6 +311,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.tell({"provider": self.server.provider})
         if not self.server.signed_in or self.server.expired:
             return self.answer(401)
+        if path == LOOK:
+            return self.tell({"chosen": self.server.look, "colors": {}, "picture": "0" * 32})
         if path == "/api/v1/auth/security":
             account = {
                 "has_password": True,
@@ -381,6 +388,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.refuse(401, "Invalid credentials")
             self.server.signed_in = self.server.keeps
             person = self.server.sample("api/v1/auth/browser/session")
+            person["name"] = self.server.person or person["name"]
             if self.server.rights is not None:
                 person["access"] = {"everything": False, "rights": self.server.rights}
             return self.tell(person)
@@ -1512,6 +1520,75 @@ def late_answers(page, server, pictures, engine):
     arrive(late, STATUS)
 
 
+def account_colours(page, server, pictures, engine):
+    """The page has the colours that somebody has chosen in the desktop app. It keeps them
+    until another account has others."""
+    def colours():
+        return page.evaluate("""() => {
+            const page = getComputedStyle(document.documentElement);
+            const around = document.querySelector("meta[name=theme-color]").content;
+            return [page.getPropertyValue("--live").trim(), page.getPropertyValue("--track").trim(), around,
+                    getComputedStyle(document.body).backgroundColor];
+        }""")
+
+    def wait_until(is_like, before):
+        page.wait_for_function(
+            f"canvas => getComputedStyle(document.body).backgroundColor {is_like} canvas", arg=before[3])
+
+    server.start()
+    with page.expect_response(lambda answer: LOOK in answer.url):
+        page.goto(server.url)
+    expect(page.get_by_label("Pages")).to_be_visible()
+    usual = colours()
+    assert usual == ["#85c6c8", "#0d171e", "#0d171e", "rgb(10, 17, 23)"], usual
+
+    def look(hue):
+        seed = {"hue": hue, "strength": 60.0, "light": 78.0}
+        return {"colors": {"seed": seed, "pairing": "Opposite", "panels": 100.0}, "wallpaper": 0,
+                "wallpaper_shows": 50.0}
+
+    server.look = look(290.0)
+    with page.expect_response(lambda answer: LOOK in answer.url):
+        load_again(page, server)
+    wait_until("!==", usual)
+    violet = colours()
+    assert violet[1] == violet[2] and not set(violet) & set(usual), violet
+    for name in ("Overview", "Activity", "Settings"):
+        open_page(page, name)
+        page.screenshot(path=pictures / f"{engine}-colours-{name.lower()}.png")
+    page.get_by_role("button", name="Server issues").click()
+    expect(page.get_by_role("dialog", name="Server issues")).to_be_visible()
+    page.screenshot(path=pictures / f"{engine}-colours-issues.png")
+    page.keyboard.press("Escape")
+
+    # The page has them from the start, even without an answer.
+    late = server.hold(LOOK)
+    load_again(page, server)
+    expect(page.get_by_label("Pages")).to_be_visible()
+    assert late.asked.wait(PATIENCE / 1000), "nobody asks for the colours"
+    assert colours() == violet, colours()
+    late.arrives.set()
+
+    # Whoever signs out leaves them there. The next person has the usual ones until the
+    # server says which are theirs.
+    page.get_by_role("button", name="Sign out", exact=True).click()
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    assert colours() == violet, colours()
+    page.screenshot(path=pictures / f"{engine}-colours-sign-in.png")
+    server.look, server.person = look(130.0), "Ben"
+    late = server.hold(LOOK)
+    page.get_by_label("Name").fill("ben")
+    page.get_by_label("Password").fill("right")
+    page.get_by_role("button", name="Sign in").click()
+    wait_until("===", usual)
+    assert colours() == usual, colours()
+    assert late.asked.wait(PATIENCE / 1000), "nobody asks for the colours"
+    late.arrives.set()
+    wait_until("!==", usual)
+    green = colours()
+    assert not set(green) & set(usual + violet), green
+
+
 def account_security(page, server, pictures, engine):
     """A viewer needs no console rights to protect their account."""
     server.start()
@@ -1605,7 +1682,7 @@ def main(console, samples, pictures, artwork=None):
     usual = {"viewport": USUAL, "timezone_id": "Europe/Berlin"}
     large_text = {"viewport": LARGE_TEXT}
     parts = [(first_day, large_text), (account_security, {"viewport": PHONE})]
-    parts += [(part, usual) for part in (visit, libraries, decide, everywhere, connect, beside)]
+    parts += [(part, usual) for part in (visit, libraries, decide, everywhere, connect, beside, account_colours)]
     parts += [(by_keyboard, large_text)]
     parts += [(part, small) for part in (bad_moments, other_form, no_cookies, late_answers)]
     failed = []

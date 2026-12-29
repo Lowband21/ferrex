@@ -415,7 +415,7 @@ fn converter<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
                 .fill(),
             label(kit, one.plays.as_str())
                 .size(Type::Small)
-                .ink(Ink::Soft)
+                .ink(Ink::Text)
                 .fill(),
         ];
         surface(Paint::fill(kit.shade(Shade::Deep)), words)

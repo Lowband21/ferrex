@@ -136,6 +136,27 @@ pub fn remember(name: &str, value: &str) {
     }
 }
 
+/// Gives a color of the style sheet another value.
+pub fn color(name: &str, value: &str) {
+    let set = || -> Option<()> {
+        let page = web_sys::window()?.document()?.document_element()?;
+        let page: HtmlElement = page.dyn_into().ok()?;
+        let name = format!("--{name}");
+        page.style().set_property(&name, value).ok()
+    };
+    set();
+}
+
+/// Colors what a browser draws around the page, as those on phones do.
+pub fn color_around(value: &str) {
+    let set = || -> Option<()> {
+        let document = web_sys::window()?.document()?;
+        let around = document.query_selector("meta[name=theme-color]");
+        around.ok()??.set_attribute("content", value).ok()
+    };
+    set();
+}
+
 /// Sends a request and waits for the answer. If the sign-in has run out, it
 /// goes on with it first.
 pub async fn ask(request: &Request) -> Answer {

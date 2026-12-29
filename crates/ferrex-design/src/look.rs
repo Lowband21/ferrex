@@ -98,9 +98,8 @@ impl Look {
             match Takes::of(name) {
                 Takes::Surface => tint.on(drawn),
                 Takes::Slate => tint.on_slate(drawn),
-                // As light as the desktop app makes them for lines and words.
-                Takes::First => palette.first.lifted(palette.selected, 4.5),
-                Takes::Third => palette.third.lifted(palette.pressed, 3.0),
+                Takes::First => palette.live(),
+                Takes::Third => palette.amount(),
                 Takes::Second => palette.second,
                 Takes::OnSecond => {
                     // A leading action can be light, such as a yellow one.

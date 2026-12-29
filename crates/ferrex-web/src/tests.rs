@@ -1,7 +1,7 @@
 //! Draws every page with a sample household, without a browser. How it looks
 //! and works in one is what `trial.py` finds out.
 
-use crate::{bench::Bench, frame::Frame, seam::Panes, sign_in::State};
+use crate::{bench::Bench, frame::Frame, look, seam::Panes, sign_in::State};
 use dioxus::prelude::*;
 use ferrex_console::{
     access::Access,
@@ -23,6 +23,7 @@ use ferrex_console::{
         settle,
     },
 };
+use ferrex_design::palette::{Palette, Rgb};
 
 /// What somebody may do, and what happens before the console is drawn.
 #[derive(Clone)]
@@ -552,44 +553,67 @@ fn all_rows_of_a_table_are_one_stop_for_tab() {
     assert!(chosen.len() == 2 && chosen.iter().all(leads), "{chosen:?}");
 }
 
-/// The kit of the desktop decides about colours and the width of a row, and
-/// the style sheet of the browser repeats them.
+/// The desktop decides about colours and the width of a row, and the style sheet
+/// of the browser repeats them.
 #[test]
 fn the_browser_has_the_colours_of_the_desktop() {
     let sheet = include_str!("../assets/console.css");
+    let root = sheet.split_once(":root {").unwrap().1;
+    let root = root.split_once('}').unwrap().0;
+    let named = root.lines().filter_map(|line| {
+        let (name, value) = line.trim().strip_prefix("--")?.split_once(": ")?;
+        let is_size = ["edge", "measure", "rest"].contains(&name);
+        let color = || Rgb::read(value.strip_suffix(';').unwrap_or(value));
+        (!is_size).then(|| (name, color().expect(line)))
+    });
+    let named: Vec<_> = named.collect();
+    assert_eq!(named, look::colors(&Palette::DRAWN));
+    // Every other rule takes one of these, so that it changes with them. Only
+    // shadows are black, and white makes a colour lighter.
+    let rules = sheet.replace(root, "");
+    let fixed = fixed_colours(&rules);
+    assert!(fixed.is_empty(), "{fixed:?}");
+    let caught = "a { color: #85c6c8ff; } #b { color: rgba(1, 2, 3, .5); } \
+                  i { fill: oklch(50% .1 200); background: teal; } \
+                  p { color: rgb(1 2 3); background: rgb(0 0 0 / .5); } \
+                  u { color: #0a1; white-space: nowrap; background: #fff; }";
+    let all = ["#85c6c8ff", "rgba(", "oklch(", "teal", "1 2 3)", "#0a1"];
+    assert_eq!(fixed_colours(caught), all);
+
     let kit = include_str!("../../ferrex-player-kit/src/tokens.rs");
-    let palette = ferrex_design::palette::Palette::DRAWN;
-    for (name, value) in [
-        ("well", palette.well),
-        ("canvas", palette.canvas),
-        ("track", palette.track),
-        ("panel", palette.panel),
-        ("raised", palette.raised),
-        ("hover", palette.hover),
-        ("selected", palette.selected),
-        ("pressed", palette.pressed),
-        ("seam", palette.seam),
-        ("seam-strong", palette.seam_strong),
-        ("warm", palette.warm),
-        ("warm-raised", palette.warm_raised),
-        ("warm-seam", palette.warm_seam),
-        ("danger-seam", palette.danger_seam),
-        ("text", palette.text),
-        ("soft", palette.soft),
-        ("dim", palette.dim),
-        ("dim-lit", palette.dim_lit),
-        ("attention", palette.attention),
-        ("danger", palette.danger),
-        ("good", palette.good),
-        ("live", palette.first),
-        ("lead", palette.second),
-    ] {
-        let line = format!("--{name}: {value};");
-        assert!(sheet.contains(&line), "the style sheet lacks {line}");
-    }
     let measure = kit.split_once("MEASURE: f32 = ").unwrap().1;
     let measure = measure.split_once(".0;").unwrap().0;
-    assert!(sheet.contains(&format!("--measure: {measure}px;")));
+    assert!(root.contains(&format!("--measure: {measure}px;")));
+}
+
+/// Every colour that a rule does not take from the names in `:root`, except for
+/// black and white.
+fn fixed_colours(rules: &str) -> Vec<&str> {
+    const FIXED: [&str; 26] = [
+        "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(", "oklab(", "oklch(",
+        "color(", "aqua", "blue", "brown", "cyan", "gold", "gray", "green",
+        "grey", "lime", "navy", "orange", "pink", "purple", "red", "silver",
+        "teal", "yellow",
+    ];
+    let mut found = Vec::new();
+    for rule in rules.split([';', '{', '}']) {
+        let Some((_, value)) = rule.split_once(": ") else {
+            continue;
+        };
+        let words = value.split([' ', ',', ')', '\n']);
+        // The name of a function ends with its bracket.
+        for word in words.flat_map(|word| word.split_inclusive('(')) {
+            let code = word.strip_prefix('#');
+            if code.is_some_and(|code| !["000", "fff"].contains(&code))
+                || FIXED.contains(&word)
+            {
+                found.push(word);
+            }
+        }
+        let shades = value.split("rgb(").skip(1);
+        found.extend(shades.filter(|shade| !shade.starts_with("0 0 0")));
+    }
+    found
 }
 
 /// A console that works in the trial has to work with the rules that the
