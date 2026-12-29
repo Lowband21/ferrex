@@ -1262,7 +1262,8 @@ mod tests {
         let config = AppConfig::new("http://preview-must-not-contact.invalid");
         let preview = DesignPreviewConfig {
             bundle: path.clone(),
-            scenario: PlayerScenario::DesktopMovieDetail,
+            // Start on Home so the preview has a real poster row to resize.
+            scenario: PlayerScenario::DesktopLibraryHome,
             viewport: iced::Size::new(720.0, 1280.0),
             capture_dir: dir.path().to_path_buf(),
             auto_capture: false,
@@ -1299,14 +1300,12 @@ mod tests {
             .carousel_registry
             .get(&ferrex_player_ui::domains::ui::views::virtual_carousel::types::CarouselKey::HomeRow("recently_added_movies".into()))
             .expect("seeded home poster rail");
+        let layout = &state.domains.ui.state.scaled_layout;
+        assert_eq!(home_rail.item_width, layout.poster_width);
         assert_eq!(
-            home_rail.item_width,
-            state.domains.ui.state.scaled_layout.container_width,
-            "virtualized Home stride must follow the rendered poster width"
-        );
-        assert_eq!(
-            home_rail.item_spacing,
-            state.domains.ui.state.scaled_layout.poster_gap
+            home_rail.item_width + home_rail.item_spacing,
+            layout.container_width + layout.poster_gap,
+            "Home keeps the grid's poster spacing between visible covers"
         );
         let plan =
             ferrex_player_ui::domains::ui::views::detail::solve_detail_layout_from_runtime(
@@ -1383,6 +1382,8 @@ mod tests {
         assert_eq!(metadata["viewport"]["width"], 720.0);
         state.design_preview = None;
         ferrex_player_ui::infra::design_preview::set_active(false);
+        // The shared kit keeps the palette separately from the preview flag.
+        ferrex_player_ui::infra::theme::reset_accent();
         use ferrex_player_ui::{
             domains::ui::theme::{self, MediaServerTheme},
             infra::theme::DEFAULT_ACCENT,
@@ -1394,7 +1395,6 @@ mod tests {
                 .primary,
             DEFAULT_ACCENT
         );
-        ferrex_player_ui::infra::theme::reset_accent();
         ferrex_player_ui::infra::shader_widgets::poster::set_text_scale(1.0);
         ferrex_player_ui::infra::shader_widgets::poster::set_hover_scale(
             ferrex_player_ui::infra::constants::layout::animation::HOVER_SCALE,

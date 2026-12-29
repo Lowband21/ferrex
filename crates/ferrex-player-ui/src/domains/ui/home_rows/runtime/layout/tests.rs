@@ -1283,6 +1283,218 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
 }
 
 #[tokio::test]
+async fn desktop_home_reaches_the_edge_and_keeps_controls_inset() {
+    use crate::domains::{
+        settings::update::refresh_scaled_runtime,
+        ui::{
+            interaction_ui::InteractionMessage, library_ui::LibraryUiMessage,
+            messages::UiMessage, update_handlers, views::library::view_library,
+        },
+    };
+    use crate::testing::stage::Stage;
+    use iced::widget::Id;
+
+    let (mut state, server) = desktop_home_pair(vec![]).await;
+    server.join().unwrap();
+    mutate_projection(&mut state, six_by_forty);
+    runtime::initialize(&mut state);
+    let mut stage = Stage::new(1440., 1080.);
+    for (width, scale) in [
+        (1440., 1.),
+        (1920., 1.25),
+        (400., 1.25),
+        (930., 1.25),
+        (930., 1.),
+    ] {
+        if width != stage.size.width {
+            stage.size.width = width;
+            drop(update_handlers::handle_window_resized(
+                &mut state, stage.size,
+            ));
+        }
+        if scale != state.domains.ui.state.scaled_layout.scale {
+            state.domains.ui.state.scaling_context.set_user_scale(scale);
+            refresh_scaled_runtime(&mut state);
+        }
+        let home = snapshot(&state).unwrap();
+        let edge = library_surface::view::content_inset(width, scale);
+        for row in &home.wire().rows[..2] {
+            let key = runtime::row_key(&row.row_key);
+            let rail =
+                state.domains.ui.state.carousel_registry.get(&key).unwrap();
+            let mut bounds = |id| stage.find(view_library(&state), id).unwrap();
+            let clip = bounds(rail.scrollable_id.clone());
+            assert!((clip.x + clip.width - width).abs() < 0.5, "{clip:?}");
+            assert!((rail.viewport_width - clip.width).abs() < 0.5);
+            let next = bounds(Id::from(format!("home-rail-{key:?}-next")));
+            assert!((next.x + next.width - (width - edge)).abs() < 0.5);
+            // Check the visible cover separately from its virtual slot.
+            let first = home.occurrences(row).next().unwrap().0;
+            let artwork = if row.kind == HomeRowKind::ContinueWatching {
+                bounds(desktop_slot_id(&first))
+            } else {
+                bounds(Id::from(format!(
+                    "desktop-home-details:{}",
+                    first.presentation_id()
+                )))
+            };
+            assert!((artwork.x - edge).abs() < 0.5, "{artwork:?}");
+        }
+    }
+    // At 930 px the third wide card starts at x=911, entirely inside the
+    // former right margin. Only those first three backdrops should load.
+    for message in stage.wait(view_library(&state), 16) {
+        if let UiMessage::Library(LibraryUiMessage::HomeRows(
+            runtime::Message::LayoutVisible(report),
+        )) = message
+        {
+            install_desktop_visibility(&mut state, report);
+        }
+    }
+    let demands = image_demands(&state);
+    let home = snapshot(&state).unwrap();
+    for (index, item) in home.wire().rows[0].items.iter().enumerate() {
+        assert_eq!(
+            demands.iter().any(|r| Some(r.iid) == item.backdrop_iid),
+            index < 3,
+            "backdrop {index}"
+        );
+    }
+
+    // The vertical thumb now overlaps the exposed sliver. Dragging it must
+    // scroll Home without activating the card underneath.
+    let x = stage.size.width - 5.;
+    stage.point(view_library(&state), x, 120.);
+    let mut drag = stage.press(view_library(&state));
+    drag.extend(stage.point(view_library(&state), x, 240.));
+    drag.extend(stage.release(view_library(&state)));
+    assert!(drag.iter().any(|m| matches!(m,
+        UiMessage::Interaction(InteractionMessage::HomeScrolled(v))
+            if v.absolute_offset().y > 0.
+    )));
+    assert!(!drag.iter().any(|m| matches!(
+        m,
+        UiMessage::Library(LibraryUiMessage::HomeAction(_))
+    )));
+}
+
+#[tokio::test]
+async fn desktop_home_scroll_ends_at_the_last_cover() {
+    use crate::domains::ui::{update_handlers, views::library::view_library};
+    use crate::testing::stage::Stage;
+    use iced::advanced::widget::operation::scrollable::{
+        AbsoluteOffset, scroll_to,
+    };
+    use iced::widget::Id;
+
+    let (mut state, server) = desktop_home_pair(vec![]).await;
+    server.join().unwrap();
+    mutate_projection(&mut state, |wire| {
+        six_by_forty(wire);
+        wire.rows[1].items.truncate(4);
+        // Draw a real placeholder cover without waiting for a texture.
+        wire.rows[1].items[3].poster_iid = None;
+    });
+    state.domains.settings.display.grid_poster_gap = 15.;
+    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    let home = snapshot(&state).unwrap();
+    let row = &home.wire().rows[1];
+    let key = runtime::row_key(&row.row_key);
+    let last = home.occurrences(row).last().unwrap().0;
+    let cover =
+        Id::from(format!("desktop-home-details:{}", last.presentation_id()));
+
+    // Four 200 px posters at a 245 px stride occupy 935 px. At 970 px
+    // they fit, even though an extra effect margin would overflow.
+    let mut stage = Stage::new(970., 1080.);
+    drop(update_handlers::handle_window_resized(
+        &mut state, stage.size,
+    ));
+    let rail = state.domains.ui.state.carousel_registry.get(&key).unwrap();
+    assert_eq!(rail.max_scroll, 0.);
+    assert!(stage.find(view_library(&state), cover.clone()).is_some());
+
+    stage.size.width = 930.;
+    drop(update_handlers::handle_window_resized(
+        &mut state, stage.size,
+    ));
+    let rail = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get_mut(&key)
+        .unwrap();
+    assert!((rail.max_scroll - 36.).abs() < 0.5);
+    rail.set_scroll_x(rail.max_scroll);
+    let end = scroll_to(
+        rail.scrollable_id.clone(),
+        AbsoluteOffset {
+            x: Some(rail.scroll_x),
+            y: None,
+        },
+    );
+    stage.operate(view_library(&state), end);
+    let check_end = |stage: &mut Stage, state: &State| {
+        let bounds = stage.find(view_library(state), cover.clone()).unwrap();
+        let width = state.domains.ui.state.scaled_layout.poster_width;
+        // Iced rounds scroll translations to the nearest pixel. At 110%
+        // the final offset here is exactly halfway between two pixels.
+        assert!((bounds.width - width).abs() <= 0.5, "{bounds:?}");
+        assert!(
+            (bounds.x + bounds.width - stage.size.width).abs() <= 0.5,
+            "{bounds:?}"
+        );
+        bounds
+    };
+    let bounds = check_end(&mut stage, &state);
+
+    // A correct layout can still draw both overlays behind the artwork.
+    // Compare the same pixels with and without focus and thumb hover so
+    // the test is independent of the current theme.
+    let rest = stage.draw(view_library(&state));
+    stage.operate(
+        view_library(&state),
+        ferrex_player_kit::focus::on::<()>(cover.clone()),
+    );
+    let thumb_x = stage.size.width - 5.;
+    stage.point(view_library(&state), thumb_x, 120.);
+    let active = stage.draw(view_library(&state));
+    let changed = |x: f32, y: f32| {
+        let i = 4 * (y as usize * stage.size.width as usize + x as usize);
+        rest[i..i + 3] != active[i..i + 3]
+    };
+    let edge = stage.size.width - 1.;
+    let height = state.domains.ui.state.scaled_layout.poster_height;
+    assert!(changed(thumb_x, 120.), "thumb is behind the wide card");
+    assert!(
+        changed(edge, bounds.y + height / 2.),
+        "ring is behind the cover"
+    );
+    assert!(
+        !changed(edge, bounds.y + height + 14.),
+        "ring crosses the title"
+    );
+
+    // The same last stop needs a different pixel offset after either
+    // change. The native row must agree even before a scroll callback.
+    stage.size.width = 900.;
+    drop(update_handlers::handle_window_resized(
+        &mut state, stage.size,
+    ));
+    check_end(&mut stage, &state);
+    state.domains.ui.state.scaling_context.set_user_scale(1.1);
+    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    check_end(&mut stage, &state);
+    // Scrolling Home vertically may unmount and rebuild a whole row.
+    stage.reset(stage.size);
+    check_end(&mut stage, &state);
+    state.domains.ui.state.scaling_context.set_user_scale(1.);
+    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    check_end(&mut stage, &state);
+}
+
+#[tokio::test]
 async fn continue_watching_reaches_its_final_card_when_the_window_fits_both_but_the_rail_does_not()
  {
     use crate::domains::ui::{
@@ -1310,7 +1522,9 @@ async fn continue_watching_reaches_its_final_card_when_the_window_fits_both_but_
             iced::Size::new(w, 560.),
         ))
     };
-    resize(&mut state, 1080.);
+    // Two 424 px cards and a 16 px gap fit in the 870 px after the
+    // heading's left margin. A second margin would add a spurious arrow.
+    resize(&mut state, 900.);
     assert_eq!(
         state
             .domains
@@ -1322,9 +1536,9 @@ async fn continue_watching_reaches_its_final_card_when_the_window_fits_both_but_
             .max_scroll,
         0.
     );
-    // Subtracting both insets at this width leaves 840 pixels for 864
-    // pixels of content. The first arrow press must cover the entire gap.
-    resize(&mut state, 900.);
+    // At 870 px the 29 px left margin leaves 841 px. The first arrow
+    // press must reveal the remaining 23 px even after a scale refresh.
+    resize(&mut state, 870.);
     for refresh_scale in [false, true] {
         if refresh_scale {
             crate::domains::settings::update::refresh_scaled_runtime(
@@ -1332,7 +1546,7 @@ async fn continue_watching_reaches_its_final_card_when_the_window_fits_both_but_
             );
         }
         let rail = state.domains.ui.state.carousel_registry.get(&key).unwrap();
-        assert!((rail.max_scroll - 24.).abs() < 0.6);
+        assert!((rail.max_scroll - 23.).abs() < 0.6);
     }
     drop(update_handlers::handle_virtual_carousel_message(
         &mut state,
@@ -1343,7 +1557,7 @@ async fn continue_watching_reaches_its_final_card_when_the_window_fits_both_but_
     else {
         panic!("the last card is still clipped");
     };
-    assert!((target_x - 24.).abs() < 0.6);
+    assert!((target_x - 23.).abs() < 0.6);
 }
 
 #[tokio::test]

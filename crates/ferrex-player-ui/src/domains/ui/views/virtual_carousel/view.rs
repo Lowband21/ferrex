@@ -16,7 +16,6 @@ use crate::infra::constants::virtual_carousel::layout as vcl;
 pub(crate) struct HomeHeader<'a> {
     pub sizes: &'a crate::infra::design_tokens::SizeProvider,
     pub page_inset: f32,
-    pub rail_inset: f32,
     pub info: Option<Element<'a, UiMessage>>,
     pub see_all: Option<Element<'a, UiMessage>>,
     pub disclosure: Option<Element<'a, UiMessage>>,
@@ -33,7 +32,6 @@ pub(crate) fn virtual_carousel_with_header<'a, F>(
     is_active: bool,
     fonts: &crate::infra::design_tokens::FontTokens,
     scaled_layout: &ScaledLayout,
-    viewport_right_reserved_px: f32,
     home: HomeHeader<'a>,
 ) -> Element<'a, UiMessage>
 where
@@ -97,15 +95,6 @@ where
         word::text()
     };
 
-    let viewport_right_reserved_px = viewport_right_reserved_px.max(0.0);
-
-    // Carousels already apply their own "page" padding. When a parent scrollable
-    // reserves layout space on the right (e.g. an embedded vertical scrollbar),
-    // we subtract that reserved space from the carousel's own *right* padding so
-    // the overall inset from the window edge stays stable (and symmetric).
-    let page = home.page_inset;
-    let left_padding = home.rail_inset;
-    let right_padding = (home.rail_inset - viewport_right_reserved_px).max(0.0);
     let arrows = (state.max_scroll > 0.5).then(|| {
         row![
             control(true),
@@ -141,12 +130,7 @@ where
     }
     let header = container(header)
         .width(Length::Fill)
-        .padding(iced::Padding {
-            top: 0.0,
-            right: (page - viewport_right_reserved_px).max(0.),
-            bottom: 0.0,
-            left: page,
-        });
+        .padding([0., home.page_inset]);
 
     // Build windowed row with spacers
     let stride = state.item_width + state.item_spacing;
@@ -212,16 +196,11 @@ where
         .width(Length::Fill)
         .height(Length::Fixed(scaled_layout.row_height));
 
-    // Apply horizontal padding; no additional styling for active state
-    let scroll_padded =
-        container(scroll)
-            .width(Length::Fill)
-            .padding(iced::Padding {
-                top: 0.0,
-                right: right_padding,
-                bottom: 0.0,
-                left: left_padding,
-            });
+    // Keep the heading inset on both sides. The media uses the right
+    // margin to show part of the next cover.
+    let scroll_padded = container(scroll)
+        .width(Length::Fill)
+        .padding(iced::Padding::ZERO.left(home.page_inset));
     let header_spacing = vcl::HEADER_SCROLL_SPACING * scaled_layout.scale;
     let section =
         column![header, Space::new().height(header_spacing), scroll_padded]

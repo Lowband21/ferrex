@@ -30,18 +30,16 @@ pub(crate) fn media_action<'a>(
     artwork_action(content, message, scale, id, ring, binding(None))
 }
 
-/// A card of the desktop, remembered in the same way. Its caption lies flush
-/// with its artwork, so the ring goes around both and follows the corner of
-/// the cover.
+/// A desktop card and its caption share a focus stop. The caller knows
+/// whether there is room for a ring outside the artwork.
 pub(crate) fn media_card<'a>(
     content: impl Into<Element<'a, UiMessage>>,
     message: UiMessage,
     scale: f32,
     id: impl Into<Id>,
     menu: Option<DesktopMenu>,
-    corner: f32,
+    ring: Ring,
 ) -> Element<'a, UiMessage> {
-    let ring = Ring::Around { corner };
     artwork_action(content, message, scale, id, ring, binding(menu))
 }
 

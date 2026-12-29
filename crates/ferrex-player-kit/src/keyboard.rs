@@ -70,6 +70,14 @@ pub enum Ring {
         /// How round the artwork is.
         corner: f32,
     },
+    /// Inside the cover at the top of a card. The caption below it remains
+    /// part of the same keyboard stop, with no stroke across its text.
+    Cover {
+        /// Height of the cover in logical pixels, excluding its caption.
+        height: f32,
+        /// How round the cover is.
+        corner: f32,
+    },
     /// As the control itself wants it.
     Outline(FocusOutline),
 }
@@ -409,6 +417,19 @@ impl<Message: Clone + 'static>
                 // Around a square it stays square.
                 let corner = if corner > 0.0 { corner + gap } else { 0.0 };
                 paint::ring_round(renderer, bounds.expand(gap), &kit, corner);
+            }
+            Ring::Cover { height, corner } => {
+                use iced::advanced::Renderer as _;
+                let cover = iced::Rectangle {
+                    height: height.min(bounds.height),
+                    ..bounds
+                };
+                // The poster can draw in a shader layer of its own.
+                if let Some(visible) = cover.intersection(viewport) {
+                    renderer.with_layer(visible, |renderer| {
+                        paint::ring_round(renderer, cover, &kit, corner);
+                    });
+                }
             }
             Ring::Outline(outline) => {
                 outline.draw(renderer, bounds, self.scale)

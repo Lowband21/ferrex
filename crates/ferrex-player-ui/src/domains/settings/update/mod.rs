@@ -260,8 +260,8 @@ fn refresh_carousel_instances(state: &mut State) {
         .as_ref()
         .is_some_and(|p| p.bundle.is_some());
     let detail = layout_for_state(state, DetailArtAspect::Poster);
-    let home_widths =
-        crate::domains::ui::home_rows::runtime::resized_viewports(state);
+    let home_width =
+        crate::domains::ui::home_rows::runtime::rail_viewport(state);
     for key in state.domains.ui.state.carousel_registry.keys() {
         if let Some(carousel) =
             state.domains.ui.state.carousel_registry.get_mut(&key)
@@ -299,10 +299,11 @@ fn refresh_carousel_instances(state: &mut State) {
                     carousel.item_spacing = layout.poster_gap;
                 }
             }
-            let width = home_widths
-                .get(&key)
-                .copied()
-                .unwrap_or_else(|| state.window_size.width.max(1.0));
+            let width = if matches!(key, CarouselKey::HomeRow(_)) {
+                home_width
+            } else {
+                state.window_size.width.max(1.0)
+            };
             carousel.update_dimensions(width);
         }
     }

@@ -165,28 +165,16 @@ pub fn vertical(state: &State) -> Range<f32> {
     };
     top..top + height
 }
-fn rail_viewport(state: &State, kind: HomeRowKind) -> f32 {
-    let inset = super::view::rail_inset(state, kind);
-    let reserved =
-        crate::infra::constants::grid::VERTICAL_SCROLLBAR_RESERVED_WIDTH;
-    (state.window_size.width - inset - inset.max(reserved)).max(1.)
-}
 
-/// During resize and scale changes Iced may send no scroll event at all,
-/// especially when a row was previously a perfect fit. Use the same insets
-/// as the individual row until its next measured viewport arrives.
-pub(crate) fn resized_viewports(
-    state: &State,
-) -> std::collections::HashMap<CarouselKey, f32> {
+/// Iced may send no scroll event after a resize or scale change, especially
+/// for a row that used to fit. Every desktop row runs from the heading's
+/// left inset to the window edge until its measured viewport arrives.
+pub(crate) fn rail_viewport(state: &State) -> f32 {
+    let width = state.window_size.width;
     if state.interface_mode.is_tenfoot() {
-        return Default::default();
+        return width.max(1.);
     }
-    layout::snapshot(state)
-        .into_iter()
-        .flat_map(|snapshot| snapshot.wire().rows.iter())
-        .filter(|row| !row.hidden)
-        .map(|row| (row_key(&row.row_key), rail_viewport(state, row.kind)))
-        .collect()
+    (width - super::view::page_inset(state)).max(1.)
 }
 
 pub fn initialize(state: &mut State) {
@@ -291,10 +279,7 @@ pub fn initialize(state: &mut State) {
             .state
             .carousel_registry
             .get(&spec.key.carousel)
-            .map_or_else(
-                || rail_viewport(state, spec.kind),
-                |vc| vc.viewport_width,
-            );
+            .map_or_else(|| rail_viewport(state), |vc| vc.viewport_width);
         let total = spec.total;
         let metrics = super::view::row_geometry(state, spec.kind);
         let channel_scrollable = (channels::slot_count(state, &spec.key.query)

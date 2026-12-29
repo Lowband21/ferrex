@@ -3,6 +3,7 @@ use iced::{Size, Task, window};
 use crate::domains::metadata::demand_planner::DemandSnapshot;
 use crate::domains::ui::shell_ui::Scope;
 use crate::domains::ui::views::detail::{DetailArtAspect, layout_for_state};
+use crate::domains::ui::views::virtual_carousel::CarouselKey;
 use crate::{domains::ui::messages::UiMessage, state::State};
 
 fn record_main_window_size(state: &mut State, size: Size) {
@@ -175,15 +176,15 @@ pub fn handle_window_resized(state: &mut State, size: Size) -> Task<UiMessage> {
     // foreground-stage width until Iced reports the exact scroll viewport.
     let carousel_keys = state.domains.ui.state.carousel_registry.keys();
     let detail_width = detail_rail_viewport_width(state, size.width.max(1.0));
-    let home_widths =
-        crate::domains::ui::home_rows::runtime::resized_viewports(state);
+    let home_width =
+        crate::domains::ui::home_rows::runtime::rail_viewport(state);
     {
         let reg = &mut state.domains.ui.state.carousel_registry;
         for key in &carousel_keys {
             let viewport_width = if key.is_detail_rail() {
                 detail_width
-            } else if let Some(width) = home_widths.get(key) {
-                *width
+            } else if matches!(key, CarouselKey::HomeRow(_)) {
+                home_width
             } else {
                 size.width.max(1.0)
             };

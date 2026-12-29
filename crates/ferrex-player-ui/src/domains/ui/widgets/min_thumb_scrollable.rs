@@ -59,16 +59,11 @@ struct ScrollbarConfig {
 impl Default for ScrollbarConfig {
     fn default() -> Self {
         Self {
-            // Slightly slimmer than `iced` defaults (10px) so the home page
-            // scrollbar does not feel oversized relative to the UI.
+            // Slightly slimmer than the 10px Iced default.
             rail_width: 8.0,
             margin: 0.0,
             scroller_width: 6.0,
-            // By default we keep the inner scrollbar floating so the widget's
-            // layout behavior matches upstream `iced` `Scrollable` defaults.
-            //
-            // Some views (e.g. Home) opt into an embedded scrollbar (spacing = 0)
-            // so the scrollbar area is reserved and does not overlap content.
+            // Match Iced's floating scrollbar unless a caller reserves space.
             embedded_spacing: None,
         }
     }
@@ -669,21 +664,24 @@ where
 
         let rail_style = overlay_rail_style(theme, style, status)
             .or_else(|| overlay_rail_style(theme, &fallback_style, status));
-
-        if let Some((mut quad, background)) = rail_style {
-            quad.bounds = geom.rail_bounds;
-            renderer.fill_quad(quad, background);
-        }
-
         let scroller_style = overlay_scroller_style(theme, style, status)
             .or_else(|| overlay_scroller_style(theme, &fallback_style, status));
 
-        let Some((mut quad, background)) = scroller_style else {
+        // Home artwork can fill the entire track. Put the thumb in its own
+        // layer so Iced cannot batch its quad behind a nested carousel.
+        let Some(clip) = viewport.intersection(&geom.total_bounds) else {
             return;
         };
-
-        quad.bounds = geom.overlay_scroller_bounds;
-        renderer.fill_quad(quad, background);
+        renderer.with_layer(clip, |renderer| {
+            if let Some((mut quad, background)) = rail_style {
+                quad.bounds = geom.rail_bounds;
+                renderer.fill_quad(quad, background);
+            }
+            if let Some((mut quad, background)) = scroller_style {
+                quad.bounds = geom.overlay_scroller_bounds;
+                renderer.fill_quad(quad, background);
+            }
+        });
     }
 
     fn tag(&self) -> iced::advanced::widget::tree::Tag {

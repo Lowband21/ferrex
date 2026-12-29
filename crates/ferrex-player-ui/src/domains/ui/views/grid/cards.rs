@@ -14,7 +14,7 @@ use crate::{
         views::{
             grid::macros::parse_hex_color, virtual_carousel::types::CarouselKey,
         },
-        widgets::image_for::ImageFor,
+        widgets::{image_for::ImageFor, keyboard_action::Ring},
     },
     infra::shader_widgets::poster::{
         PosterInstanceKey, PosterOwner, animation::AnimationBehavior,
@@ -848,12 +848,18 @@ fn poster_card<'a>(
         metadata,
         grid.scale,
     );
+    let ring = Ring::Around {
+        corner: ferrex_player_kit::picture::corner(iced::Size::new(
+            grid.poster_width,
+            grid.poster_width * 1.5,
+        )),
+    };
     container(card_text::poster(
         art,
         label,
         grid.poster_width,
         grid.scale,
-        Some((target, open, menu)),
+        Some((target, open, menu, ring)),
     ))
     .padding(iced::Padding::ZERO.top(top))
     .center_x(grid.container_width)

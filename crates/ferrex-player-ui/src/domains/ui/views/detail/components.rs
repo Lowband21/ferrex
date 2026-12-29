@@ -12,7 +12,7 @@ use crate::{
         },
         widgets::image_for::{ImageFor, image_for},
         widgets::keyboard_action::{
-            keyboard_action_with_id, media_action, media_card,
+            Ring, keyboard_action_with_id, media_action, media_card,
         },
     },
     infra::design_tokens::SizeProvider,
@@ -3412,7 +3412,12 @@ fn view_media_rail_item(
             format!("rail-{}-{}", rail.stable_key, item.stable_id),
             None,
             // The keyboard ring also encloses the name and the role.
-            picture::corner(Size::new(metrics.card_width, metrics.card_height)),
+            Ring::Around {
+                corner: picture::corner(Size::new(
+                    metrics.card_width,
+                    metrics.card_height,
+                )),
+            },
         )
     } else {
         content

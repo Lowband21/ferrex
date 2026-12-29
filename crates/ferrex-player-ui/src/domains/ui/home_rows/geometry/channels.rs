@@ -7,6 +7,7 @@ use crate::{
             runtime::{channels, layout as home_layout},
         },
         messages::UiMessage,
+        views::virtual_carousel::VirtualCarouselState,
     },
     state::State,
 };
@@ -27,28 +28,31 @@ pub fn observe<'a>(
     slots: Vec<(ChannelSlot, Id)>,
     inner: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
-    observer(state, slots, Vec::new(), false, inner)
+    observer(state, slots, Vec::new(), None, inner)
 }
 pub(in crate::domains::ui::home_rows) fn observe_desktop<'a>(
     state: &State,
     slots: Vec<(ChannelSlot, Id)>,
     media: Vec<(home_layout::OccurrenceKey, Id)>,
+    rails: Vec<&'a VirtualCarouselState>,
     inner: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
-    observer(state, slots, media, true, inner)
+    observer(state, slots, media, Some(rails), inner)
 }
 fn observer<'a>(
     state: &State,
     slots: Vec<(ChannelSlot, Id)>,
     media: Vec<(home_layout::OccurrenceKey, Id)>,
-    desktop: bool,
+    desktop_rails: Option<Vec<&'a VirtualCarouselState>>,
     inner: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
     let context = channels::visibility_context(state);
-    let media_context = desktop
+    let media_context = desktop_rails
+        .is_some()
         .then(|| home_layout::desktop_visibility_context(state))
         .flatten();
-    if context.is_none() && media_context.is_none() {
+    let rails = desktop_rails.unwrap_or_default();
+    if context.is_none() && media_context.is_none() && rails.is_empty() {
         return inner;
     }
     let slots = slots
@@ -66,6 +70,7 @@ fn observer<'a>(
         .collect();
     Element::new(Observer {
         inner,
+        rails,
         slots,
         context,
         media,
@@ -74,13 +79,21 @@ fn observer<'a>(
 }
 struct Observer<'a> {
     inner: Element<'a, UiMessage>,
+    rails: Vec<&'a VirtualCarouselState>,
     slots: Vec<(ChannelSlot, Id)>,
     context: Option<channels::VisibilityContext>,
     media: Vec<(home_layout::OccurrenceKey, Id)>,
     media_context: Option<home_layout::DesktopVisibilityContext>,
 }
+struct RailPosition {
+    id: Id,
+    stride: f32,
+    end: f32,
+    x: f32,
+}
 #[derive(Default)]
 struct Observed {
+    rails: Vec<RailPosition>,
     published: Option<(channels::VisibilityKey, channels::VisibilityGeometry)>,
     media_published: Option<(
         home_layout::DesktopVisibilityKey,
@@ -231,6 +244,9 @@ impl Observer<'_> {
         shell: &mut Shell<'_, UiMessage>,
         viewport: &Rectangle,
     ) {
+        if self.context.is_none() && self.media_context.is_none() {
+            return;
+        }
         let ids = self
             .slots
             .iter()
@@ -315,11 +331,51 @@ impl Widget<UiMessage, Theme, Renderer> for Observer<'_> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.inner.as_widget_mut().layout(
+        let node = self.inner.as_widget_mut().layout(
             &mut tree.children[0],
             renderer,
             limits,
-        )
+        );
+        // Iced keeps pixels, but Home retains a card index and a possibly
+        // shorter final step. Restore it on mount or a change of geometry,
+        // before measuring visible artwork. Leave ordinary scrolling alone.
+        let previous = &mut tree.state.downcast_mut::<Observed>().rails;
+        previous.truncate(self.rails.len());
+        for (i, rail) in self.rails.iter().enumerate() {
+            let current = RailPosition {
+                id: rail.scrollable_id.clone(),
+                stride: rail.item_width + rail.item_spacing,
+                end: rail.max_scroll,
+                x: rail.scroll_x,
+            };
+            let restore = if let Some(old) = previous.get_mut(i) {
+                let changed = old.id != current.id
+                    || (old.x != current.x
+                        && (old.stride != current.stride
+                            || old.end != current.end));
+                *old = current;
+                changed
+            } else {
+                previous.push(current);
+                rail.scroll_x > 0.
+            };
+            if restore {
+                let mut scroll = operation::scrollable::scroll_to(
+                    rail.scrollable_id.clone(),
+                    operation::scrollable::AbsoluteOffset {
+                        x: Some(rail.scroll_x),
+                        y: None,
+                    },
+                );
+                self.inner.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    Layout::new(&node),
+                    renderer,
+                    &mut scroll,
+                );
+            }
+        }
+        node
     }
     fn draw(
         &self,

@@ -1,9 +1,10 @@
 //! Width-aware native captions. The retained Iced tree keeps the shaped
 //! paragraph when a poster changes texture, hover or watch progress.
 use crate::domains::ui::{
-    messages::UiMessage, widgets::keyboard_action::media_card,
+    messages::UiMessage,
+    widgets::keyboard_action::{Ring, media_card},
 };
-use ferrex_player_kit::{picture, word};
+use ferrex_player_kit::word;
 use iced::{
     Color, Element, Font, Length, Rectangle, Size,
     advanced::{
@@ -142,6 +143,7 @@ pub(crate) fn poster<'a>(
         iced::widget::Id,
         UiMessage,
         crate::domains::ui::menu::DesktopMenu,
+        Ring,
     )>,
 ) -> Element<'a, UiMessage> {
     use iced::widget::button;
@@ -149,7 +151,7 @@ pub(crate) fn poster<'a>(
     let card = |caption: Element<'a, UiMessage>| {
         column![image, caption].width(width).spacing(8. * scale)
     };
-    let Some((id, open, menu)) = details else {
+    let Some((id, open, menu, ring)) = details else {
         return card(caption).into();
     };
     let caption = button(caption)
@@ -168,8 +170,7 @@ pub(crate) fn poster<'a>(
             },
             ..Default::default()
         });
-    let corner = picture::corner(Size::new(width, width * 1.5));
-    media_card(card(caption.into()), open, scale, id, Some(menu), corner)
+    media_card(card(caption.into()), open, scale, id, Some(menu), ring)
 }
 
 /// Visible lines never exceed the caller's budget. The outer card reserves

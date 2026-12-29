@@ -1,4 +1,9 @@
-//! Existing native carousel/poster composition fed by bounded Home identities.
+//! Desktop Home lines up the first cover with its heading. Only the controls
+//! keep a right margin. A glimpse of the next cover at the window edge shows
+//! that the row scrolls. At the final stop the last cover meets that edge.
+//!
+//! Keep the loading preview, `runtime::rail_viewport` and the native scrollable
+//! at the same width. It determines which images load and how far Next moves.
 use super::{ChannelAction, ChannelSlot, channel_card};
 use super::{
     actions::{self, Action},
@@ -19,7 +24,8 @@ use crate::{
             virtual_carousel,
         },
         widgets::{
-            image_for::ImageFor, keyboard_action::keyboard_action_with_id,
+            image_for::ImageFor,
+            keyboard_action::{Ring, keyboard_action_with_id},
             min_thumb_scrollable,
         },
     },
@@ -59,6 +65,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         .into();
     };
     let sizes = &state.domains.ui.state.size_provider;
+    let inset = page_inset(state);
     let kit = &sizes.kit();
     let retry: UiMessage =
         LibraryUiMessage::HomeRows(Message::RetryLayout).into();
@@ -74,6 +81,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         .width(Length::Fill);
     let mut channels = Vec::new();
     let mut media = Vec::new();
+    let mut rails = Vec::new();
     let mut rows = snapshot
         .wire()
         .rows
@@ -103,6 +111,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
             if let Some(carousel) =
                 state.domains.ui.state.carousel_registry.get(&key)
             {
+                rails.push(carousel);
                 channels.extend(
                     slots.iter().map(|slot| (slot.clone(), slot.widget_id())),
                 );
@@ -154,7 +163,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                             let x = index as f32
                                 * (carousel.item_width + carousel.item_spacing)
                                 - carousel.scroll_x;
-                            if x < state.window_size.width
+                            if x < carousel.viewport_width
                                 && x + carousel.item_width > 0.0
                             {
                                 CardDisplay::Initial
@@ -186,11 +195,9 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                     ),
                     &sizes.font,
                     &carousel_layout,
-                    grid_constants::VERTICAL_SCROLLBAR_RESERVED_WIDTH,
                     virtual_carousel::view::HomeHeader {
                         sizes,
-                        page_inset: page_inset(state),
-                        rail_inset: rail_inset(state, section.kind),
+                        page_inset: inset,
                         info,
                         see_all,
                         disclosure,
@@ -257,7 +264,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         }
         content = content.push(
             container(status)
-                .padding([0.0, page_inset(state)])
+                .padding([0.0, inset])
                 .height(measured.height),
         );
     }
@@ -265,6 +272,8 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         Some(TabState::Home(home)) => home.focus.scrollable_id.clone(),
         _ => Id::unique(),
     };
+    // Float the vertical thumb over the artwork. An embedded track would
+    // shorten every horizontal viewport, even when the thumb is hidden.
     let scroll = min_thumb_scrollable(
         content,
         state
@@ -280,11 +289,10 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         grid_constants::VERTICAL_SCROLLBAR_SCROLLER_WIDTH as f32,
         0.0,
     )
-    .embed_scrollbar(0.0)
     .width(Length::Fill)
     .height(Length::Fill)
     .into();
-    geometry::observe_desktop(state, channels, media, scroll)
+    geometry::observe_desktop(state, channels, media, rails, scroll)
 }
 pub(super) fn row_geometry(
     state: &State,
@@ -359,25 +367,11 @@ fn source_channel_card<'a>(
         )
     }
 }
-fn page_inset(state: &State) -> f32 {
+pub(super) fn page_inset(state: &State) -> f32 {
     library_surface::view::content_inset(
         state.window_size.width,
         state.domains.ui.state.size_provider.scale,
     )
-}
-/// Centre the poster in its existing effect padding. Its visible left edge
-/// lines up with wide artwork and the section heading.
-pub(super) fn rail_inset(state: &State, kind: HomeRowKind) -> f32 {
-    let layout = &state.domains.ui.state.scaled_layout;
-    let padding = if matches!(
-        kind,
-        HomeRowKind::ContinueWatching | HomeRowKind::Channels
-    ) {
-        0.
-    } else {
-        (layout.container_width - layout.poster_width).max(0.) / 2.
-    };
-    (page_inset(state) - padding).max(0.)
 }
 
 /// Existing wide/reflection and portrait geometry, independently of Channels.
@@ -401,12 +395,15 @@ pub(in crate::domains::ui) fn layout_card_geometry(
             gap: 16.0 * scale,
         }
     } else {
+        // Keep the grid's stride, putting its effect padding between covers.
+        // Home uses tight artwork bounds. Including padding on the ends
+        // would shift the first cover and let Next scroll past the last one.
         SurfaceGeometry {
             columns: 1,
-            card_width: layout.container_width,
+            card_width: layout.poster_width,
             card_height: layout.row_height,
             row_height: layout.row_height + 16.0 * layout.scale,
-            gap: layout.poster_gap,
+            gap: layout.poster_gap + 2. * layout.h_animation_padding,
         }
     }
 }
@@ -510,7 +507,12 @@ fn poster_card<'a>(
             "desktop-home-details:{}",
             occurrence.presentation_id()
         ));
-        (id, message, menu)
+        // At either end of the row an outer focus ring would be clipped.
+        let ring = Ring::Cover {
+            height: layout.poster_height,
+            corner: layout.corner_radius,
+        };
+        (id, message, menu, ring)
     });
     let artwork = mouse_area(image.artwork(true))
         .on_enter(InteractionMessage::MediaHovered(poster.clone()).into())
@@ -532,8 +534,8 @@ fn poster_card<'a>(
         layout.scale,
         target,
     ))
-    .padding(ui.size_provider.scale(4.))
-    .center_x(geometry.card_width)
+    .padding([ui.size_provider.scale(4.), 0.])
+    .width(geometry.card_width)
     .height(geometry.card_height)
     .into()
 }

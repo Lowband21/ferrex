@@ -165,6 +165,9 @@ pub(super) fn install_with_api(
             .collect(),
     );
     api.set_all_library_indices_fixture(indices);
+    // The Home preset replaces the bootstrap stub with its own catalogue.
+    // Settings in this preview must still use the same isolated service.
+    state.domains.settings.api_service = api.clone();
     state.api_service = api;
     state.domains.ui.state.tenfoot_home.focus_id = None;
     ferrex_player_ui::domains::ui::home_rows::install_preview_rows(state, rows);

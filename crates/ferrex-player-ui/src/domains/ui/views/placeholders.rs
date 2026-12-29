@@ -73,7 +73,14 @@ pub(crate) fn page_view<'a, M: 'a>(
         state.window_size.width,
         sizes.scale,
     );
-    container(body).padding([sizes.scale(20.), inset]).into()
+    // Home draws from the first visible cover to the window edge.
+    // Browse centers its grid inside both page margins.
+    let home = matches!(page, Page::Home);
+    let mut padding = iced::Padding::from([sizes.scale(20.), inset]);
+    if home {
+        padding.right = 0.;
+    }
+    container(body).padding(padding).clip(home).into()
 }
 
 pub(crate) fn card<'a, M: 'a>(
@@ -147,16 +154,20 @@ impl<M> canvas::Program<M> for Preview {
         bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        if bounds.width < 1. || bounds.height < 1. {
+        if !bounds.width.is_finite() || bounds.width < 1. || bounds.height < 1.
+        {
             return vec![];
         }
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let home = matches!(self.page, Page::Home);
         let scale = self.scale;
         let gap = 16. * scale;
         // Only what stands for a cover is round.
         let corner = |width, height| picture::corner(Size::new(width, height));
         let mut block = |x: f32, y: f32, w: f32, h: f32, corner: f32, color| {
-            let w = w.min(bounds.width - x);
+            // The Home viewport cuts through the next cover. Rounding the
+            // shortened shape would give a partial cover a false right edge.
+            let w = if home { w } else { w.min(bounds.width - x) };
             let h = h.min(bounds.height - y);
             if w > 0. && h > 0. {
                 frame.fill(
@@ -230,7 +241,6 @@ impl<M> canvas::Program<M> for Preview {
                 }
             }
             Page::Home | Page::Browse(_) => {
-                let home = matches!(self.page, Page::Home);
                 let mode = if let Page::Browse(mode) = self.page {
                     mode
                 } else {
@@ -263,9 +273,10 @@ impl<M> canvas::Program<M> for Preview {
                     let columns = if self.tile.is_some() {
                         1
                     } else if home {
-                        (bounds.width / (width + grid.gap).max(1.))
-                            .ceil()
-                            .min(24.) as usize
+                        // Even a wide window at a small scale must show the
+                        // next partial cover, just like the loaded row.
+                        (bounds.width / (width + grid.gap).max(1.)).ceil()
+                            as usize
                     } else {
                         grid.columns.min(24)
                     };
@@ -407,9 +418,14 @@ mod tests {
         let theme = MediaServerTheme::theme_for_state(&state, None);
         let output =
             std::env::var_os("FERREX_RENDER_DIR").map(std::path::PathBuf::from);
-        for (w, h) in [(320, 240), (960, 600)] {
+        for (w, h, scale) in [(3744, 480, 0.5), (320, 240, 1.), (960, 600, 1.)]
+        {
             let size = Size::new(w as f32, h as f32);
             state.window_size = size;
+            state.domains.ui.state.scaling_context.set_user_scale(scale);
+            crate::domains::settings::update::refresh_scaled_runtime(
+                &mut state,
+            );
             for (name, view) in [
                 ("access", super::super::auth::connecting(&state)),
                 ("profiles", super::super::auth::loading_people(&state)),
@@ -422,6 +438,9 @@ mod tests {
                 ("collections", page_view(&state, Page::Collections)),
                 ("channels", page_view(&state, Page::Channels)),
             ] {
+                if scale < 1. && name != "home" {
+                    continue;
+                }
                 renderer.reset(iced::Rectangle::with_size(size));
                 let mut ui = UserInterface::build(
                     view,
@@ -466,6 +485,22 @@ mod tests {
                         > 100,
                     "empty preview {name} at {w}x{h}"
                 );
+                if name == "home" {
+                    // These widths cut through artwork. The half-scale
+                    // poster is beyond the first 24 columns.
+                    let at_edge = |y: f32| {
+                        let i = ((y * scale) as u32 * w + w - 1) as usize * 4;
+                        assert_ne!(
+                            &pixels[i..i + 3],
+                            &pixels[..3],
+                            "{w} at {y}"
+                        );
+                    };
+                    at_edge(160.);
+                    if h > 240 {
+                        at_edge(550.);
+                    }
+                }
                 if let Some(dir) = &output {
                     image::save_buffer_with_format(
                         dir.join(format!("{name}-{w}.png")),
