@@ -50,7 +50,7 @@ final class DetailPageController {
     }
 }
 
-/// A page's or a season's actions where Rust's watch bar puts them on a phone
+/// A page's actions where Rust's watch bar puts them on a phone
 /// (`watchBar`, as on Android): the primary start as the main control, Save and
 /// the watch toggle as icons, retries as recoverable notices, and everything
 /// else behind the overflow menu. Every action is placed exactly once.
@@ -79,6 +79,21 @@ struct DetailActionLayout: Hashable, Sendable {
                   save: bar.inline.first(where: { $0.place == .save }).map(action),
                   watchToggle: bar.inline.first(where: { $0.place == .toggle }).map(action),
                   retries: bar.retries.map(action), overflow: bar.more.map(action))
+    }
+
+    /// Keep Rust's list order. A retry or the exact same enabled start only needs one place.
+    static func seasonMenu(_ actions: [DetailAction], targets: DetailPlayTargets, series: DetailShownActions) -> Self {
+        let bar = watchBar(controls: actions.map { .action(kind: $0.kind, enabled: $0.isEnabled) }, scope: .episodes, room: .compact)
+        func action(_ slot: BarSlot) -> DetailAction { actions[Int(slot.index)] }
+        let choices = (watchBarList(bar: bar) + bar.retries).map(action).filter { choice in
+            if choice.role == .retry { return !series.layout.retries.contains { $0.kind == choice.kind } }
+            guard choice.role == .primary, choice.isEnabled, let start = series.layout.primary, start.isEnabled,
+                  case .play(let subject, let position, _) = choice.effect,
+                  case .play(let seriesSubject, let seriesPosition, _) = start.effect, position == seriesPosition,
+                  let episode = targets[subject] else { return true }
+            return episode.subject != series.targets[seriesSubject]?.subject
+        }
+        return Self(primary: nil, save: nil, watchToggle: nil, retries: [], overflow: choices)
     }
 
     /// Every placed action, for checks that nothing is dropped or doubled.

@@ -2,21 +2,19 @@ import SwiftUI
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
-/// A page's or a season's watch controls: what Play does first, then Save and
+/// The page's watch controls: what Play does first, then Save and
 /// the watch toggle as icons, then the overflow menu. Labels, availability and
 /// places are Rust's (`DetailActionLayout`); a tap carries the revision it was
 /// rendered at.
 struct DetailActionBar: View {
     let shown: DetailShownActions
-    /// The page's own bar; a season's is quieter.
-    var prominent = true
     let activate: (DetailAction, DetailShownActions) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 if let primary = shown.layout.primary {
-                    DetailPrimaryButton(action: primary, tint: prominent ? DetailPalette.play : DetailPalette.accent) {
+                    DetailPrimaryButton(action: primary) {
                         activate(primary, shown)
                     }
                 }
@@ -47,7 +45,6 @@ struct DetailActionBar: View {
 /// The primary start: an icon and Rust's label, no box.
 struct DetailPrimaryButton: View {
     let action: DetailAction
-    var tint = DetailPalette.play
     let tap: () -> Void
 
     var body: some View {
@@ -60,7 +57,7 @@ struct DetailPrimaryButton: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            .foregroundStyle(action.isEnabled ? tint : DetailPalette.muted)
+            .foregroundStyle(action.isEnabled ? DetailPalette.play : DetailPalette.muted)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -95,22 +92,15 @@ struct DetailIconButton: View {
 /// Start over, Clear progress, Undo and the like, in the bar's order.
 struct DetailOverflowMenu: View {
     let actions: [DetailAction]
+    var season: String? = nil
     let tap: (DetailAction) -> Void
 
     var body: some View {
         Menu {
-            ForEach(actions, id: \.kind) { action in
-                Button(role: action.role == .destructive ? .destructive : nil) {
-                    tap(action)
-                } label: {
-                    if let reason = action.disabledReason {
-                        Text(action.label.en)
-                        Text(reason)
-                    } else {
-                        Text(action.label.en)
-                    }
-                }
-                .disabled(!action.isEnabled)
+            if let season {
+                Section(season) { choices }
+            } else {
+                choices
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -119,6 +109,20 @@ struct DetailOverflowMenu: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(watchBarMoreLabel().en)
+        .accessibilityLabel(season.map { "\($0) options" } ?? watchBarMoreLabel().en)
+    }
+
+    private var choices: some View {
+        ForEach(actions, id: \.kind) { action in
+            Button(role: action.role == .destructive ? .destructive : nil) {
+                tap(action)
+            } label: {
+                Text(action.label.en)
+                if let reason = action.disabledReason {
+                    Text(reason)
+                }
+            }
+            .disabled(!action.isEnabled)
+        }
     }
 }

@@ -41,7 +41,7 @@ final class DetailPageModel {
     private(set) var actions = DetailShownActions.none
     /// Rust's recovery actions; taps carry `actions.revision` (one view).
     private(set) var recovery: [DetailAction] = []
-    /// The selected season's Play, from its own controller.
+    /// The selected season's menu, from its own controller.
     private(set) var seasonActions = DetailShownActions.none
     /// Content rails in Rust's section order, each with Rust's activation.
     private(set) var rails: [DetailRail] = []
@@ -150,8 +150,9 @@ final class DetailPageModel {
         rails = Self.ordered(plan.content.rails, view?.sections ?? [])
         if let selector = plan.content.seasons {
             season.show(selector.facts)
-            seasonActions = DetailShownActions(revision: season.revision, layout: DetailActionLayout(
-                actions: (season.view?.actions ?? []).map { Self.labeled($0, selector.targets) }, scope: .episodes),
+            let choices = (season.view?.actions ?? []).map { Self.labeled($0, selector.targets) }
+            seasonActions = DetailShownActions(revision: season.revision,
+                layout: .seasonMenu(choices, targets: selector.targets, series: actions),
                 targets: selector.targets, watchTarget: selector.watchTarget)
         } else {
             seasonActions = .none
@@ -311,6 +312,8 @@ final class DetailPageModel {
 
     /// A tap on one of the shown season's own controls as rendered (`shown`).
     func activateSeason(_ action: DetailAction, in shown: DetailShownActions) async {
+        // Two seasons can project identical facts and share a Rust revision.
+        guard shown == seasonActions, shown.layout.overflow.contains(action) else { return }
         for effect in season.activate(action.kind, shownAt: shown.revision) {
             await perform(effect, shown: shown)
         }

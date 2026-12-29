@@ -180,7 +180,8 @@ final class DetailPageModelTests: XCTestCase {
         await model.load()
         XCTAssertEqual(model.actions.layout.primary?.label.en, "Resume S1 E3 · 10:00")
         XCTAssertEqual(model.actions.layout.overflow.map(\.label.en), ["Start series over"])
-        XCTAssertEqual(model.seasonActions.layout.primary?.label.en, "Resume S1 E3 · 10:00")
+        XCTAssertNil(model.seasonActions.layout.primary)
+        XCTAssertEqual(model.seasonActions.layout.overflow.map(\.label.en), ["Start season over"])
         XCTAssertEqual(model.watchSummary?.message, "2 of 5 watched · 1 in progress")
         XCTAssertEqual(model.rails.prefix(2).map(\.kind), [.seasons, .episodes])
         XCTAssertEqual(model.rails.prefix(2).map(\.activation), [.openDetail, .openDetail])
@@ -203,10 +204,12 @@ final class DetailPageModelTests: XCTestCase {
             .series(F.seriesItem, SeriesSelection(season: F.season2Key, episode: nil), .open, harness.navigator.caller),
         ])
         XCTAssertEqual(model.content?.seasons?.selected, F.season2Key)
-        XCTAssertEqual(model.seasonActions.layout.primary?.label.en, "Play S2 E1")
+        XCTAssertEqual(model.actions.layout.primary, primary)
+        XCTAssertNil(model.seasonActions.layout.primary)
+        XCTAssertEqual(model.seasonActions.layout.overflow.map(\.label.en), ["Play S2 E1"])
         XCTAssertEqual(model.rails.first { $0.kind == .episodes }?.items.map(\.id), [F.episodeKey(2, 1), F.episodeKey(2, 2)])
 
-        let seasonPlay = try XCTUnwrap(model.seasonActions.layout.primary)
+        let seasonPlay = try XCTUnwrap(model.seasonActions.layout.overflow.first)
         await model.activateSeason(seasonPlay, shownAt: model.seasonActions.revision)
         XCTAssertEqual(harness.playback.requests.last?.target, .media(media: F.episodeKey(2, 1), progress: .absent))
         XCTAssertEqual(harness.playback.requests.last?.start, .saved)
@@ -222,17 +225,83 @@ final class DetailPageModelTests: XCTestCase {
         let model = harness.model(F.seriesItem)
         await model.load()
         let shown = model.seasonActions
-        XCTAssertEqual(shown.layout.watchToggle?.label.en, "Mark season watched")
-        XCTAssertEqual(shown.layout.overflow.map(\.label.en), ["Start season over", "Mark season unwatched"])
+        XCTAssertEqual(model.actions.layout.watchToggle?.label.en, "Mark series watched")
+        XCTAssertEqual(model.actions.layout.overflow.map(\.label.en), ["Start series over", "Mark series unwatched"])
+        XCTAssertNil(shown.layout.watchToggle)
+        XCTAssertEqual(shown.layout.overflow.map(\.label.en), ["Start season over", "Mark season watched", "Mark season unwatched"])
 
         await model.activateSeason(try XCTUnwrap(shown.layout.overflow.first), in: shown)
         let first = ProgressRow(positionMs: 0, durationMs: nil, completed: true, pendingMutation: false)
         XCTAssertEqual(harness.playback.requests.map(\.target), [.media(media: F.episodeKey(1, 1), progress: .recorded(row: first))])
         XCTAssertEqual(harness.playback.requests.map(\.start), [.fromBeginning])
-        await model.activateSeason(try XCTUnwrap(shown.layout.watchToggle), in: shown)
+        await model.activateSeason(try XCTUnwrap(shown.layout.overflow.first { $0.kind == .markWatched }), in: shown)
         XCTAssertEqual(harness.watch.performed, [
             PerformedWatch(command: .markWatched, target: .season(F.season1Key, series: F.seriesKey)),
         ])
+    }
+
+    @MainActor
+    func testSeasonMenuFollowsTheSelectionEvenWhenTheActionsHaveTheSameRevision() async throws {
+        var watch = F.seriesWatch
+        watch.bulk = true
+        watch.series?.seasons[0] = DetailWatchCounts(watched: 0, total: 2)
+        let record = DetailRecord.series(F.series(), seasons: F.seasons, episodes: .available(F.episodes + [F.episode(0, 2)]))
+        let harness = DetailHarness([.loaded(record, freshness: .fresh)], watch: watch)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        model.selectSeason(F.season2Key)
+        let previous = model.seasonActions
+        model.selectSeason(F.specialsKey)
+        let current = model.seasonActions
+        XCTAssertEqual(current.revision, previous.revision)
+        XCTAssertEqual(model.content?.seasons?.selectedLabel, "Specials")
+        XCTAssertEqual(current.layout.overflow.map(\.label.en), ["Play S0 E1", "Mark season watched", "Mark season unwatched"])
+        for action in previous.layout.overflow {
+            await model.activateSeason(action, in: previous)
+        }
+        XCTAssertTrue(harness.playback.requests.isEmpty)
+        XCTAssertTrue(harness.watch.performed.isEmpty)
+        await model.activateSeason(try XCTUnwrap(current.layout.overflow.first), in: current)
+        XCTAssertEqual(harness.playback.requests.first?.subject.media, F.episodeKey(0, 1))
+        await model.activateSeason(try XCTUnwrap(current.layout.overflow.last), in: current)
+        XCTAssertEqual(harness.watch.performed, [
+            PerformedWatch(command: .markUnwatched, target: .season(F.specialsKey, series: F.seriesKey)),
+        ])
+    }
+
+    @MainActor
+    func testMissingSeasonProgressOffersOneRetryWhereItIsNeeded() async throws {
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: F.seriesWatch)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        model.selectSeason(F.specialsKey)
+        let shown = model.seasonActions
+        XCTAssertTrue(model.actions.layout.retries.isEmpty)
+        let retry = try XCTUnwrap(shown.layout.overflow.first { $0.kind == .retryWatch })
+        let reads = harness.watch.reads
+        harness.watch.current = DetailWatchSnapshot(availability: .unavailable(message: "Watch service offline"))
+        await model.activateSeason(retry, in: shown)
+        XCTAssertEqual(harness.watch.reads, reads + 1)
+        XCTAssertEqual(model.actions.layout.retries.map(\.kind), [.retryWatch])
+        XCTAssertFalse(model.seasonActions.layout.all.contains { $0.kind == .retryWatch })
+        XCTAssertEqual(model.seasonActions.layout.overflow.map(\.kind), [.playFromBeginning])
+    }
+
+    @MainActor
+    func testDifferentSeasonResumeRemainsInTheMenu() async throws {
+        var watch = F.seriesWatch
+        watch.progress[F.episodeKey(2, 1)] = DetailProgress(positionSeconds: 600, durationSeconds: 2400)
+        watch.series?.episodes[F.episodeKey(2, 1)] = .inProgress
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: watch)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        model.selectSeason(F.season2Key)
+        XCTAssertEqual(model.actions.layout.primary?.label.en, "Resume S1 E3 · 10:00")
+        let shown = model.seasonActions
+        XCTAssertEqual(shown.layout.overflow.map(\.label.en), ["Resume S2 E1 · 10:00", "Start season over"])
+        await model.activateSeason(try XCTUnwrap(shown.layout.overflow.first), in: shown)
+        XCTAssertEqual(harness.playback.requests.first?.subject.media, F.episodeKey(2, 1))
+        XCTAssertEqual(harness.playback.requests.first?.start, .at(seconds: 600))
     }
 
     @MainActor

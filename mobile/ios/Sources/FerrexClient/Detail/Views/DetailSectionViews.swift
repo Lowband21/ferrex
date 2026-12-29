@@ -76,8 +76,7 @@ struct DetailParentLinks: View {
     }
 }
 
-/// A series page's seasons as underlined tabs, with the selected season's own
-/// controls under them.
+/// Keep the selected season's options beside the tabs when the tabs scroll.
 struct DetailSeasonPicker: View {
     let selector: DetailSeasonSelector
     let actions: DetailShownActions
@@ -86,43 +85,55 @@ struct DetailSeasonPicker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // The selected tab already names the season.
+        HStack(spacing: 8) {
             if selector.seasons.count <= 1 {
                 DetailSectionTitle(text: selector.selectedLabel)
+                Spacer(minLength: 0)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 20) {
-                        ForEach(selector.seasons) { chip in
-                            Button { select(chip.id) } label: {
-                                VStack(spacing: 6) {
-                                    Text(chip.label)
-                                        .font(.subheadline.weight(chip.selected ? .semibold : .regular))
-                                        .foregroundStyle(chip.selected ? DetailPalette.text : DetailPalette.muted)
-                                    if let badge = chip.badge {
-                                        Text(badge)
-                                            .font(.caption2)
-                                            .foregroundStyle(DetailPalette.muted)
-                                    }
-                                    Rectangle()
-                                        .fill(DetailPalette.accent)
-                                        .frame(height: 2)
-                                        .opacity(chip.selected ? 1 : 0)
-                                }
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(chip.label)
-                            .accessibilityValue(chip.badge ?? "")
-                            .accessibilityAddTraits(chip.selected ? .isSelected : [])
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 20) {
+                            ForEach(selector.seasons) { chip in tab(chip).id(chip.id) }
                         }
                     }
+                    .onChange(of: selector.selected, initial: true) { _, selected in
+                        proxy.scrollTo(selected, anchor: .center)
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selector.selected)
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selector.selected)
             }
-            DetailActionBar(shown: actions, prominent: false, activate: activate)
+            if !actions.layout.overflow.isEmpty {
+                DetailOverflowMenu(actions: actions.layout.overflow, season: selector.selectedLabel) {
+                    activate($0, actions)
+                }
+                .id(selector.selected)
+            }
         }
+    }
+
+    private func tab(_ chip: DetailSeasonChip) -> some View {
+        Button { select(chip.id) } label: {
+            VStack(spacing: 6) {
+                Text(chip.label)
+                    .font(.subheadline.weight(chip.selected ? .semibold : .regular))
+                    .foregroundStyle(chip.selected ? DetailPalette.text : DetailPalette.muted)
+                if let badge = chip.badge {
+                    Text(badge)
+                        .font(.caption2)
+                        .foregroundStyle(DetailPalette.muted)
+                }
+                Rectangle()
+                    .fill(DetailPalette.accent)
+                    .frame(height: 2)
+                    .opacity(chip.selected ? 1 : 0)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(chip.label)
+        .accessibilityValue(chip.badge ?? "")
+        .accessibilityAddTraits(chip.selected ? .isSelected : [])
     }
 }
 
