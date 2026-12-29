@@ -591,6 +591,11 @@ fn takeover_is_explicit_and_required_occurrences_survive_reordering() {
     assert!(tune(ChannelTune::Resume).is_err());
     assert!(tune(ChannelTune::Exit).is_err());
     assert!(tune(ChannelTune::TakeOver).is_ok());
+    let claim = tune(ChannelTune::AcquireIdle).unwrap();
+    let body = claim.request(&grant()).unwrap().body.unwrap();
+    let wire: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(wire["command"]["kind"], "acquire_idle");
+    assert_eq!(wire["command"]["channel_id"], card.id);
     mode.on_this_device = true;
     let mut r = fixture(false);
     r["session"]["session"]["revision"] = json!(3);

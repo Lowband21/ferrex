@@ -424,17 +424,25 @@ internal class ChannelFeatureAdapter(
         edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + option.mediaId, option.mediaId to origin))
     }
     /** Success reports local admission, never HTTP acknowledgement or observed native playback. */
-    suspend fun playLocal(fence: ChannelFeatureFence, shown: ChannelFeatureReadModel? = null): ApiResult<Unit> {
+    suspend fun playLocal(fence: ChannelFeatureFence, shown: ChannelFeatureReadModel? = null,
+        admission: ChannelAdmission = ChannelAdmission.Local): ApiResult<Unit> {
         val plan = synchronized(lock) {
             if (!accepts(fence)) null else {
                 val owned = runtime.readState()
                 val state = controller.admittedState()
                 val model = channelFeatureReadModel(state, form.value, names.values.toList(), owned, identityResolver, now())
                 model.board?.takeIf { it.localPlay.action != null && (shown == null || model.samePlaybackAs(shown)) }
-                    ?.let { it to owned }
+                    ?.let { Triple(it, owned, model.playbackMode) }
             }
         } ?: return ApiResult.HttpError(409, "Current channel action is unavailable")
         val model = plan.first; val outgoing = plan.second.ownedContext
+        val choice = if (admission == ChannelAdmission.ConfirmedMove) {
+            val confirmed = shown?.board?.localPlay?.move
+                ?: return ApiResult.HttpError(409, "The move needs confirmation.")
+            ChannelPlayChoice.Move(confirmed)
+        } else ChannelPlayChoice.Play
+        if (model.playChoices.admission(admission == ChannelAdmission.AcquireIdle, choice) != admission)
+            return ApiResult.HttpError(409, "Playback changed. Check this channel again.")
         if (model.localPlay.action == ChannelLocalPlayAction.RetryRefusedLaunch) {
             val refused = plan.second.refusedLaunchContext ?: return ApiResult.HttpError(409, "Channel retry is no longer current")
             return if (runtime.retryRefusedLaunch(refused)) ApiResult.Success(Unit)
@@ -448,21 +456,23 @@ internal class ChannelFeatureAdapter(
             return runtime.switchChannel(outgoing, target)
         }
         val accepted = synchronized(lock) {
-            if (!accepts(fence)) false else when (model) {
+            if (!accepts(fence)) false
+            else if (model.localPlay.action == ChannelLocalPlayAction.CheckOtherDevice || model.localPlay.action == ChannelLocalPlayAction.TakeOver)
+                controller.claimSelection(fence, plan.third, admission)
+            else when (model) {
                 is ChannelBoardReadModel.Finite -> when (model.localPlay.action) {
                     ChannelLocalPlayAction.Start -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Start(model.definition.id))
-                    ChannelLocalPlayAction.TakeOver -> controller.finite(fence.binding, model.definition.id, FiniteCommand.TakeOver(model.definition.id))
                     ChannelLocalPlayAction.Resume -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Resume(model.definition.id))
                     ChannelLocalPlayAction.Switch -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Switch(model.definition.id))
                     else -> false
                 }
                 is ChannelBoardReadModel.Personal -> when (model.localPlay.action) {
                     ChannelLocalPlayAction.Start -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Start(model.definition.id))
-                    ChannelLocalPlayAction.TakeOver -> controller.personal(fence.binding, model.definition.id, PersonalCommand.TakeOver(model.definition.id))
                     ChannelLocalPlayAction.Resume -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Resume(model.definition.id))
                     ChannelLocalPlayAction.Switch -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Switch(model.definition.id))
                     ChannelLocalPlayAction.RetryCurrent -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id, PersonalCommand.RetryCurrent(it)) } ?: false
-                    ChannelLocalPlayAction.Together, ChannelLocalPlayAction.RetryRefusedLaunch, null -> false
+                    ChannelLocalPlayAction.Together, ChannelLocalPlayAction.CheckOtherDevice, ChannelLocalPlayAction.TakeOver,
+                    ChannelLocalPlayAction.RetryRefusedLaunch, null -> false
                 }
             }
         }

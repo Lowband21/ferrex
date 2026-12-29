@@ -2,29 +2,51 @@ package com.ferrex.android.core.channels
 
 import com.ferrex.android.core.collections.ChannelProgress
 
-/** The guide offers the same primary choice on a phone and on TV. An
- * existing device lease only requires confirmation for the separate start. */
-internal class ChannelPlayChoices(private val progress: ChannelProgress?, val elsewhere: Boolean) {
+/** Carry the gesture itself through admission. A late change to the board must
+ * never turn Play on my own into permission to move another player. */
+internal sealed interface ChannelPlayChoice {
+    data object Play : ChannelPlayChoice
+    data object Solo : ChannelPlayChoice
+    data class Move(val offer: ChannelMoveOffer) : ChannelPlayChoice
+}
+
+/** Home, phone and TV all use the local half of the same join-first decision.
+ * A local reply never grants permission to displace a live player. */
+internal class ChannelPlayChoices(private val progress: ChannelProgress?, val elsewhere: Boolean,
+    val move: ChannelMoveOffer? = null) {
     val shared get() = progress == ChannelProgress.Shared
-    val individual get() = progress == ChannelProgress.Individual
-    val confirmPrimary get() = elsewhere && progress == null
+    val individual get() = !shared
     val primary get() = when {
         shared -> "Play together"
-        individual && elsewhere -> "Join playback"
+        elsewhere -> "Play channel"
         else -> null
     }
-    val separate get() = if (elsewhere) "Move playback here" else "Play on my own"
-    val explanation get() = progress?.explanation
+    val separate get() = if (move != null) "Move playback here" else "Play on my own"
+    val canSeparate get() = individual && (progress != null || move != null)
+    fun allows(choice: ChannelPlayChoice) = when (choice) {
+        ChannelPlayChoice.Play -> true
+        ChannelPlayChoice.Solo -> canSeparate && move == null
+        is ChannelPlayChoice.Move -> canSeparate && move == choice.offer
+    }
+    val explanation get() = move?.let { "Can’t join " + it.source + ". Try Play again or move playback here." }
+        ?: progress?.explanation
+    val confirmation get() = (move?.source ?: "Playback on the other device") +
+        " will stop. This channel will start here from its saved position."
 
-    // A local reply means there was no group to join. Only an explicit
-    // separate start can take another screen's individual session.
-    fun canStartLocally(alone: Boolean) = !shared && (!individual || !elsewhere || alone)
+    fun admission(idle: Boolean, choice: ChannelPlayChoice = ChannelPlayChoice.Play): ChannelAdmission? = when {
+        shared || !allows(choice) -> null
+        !elsewhere -> ChannelAdmission.Local
+        idle -> ChannelAdmission.AcquireIdle
+        choice is ChannelPlayChoice.Move -> ChannelAdmission.ConfirmedMove
+        else -> null
+    }
 
     fun playLabel(model: ChannelBoardReadModel): String {
         val finite = model as? ChannelBoardReadModel.Finite
         return primary ?: when (model.localPlay.action) {
             ChannelLocalPlayAction.Together -> "Play together"
-            ChannelLocalPlayAction.TakeOver -> if (elsewhere) separate else "Switch here"
+            ChannelLocalPlayAction.CheckOtherDevice -> "Play channel"
+            ChannelLocalPlayAction.TakeOver -> "Switch here"
             ChannelLocalPlayAction.Start ->
                 if (finite?.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
             ChannelLocalPlayAction.Switch -> "Switch channel"
@@ -36,7 +58,7 @@ internal class ChannelPlayChoices(private val progress: ChannelProgress?, val el
 }
 
 internal val ChannelBoardReadModel.playChoices get() =
-    ChannelPlayChoices(board.access?.channel_progress, localPlay.reason == "channel_playback_owned_by_another_device")
+    ChannelPlayChoices(board.access?.channel_progress, localPlay.action == ChannelLocalPlayAction.CheckOtherDevice, localPlay.move)
 
 /** Artwork and series names can arrive while the player opens. Match the
  * original authorized summary and occurrence, independent of display metadata. */
@@ -52,12 +74,12 @@ internal fun ChannelHomeReadState.matchesHomePlayback(expected: ChannelHomeReadK
 
 /** A card is an invitation to read the channel. Starting a different
  * delivery or moving playback here requires a new choice on its board. */
-internal fun ChannelFeatureReadModel.canPlayFromHome(card: ChannelHomeCardPresentation): Boolean {
+internal fun ChannelFeatureReadModel.canPlayFromHome(card: ChannelHomeCardPresentation, idle: Boolean = false): Boolean {
     val model = board ?: return false
     val mode = playbackMode ?: return false
     val device = fence?.binding?.deviceId ?: return false
     if (model.board.channelId != card.channelId || model.localPlay.action == null || model.playChoices.shared ||
-        mode.active_channel_id != null && mode.device_id != device) return false
+        mode.active_channel_id != null && mode.device_id != device && !idle) return false
     return when (model) {
         is ChannelBoardReadModel.Finite -> {
             val run = model.session ?: return false

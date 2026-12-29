@@ -141,7 +141,15 @@ internal class AndroidConnectedPlaybackRoot(
 
     /** True means admission on the retained service scope; controller/service facts settle playback. */
     fun playChannelLocal(fence: ChannelFeatureFence): Boolean = dispatchChannel(fence, nextTurn = false)
-    fun playChannelAlone(fence: ChannelFeatureFence): Boolean = dispatchChannel(fence, nextTurn = false, alone = true)
+    fun playChannelChoice(fence: ChannelFeatureFence, choice: ChannelPlayChoice): Boolean =
+        dispatchChannel(fence, nextTurn = false, choice = choice)
+    private fun offerMove(model: ChannelFeatureReadModel) {
+        val mode = model.playbackMode ?: return
+        val fence = model.fence ?: return
+        val screen = mode.device_id?.let(host.channelDeviceName)
+        channels.offerMove(fence, mode, screen)
+    }
+
     /** Home summaries identify a target; the normal board read and runtime owner still admit Play. */
     fun playHomeChannel(expected: com.ferrex.android.core.channels.ChannelHomeReadKey,
         card: com.ferrex.android.core.channels.ChannelHomeCardPresentation, callerCurrent: () -> Boolean,
@@ -158,7 +166,7 @@ internal class AndroidConnectedPlaybackRoot(
                 !it.recoveryRestored || it.pending != null || it.sending
             }) return false
         if (remote.party.offer(com.ferrex.remote.core.PartyChoice.Channel(card.channelId, card.definitionRevision.toULong()), card.title)) return true
-        fun start() {
+        fun start(idle: Boolean) {
             channelDispatchJob = scope.launch {
                 var launched = false
                 try {
@@ -172,7 +180,10 @@ internal class AndroidConnectedPlaybackRoot(
                         if (callerCurrent()) onRefused()
                         return@launch
                     }
-                    if (!openedModel.canPlayFromHome(card)) {
+                    val choices = openedModel.board.playChoices
+                    val admission = choices.admission(idle)
+                    if (admission == null || !openedModel.canPlayFromHome(card, idle)) {
+                        if (admission == null && choices.elsewhere) offerMove(openedModel)
                         onReview()
                         return@launch
                     }
@@ -180,7 +191,7 @@ internal class AndroidConnectedPlaybackRoot(
                     // The caller may now hand this same operation to its player surface. Keep the original
                     // native/control guard until playLocal admits it, without rechecking the retired Home view.
                     if (!currentOrigin() || closed.get() || !current(expected.binding) || !localChannelDestinationSelected()) return@launch
-                    val result = try { channelFeature.playLocal(opened, openedModel) }
+                    val result = try { channelFeature.playLocal(opened, openedModel, admission) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
                     launched = result is ApiResult.Success
@@ -196,14 +207,18 @@ internal class AndroidConnectedPlaybackRoot(
     fun playUpdatedLineup(choice: UpdatedChannelLineup): Boolean =
         dispatchChannel(choice.fence, nextTurn = false, updated = choice)
 
-    private fun dispatchChannel(fence: ChannelFeatureFence, nextTurn: Boolean, updated: UpdatedChannelLineup? = null, alone: Boolean = false): Boolean {
+    private fun dispatchChannel(fence: ChannelFeatureFence, nextTurn: Boolean, updated: UpdatedChannelLineup? = null,
+        choice: ChannelPlayChoice = ChannelPlayChoice.Play): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (closed.get() || !current(fence.binding) || channelDispatchJob?.isActive == true) return false
         val model = channelFeature.snapshot()
         if (model.fence != fence || (if (nextTurn) model.board?.canNextTurn != true else model.board?.localPlay?.action == null)) return false
         if (updated != null && (remote.party.invitation || (model.board as? ChannelBoardReadModel.Finite)?.updated != updated)) return false
+        val board = model.board ?: return false
+        val choices = board.playChoices
+        if (!choices.allows(choice)) return false
         if (!nextTurn && remote.party.invitation) {
-            val board = model.board ?: return false
+            if (choice != ChannelPlayChoice.Play) return false
             val revision = when (board) {
                 is com.ferrex.android.core.channels.ChannelBoardReadModel.Finite -> board.definition.revision
                 is com.ferrex.android.core.channels.ChannelBoardReadModel.Personal -> board.definition.revision
@@ -211,19 +226,16 @@ internal class AndroidConnectedPlaybackRoot(
             return remote.party.offer(com.ferrex.remote.core.PartyChoice.Channel(board.board.channelId, revision.toULong()), board.board.title)
         }
         channelDispatchFailureMutable.value = null
-        val board = model.board ?: return false
-        val choices = board.playChoices
-        if (alone && !choices.individual) return false
         val origin = OrdinaryLaunchOrigin(host)
         fun stillCurrent() = !closed.get() && current(fence.binding) && origin.current() &&
             channelFeature.snapshot().samePlaybackAs(model)
-        fun start() {
+        fun start(admission: ChannelAdmission = ChannelAdmission.Local) {
             channelDispatchJob = scope.launch {
                 val result = try {
                     if (!host.resolveSourceChange()) ApiResult.NetworkError("Transfer source outcome is still unconfirmed")
                     else if (updated != null && remote.party.invitation) ApiResult.HttpError(409, "A watch party is active")
                     else if (updated != null) channelFeature.playUpdated(updated)
-                    else if (nextTurn) channelFeature.nextTurn(fence, model) else channelFeature.playLocal(fence, model)
+                    else if (nextTurn) channelFeature.nextTurn(fence, model) else channelFeature.playLocal(fence, model, admission)
                 }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
@@ -238,12 +250,15 @@ internal class AndroidConnectedPlaybackRoot(
             start()
             return true
         }
-        return remote.party.tune(board.board.channelId, alone || updated != null, ::stillCurrent) {
-            if (!choices.canStartLocally(alone)) {
+        // Recheck even after confirmation. A newly joinable screen wins,
+        // and a move may publish the new player. Only a solo choice opts out.
+        return remote.party.tune(board.board.channelId, choice == ChannelPlayChoice.Solo || updated != null, ::stillCurrent) { idle ->
+            val admission = choices.admission(idle, choice)
+            if (admission == null) {
                 remote.party.cancelChannelStart(board.board.channelId)
                 channelDispatchFailureMutable.value = ChannelDispatchFailure(fence, false)
-                channels.playbackDispatchFailed(fence, noLivePlayback = true)
-            } else start()
+                if (choices.elsewhere) offerMove(model) else channels.playbackDispatchFailed(fence)
+            } else start(admission)
         }
     }
 

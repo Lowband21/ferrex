@@ -2692,3 +2692,139 @@ async fn group_position_and_individual_device_authority_do_not_leak_across_modes
     assert!(repo.plan_shared_channel(&reader, id, Start).await.is_err());
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn idle_lineup_claim_requires_expired_player_and_serializes_competing_starts(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let id = create(&repo, user, vec![media(&pool, false).await?])
+        .await?
+        .id;
+    let device = Uuid::now_v7();
+    let start = repo
+        .command(
+            user,
+            command(
+                &ChannelMode::default(),
+                &repo.session(user, id).await?,
+                device,
+                ChannelCommand::Start { channel_id: id },
+            ),
+        )
+        .await?;
+    assert!(
+        repo.channel_presence(user).await?.is_some(),
+        "reserve the opening player"
+    );
+    let old = start.directive.unwrap();
+    let paused = repo
+        .command(
+            user,
+            command(
+                &start.mode,
+                start.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Pause {
+                    observation: observed(old.clone(), 87_000, 1),
+                },
+            ),
+        )
+        .await?;
+    let claim = || {
+        command(
+            &paused.mode,
+            paused.session.as_ref().unwrap(),
+            Uuid::now_v7(),
+            ChannelCommand::AcquireIdle { channel_id: id },
+        )
+    };
+    let expire = async || -> Result<()> {
+        sqlx::query("UPDATE channel_modes SET document=jsonb_set(document,'{renderer,until}','0') WHERE owner_id=$1")
+            .bind(user).execute(&pool).await?;
+        Ok(())
+    };
+    // An advisory reading of idle is invalidated by a returning paused player.
+    expire().await?;
+    assert!(repo.channel_presence(user).await?.is_none());
+    assert!(
+        !repo
+            .channel_rendering(user, Uuid::now_v7(), id, old.directive_id)
+            .await?
+    );
+    assert!(
+        !repo
+            .channel_rendering(user, device, id, Uuid::now_v7())
+            .await?
+    );
+    assert!(
+        !repo
+            .channel_rendering(user, device, Uuid::now_v7(), old.directive_id)
+            .await?
+    );
+    assert!(repo.channel_presence(user).await?.is_none());
+    assert!(
+        repo.channel_rendering(user, device, id, old.directive_id)
+            .await?
+    );
+    assert!(repo.channel_presence(user).await?.is_some());
+    assert!(repo.command(user, claim()).await.is_err());
+    expire().await?;
+    let a = claim();
+    let b = claim();
+    let (left, right) = tokio::join!(
+        repo.command(user, a.clone()),
+        repo.command(user, b.clone())
+    );
+    let (winner, request) = match (left, right) {
+        (Ok(winner), Err(_)) => (winner, a),
+        (Err(_), Ok(winner)) => (winner, b),
+        replies => panic!("expected one active player, got {replies:?}"),
+    };
+    let active = winner.directive.as_ref().unwrap();
+    assert_eq!(winner.mode.device_id, Some(request.device_id));
+    assert_eq!(active.resume_position_ms, 87_000);
+    assert_eq!(active.occurrence_id, old.occurrence_id);
+    assert_eq!(winner.mode.generation, paused.mode.generation + 1);
+    assert!(
+        !repo
+            .channel_rendering(user, device, id, old.directive_id)
+            .await?
+    );
+    let replay = repo.command(user, request.clone()).await?;
+    assert_eq!(replay.directive, winner.directive);
+    assert_eq!(replay.mode, winner.mode);
+    let reused = ChannelCommandRequest {
+        command: ChannelCommand::TakeOver { channel_id: id },
+        ..request
+    };
+    assert!(repo.command(user, reused).await.is_err());
+    let closed = repo
+        .command(
+            user,
+            command(
+                &winner.mode,
+                winner.session.as_ref().unwrap(),
+                winner.mode.device_id.unwrap(),
+                ChannelCommand::Exit { observation: None },
+            ),
+        )
+        .await?;
+    assert!(closed.mode.active_channel_id.is_none());
+    assert!(repo.channel_presence(user).await?.is_none());
+    assert!(
+        !repo
+            .channel_rendering(
+                user,
+                winner.mode.device_id.unwrap(),
+                id,
+                active.directive_id
+            )
+            .await?
+    );
+    Ok(())
+}

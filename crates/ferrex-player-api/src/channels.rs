@@ -2375,6 +2375,7 @@ impl PersonalChannelCommandPort {
             request.command,
             PersonalChannelCommand::Start { .. }
                 | PersonalChannelCommand::Resume { .. }
+                | PersonalChannelCommand::AcquireIdle { .. }
                 | PersonalChannelCommand::TakeOver { .. }
                 | PersonalChannelCommand::Switch { .. }
                 | PersonalChannelCommand::CompleteItem { .. }

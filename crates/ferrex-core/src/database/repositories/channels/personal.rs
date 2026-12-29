@@ -1409,7 +1409,8 @@ impl PostgresChannelRepository {
         {
             return Err(invalid("retained completion requires EOF"));
         }
-        let mut mode = self.lock_mode(owner, tx).await?;
+        let selection = self.lock_selection(owner, tx).await?;
+        let mut mode = selection.mode.clone();
         let corpus = corpus_on(tx, owner).await?;
         let input = if retain {
             json!({"personal_command":request,"completion_disposition":"retain_continuation"})
@@ -1482,11 +1483,19 @@ impl PostgresChannelRepository {
             }
             return Ok(response);
         }
-        if mode.revision != request.expected_mode_revision {
+        if matches!(request.command, PersonalChannelCommand::AcquireIdle { .. })
+        {
+            selection
+                .require_idle(request.expected_mode_revision)
+                .map_err(conflict)?;
+        } else if mode.revision != request.expected_mode_revision {
             return Err(conflict("channel_mode_revision_changed"));
         }
-        let takeover =
-            matches!(request.command, PersonalChannelCommand::TakeOver { .. });
+        let takeover = matches!(
+            request.command,
+            PersonalChannelCommand::TakeOver { .. }
+                | PersonalChannelCommand::AcquireIdle { .. }
+        );
         if !takeover && mode.device_id.is_some_and(|id| id != request.device_id)
         {
             return Err(conflict("channel_playback_owned_by_another_device"));
@@ -1494,6 +1503,7 @@ impl PostgresChannelRepository {
         let target = match &request.command {
             PersonalChannelCommand::Start { channel_id }
             | PersonalChannelCommand::Resume { channel_id }
+            | PersonalChannelCommand::AcquireIdle { channel_id }
             | PersonalChannelCommand::TakeOver { channel_id }
             | PersonalChannelCommand::Switch { channel_id, .. } => *channel_id,
             PersonalChannelCommand::ResumeRetained { ticket } => {
@@ -1583,6 +1593,7 @@ impl PostgresChannelRepository {
         match &request.command {
             PersonalChannelCommand::Start { .. }
             | PersonalChannelCommand::Resume { .. }
+            | PersonalChannelCommand::AcquireIdle { .. }
             | PersonalChannelCommand::TakeOver { .. } => {
                 // A failed delivery is still pending even if a checkpoint
                 // already counted the viewing. Retry from the guide, or
@@ -1592,6 +1603,7 @@ impl PostgresChannelRepository {
                     && matches!(
                         request.command,
                         PersonalChannelCommand::Resume { .. }
+                            | PersonalChannelCommand::AcquireIdle { .. }
                             | PersonalChannelCommand::TakeOver { .. }
                     )
                 {
@@ -2059,7 +2071,16 @@ impl PostgresChannelRepository {
         }
         project_navigation_on(tx, owner, &mut stored).await?;
         self.store_personal_on(tx, owner, &stored).await?;
-        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" ,owner,serde_json::to_value(&mode)?).execute(&mut **tx).await?;
+        let renderer = match &request.command {
+            PersonalChannelCommand::Checkpoint { observation }
+            | PersonalChannelCommand::Pause { observation } => Some(
+                presence::Renderer::observed(&observation.ticket.ticket, &mode),
+            ),
+            _ => directive
+                .as_ref()
+                .map(|d| presence::Renderer::opening(&d.ticket)),
+        };
+        presence::save(tx, owner, &mode, renderer).await?;
         let disclosed =
             disclose_command_session_on(tx, &corpus, stored.session).await?;
         let hidden = directive.is_some()

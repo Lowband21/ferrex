@@ -64,8 +64,9 @@ internal data class ChannelDirectoryItem(val id: String, val revision: Long, val
 internal data class ChannelDirectoryReadModel(val items: List<ChannelDirectoryItem>, val loading: Boolean,
     val failure: ChannelFailure?, val canCreateFinite: Boolean, val canCreatePersonal: Boolean,
     val archived: List<ChannelDirectoryItem> = emptyList())
-internal enum class ChannelLocalPlayAction { Together, Start, Resume, TakeOver, Switch, RetryCurrent, RetryRefusedLaunch }
-internal data class ChannelLocalPlayPlan(val action: ChannelLocalPlayAction?, val reason: String? = null)
+internal enum class ChannelLocalPlayAction { Together, Start, Resume, CheckOtherDevice, TakeOver, Switch, RetryCurrent, RetryRefusedLaunch }
+internal data class ChannelLocalPlayPlan(val action: ChannelLocalPlayAction?, val reason: String? = null,
+    val move: ChannelMoveOffer? = null)
 /** Actual service ownership is injected. A server ticket in a read response does not establish it. */
 internal data class ChannelRuntimeReadState(val localDestinationSelected: Boolean, val ownedContext: ChannelPlaybackContext? = null,
     val capturedSwitchAvailable: Boolean = false, val refusedLaunchContext: ChannelPlaybackContext? = null)
@@ -305,7 +306,10 @@ private fun localPlayPlan(state: ChannelFeatureState, runtime: ChannelRuntimeRea
     if (document.access?.channel_progress == ChannelProgress.Shared)
         return ChannelLocalPlayPlan(ChannelLocalPlayAction.Together)
     val mode = state.mode ?: return ChannelLocalPlayPlan(null, "channel_mode_unavailable")
-    if (mode.active_channel_id != null && mode.device_id != binding.deviceId) return ChannelLocalPlayPlan(ChannelLocalPlayAction.TakeOver, "channel_playback_owned_by_another_device")
+    if (mode.active_channel_id != null && mode.device_id != binding.deviceId) {
+        val move = state.moveOffer?.takeIf { it.scene == state.scene && it.mode == mode }
+        return ChannelLocalPlayPlan(ChannelLocalPlayAction.CheckOtherDevice, move = move)
+    }
     // Only a real launchRejected callback can supply this context; a GET cannot create retry.
     val refused = runtime.refusedLaunchContext
     val refusedTicket = when (refused) {

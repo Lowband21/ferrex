@@ -490,7 +490,7 @@ private fun PlaybackActions(p: TvChannelPresentation, panels: TvChannelPanels, f
     if (!choices.shared && finite?.hasNewerOrder == true && update == null && p.state.mode?.active_channel_id != null)
         TvCompactText("Exit the selected channel to start the updated lineup.", TvCompactTextRole.Metadata, maxLines = 3)
     val elsewhere = choices.elsewhere
-    var confirming by remember(p.model.fence, elsewhere, p.state.mode?.revision) { mutableStateOf(false) }
+    var confirming by remember(p.model.fence, choices.move, p.state.mode?.revision) { mutableStateOf(false) }
     var confirmNext by remember(p.model.fence, p.board, p.state.mode?.revision) { mutableStateOf(false) }
     val consequence = p.board?.advanceConfirmation
     fun advance() { if (p.nextTurnBound) p.actions.nextTurn() else p.actions.advanceSaved() }
@@ -507,13 +507,13 @@ private fun PlaybackActions(p: TvChannelPresentation, panels: TvChannelPanels, f
         return
     }
     if (!confirming) choices.explanation?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 4) }
-    if (elsewhere && !choices.shared) TvCompactText(if (confirming) "Stop playback on the other device and resume here?" else "Selected on another device", TvCompactTextRole.Metadata)
+    if (confirming) TvCompactText(choices.confirmation, TvCompactTextRole.Metadata, maxLines = 4)
     if (confirming) {
         TvButtonRow(listOf(
             TvButtonAction("cancel", "Cancel", TvActionRole.Back) { confirming = false },
             TvButtonAction("takeover", "Move here", TvActionRole.Primary, enabled = p.playBound) {
                 confirming = false
-                if (choices.individual) p.actions.playAlone() else p.actions.play()
+                choices.move?.let { p.actions.playOption(ChannelPlayChoice.Move(it)) }
             }
         ), surfaceKey = "channel-takeover", autoFocus = true, compact = true)
         return
@@ -522,10 +522,10 @@ private fun PlaybackActions(p: TvChannelPresentation, panels: TvChannelPanels, f
         TvButtonAction("play", if (reviewFirst) "Review updated lineup" else choices.playLabel(model),
             TvActionRole.Primary, enabled = p.playBound) {
             if (reviewFirst) panels.open(ChannelPanel.Updated(update))
-            else if (choices.confirmPrimary) confirming = true else p.actions.play()
+            else p.actions.play()
         },
-        if (choices.individual && !reviewFirst) TvButtonAction("alone", choices.separate, TvActionRole.Cache, enabled = p.playBound) {
-            if (elsewhere) confirming = true else p.actions.playAlone()
+        if (choices.canSeparate && !reviewFirst) TvButtonAction("alone", choices.separate, TvActionRole.Cache, enabled = p.playBound) {
+            if (choices.move != null) confirming = true else p.actions.playOption(ChannelPlayChoice.Solo)
         } else null,
         if (choices.shared) null else TvButtonAction("next-turn", nextLabel, TvActionRole.Cache, enabled = (p.nextTurnBound || p.savedAdvanceBound) && !elsewhere) {
             if (consequence == null) advance() else confirmNext = true

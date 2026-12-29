@@ -144,7 +144,18 @@ impl HubCore {
             .channels
             .feeds
             .values()
-            .filter(|f| now.us.saturating_sub(f.updated) >= STALE_AFTER)
+            .filter(|feed| {
+                let opening = feed.sample.is_none()
+                    && self.devices.get(&feed.source).is_some_and(|device| {
+                        device.party_version >= PRESENCE_VERSION
+                    });
+                let limit = if opening {
+                    OPENING_TIMEOUT
+                } else {
+                    STALE_AFTER
+                };
+                now.us.saturating_sub(feed.updated) >= limit
+            })
             .map(|f| f.source)
             .collect();
         for key in timed_out {

@@ -180,6 +180,19 @@ pub(super) fn update(
     message: personal::Message,
 ) -> Task<DomainMessage> {
     use personal::Message::{Play, PlayAlone, Resume};
+    if let personal::Message::TakeOver(id) = message {
+        if !state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .takeover_offered(id)
+        {
+            return Task::none();
+        }
+        return super::tuning::Start::MovePersonal.tune(state, id, false);
+    }
     if let Play(id) | Resume(id) | PlayAlone(id) = message {
         let resume = matches!(message, Resume(_))
             || (matches!(message, PlayAlone(_))
@@ -272,6 +285,7 @@ pub(super) fn update_local(
     if crate::remote::party::invitation(state)
         && let personal::Message::Play(id)
         | personal::Message::Resume(id)
+        | personal::Message::PlayIfIdle(id, _)
         | personal::Message::TakeOver(id) = &message
     {
         let channels = &state.domains.ui.state.channels;

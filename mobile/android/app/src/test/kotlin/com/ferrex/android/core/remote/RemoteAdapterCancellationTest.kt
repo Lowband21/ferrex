@@ -704,7 +704,7 @@ class RemoteAdapterCancellationTest {
         val party = WatchParty(host, backgroundScope, { null }, { 0L }, null,
             { sent.add(it as ClientFrame.Intent) }, adapter(host, backgroundScope) { error("Unexpected handoff") })
         try {
-            party.welcome(boot, 4u)
+            party.welcome(boot, 5u)
             var launches = 0
             val channel = id()
             var current = true
@@ -712,10 +712,10 @@ class RemoteAdapterCancellationTest {
             val old = sent.single()
             assertEquals(PartyRequest.WatchChannel(channel, true), (old.intent as Intent.Party).request)
             current = false
-            party.receive(PartyEvent.ChannelReady(old.id, channel, false))
+            party.receive(PartyEvent.ChannelReady(old.id, channel, false, true))
             assertEquals(0, launches)
-            assertTrue(party.tune(channel, true, { true }) { launches++ })
-            val fresh = PartyEvent.ChannelReady(sent.last().id, channel, false)
+            assertTrue(party.tune(channel, true, { true }) { idle -> assertTrue(idle); launches++ })
+            val fresh = PartyEvent.ChannelReady(sent.last().id, channel, false, true)
             assertEquals(0, launches)
             party.receive(fresh)
             party.receive(fresh)

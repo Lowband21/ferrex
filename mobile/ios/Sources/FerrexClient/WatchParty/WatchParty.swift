@@ -43,7 +43,7 @@ final class WatchParty {
     }
     private struct Tune {
         let channel: String
-        let local: @MainActor () -> Bool
+        let local: @MainActor (Bool) -> Bool
     }
     private var tuning: Tune?
     @ObservationIgnored private weak var player: PlayerController?
@@ -109,6 +109,10 @@ final class WatchParty {
         guard let room, room.media != nil, !state.reconnecting else { return false }
         return room.code != nil || (room.shared && !room.waiting)
     }
+    var checkingChannel: Bool { tuning != nil }
+    func cancelChannelCheck() {
+        if tuning != nil { retire() }
+    }
     var checking: Bool {
         if state.joining || resolving || tuning != nil { return true }
         // Reserve this output from the tap through admission. A catalog or
@@ -171,7 +175,7 @@ final class WatchParty {
         panel = .choice(PartyResult(choice: .channel(channel: channel, revision: revision), title: title))
     }
 
-    func tune(_ id: String, alone: Bool, from token: CallerToken, local: @escaping @MainActor () -> Bool) -> Bool {
+    func tune(_ id: String, alone: Bool, from token: CallerToken, local: @escaping @MainActor (Bool) -> Bool) -> Bool {
         guard let player, !checking, room == nil, caller() == token, let channel = DetailKey.canonical(id) else { return false }
         tuning = Tune(channel: channel, local: local)
         origin = Origin(generation: player.playbackGeneration, caller: token, started: now())
@@ -181,7 +185,7 @@ final class WatchParty {
         return true
     }
 
-    private func startLocal(_ tune: Tune) {
+    private func startLocal(_ tune: Tune, idle: Bool) {
         let source = origin
         tuning = nil
         origin = nil
@@ -189,11 +193,8 @@ final class WatchParty {
             step(.cancelChannelStart)
             return
         }
-        if !tune.local() {
-            step(.cancelChannelStart)
-            notice = "There’s no active playback to join. Check the guide to play on this iPhone."
-            showing = true
-        }
+        // The guide owns any move confirmation for this exact selection.
+        if !tune.local(idle) { step(.cancelChannelStart) }
     }
 
     func channelStep(previous: Bool) {
@@ -456,7 +457,7 @@ final class WatchParty {
         }
         if let tuning, !state.joining {
             if result.localChannel == tuning.channel {
-                startLocal(tuning)
+                startLocal(tuning, idle: result.idleChannel)
                 return
             }
             if old.joining || state.problem != nil {
@@ -699,15 +700,15 @@ final class WatchParty {
     }
 
     private func publishChannel() {
-        guard let expected = state.publishing, state.channels else { return }
+        guard state.channels else { return }
         guard let player, let session = player.channel, !session.done else {
-            step(.publishChannel(output: nil))
+            if state.publishing != nil { step(.publishChannel(output: nil)) }
             return
         }
-        guard let source = player.channelSource, let launch = session.launch,
-              session.view?.session.channelId == expected, let seconds = player.position?.seconds,
+        guard let source = player.channelSource, let launch = session.rendererID,
+              let channel = session.view?.session.channelId, let seconds = player.position?.seconds,
               let us = WatchPartyOutput.microseconds(seconds) else { return }
-        let sample = ChannelOutput(channel: expected, launch: launch.uuidString.lowercased(),
+        let sample = ChannelOutput(channel: channel, launch: launch,
                                    target: source.partyTarget, positionUs: us, playing: player.status == .playing)
         step(.publishChannel(output: sample))
     }
@@ -719,14 +720,14 @@ final class WatchParty {
             retire()
         }
         publishChannel()
-        let needed = showing || tuning != nil || state.publishing != nil || state.joining || room != nil || state.routing != nil || moveDestination != nil
+        let needed = showing || tuning != nil || player?.channel != nil || state.publishing != nil || state.joining || room != nil || state.routing != nil || moveDestination != nil
         link.pump(needed: needed)
         if !needed && !link.connected { ticker = nil; return nil }
         if (state.joining || state.searching || state.choosing || state.routing != nil) && time >= lastTick + 250_000 {
             lastTick = time
             step(.tick)
         }
-        if let origin, time >= origin.started + 45_000_000 { failed() }
+        if let origin, time >= origin.started + (tuning != nil ? 65_000_000 : 45_000_000) { failed() }
         guard let room, let output, !state.reconnecting else {
             if storyReady { storyReady = false }
             return .milliseconds(200)

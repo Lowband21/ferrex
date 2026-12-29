@@ -166,7 +166,7 @@ final class ChannelPlayerTests: XCTestCase {
         XCTAssertEqual(GuideGroupAction(progress: .shared, mode: other), .together)
         XCTAssertEqual(GuideGroupAction(progress: .individual, mode: other), .join)
         XCTAssertNil(GuideGroupAction(progress: .individual, mode: here))
-        XCTAssertNil(GuideGroupAction(progress: nil, mode: other))
+        XCTAssertEqual(GuideGroupAction(progress: nil, mode: other), .join)
     }
 
     func testNativeGuideActionsRequireConfirmationForOtherDevicesAndFreshSession() throws {
@@ -212,6 +212,13 @@ final class ChannelPlayerTests: XCTestCase {
         XCTAssertNil(choice(active: "a", takeover: false))
         XCTAssertEqual(choice(active: "a")?.command, .takeOver)
         XCTAssertNotNil(choice(active: "a")?.confirmation)
+        for kind in [ChannelKind.finite, .personal] {
+            let saved = choice(kind: kind, active: "a")
+            XCTAssertEqual(saved?.localCommand(idle: true, confirmedMove: false), .acquireIdle)
+            XCTAssertNil(saved?.localCommand(idle: false, confirmedMove: false))
+            XCTAssertEqual(saved?.localCommand(idle: false, confirmedMove: true), .takeOver)
+            XCTAssertEqual(saved?.localCommand(idle: true, confirmedMove: true), .acquireIdle)
+        }
         XCTAssertEqual(choice(active: "a", here: true)?.command, .resume)
         XCTAssertNil(choice(active: "a", here: true)?.confirmation)
         XCTAssertNil(choice(active: "a", here: true, stale: true))

@@ -43,6 +43,12 @@ internal interface ChannelPendingStore {
     suspend fun write(record: ChannelPendingRecord)
     suspend fun clear(scope: ChannelJournalScope, operationId: String)
 }
+internal enum class ChannelAdmission { Local, AcquireIdle, ConfirmedMove }
+
+/** A saved selection alone cannot offer a transfer. Bind the offer to the
+ * exact board visit and account revision that could not be joined. */
+internal data class ChannelMoveOffer(val scene: ChannelScene, val mode: ChannelMode, val source: String)
+
 internal data class ChannelFeatureState(
     val binding: ChannelBinding? = null,
     val scene: ChannelScene = ChannelScene(0, ChannelSurface.Directory),
@@ -61,4 +67,5 @@ internal data class ChannelFeatureState(
     val sending: Boolean = false,
     val failure: ChannelFailure? = null,
     val forecastFailure: ChannelFailure? = null,
+    val moveOffer: ChannelMoveOffer? = null,
 )

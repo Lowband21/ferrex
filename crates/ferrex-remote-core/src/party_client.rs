@@ -92,6 +92,9 @@ pub struct PartyStep {
     pub selected_device: Option<DeviceKey>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub local_channel: Option<Uuid>,
+    /// Only set on the correlated local decision of a presence-aware server.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub idle_channel: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +110,8 @@ pub struct PartyClient {
     waiting_channel: Option<(PartyRequest, u64)>,
     output: Option<(ChannelOutput, u64)>,
     restore_output: bool,
+    presence: bool,
+    pulse: Option<(Uuid, Uuid, u64)>,
     run: Uuid,
     boot: Option<Uuid>,
     next: u64,
@@ -131,6 +136,8 @@ impl PartyClient {
             waiting_channel: None,
             output: None,
             restore_output: false,
+            presence: false,
+            pulse: None,
             run,
             boot: None,
             next: 0,
@@ -172,6 +179,29 @@ impl PartyClient {
         now: u64,
         out: &mut PartyStep,
     ) {
+        // A private signal for solo playback. Ordinary presenters already
+        // carry this identity in their samples. Never send media or a clock
+        // for a solo screen, or create a feed from a heartbeat.
+        if self.presence
+            && self.connected
+            && self.view.current.is_none()
+            && let Some(sample) = output
+            && self.view.publishing != Some(sample.channel)
+            && self.pulse.is_none_or(|(channel, launch, at)| {
+                channel != sample.channel
+                    || launch != sample.launch
+                    || now.saturating_sub(at) >= 4_000_000
+            })
+        {
+            self.pulse = Some((sample.channel, sample.launch, now));
+            self.send(
+                PartyRequest::ChannelPulse {
+                    channel: sample.channel,
+                    launch: sample.launch,
+                },
+                out,
+            );
+        }
         let Some(channel) = self.view.publishing else {
             return;
         };
@@ -365,11 +395,19 @@ impl PartyClient {
                 {
                     return;
                 }
+                let timeout = if self.presence
+                    && matches!(request, PartyRequest::WatchChannel { .. })
+                {
+                    // The hub can wait for an abandoned opening reservation.
+                    60_000_000
+                } else {
+                    15_000_000
+                };
                 let id = self.send(request.clone(), out);
                 self.pending = Some(Admission {
                     id,
                     request,
-                    until: now.saturating_add(15_000_000),
+                    until: now.saturating_add(timeout),
                 });
                 self.view.joining = true;
             }
@@ -395,6 +433,7 @@ impl PartyClient {
                 ));
             }
             PartyRequest::ChannelPlayback { .. }
+            | PartyRequest::ChannelPulse { .. }
             | PartyRequest::ResumeChannel { .. } => {}
             PartyRequest::Report { .. } => {
                 if !self.view.browsing {
@@ -566,6 +605,7 @@ impl PartyClient {
                 request,
                 channel,
                 publish,
+                idle,
             } => {
                 if let Some(Admission {
                     id,
@@ -587,6 +627,7 @@ impl PartyClient {
                     self.view.problem = None;
                     self.pending = None;
                     out.local_channel = Some(channel);
+                    out.idle_channel = self.presence && idle;
                 }
             }
             PartyEvent::ChannelDetached { channel }
@@ -778,7 +819,10 @@ impl PartyClient {
             PartyInput::Welcome { boot, version } => {
                 self.connected = true;
                 let waiting = self.waiting_channel.take();
-                self.view.channels = version == Some(CHANNEL_VERSION);
+                self.presence = version == Some(PRESENCE_VERSION);
+                self.pulse = None;
+                self.view.channels =
+                    self.presence || version == Some(CHANNEL_VERSION);
                 if !self.view.channels {
                     self.clear_publisher();
                 }
@@ -786,11 +830,21 @@ impl PartyClient {
                     version == Some(DEVICES_VERSION) || self.view.channels;
                 self.view.available = matches!(
                     version,
-                    Some(1 | PARTY_VERSION | DEVICES_VERSION | CHANNEL_VERSION)
+                    Some(
+                        1 | PARTY_VERSION
+                            | DEVICES_VERSION
+                            | CHANNEL_VERSION
+                            | PRESENCE_VERSION
+                    )
                 );
                 self.view.continuous = matches!(
                     version,
-                    Some(PARTY_VERSION | DEVICES_VERSION | CHANNEL_VERSION)
+                    Some(
+                        PARTY_VERSION
+                            | DEVICES_VERSION
+                            | CHANNEL_VERSION
+                            | PRESENCE_VERSION
+                    )
                 );
                 if self.boot.is_some_and(|old| old != boot)
                     || !self.view.available

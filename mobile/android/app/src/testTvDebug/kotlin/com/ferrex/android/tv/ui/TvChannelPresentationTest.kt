@@ -30,6 +30,31 @@ class TvChannelPresentationTest {
         null -> error("fixture needs session")
     }
 
+    @Test fun aSoloPressCannotTurnIntoAConfirmedMoveBetweenRenderAndDispatch() {
+        val access = ChannelAccess("private", true, com.ferrex.android.core.collections.ChannelProgress.Individual)
+        val mode = ChannelMode(3, CH_CHANNEL, CH_SOURCE, 3)
+        var state = personal().copy(mode = mode,
+            selected = ChannelDocument.Personal(personalDefinition().copy(access = access)))
+        val calls = mutableListOf<ChannelPlayChoice>()
+        val ports = TvChannelPlaybackActions(playOption = { _, choice -> calls.add(choice) })
+        fun view() = tvChannelPresentation({ state }, { model(state) }, ports, { true },
+            { _, _ -> false }, { false }, { false }, {})
+        val before = view()
+        val offer = ChannelMoveOffer(state.scene, mode, "Living room")
+        val move = ChannelPlayChoice.Move(offer)
+        assertTrue(before.actions.playOption(ChannelPlayChoice.Solo))
+        assertFalse(before.actions.playOption(move))
+        state = state.copy(moveOffer = offer)
+        assertFalse(before.actions.playOption(ChannelPlayChoice.Solo))
+        assertFalse(before.actions.playOption(move))
+        val busy = view()
+        assertFalse(busy.actions.playOption(ChannelPlayChoice.Solo))
+        assertTrue(busy.actions.playOption(move))
+        state = state.copy(moveOffer = null)
+        assertFalse(busy.actions.playOption(move))
+        assertEquals(listOf(ChannelPlayChoice.Solo, move), calls)
+    }
+
     @Test fun homePlayRequiresTheSameDeliveryAndCannotMovePlaybackOrResurrectAWithdrawnItem() {
         val shown = model(personal())
         val active = shown.board as ChannelBoardReadModel.Personal

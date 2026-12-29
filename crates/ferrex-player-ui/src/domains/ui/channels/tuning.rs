@@ -13,6 +13,7 @@ pub(super) enum Start {
     Lineup(ChannelCommand),
     ReviewedOrder(lineup::SavedOrder),
     Personal { resume: bool },
+    MovePersonal,
     HomeLineup(Box<HomeStart<(ChannelDefinition, ChannelSession)>>),
     HomePersonal(Box<HomeStart<PersonalChannelSessionV2>>),
 }
@@ -68,6 +69,8 @@ pub(crate) fn from_home(
 }
 
 pub(crate) struct Pending {
+    pub(crate) token: Uuid,
+    confirmed_mode: Option<ChannelMode>,
     authority: ContentTaskAuthority,
     epoch: Uuid,
     attempt: u64,
@@ -79,6 +82,11 @@ impl Pending {
     pub(crate) fn current(&self, state: &State, id: Uuid) -> bool {
         self.authority.is_current(state)
             && self.channel == id
+            && self.confirmed_mode.as_ref().is_none_or(|confirmed| {
+                personal_playback::authoritative_mode(
+                    &state.domains.ui.state.channels,
+                ) == confirmed
+            })
             && self.epoch == state.domains.ui.state.channels.epoch
             && self.attempt == state.domains.player.state.playback_attempt
             && match &self.start {
@@ -91,19 +99,32 @@ impl Pending {
                 Start::Lineup(_) => {
                     state.domains.ui.state.channels.selected == Some(id)
                 }
-                Start::Personal { .. } => {
+                Start::Personal { .. } | Start::MovePersonal => {
                     state.domains.ui.state.channels.personal.presentation.route
                         == personal::model::Route::Board(id)
                 }
             }
     }
 
-    pub(crate) fn local_refusal(&self, state: &State) -> Option<&'static str> {
+    pub(crate) fn local_refusal(
+        &self,
+        state: &State,
+        idle: bool,
+    ) -> Option<&'static str> {
         let channels = &state.domains.ui.state.channels;
         if channels.personal.guide.shared(self.channel) {
             return Some(
                 "This channel needs Sync Play. Refresh the channel and check the server connection.",
             );
+        }
+        if idle
+            || matches!(
+                self.start,
+                Start::Lineup(ChannelCommand::TakeOver { .. })
+                    | Start::MovePersonal
+            )
+        {
+            return None;
         }
         if channels.personal.takeover_offered(self.channel)
             || channels
@@ -111,14 +132,18 @@ impl Pending {
                 .is_some_and(|(id, _)| id == self.channel)
         {
             return Some(
-                "There’s no live playback to join. Choose Move playback here to use this screen.",
+                "Another screen is using channel playback. Try Play again or choose Move playback here.",
             );
         }
         None
     }
 
-    pub(crate) fn play(self, state: &mut State) -> Task<DomainMessage> {
-        self.start.local(state, self.channel)
+    pub(crate) fn play(
+        self,
+        state: &mut State,
+        idle: bool,
+    ) -> Task<DomainMessage> {
+        self.start.local(state, self.channel, idle)
     }
 }
 
@@ -131,7 +156,7 @@ impl Start {
     ) -> Task<DomainMessage> {
         use crate::remote::party;
         if party::invitation(state) {
-            return self.local(state, id);
+            return self.local(state, id, false);
         }
         let progress =
             state.domains.ui.state.channels.personal.guide.progress(id);
@@ -144,7 +169,19 @@ impl Start {
         let Some(authority) = ContentTaskAuthority::capture(state) else {
             return party::channel_unavailable(state);
         };
+        let confirmed_mode = matches!(
+            self,
+            Self::MovePersonal | Self::Lineup(ChannelCommand::TakeOver { .. })
+        )
+        .then(|| {
+            personal_playback::authoritative_mode(
+                &state.domains.ui.state.channels,
+            )
+            .clone()
+        });
         let pending = Box::new(Pending {
+            token: Uuid::new_v4(),
+            confirmed_mode,
             authority,
             epoch: state.domains.ui.state.channels.epoch,
             attempt: state.domains.player.state.playback_attempt,
@@ -154,8 +191,22 @@ impl Start {
         party::watch_channel(state, id, alone, pending)
     }
 
-    fn local(self, state: &mut State, id: Uuid) -> Task<DomainMessage> {
+    fn local(
+        self,
+        state: &mut State,
+        id: Uuid,
+        idle: bool,
+    ) -> Task<DomainMessage> {
+        let channels = &state.domains.ui.state.channels;
         match self {
+            Self::Lineup(_)
+                if idle && foreign(&channels.mode.mode, channels.device_id) =>
+            {
+                send_command(
+                    state,
+                    ChannelCommand::AcquireIdle { channel_id: id },
+                )
+            }
             Self::Lineup(ChannelCommand::Switch { .. })
                 if !crate::remote::party::invitation(state) =>
             {
@@ -172,9 +223,19 @@ impl Start {
             Self::ReviewedOrder(_) => {
                 send_command(state, ChannelCommand::Start { channel_id: id })
             }
+            Self::MovePersonal if !idle => personal_root::update_local(
+                state,
+                personal::Message::TakeOver(id),
+            ),
+            Self::MovePersonal => personal_root::update_local(
+                state,
+                personal::Message::PlayIfIdle(id, true),
+            ),
             Self::Personal { resume } => personal_root::update_local(
                 state,
-                if resume {
+                if idle {
+                    personal::Message::PlayIfIdle(id, resume)
+                } else if resume {
                     personal::Message::Resume(id)
                 } else {
                     personal::Message::Play(id)
@@ -189,6 +250,7 @@ impl Start {
                     session,
                     home.device,
                     home.caller,
+                    idle,
                 )
             }
             Self::HomePersonal(home) => personal_playback::local_home(
@@ -197,9 +259,15 @@ impl Start {
                 home.programme,
                 home.device,
                 home.caller,
+                idle,
             ),
         }
     }
+}
+
+pub(super) fn foreign(mode: &ChannelMode, device: Uuid) -> bool {
+    mode.active_channel_id.is_some()
+        && mode.device_id.is_some_and(|id| id != device)
 }
 
 pub(in crate::domains::ui) fn description(

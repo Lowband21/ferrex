@@ -1031,6 +1031,18 @@ pub(in crate::remote) fn indicator<'a>(
 ) -> Element<'a, DomainMessage> {
     let v = view(state);
     let p = &state.domains.player.state;
+    if v.joining
+        && let Some(pending) = state.remote.party.tuning.as_ref()
+    {
+        let sizes = surface::panel_sizes(state);
+        let cancel = ferrex_player_kit::action(
+            &sizes.kit(),
+            "Checking playback…  Cancel",
+        )
+        .id("cancel-channel-check")
+        .on_press(msg(Input::CancelChannel(pending.token)));
+        return with_line(state, content, cancel);
+    }
     if v.channel_viewers > 0 && p.controls && !active(state) {
         let sizes = surface::panel_sizes(state);
         // As large as the party's own line, but bare.

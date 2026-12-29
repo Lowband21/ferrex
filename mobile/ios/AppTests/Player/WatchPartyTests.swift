@@ -32,11 +32,11 @@ final class WatchPartyTests: XCTestCase {
             switch frame {
             case .hello(let hello):
                 XCTAssertFalse(hello.state.acceptsRemoteStart)
-                XCTAssertEqual(hello.partyVersion, 4)
+                XCTAssertEqual(hello.partyVersion, 5)
                 XCTAssertNil(hello.state.session)
                 let key = CorpusSession.identity()
                 try respond(["Welcome": ["you": ["account_id": key.account, "client_device_id": key.deviceID.uuidString],
-                                         "boot_id": boot, "party_version": channels ? 4 : (devices ? 3 : (continuous ? 2 : 1)), "server_us": 1_000_000]])
+                                         "boot_id": boot, "party_version": channels ? 5 : (devices ? 3 : (continuous ? 2 : 1)), "server_us": 1_000_000]])
             case .ping(let sent, _):
                 try respond(["Pong": ["c0": sent, "s1": sent, "s2": sent]])
                 lastPing = sent
@@ -44,7 +44,7 @@ final class WatchPartyTests: XCTestCase {
                 try respond(["Party": ["Watching": ["request": request]]])
             case .intent(let request, .party(.watchChannel(let channel, let alone))):
                 if alone {
-                    try respond(["Party": ["ChannelReady": ["request": request, "channel": channel, "publish": false] as [String: Any]]])
+                    try respond(["Party": ["ChannelReady": ["request": request, "channel": channel, "publish": false, "idle": true] as [String: Any]]])
                 } else {
                     var value = snapshot(1, shared: false)
                     let link: [String: Any] = ["channel": channel, "previous": false, "next": false]
@@ -282,7 +282,7 @@ final class WatchPartyTests: XCTestCase {
         let party = makeParty(player, peer: peer, file: PlayerHarness.file)
         defer { party.reset() }
         let channel = LibraryFixtures.id(71)
-        XCTAssertTrue(party.tune(channel, alone: false, from: PlayerHarness.caller) {
+        XCTAssertTrue(party.tune(channel, alone: false, from: PlayerHarness.caller) { _ in
             XCTFail("Joining should keep the personal channel session untouched")
             return false
         })
@@ -310,7 +310,8 @@ final class WatchPartyTests: XCTestCase {
         let party = makeParty(player, peer: peer, file: PlayerHarness.file)
         defer { party.reset() }
         var starts = 0
-        XCTAssertTrue(party.tune(LibraryFixtures.id(71), alone: true, from: PlayerHarness.caller) {
+        XCTAssertTrue(party.tune(LibraryFixtures.id(71), alone: true, from: PlayerHarness.caller) { idle in
+            XCTAssertTrue(idle)
             starts += 1
             return true
         })

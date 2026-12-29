@@ -875,13 +875,51 @@ internal class ChannelController(
         finite(fence.binding, expected.channel_id, FiniteCommand.ApplyUpcoming(expected.channel_id, order))
     }
 
+    /** Check the displayed selection under the command lock. A delayed decision
+     * must never borrow the revision of a different device or named screen. */
+    fun claimSelection(fence: ChannelFeatureFence, expected: ChannelMode?, admission: ChannelAdmission): Boolean = synchronized(lock) {
+        val state = admittedState()
+        val id = fence.scene.channelId ?: return false
+        val mode = retainedMode ?: return false
+        if (state.binding != fence.binding || state.scene != fence.scene || state.selected?.id != id ||
+            mode != expected || state.mode != mode || mode.active_channel_id == null ||
+            state.session != retainedSessions[id]) return false
+        val local = mode.device_id == fence.binding.deviceId
+        when (admission) {
+            ChannelAdmission.Local -> if (!local || mode.active_channel_id == id) return false
+            ChannelAdmission.AcquireIdle -> if (local) return false
+            ChannelAdmission.ConfirmedMove -> {
+                val offer = state.moveOffer ?: return false
+                if (local || offer.scene != fence.scene || offer.mode != mode) return false
+            }
+        }
+        when (state.selected) {
+            is ChannelDocument.Finite -> finite(fence.binding, id,
+                if (admission == ChannelAdmission.AcquireIdle) FiniteCommand.AcquireIdle(id) else FiniteCommand.TakeOver(id))
+            is ChannelDocument.Personal -> personal(fence.binding, id,
+                if (admission == ChannelAdmission.AcquireIdle) PersonalCommand.AcquireIdle(id) else PersonalCommand.TakeOver(id))
+            null -> false
+        }
+    }
+
+    fun offerMove(fence: ChannelFeatureFence, mode: ChannelMode, screen: String?) = synchronized(lock) {
+        val state = admittedState()
+        if (state.binding != fence.binding || state.scene != fence.scene || state.mode != mode ||
+            mode.active_channel_id == null || mode.device_id == fence.binding.deviceId ||
+            state.pending != null || state.sending) return@synchronized
+        val name = screen?.takeIf { it.isNotBlank() } ?: "the other device"
+        val title = state.definitions.firstOrNull { it.id == mode.active_channel_id && !it.unavailable }?.title
+        val source = (title ?: "Playback") + " on " + name
+        change { it.copy(moveOffer = ChannelMoveOffer(fence.scene, mode, source)) }
+    }
+
     /** A local source handoff can fail before there is a command to recover.
      * Leave server errors and in-flight commands under their own recovery UI. */
-    fun playbackDispatchFailed(fence: ChannelFeatureFence, noLivePlayback: Boolean = false) = synchronized(lock) {
+    fun playbackDispatchFailed(fence: ChannelFeatureFence) = synchronized(lock) {
         val state = admittedState()
         if (state.binding == fence.binding && state.scene == fence.scene && state.scene.surface == ChannelSurface.TurnBoard &&
             state.status == ChannelFeatureStatus.Ready && state.failure == null && state.pending == null && !state.sending)
-            fail(if (noLivePlayback) "channel_no_live_playback" else "channel_dispatch_failed")
+            fail("channel_dispatch_failed")
     }
 
     fun releaseSelection(fence: ChannelFeatureFence, mode: ChannelMode): Boolean = synchronized(lock) {
@@ -987,7 +1025,7 @@ internal class ChannelController(
     }
 
     /** Explicit Exit supersedes a failed observation after factual server readback. */
-    suspend fun prepareExit(channelId: String): ChannelResult<Unit> {
+    suspend fun prepareExit(channelId: String, stillCurrent: () -> Boolean = { true }): ChannelResult<Unit> {
         val starting = synchronized(lock) {
             val binding = mutableState.value.binding ?: return channelLocalFailure("channel_authority_changed")
             val admission = journal ?: return channelLocalFailure("channel_authority_changed")
@@ -1012,6 +1050,7 @@ internal class ChannelController(
         synchronized(lock) {
             if (journal !== admission || mutableState.value.binding != binding || !current(binding)) return channelLocalFailure("channel_authority_changed")
             if (mutableState.value.sending || mutationJob?.isActive == true || admission.pending !== pending) return channelLocalFailure("channel_exit_superseded")
+            if (!stillCurrent()) return channelLocalFailure("channel_exit_superseded")
             if (pending == null) return ChannelResult.Success(Unit)
             // Reserve only this exact record during its durable removal. A later command cannot enter the gap.
             publishJournal(admission, sending = true)
@@ -1069,12 +1108,12 @@ internal class ChannelController(
         catch (_: Exception) { persistenceFailure(admission); return true }
         synchronized(lock) {
             if (journal !== admission || admission.pending?.mutation?.operationId != mutation.operationId || !current(binding)) return true
-            retainedMode = mode.mode
-            mode.sessions.forEach { retainSession(it) }
-            session?.let { retainSession(it) }
+            if ((retainedMode?.revision ?: -1) <= mode.mode.revision) retainedMode = mode.mode
+            mode.sessions.forEach { if ((retainedSessions[it.channelId]?.revision ?: -1) <= it.revision) retainSession(it) }
+            session?.let { if ((retainedSessions[it.channelId]?.revision ?: -1) <= it.revision) retainSession(it) }
             admission.pending = null; admission.settled = null; pendingOrigin = null
-            publishJournal(admission, sending = false)
-            change { state -> state.copy(mode = mode.mode, session = retainedSessions[state.scene.channelId] ?: state.session,
+            change { state -> state.copy(mode = retainedMode, pending = null, sending = false, recoveryRestored = admission.restored,
+                session = retainedSessions[state.scene.channelId] ?: state.session,
                 failure = null).let { it.copy(status = readyStatus(it)) } }
             val exited = mutation.commandKind == "exit" && mode.mode.active_channel_id == null
             mutableSettlement.value = Settlement(mutation.operationId, if (exited) ChannelResult.Success(Unit)
@@ -1108,7 +1147,9 @@ internal class ChannelController(
             if (admission.pending?.mutation?.operationId != pending.mutation.operationId || admission.settled !== settled) return
             admission.pending = null; admission.settled = null
             if (journal !== admission || mutableState.value.binding?.let(::current) != true) return
-            publishJournal(admission, sending = false)
+            // Publish an accepted command's journal, mode and session together. Main.immediate
+            // observers can run before the next line, even while this lock is held.
+            if (settled !is SettledOutcome.Accepted) publishJournal(admission, sending = false)
             when (settled) {
                 is SettledOutcome.Rejected -> {
                     change { it.copy(failure = settled.error, status = ChannelFeatureStatus.Failed) }
@@ -1120,6 +1161,8 @@ internal class ChannelController(
                         com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController",
                             "Accepted channel command publication failed locally; server acknowledgement remains settled")
                     } finally {
+                        if (mutableState.value.pending?.mutation?.operationId == pending.mutation.operationId)
+                            publishJournal(admission, sending = false)
                         // Native/UI callbacks cannot turn a known ACK into a lost operation
                         // or strand callers after the original journal has been cleared.
                         mutableSettlement.value = Settlement(pending.mutation.operationId, ChannelResult.Success(Unit))
@@ -1151,7 +1194,8 @@ internal class ChannelController(
                 if (result is ChannelResult.Failure) {
                     hadUncertainty = hadUncertainty || result.error.delivery == ChannelDelivery.Uncertain
                     com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController",
-                        "Channel command failed: code=${result.error.code}, status=${result.error.httpStatus}, delivery=${result.error.delivery}")
+                        "Command failed kind=${mutation.commandKind} expected=${mutation.expectedModeRevision} " +
+                            "code=${result.error.code} status=${result.error.httpStatus} delivery=${result.error.delivery}")
                 }
                 return result
             }
@@ -1214,7 +1258,11 @@ internal class ChannelController(
         // Main.immediate collectors can retire it synchronously during that publication.
         val runtimePlaybackCurrent = submission.runtime?.let { runCatching { playbackCurrent(it) }.getOrDefault(false) }
         readSerial++; pendingOrigin = null
-        change { it.copy(pending = null, sending = false, failure = null, status = ChannelFeatureStatus.Ready) }
+        fun settled(state: ChannelFeatureState) = state.copy(pending = null, sending = false,
+            recoveryRestored = submission.admission.restored, failure = null, status = ChannelFeatureStatus.Ready)
+        val command = (value as? ChannelMutationValue.Command)?.value
+        val publishCommand = command != null && (retainedMode?.revision ?: -1) <= command.mode.revision
+        if (!publishCommand) change(::settled)
         var sourceContinuation: ChannelPlaybackContext? = null
         when (value) {
             is ChannelMutationValue.Follow -> {
@@ -1228,20 +1276,23 @@ internal class ChannelController(
             }
             is ChannelMutationValue.Command -> {
                 val response = value.value
-                if ((retainedMode?.revision ?: -1) <= response.mode.revision) {
+                if (publishCommand) {
                     // One exact live resume may pin its outgoing prepared source across this
                     // publication; the hook cannot mint a directive or bypass receipt admission.
                     runCatching { beforeCommandPublication(currentBinding, mutation, response) }
                     retainedMode = response.mode; response.session?.let { retainSession(it) }
-                    change { it.copy(mode = response.mode) }
-                    if (mutableState.value.scene == submission.scene) change { state ->
-                        val updated = response.session?.takeIf { it.channelId == state.scene.channelId }
+                    change { previous ->
+                        val state = settled(previous).copy(mode = response.mode)
+                        val updated = response.session?.takeIf { state.scene == submission.scene && it.channelId == state.scene.channelId }
                             ?: return@change state
                         val next = (updated as? ChannelSessionDocument.Personal)?.session?.future
                         state.copy(session = updated, forecastFailure = null,
                             forecast = next?.takeIf { validForecast(binding, it, state.selected?.revision ?: -1) })
                     }
                     val directive = response.directive
+                    if (directive != null) com.ferrex.android.core.diagnostics.DiagnosticLog.debug("ChannelController",
+                        "Launch accepted kind=${mutation.commandKind} expected=${mutation.expectedModeRevision} " +
+                            "revision=${response.mode.revision} generation=${response.mode.generation} replay=${response.receipt?.replayed == true}")
                     val originCurrent = if (submission.sourceContinuation != null) response.receipt?.replayed != true &&
                         runCatching(submission.sourceContinuation.current).getOrDefault(false)
                         else if (submission.runtime == null) submission.livePlaybackIntent && (submission.remoteOrigin || mutableState.value.scene == submission.scene)

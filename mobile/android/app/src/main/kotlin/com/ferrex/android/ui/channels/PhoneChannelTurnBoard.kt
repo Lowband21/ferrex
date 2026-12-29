@@ -39,7 +39,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     onDetails: ((ChannelItemPresentation) -> Unit)? = null,
     onRelease: (() -> Unit)? = null,
     onUpdated: ((UpdatedChannelLineup) -> Unit)? = null,
-    onPlayAlone: (() -> Unit)? = null,
+    onPlayOption: ((ChannelPlayChoice) -> Unit)? = null,
     reads: ChannelProgrammeReads? = null, options: StandardDesktopChannelsCapabilityV1? = null,
     sourceLabel: (PersonalSource) -> String? = { null },
     seriesTitle: (com.ferrex.android.core.collections.CollectionMediaId) -> String? = { null },
@@ -143,7 +143,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                                     finite != null -> "This lineup is empty."
                                     else -> "Ready to start. See what’s coming up below."
                                 }, style = MaterialTheme.typography.titleMedium)
-                                PlaybackActions(model, currentFence, displayedRemotePlay, onPlay, onNext, onUpdated, onPlayAlone)
+                                PlaybackActions(model, currentFence, displayedRemotePlay, onPlay, onNext, onUpdated, onPlayOption)
                                 if (!shared && onRelease != null) TextButton(onRelease) { Text("Exit channel and keep my place") }
                             }
                         }
@@ -195,10 +195,9 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureFence?, displayedRemotePlay: ChannelDisplayedRemotePlay?,
-    onPlay: () -> Unit, onNext: () -> Unit, onUpdated: ((UpdatedChannelLineup) -> Unit)?, onPlayAlone: (() -> Unit)?) {
+    onPlay: () -> Unit, onNext: () -> Unit, onUpdated: ((UpdatedChannelLineup) -> Unit)?, onPlayOption: ((ChannelPlayChoice) -> Unit)?) {
     val choices = model.playChoices
     val shared = choices.shared
-    val individual = choices.individual
     val finite = model as? ChannelBoardReadModel.Finite
     val update = finite?.updated?.takeIf { onUpdated != null && !shared }
     var reviewing by remember(update) { mutableStateOf(false) }
@@ -218,7 +217,6 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
         Button(onClick = {
             if (reviewFirst) reviewing = true
             else if (selectedRemote) remote?.stage(fence, model)
-            else if (choices.confirmPrimary) confirm = true
             else onPlay()
         }, enabled = if (selectedRemote) remote?.eligibleIdleTarget == true else action != null,
             colors = ButtonDefaults.buttonColors(containerColor = ModernBrowseTheme.PlayAction, contentColor = ChannelPhoneColors.Canvas),
@@ -228,9 +226,9 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
             Text(label, fontWeight = FontWeight.SemiBold)
         }
         if (update?.canResume == true) ChannelButton("Review updated lineup") { reviewing = true }
-        if (individual && !selectedRemote && !reviewFirst && action != null && onPlayAlone != null) {
+        if (choices.canSeparate && !selectedRemote && !reviewFirst && action != null && onPlayOption != null) {
             ChannelButton(choices.separate) {
-                if (otherDevice) confirm = true else onPlayAlone()
+                if (choices.move != null) confirm = true else onPlayOption(ChannelPlayChoice.Solo)
             }
         }
         if (!shared && !selectedRemote && !otherDevice && model.canNextTurn) {
@@ -241,13 +239,12 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
     }
     val reason = when {
         selectedRemote && remote?.eligibleIdleTarget != true -> "Use the selected player’s controls."
-        shared || individual -> choices.explanation
-        otherDevice -> "Selected on another device."
+        choices.move != null || shared -> choices.explanation
         model.localPlay.reason in setOf("channel_cross_kind_switch_unavailable", "channel_switch_capture_unavailable") -> "Exit the current channel before switching."
         model.localPlay.reason == "channel_target_unavailable" -> "This channel is unavailable. Refresh the guide."
         finite?.hasNewerOrder == true && update == null && !selectedRemote && action != null ->
             "This is your current order. Exit the selected channel to start the updated lineup."
-        else -> null
+        else -> choices.explanation
     }
     if (reason != null) Text(reason, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
     if (confirmNext && consequence != null) AlertDialog(
@@ -256,8 +253,8 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
         confirmButton = { TextButton({ confirmNext = false; onNext() }) { Text(model.advanceLabel) } },
         dismissButton = { TextButton({ confirmNext = false }) { Text("Cancel") } })
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Move playback here?") },
-        text = { Text("Playback will stop on the other device and resume here from the last saved position.") },
-        confirmButton = { TextButton({ confirm = false; if (individual && onPlayAlone != null) onPlayAlone() else onPlay() }) { Text("Move here") } },
+        text = { Text(choices.confirmation) },
+        confirmButton = { TextButton({ confirm = false; choices.move?.let { onPlayOption?.invoke(ChannelPlayChoice.Move(it)) } }) { Text("Move here") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
 }
 

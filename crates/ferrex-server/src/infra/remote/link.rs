@@ -209,6 +209,75 @@ async fn serve(socket: WebSocket, hub: RemoteHub, key: DeviceKey) {
     let registration = hub.register(key, Uuid::new_v4());
     serve_registered(socket, hub, registration, None).await
 }
+fn renderer_sample(frame: &ClientFrame, version: u16) -> Option<(Uuid, Uuid)> {
+    use ferrex_remote_core::party::{
+        CHANNEL_VERSION, PRESENCE_VERSION, PartyRequest,
+    };
+    let ClientFrame::Intent {
+        intent: Intent::Party { request },
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    let (channel, launch) = match request {
+        PartyRequest::ChannelPulse { channel, launch }
+            if version >= PRESENCE_VERSION =>
+        {
+            (*channel, *launch)
+        }
+        PartyRequest::ChannelPlayback {
+            output: Some(output),
+        }
+        | PartyRequest::ResumeChannel { output }
+            if version >= CHANNEL_VERSION =>
+        {
+            (output.channel, output.launch)
+        }
+        _ => return None,
+    };
+    (!channel.is_nil() && !launch.is_nil()).then_some((channel, launch))
+}
+
+// Keep at most the newest sample and one write in flight. A slow database
+// must not delay the socket, room admissions, or the shared playback clock.
+async fn record_renderers(
+    state: Option<&AppState>,
+    key: DeviceKey,
+    mut samples: tokio::sync::watch::Receiver<Option<(Uuid, Uuid)>>,
+) -> ErrorCode {
+    use ferrex_core::database::repositories::channels::PostgresChannelRepository;
+    let repository = state
+        .map(|s| PostgresChannelRepository::new(s.postgres().pool().clone()));
+    let mut unavailable = false;
+    while samples.changed().await.is_ok() {
+        let latest = *samples.borrow_and_update();
+        if let (Some(repo), Some((channel, launch))) = (&repository, latest) {
+            let saved = tokio::time::timeout(
+                Duration::from_secs(2),
+                repo.channel_rendering(
+                    key.account_id,
+                    key.client_device_id,
+                    channel,
+                    launch,
+                ),
+            )
+            .await;
+            // An obsolete ticket is a normal race. Report a storage failure
+            // once per outage without including any playback identities.
+            let failed = !matches!(saved, Ok(Ok(_)));
+            if failed && !unavailable {
+                tracing::warn!(
+                    "Channel player presence could not be refreshed"
+                );
+            }
+            unavailable = failed;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    ErrorCode::ServerRestarting
+}
+
 async fn serve_registered(
     mut socket: WebSocket,
     hub: RemoteHub,
@@ -240,12 +309,15 @@ async fn serve_registered(
             };
             let link = registration.link;
             attached = Some(link);
+            let version = hello.party_version.unwrap_or(1);
+            let (renderer, samples) = tokio::sync::watch::channel(None);
             let Some(mut incoming) = hub.attach(&registration, hello).await else { return ErrorCode::ServerRestarting; };
             let mut terminal = incoming.terminal.clone();
             if let Some(code) = *terminal.borrow() { return code; }
             tokio::select! {
                 biased;
                 _ = terminal.changed() => (*terminal.borrow()).unwrap_or(ErrorCode::ServerRestarting),
+                code = record_renderers(access.as_ref(), registration.key, samples) => code,
                 // Content reads are bounded to one in flight per requesting
                 // link. Neither a slow catalog nor cancellation blocks the
                 // account hub, clock exchange or other players.
@@ -282,6 +354,9 @@ async fn serve_registered(
                                     let s1 = hub.now_us();
                                     match serde_json::from_str::<ClientFrame>(&text) {
                                         Ok(frame) => {
+                                            if welcomed && let Some(sample) = renderer_sample(&frame, version) {
+                                                renderer.send_replace(Some(sample));
+                                            }
                                             if let ClientFrame::Ping { c0, .. } = frame {
                                                 if !send(&hub, &mut socket, &ServerFrame::Pong { c0, s1, s2: hub.now_us() }).await { return ErrorCode::Overflow; }
                                             }

@@ -20,6 +20,7 @@ pub enum ChannelTune {
     Start,
     Resume,
     Switch,
+    AcquireIdle,
     TakeOver,
     SkipTitle,
     SkipTurn,
@@ -186,6 +187,10 @@ impl ChannelPlaybackHandle {
         grant: FeatureGrant,
     ) -> Result<Option<ChannelPlaybackLineup>, FeatureRequestError> {
         self.0.lineup(&grant)
+    }
+
+    pub fn renderer_id(&self) -> Option<String> {
+        self.0.renderer_id()
     }
 
     pub fn view(&self) -> ChannelPlaybackView {

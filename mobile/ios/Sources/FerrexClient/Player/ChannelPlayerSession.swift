@@ -31,6 +31,7 @@ final class ChannelPlayerSession {
     private(set) var view: ChannelPlaybackView?
     private(set) var lineupRevision: UInt64 = 0
     private(set) var launch: UUID?
+    var rendererID: String? { port.rendererID }
     private(set) var library: CatalogBrowser?
     func acceptsLibrary(_ id: UUID) -> Bool { !closing && !done && id == launch }
     private func stopLibrary() {

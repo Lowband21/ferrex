@@ -84,6 +84,7 @@ struct PendingAccess {
     check: PartyCheck,
     request: Uuid,
     admission: Admission,
+    probe: Option<live::Probe>,
     deadline: u64,
 }
 
@@ -428,6 +429,7 @@ impl HubCore {
                 request,
                 check: check.clone(),
                 admission,
+                probe: None,
                 deadline: now.us.saturating_add(ACCESS_TIMEOUT),
             },
         );
@@ -446,6 +448,9 @@ impl HubCore {
         let current = self.parties.membership.get(&key).copied();
         let unavailable = PartyProblem::Unavailable;
         match request {
+            // The authenticated link handles presence. A pulse cannot
+            // create a feed or affect room membership.
+            PartyRequest::ChannelPulse { .. } => {}
             PartyRequest::ResumeChannel { output } => {
                 if self.devices[&key].party_version >= CHANNEL_VERSION {
                     self.resume_publisher(link, key, id, output, now);
@@ -1207,6 +1212,7 @@ impl HubCore {
 
     pub(super) fn expire_parties(&mut self, now: Now) {
         self.expire_channels(now);
+        self.recheck_renderers(now);
         self.expire_selections(now);
         let parties = &mut self.parties;
         parties.attempts.retain(|_, attempts| {

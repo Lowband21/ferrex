@@ -331,6 +331,11 @@ fn transition(
     let mut directive = None;
     let response_index;
     match &r.command {
+        // Only the repository can turn an idle claim into a takeover, while
+        // holding the account's mode lock and checking renderer presence.
+        ChannelCommand::AcquireIdle { .. } => {
+            return Err(conflict("channel_idle_check_required"));
+        }
         ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
         | ChannelCommand::TakeOver { channel_id } => {

@@ -347,6 +347,7 @@ pub(super) fn local_home(
     session: PersonalChannelSessionV2,
     device: Uuid,
     caller: super::super::playback_ui::origin::HomeChannelCaller,
+    idle: bool,
 ) -> Task<DomainMessage> {
     if !home_action_available(state)
         || device.is_nil()
@@ -389,7 +390,12 @@ pub(super) fn local_home(
         .channels
         .personal_playback
         .home_playback = Some((None, caller, origin));
-    let message = if session.current_turn.is_some() {
+    let message = if idle {
+        personal::Message::PlayIfIdle(
+            session.channel_id,
+            session.current_turn.is_some(),
+        )
+    } else if session.current_turn.is_some() {
         personal::Message::Resume(session.channel_id)
     } else {
         personal::Message::Play(session.channel_id)
@@ -423,6 +429,7 @@ fn target(intent: personal::PlaybackIntent) -> Uuid {
     match intent {
         personal::PlaybackIntent::Play(id)
         | personal::PlaybackIntent::Resume(id)
+        | personal::PlaybackIntent::PlayIfIdle(id, _)
         | personal::PlaybackIntent::NextTurn(id)
         | personal::PlaybackIntent::Exit(id)
         | personal::PlaybackIntent::Retry(id)
@@ -479,6 +486,7 @@ pub(crate) fn control_with_origin(
             intent,
             personal::PlaybackIntent::Play(_)
                 | personal::PlaybackIntent::Resume(_)
+                | personal::PlaybackIntent::PlayIfIdle(_, _)
                 | personal::PlaybackIntent::TakeOver(_)
         ) {
         super::remote_playback::independent_input(state);
@@ -516,6 +524,7 @@ fn control_inner(
                 intent,
                 personal::PlaybackIntent::Play(_)
                     | personal::PlaybackIntent::Resume(_)
+                    | personal::PlaybackIntent::PlayIfIdle(_, _)
             ) && caller.key().channel_id == target(intent)
                 && operation.is_none_or(|operation| operation == id)
         });
@@ -557,6 +566,7 @@ fn control_inner(
             intent,
             personal::PlaybackIntent::Play(_)
                 | personal::PlaybackIntent::Resume(_)
+                | personal::PlaybackIntent::PlayIfIdle(_, _)
         )
         && state
             .domains
@@ -1226,16 +1236,36 @@ pub(crate) fn update(
                 }
             };
             let finite_active = context.mode.mode.active_channel_id.is_some_and(|id| context.mode.sessions.iter().any(|s| matches!(s, ChannelSessionDocument::Finite(s) if s.channel_id == id)));
-            if finite_active
-                && queued.capture.is_user_intent()
-                && !matches!(
+            if matches!(
+                queued.intent,
+                Some(personal::PlaybackIntent::TakeOver(_))
+            ) && context.mode.mode != c.mode
+            {
+                c.retire_home(id);
+                return result(state, id, Err(invalid()));
+            }
+            // A cold start on a different device must never issue an Exit
+            // against the old selection. Its one claim checks the target revision.
+            let another_screen =
+                super::tuning::foreign(&context.mode.mode, context.device_id);
+            let target_only = matches!(
+                queued.intent,
+                Some(personal::PlaybackIntent::TakeOver(_))
+            ) || (another_screen
+                && matches!(
                     queued.intent,
-                    Some(personal::PlaybackIntent::TakeOver(_))
-                )
+                    Some(
+                        personal::PlaybackIntent::PlayIfIdle(_, _)
+                            | personal::PlaybackIntent::Play(_)
+                            | personal::PlaybackIntent::Resume(_)
+                    )
+                ));
+            if finite_active && queued.capture.is_user_intent() && !target_only
             {
                 let Some(
                     intent @ (personal::PlaybackIntent::Play(_)
-                    | personal::PlaybackIntent::Resume(_)),
+                    | personal::PlaybackIntent::Resume(_)
+                    | personal::PlaybackIntent::PlayIfIdle(_, _)),
                 ) = queued.intent
                 else {
                     c.retire_home(id);
@@ -1276,10 +1306,7 @@ pub(crate) fn update(
             c.device_id = context.device_id;
             c.context_valid = true;
             c.replace_sessions(context.mode.sessions);
-            let session_revision = if matches!(
-                queued.intent,
-                Some(personal::PlaybackIntent::TakeOver(_))
-            ) {
+            let session_revision = if target_only {
                 c.sessions.get(&queued.target).map(|s| s.revision)
             } else {
                 c.mode

@@ -38,31 +38,45 @@ class ChannelPlayChoicesTest {
             val choice = ChannelPlayChoices(ChannelProgress.Shared, elsewhere)
             assertEquals("Play together", choice.primary)
             assertFalse(choice.individual)
-            assertFalse(choice.confirmPrimary)
-            assertFalse(choice.canStartLocally(alone = false))
-            assertFalse(choice.canStartLocally(alone = true))
+            assertFalse(choice.canSeparate)
+            assertNull(choice.admission(idle = true))
+            assertNull(choice.admission(idle = false, choice = ChannelPlayChoice.Solo))
         }
     }
 
-    @Test fun joiningIsDistinctFromMovingAnIndividualSession() {
+    @Test fun savedSelectionOnlyOffersPlayUntilAConflictIsConfirmed() {
         val here = ChannelPlayChoices(ChannelProgress.Individual, false)
         assertNull(here.primary)
         assertEquals("Play on my own", here.separate)
-        val elsewhere = ChannelPlayChoices(ChannelProgress.Individual, true)
-        assertEquals("Join playback", elsewhere.primary)
-        assertFalse(elsewhere.confirmPrimary)
-        assertEquals("Move playback here", elsewhere.separate)
-        assertTrue(elsewhere.individual)
-        assertFalse(elsewhere.canStartLocally(alone = false))
-        assertTrue(elsewhere.canStartLocally(alone = true))
-        assertTrue(here.canStartLocally(alone = false))
-    }
+        assertTrue(here.canSeparate)
+        assertEquals(ChannelAdmission.Local, here.admission(idle = false))
+        for (progress in listOf(ChannelProgress.Individual, null)) {
+            val elsewhere = ChannelPlayChoices(progress, true)
+            assertEquals("Play channel", elsewhere.primary)
+            assertTrue(elsewhere.individual)
+            assertEquals(progress != null, elsewhere.canSeparate)
+            assertTrue(elsewhere.allows(ChannelPlayChoice.Play))
+            assertEquals(progress != null, elsewhere.allows(ChannelPlayChoice.Solo))
+            assertEquals("Play on my own", elsewhere.separate)
+            assertNull(elsewhere.admission(idle = false))
+            assertNull(elsewhere.admission(idle = false, choice = ChannelPlayChoice.Solo))
+            assertEquals(ChannelAdmission.AcquireIdle, elsewhere.admission(idle = true))
 
-    @Test fun olderServersKeepTheOriginalConfirmation() {
-        val old = ChannelPlayChoices(null, true)
-        assertNull(old.primary)
-        assertNull(old.explanation)
-        assertTrue(old.confirmPrimary)
-        assertFalse(old.individual)
+            val offer = ChannelMoveOffer(ChannelScene(1, ChannelSurface.TurnBoard, CH_CHANNEL),
+                ChannelMode(3, CH_CHANNEL, CH_SOURCE, 3), "Film night on Living room")
+            val busy = ChannelPlayChoices(progress, true, offer)
+            assertTrue(busy.canSeparate)
+            val confirmed = ChannelPlayChoice.Move(offer)
+            assertFalse(elsewhere.allows(confirmed))
+            assertFalse(busy.allows(ChannelPlayChoice.Solo))
+            assertNull(busy.admission(false, ChannelPlayChoice.Solo))
+            assertNull(busy.admission(true, ChannelPlayChoice.Solo))
+            assertNull(busy.admission(false, ChannelPlayChoice.Move(offer.copy(mode = offer.mode.copy(revision = 4)))))
+            assertEquals("Move playback here", busy.separate)
+            assertTrue(busy.confirmation.contains(offer.source))
+            assertNull(busy.admission(idle = false))
+            assertEquals(ChannelAdmission.ConfirmedMove, busy.admission(idle = false, choice = confirmed))
+            assertEquals(ChannelAdmission.AcquireIdle, busy.admission(idle = true, choice = confirmed))
+        }
     }
 }

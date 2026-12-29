@@ -17,6 +17,8 @@ pub enum ChannelTune {
     Resume,
     /// Preserve a cold selection on this device and change channel.
     Switch,
+    /// Attempt to resume a saved foreign selection after an idle admission.
+    AcquireIdle,
     /// User confirmed moving the active account to this device.
     TakeOver,
     /// Skip one failed item after confirming in the guide.
@@ -78,6 +80,7 @@ impl Intent {
                 ChannelTune::Start
                     | ChannelTune::Resume
                     | ChannelTune::Switch
+                    | ChannelTune::AcquireIdle
                     | ChannelTune::TakeOver
                     | ChannelTune::SkipTitle
                     | ChannelTune::SkipTurn
@@ -275,6 +278,10 @@ impl ChannelClient {
             ChannelTune::Resume if active.is_none() || (same && !other) => (
                 ChannelCommand::Resume { channel_id },
                 PersonalChannelCommand::Resume { channel_id },
+            ),
+            ChannelTune::AcquireIdle if self.support().takeover && other => (
+                ChannelCommand::AcquireIdle { channel_id },
+                PersonalChannelCommand::AcquireIdle { channel_id },
             ),
             ChannelTune::TakeOver
                 if self.support().takeover

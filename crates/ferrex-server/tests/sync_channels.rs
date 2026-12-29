@@ -636,3 +636,222 @@ async fn one_recipient_can_start_a_personal_channel_and_the_owner_can_follow(
     drop(repo);
     disconnect([owner, recipient, phone], console, pool).await
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn private_channel_waits_for_a_solo_player_then_recovers_and_accepts_another_screen(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let libraries = catalog::Libraries::new();
+    catalog::seed(&pool, libraries, 2, 0, false).await?;
+    catalog::refresh(&pool).await?;
+    let (author, _) = accounts(&console, &pool).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let preview = repo
+        .preview(
+            author,
+            ChannelPreviewRequest {
+                title: "Private".into(),
+                library_id: LibraryId(libraries.movies),
+                additional_library_ids: vec![],
+                source: ChannelSource::Manual {
+                    media_ids: vec![MediaID::Movie(MovieID(catalog::id(2)))],
+                },
+                policy: Default::default(),
+            },
+        )
+        .await?;
+    let channel = repo
+        .save(
+            author,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::new_v4(),
+            },
+        )
+        .await?
+        .id;
+    let mut tv = Screen::connect(&console, "anna", PRESENCE_VERSION).await?;
+    let mut phone = Screen::connect(&console, "anna", PRESENCE_VERSION).await?;
+    let mut outsider =
+        Screen::connect(&console, "ben", PRESENCE_VERSION).await?;
+    let mut devices = Vec::new();
+    for screen in [&mut tv, &mut phone] {
+        let ServerFrame::Welcome {
+            you,
+            party_version: Some(PRESENCE_VERSION),
+            ..
+        } = screen.frame().await?
+        else {
+            anyhow::bail!("presence negotiation failed")
+        };
+        assert_eq!(you.account_id, author);
+        devices.push(you.client_device_id);
+    }
+    let watch = PartyRequest::WatchChannel {
+        channel,
+        alone: false,
+    };
+    tv.request(PartyRequest::WatchChannel {
+        channel,
+        alone: true,
+    })
+    .await?;
+    tv.wait_for(|e| {
+        matches!(
+            e,
+            PartyEvent::ChannelReady {
+                idle: true,
+                publish: false,
+                ..
+            }
+        )
+    })
+    .await?;
+    let command =
+        |device_id,
+         mode: &ChannelMode,
+         session: &ferrex_core::api::types::channels::ChannelSession,
+         command| ChannelCommandRequest {
+            command_id: Uuid::new_v4(),
+            device_id,
+            expected_mode_revision: mode.revision,
+            expected_session_revision: Some(session.revision),
+            expected_definition_revision: None,
+            command,
+        };
+    let started = repo
+        .command(
+            author,
+            command(
+                devices[0],
+                &ChannelMode::default(),
+                &repo.session(author, channel).await?,
+                ChannelCommand::Start {
+                    channel_id: channel,
+                },
+            ),
+        )
+        .await?;
+    let launch = started.directive.as_ref().unwrap().directive_id;
+    phone.request(watch.clone()).await?;
+    let mut interval = tokio::time::interval(Duration::from_millis(1100));
+    {
+        let result =
+            phone.wait_for(|e| matches!(e, PartyEvent::ChannelReady { .. }));
+        tokio::pin!(result);
+        loop {
+            tokio::select! {
+                event = &mut result => {
+                    assert!(matches!(event?, PartyEvent::ChannelReady { idle: false, .. }));
+                    break;
+                }
+                _ = interval.tick() => tv.request(PartyRequest::ChannelPulse { channel, launch }).await?,
+            }
+        }
+    }
+    // No automatic transfer, new watch record, clock or feed from a pulse.
+    assert_eq!(repo.mode(author).await?.mode, started.mode);
+    let claim = ChannelCommand::AcquireIdle {
+        channel_id: channel,
+    };
+    assert!(
+        repo.command(
+            author,
+            command(
+                devices[1],
+                &started.mode,
+                started.session.as_ref().unwrap(),
+                claim.clone()
+            )
+        )
+        .await
+        .is_err()
+    );
+    phone
+        .request(PartyRequest::ChannelPlayback { output: None })
+        .await?;
+    phone
+        .wait_for(|e| matches!(e, PartyEvent::ChannelDetached { .. }))
+        .await?;
+    // Rotate the ticket to fence any queued signals, then model a process
+    // disappearing before a single frame or Exit was delivered.
+    let lost = repo
+        .command(
+            author,
+            command(
+                devices[0],
+                &started.mode,
+                started.session.as_ref().unwrap(),
+                ChannelCommand::Resume {
+                    channel_id: channel,
+                },
+            ),
+        )
+        .await?;
+    sqlx::query("UPDATE channel_modes SET document=jsonb_set(document,'{renderer,until}','0') WHERE owner_id=$1")
+        .bind(author).execute(&pool).await?;
+    phone.request(watch.clone()).await?;
+    phone
+        .wait_for(|e| {
+            matches!(
+                e,
+                PartyEvent::ChannelReady {
+                    idle: true,
+                    publish: true,
+                    ..
+                }
+            )
+        })
+        .await?;
+    let joined = repo
+        .command(
+            author,
+            command(
+                devices[1],
+                &lost.mode,
+                lost.session.as_ref().unwrap(),
+                claim,
+            ),
+        )
+        .await?;
+    let ticket = joined.directive.unwrap();
+    assert_eq!(
+        ticket.occurrence_id,
+        started.directive.unwrap().occurrence_id
+    );
+    phone
+        .request(PartyRequest::ChannelPlayback {
+            output: Some(ChannelOutput {
+                channel,
+                launch: ticket.directive_id,
+                playing: false,
+                position_us: 19_000_000,
+                target: PartyTarget {
+                    item: catalog::id(2),
+                    file: catalog::movie_file(2),
+                    episode: false,
+                },
+            }),
+        })
+        .await?;
+    tv.request(watch.clone()).await?;
+    let paused = tv.snapshot(|s| !s.shared).await?;
+    assert_eq!(paused.timeline.position_us, 19_000_000);
+    assert!(!paused.can_control() && paused.code.is_none());
+    outsider.request(watch).await?;
+    outsider
+        .wait_for(|e| {
+            matches!(
+                e,
+                PartyEvent::Refused {
+                    problem: PartyProblem::Unavailable,
+                    ..
+                }
+            )
+        })
+        .await?;
+    assert_eq!(repo.mode(author).await?.mode, joined.mode);
+    drop(repo);
+    disconnect([tv, phone, outsider], console, pool).await
+}

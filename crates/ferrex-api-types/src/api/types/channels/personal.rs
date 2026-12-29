@@ -372,6 +372,11 @@ pub enum PersonalChannelCommand {
     ResumeRetained {
         ticket: PersonalChannelPlaybackTicket,
     },
+    /// Resume an idle selection only if the previous renderer has expired.
+    /// Supported with channel admission v5. Never retry as an explicit move.
+    AcquireIdle {
+        channel_id: Uuid,
+    },
     /// Explicitly move channel ownership at its last acknowledged cursor.
     TakeOver {
         channel_id: Uuid,

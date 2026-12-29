@@ -8,6 +8,14 @@ impl ChannelPlayback {
         self.view.clone()
     }
 
+    /// Correlate an installed native player with its authenticated server
+    /// directive without exposing the ticket, occurrence or viewing binding.
+    pub fn renderer_id(&self) -> Option<String> {
+        self.ticket.as_ref().map(|ticket| {
+            response_checks::ticket(ticket).directive_id.to_string()
+        })
+    }
+
     /// Bind the next operation to this exact grant, observation and ticket.
     pub fn control(
         &self,

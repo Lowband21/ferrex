@@ -1,7 +1,7 @@
 //! Strict receipt, target, occurrence and observation checks for device playback.
 use super::*;
 
-fn ticket(d: &ChannelPlaybackDirective) -> &ChannelPlaybackTicket {
+pub(super) fn ticket(d: &ChannelPlaybackDirective) -> &ChannelPlaybackTicket {
     match d {
         ChannelPlaybackDirective::Finite(t) => t,
         ChannelPlaybackDirective::Personal(t) => &t.ticket,

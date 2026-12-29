@@ -28,7 +28,68 @@ impl Parties {
     }
 }
 
+/// One in-flight access read, or one scheduled retry, per link. The original
+/// request stays cancellable and bounded even if a new player keeps appearing.
+#[derive(Debug)]
+pub(in super::super) struct Probe {
+    launch: Uuid,
+    stamp: i64,
+    retry: Option<u64>,
+}
+
 impl HubCore {
+    pub(super) fn probe_renderer(
+        &mut self,
+        link: LinkId,
+        launch: Uuid,
+        stamp: i64,
+        now: Now,
+    ) -> bool {
+        let pending = self
+            .parties
+            .pending
+            .get_mut(&link)
+            .expect("current admission");
+        if let Some(previous) = &pending.probe
+            && previous.launch == launch
+            && previous.stamp != stamp
+        {
+            return false;
+        }
+        pending.probe = Some(Probe {
+            launch,
+            stamp,
+            retry: Some(now.us.saturating_add(SECOND)),
+        });
+        true
+    }
+
+    pub(in super::super) fn recheck_renderers(&mut self, now: Now) {
+        let ready: Vec<_> = self
+            .parties
+            .pending
+            .iter_mut()
+            .filter_map(|(link, pending)| {
+                let Admission::Tune { channel, alone } = pending.admission
+                else {
+                    return None;
+                };
+                let probe = pending.probe.as_mut()?;
+                if now.us < probe.retry? {
+                    return None;
+                }
+                probe.retry = None;
+                Some((*link, channel, alone))
+            })
+            .collect();
+        for (link, channel, alone) in ready {
+            if let Some(key) = self.key_for(link) {
+                let action = self.parties.channel_check(key, channel, alone);
+                self.recheck_channel(link, channel, action, now);
+            }
+        }
+    }
+
     pub(super) fn recheck_channel(
         &mut self,
         link: LinkId,

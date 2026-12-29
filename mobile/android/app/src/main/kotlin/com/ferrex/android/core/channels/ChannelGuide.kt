@@ -74,7 +74,7 @@ internal val ChannelDirectoryItem.statusLabel: String? get() = when {
     archived -> "Archived"
     unavailable -> "Collection unavailable"
     access?.channel_progress == com.ferrex.android.core.collections.ChannelProgress.Shared -> "Shared progress"
-    activeElsewhere -> "Selected on another device"
+    activeElsewhere -> "Saved on another device"
     place?.needsAttention == true -> "Needs attention"
     place?.waiting == true -> "Waiting for new episodes"
     place?.finished == true -> "Lineup finished"

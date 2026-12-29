@@ -8,6 +8,8 @@ use uuid::Uuid;
 pub const PARTY_VERSION: u16 = 2;
 /// Version 4 adds direct channel admission. Invitations still use v2.
 pub const CHANNEL_VERSION: u16 = 4;
+/// Version 5 adds guarded idle starts and authenticated solo presence.
+pub const PRESENCE_VERSION: u16 = 5;
 pub const PARTY_QUEUE_LIMIT: usize = 32;
 pub const PARTY_PAGE_SIZE: usize = 12;
 pub const MAX_SCREENS: usize = 10;
@@ -18,6 +20,12 @@ pub enum PartyRequest {
     WatchChannel {
         channel: Uuid,
         alone: bool,
+    },
+    /// An attached player without a public clock, including a solo start.
+    /// Never joins, publishes, changes playback or records watch history.
+    ChannelPulse {
+        channel: Uuid,
+        launch: Uuid,
     },
     ChannelPlayback {
         output: Option<ChannelOutput>,
@@ -348,6 +356,9 @@ pub enum PartyEvent {
         request: Uuid,
         channel: Uuid,
         publish: bool,
+        /// Only an advisory hint. The issuer locks and rechecks the mode.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        idle: bool,
     },
     ChannelDetached {
         channel: Uuid,

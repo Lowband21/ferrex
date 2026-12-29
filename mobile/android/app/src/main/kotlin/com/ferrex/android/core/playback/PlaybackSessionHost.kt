@@ -770,7 +770,10 @@ internal class PlaybackSessionHost(
         return true
     }
 
-    internal fun channelMoved(message: String) = retireChannelPicture(message, retryable = false)
+    internal fun channelMoved(expected: ChannelExecutionContext, launch: Long, message: String) {
+        if (live?.id != launch || live?.context !== expected) return
+        retireChannelPicture(message, retryable = false)
+    }
     internal fun channelNeedsAttention(message: String) = retireChannelPicture(message, retryable = true)
     private fun retireChannelPicture(message: String, retryable: Boolean) {
         val session = live?.takeIf { it.context is ChannelExecutionContext } ?: return

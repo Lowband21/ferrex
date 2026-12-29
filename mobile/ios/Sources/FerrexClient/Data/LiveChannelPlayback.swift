@@ -7,6 +7,7 @@ import FerrexPresentationCore
 /// GET cannot return the handle used to control a native player.
 @MainActor
 protocol ChannelPlaybackPort: AnyObject {
+    var rendererID: String? { get }
     var retainedResume: Bool { get }
     var lastInLineup: Bool { get }
     var lineupRevision: UInt64 { get }
@@ -17,6 +18,10 @@ protocol ChannelPlaybackPort: AnyObject {
     func finished(uncertain: Bool)
 }
 
+extension ChannelPlaybackPort {
+    var rendererID: String? { nil }
+}
+
 @MainActor
 final class LiveChannelPlayback: ChannelPlaybackPort {
     let features: LiveFeatureData
@@ -24,6 +29,7 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
     let card: ChannelCard
     private let skip: ChannelGuideSkipHandle?
     private var handle: ChannelPlaybackHandle?
+    private(set) var rendererID: String?
     // Progress checkpoints leave a visible list in place. A withdrawal,
     // changed preview or replay target must replace that exact presentation.
     private(set) var lineupRevision: UInt64 = 0
@@ -100,6 +106,9 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
         }
         try data.requireCurrent(session)
         handle = receipt
+        // A ticketless pause retains the installed decoder. A resumed
+        // decoder may keep its native launch but receives a fresh directive.
+        if let id = receipt.rendererId() { rendererID = id }
         // A missing presentation must never turn a confirmed write into a retry.
         order = try? receipt.lineup(grant: session.grant)
         deadline = order?.forecast.map { start.advanced(by: .milliseconds(min($0.refreshAfterMs, 86_400_000))) }

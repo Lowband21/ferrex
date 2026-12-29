@@ -154,7 +154,7 @@ class PhoneNowPlayingTest {
             assertFalse(dismissed)
             assertFalse(openedQueue)
             capture("devices-moving")
-            nodes().single { it.text() == "Cancel" }.click()
+            feedbackActions().single { it.text() == "Cancel" }.click()
             settle()
             assertNull(devices.moved)
             tagged("now-playing-queue").click()
@@ -205,7 +205,7 @@ class PhoneNowPlayingTest {
             tagged(move).click()
             assertEquals(devices.phone, devices.moved)
             settle()
-            nodes().single { it.text() == "Cancel" }.click()
+            feedbackActions().single { it.text() == "Cancel" }.click()
             settle()
             val disclosure = "remote-offline"
             assertTrue(tagged(disclosure).size.height >= 48)
@@ -271,7 +271,8 @@ class PhoneNowPlayingTest {
             @Suppress("UNCHECKED_CAST")
             val windows = global.getDeclaredField("mViews").apply { isAccessible = true }
                 .get(global.getMethod("getInstance").invoke(null)) as List<View>
-            Window(windows.toList(), width, height, frames).apply { settle() }.inspect()
+            // A pending move creates its own feedback window after the sheet opens.
+            Window(windows, width, height, frames).apply { settle() }.inspect()
         } finally {
             controller.pause().stop().destroy()
             recomposer.cancel()
@@ -284,7 +285,13 @@ class PhoneNowPlayingTest {
 
     private class Window(private val windows: List<View>, private val width: Int, private val height: Int,
         private val frames: BroadcastFrameClock) {
-        private val root = windows.last()
+        // A transient feedback popup can sit above the sheet. Target the
+        // actual Devices content after layout, or the standalone dialog.
+        private val root by lazy {
+            windows.asReversed().firstOrNull { window ->
+                nodes(window).any { it.config.getOrNull(SemanticsProperties.TestTag) == "remote-devices" }
+            } ?: windows.last()
+        }
         private var frame = 0L
         private val surface = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
 
@@ -294,7 +301,7 @@ class PhoneNowPlayingTest {
                 Snapshot.sendApplyNotifications()
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
                 frames.sendFrame(++frame * 32_000_000L)
-                windows.forEach { view ->
+                windows.toList().forEach { view ->
                     view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
                     view.layout(0, 0, width, height)
@@ -304,14 +311,19 @@ class PhoneNowPlayingTest {
             }
         }
 
-        fun nodes(): List<SemanticsNode> {
+        // The popup has its own scroll container. Keep layout assertions in the sheet.
+        fun nodes(): List<SemanticsNode> = nodes(root)
+        fun feedbackActions(): List<SemanticsNode> = windows.toList().flatMap { nodes(it) }.filter {
+            it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("feedback.action.") == true
+        }
+        private fun nodes(window: View): List<SemanticsNode> {
             fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
                 (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
             fun descendants(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::descendants)
-            val owner = views(root).firstNotNullOf { view ->
+            val owner = views(window).firstNotNullOfOrNull { view ->
                 view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
                     ?.invoke(view) as? SemanticsOwner
-            }
+            } ?: return emptyList()
             return descendants(owner.rootSemanticsNode)
         }
         fun tagged(tag: String): SemanticsNode {

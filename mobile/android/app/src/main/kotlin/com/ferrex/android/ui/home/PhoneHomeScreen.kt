@@ -1847,10 +1847,10 @@ internal fun PhoneHomeScreen(
                                     if (!channelPlayLocal(capture)) channelPlayerRequest = null
                                 } },
                                 onNextTurn = { capture -> if (channelCallerCurrent(capture)) channelNextLocal(capture) },
-                                onPlayAlone = connectedPlayback?.let { playback -> { capture ->
+                                onPlayOption = connectedPlayback?.let { playback -> { capture, choice ->
                                     if (channelCallerCurrent(capture)) {
                                         channelPlayerRequest = capture
-                                        if (!playback.playChannelAlone(capture)) channelPlayerRequest = null
+                                        if (!playback.playChannelChoice(capture, choice)) channelPlayerRequest = null
                                     }
                                 } },
                                 onUpdated = { choice ->

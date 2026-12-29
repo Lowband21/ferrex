@@ -535,6 +535,7 @@ fn native_publisher_emits_changes_immediately_and_ignores_late_local_replies() {
             channel: uuid(88),
             request: id,
             publish: true,
+            idle: false,
         },
     };
     assert_eq!(client.step(ready.clone(), 2).local_channel, Some(uuid(88)));
@@ -921,6 +922,7 @@ fn disconnected_presenter_can_recover_without_replacing_another_viewer_or_restar
                 request: id,
                 channel: uuid(88),
                 publish: true,
+                idle: false,
             },
         },
         3,
@@ -983,4 +985,277 @@ fn disconnected_presenter_can_recover_without_replacing_another_viewer_or_restar
             matches!(*next.lookup,PartyLookup::Channel{action:ChannelCheck::Follow{device:d,..},..} if d==source)
         );
     }
+}
+
+#[test]
+fn solo_presence_is_private_rate_limited_and_tied_to_the_current_request() {
+    for version in [CHANNEL_VERSION, PRESENCE_VERSION] {
+        let mut client = PartyClient::new(uuid(310));
+        let welcome = PartyInput::Welcome {
+            boot: uuid(999),
+            version: Some(version),
+        };
+        client.step(welcome.clone(), 0);
+        let request = client.step(
+            PartyInput::Request {
+                request: watch(true),
+            },
+            1,
+        );
+        let ClientFrame::Intent { id, .. } = request.outgoing[0] else {
+            panic!()
+        };
+        let reply = |request, channel| PartyInput::Received {
+            event: PartyEvent::ChannelReady {
+                request,
+                channel,
+                publish: false,
+                idle: true,
+            },
+        };
+        assert!(!client.step(reply(uuid(0), uuid(88)), 2).idle_channel);
+        assert!(!client.step(reply(id, uuid(777)), 3).idle_channel);
+        let ready = client.step(reply(id, uuid(88)), 4);
+        assert_eq!(ready.local_channel, Some(uuid(88)));
+        assert_eq!(ready.idle_channel, version == PRESENCE_VERSION);
+        assert!(!client.step(reply(id, uuid(88)), 5).idle_channel);
+        let paused = |id| PartyInput::PublishChannel {
+            output: Some(sample(id, false, 9_000_000)),
+        };
+        let pulse = |step: PartyStep| {
+            assert!(
+                step.view.publishing.is_none() && step.view.current.is_none()
+            );
+            if version == PRESENCE_VERSION {
+                assert!(matches!(&step.outgoing[..], [ClientFrame::Intent {
+                    intent: Intent::Party { request: PartyRequest::ChannelPulse { channel, launch } }, ..
+                }] if *channel == uuid(88) && (*launch == uuid(75) || *launch == uuid(76))));
+                let body = serde_json::to_string(&step.outgoing[0]).unwrap();
+                assert!(!body.contains("target") && !body.contains("position"));
+            } else {
+                assert!(step.outgoing.is_empty());
+            }
+        };
+        pulse(client.step(paused(75), 6));
+        assert!(client.step(paused(75), 4_000_005).outgoing.is_empty());
+        pulse(client.step(paused(75), 4_000_006));
+        pulse(client.step(paused(76), 4_000_007));
+        client.step(PartyInput::Disconnected, 4_000_008);
+        assert!(client.step(paused(76), 9_000_000).outgoing.is_empty());
+        client.step(welcome, 9_000_001);
+        pulse(client.step(paused(76), 9_000_002));
+    }
+}
+
+fn grant_channel(
+    hub: &mut HubCore,
+    check: PartyCheck,
+    decision: ChannelGrant,
+    us: u64,
+) -> Vec<Effect> {
+    let mut answer = grant(1).unwrap();
+    answer.media = None;
+    answer.live = Some(decision);
+    hub.step(
+        Event::PartyAccess {
+            link: link(1),
+            check,
+            grant: Some(answer),
+        },
+        now(us),
+    )
+}
+
+fn presence_hub() -> HubCore {
+    let mut h = HubCore::new(uuid(999));
+    let mut hello = hello(idle());
+    hello.party_version = Some(PRESENCE_VERSION);
+    h.step(
+        Event::Connect {
+            link: link(1),
+            key: device(1),
+            hello,
+        },
+        now(0),
+    );
+    h
+}
+
+#[test]
+fn reservation_is_neither_permission_to_move_nor_an_idle_decision() {
+    let occupied = |stamp| ChannelGrant::Occupied {
+        launch: uuid(55),
+        stamp,
+    };
+    for expired in [true, false] {
+        let mut h = presence_hub();
+        let check = pending(&send(&mut h, 1, 81, watch(false), 1));
+        assert!(grant_channel(&mut h, check, occupied(4), 2).is_empty());
+        let read = pending(&h.step(Event::Tick, now(1_000_003)));
+        assert!(grant_channel(&mut h, read, occupied(4), 1_000_004).is_empty());
+        let read = pending(&h.step(Event::Tick, now(2_000_005)));
+        let next = if expired {
+            ChannelGrant::LocalIdle
+        } else {
+            occupied(8)
+        };
+        let reply = grant_channel(&mut h, read, next, 2_000_006);
+        assert!(reply.iter().any(
+            |e| matches!(e, Effect::Send { frame: ServerFrame::Party(
+            PartyEvent::ChannelReady { idle, publish: true, request, .. }), .. }
+            if *idle == expired && *request == uuid(81))
+        ));
+    }
+}
+
+#[test]
+fn a_returning_presenter_wins_over_a_delayed_idle_read() {
+    let mut h = presence_hub();
+    let mut hello = hello(idle());
+    hello.party_version = Some(PRESENCE_VERSION);
+    h.step(
+        Event::Connect {
+            link: link(2),
+            key: device(2),
+            hello,
+        },
+        now(0),
+    );
+    let attempt = pending(&send(&mut h, 1, 80, watch(false), 1));
+    grant_channel(
+        &mut h,
+        attempt,
+        ChannelGrant::Occupied {
+            launch: uuid(32),
+            stamp: 1,
+        },
+        2,
+    );
+    let checking = pending(&h.step(Event::Tick, now(1_000_003)));
+    let resume = pending(&send(&mut h, 2, 81, watch(false), 1_000_004));
+    approve(&mut h, 2, resume, 0, 1_000_005);
+    send(&mut h, 2, 82, play(32, true, 4_000_000), 1_000_006);
+    let effects =
+        grant_channel(&mut h, checking, ChannelGrant::LocalIdle, 1_000_007);
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        Effect::Send {
+            frame: ServerFrame::Party(PartyEvent::ChannelReady { .. }),
+            ..
+        }
+    )));
+    let fresh = pending(&effects);
+    assert!(
+        matches!(*fresh.lookup, PartyLookup::Channel { action: ChannelCheck::Follow { device: d, launch, .. }, .. }
+        if d == device(2) && launch == uuid(32))
+    );
+    let guest = snapshot(&approve(&mut h, 1, fresh, 1, 1_000_008), 1);
+    assert!(!guest.host() && !guest.can_control() && guest.code.is_none());
+}
+
+#[test]
+fn slow_first_frame_joins_the_waiting_phone_or_rechecks_an_abandoned_opening() {
+    for abandoned in [true, false] {
+        let mut h = presence_hub();
+        let mut hello = hello(idle());
+        hello.party_version = Some(PRESENCE_VERSION);
+        h.step(
+            Event::Connect {
+                link: link(2),
+                key: device(2),
+                hello,
+            },
+            now(0),
+        );
+        let first = pending(&send(&mut h, 1, 81, watch(false), 1));
+        grant_channel(&mut h, first, ChannelGrant::LocalIdle, 2);
+        send(&mut h, 2, 82, watch(false), 3);
+        // Keep both links up past the ordinary 10s access and 18s output
+        // deadlines. No local start is granted while the TV is opening.
+        for c0 in [9_000_000, 18_000_000, 27_000_000, 36_000_000] {
+            for n in [1, 2] {
+                let events = h.step(
+                    Event::Frame {
+                        link: link(n),
+                        frame: ClientFrame::Ping { c0, rtt_us: None },
+                    },
+                    now(c0),
+                );
+                assert!(!events.iter().any(|e| matches!(
+                    e,
+                    Effect::CheckParty { .. }
+                        | Effect::Send {
+                            frame: ServerFrame::Party(_),
+                            ..
+                        }
+                )));
+            }
+        }
+        if abandoned {
+            let check = pending(&h.step(Event::Tick, now(45_000_004)));
+            assert!(matches!(
+                *check.lookup,
+                PartyLookup::Channel {
+                    action: ChannelCheck::Tune { alone: false },
+                    ..
+                }
+            ));
+            let retry = approve(&mut h, 2, check, 0, 45_000_005);
+            assert!(retry.iter().any(|e| matches!(e, Effect::Send { link: screen, frame: ServerFrame::Party(
+                PartyEvent::ChannelReady { request, .. }) } if *screen == link(2) && *request == uuid(82))));
+        } else {
+            let check = pending(&send(
+                &mut h,
+                1,
+                83,
+                play(99, false, 22_000_000),
+                44_000_000,
+            ));
+            let phone = snapshot(&approve(&mut h, 2, check, 1, 44_000_001), 2);
+            assert!(!phone.host() && !phone.can_control());
+            assert_eq!(phone.timeline.position_at(44_000_002), 22_000_000);
+        }
+    }
+}
+
+#[test]
+fn cancelled_or_legacy_admission_never_gets_a_delayed_idle_start() {
+    let mut h = presence_hub();
+    let check = pending(&send(&mut h, 1, 81, watch(false), 1));
+    grant_channel(
+        &mut h,
+        check,
+        ChannelGrant::Occupied {
+            launch: uuid(55),
+            stamp: 1,
+        },
+        2,
+    );
+    let read = pending(&h.step(Event::Tick, now(1_000_003)));
+    send(
+        &mut h,
+        1,
+        82,
+        PartyRequest::Cancel {
+            admission: uuid(81),
+        },
+        1_000_004,
+    );
+    assert!(
+        grant_channel(&mut h, read, ChannelGrant::LocalIdle, 1_000_005)
+            .is_empty()
+    );
+    let mut old = hub();
+    let check = pending(&send(&mut old, 1, 81, watch(false), 1));
+    let reply = grant_channel(&mut old, check, ChannelGrant::LocalIdle, 2);
+    assert!(reply.iter().any(|e| matches!(
+        e,
+        Effect::Send {
+            frame: ServerFrame::Party(PartyEvent::ChannelReady {
+                idle: false,
+                ..
+            }),
+            ..
+        }
+    )));
 }

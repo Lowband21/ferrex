@@ -7,12 +7,12 @@ import FerrexFoundation
 /// native playback ticket. Only a separate start needs a GuideAction.
 enum GuideGroupAction: String {
     case together = "Play together"
-    case join = "Join playback"
+    case join = "Play channel"
 
     init?(progress: ChannelProgressMode?, mode: ChannelModeView?) {
         switch progress {
         case .shared: self = .together
-        case .individual where mode?.active != nil && mode?.onThisDevice == false: self = .join
+        case _ where mode?.active != nil && mode?.onThisDevice == false: self = .join
         default: return nil
         }
     }
@@ -24,6 +24,12 @@ struct GuideAction: Equatable {
     let command: ChannelTune
     let label: String
     let confirmation: String?
+
+    func localCommand(idle: Bool, confirmedMove: Bool) -> ChannelTune? {
+        guard command == .takeOver, !selection.onThisDevice else { return command }
+        if idle { return .acquireIdle }
+        return confirmedMove ? .takeOver : nil
+    }
 
     // A confirmation belongs to exactly one server snapshot.
     private let target: ChannelCard
@@ -141,18 +147,23 @@ struct GuidePlaybackControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let groupAction, let progress, let player {
+            if let groupAction, let player {
                 playButton(groupAction.rawValue, player: player) {
                     guard features.session == directory.session, !busy, !releasing else { return }
+                    if groupAction == .join, let action {
+                        start(action)
+                        return
+                    }
                     message = nil
-                    if player.party?.tune(card.id, alone: false, from: navigator.caller, local: { false }) != true {
+                    if player.party?.tune(card.id, alone: false, from: navigator.caller, local: { _ in
+                        message = "Couldn’t join playback. Refresh the channel and check your connection."
+                        return false
+                    }) != true {
                         message = "Couldn’t join playback. Refresh the channel and check your connection."
                     }
                 }
-                Text(progress.explanation).font(.callout).foregroundStyle(.secondary)
-                if groupAction == .join, let action, action.command == .takeOver {
-                    Button(action.label) { confirmAlone = true; confirm = action }
-                        .frame(minHeight: 44).disabled(!player.canTune)
+                if let progress {
+                    Text(progress.explanation).font(.callout).foregroundStyle(.secondary)
                 }
             } else if let action, let player {
                 let reviewFirst = action.command == .start && update != nil
@@ -186,7 +197,12 @@ struct GuidePlaybackControls: View {
                 Text("Refresh to check channel playback on this device.").font(.callout)
                 Button("Refresh channel", action: refresh)
             }
-            if let player, !player.canTune && player.channel == nil {
+            if let party = player?.party, party.checkingChannel {
+                HStack {
+                    ProgressView("Checking playback…")
+                    Button("Cancel") { party.cancelChannelCheck() }
+                }
+            } else if let player, !player.canTune && player.channel == nil {
                 Text(player.party?.room != nil ? "Leave the watch party to play a channel." : "Playback is unavailable right now. Check your connection and try again.").font(.callout)
             }
             if selectedHere && progress != .shared {
@@ -208,7 +224,7 @@ struct GuidePlaybackControls: View {
         }
         .confirmationDialog(confirm?.label ?? "Play channel", isPresented: Binding(
             get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm) { choice in
-                Button(choice.label) { start(choice, alone: confirmAlone) }
+                Button(choice.label) { start(choice, alone: confirmAlone, confirmedMove: choice.command == .takeOver) }
         } message: { choice in
             Text(choice.confirmation ?? "")
         }
@@ -235,7 +251,7 @@ struct GuidePlaybackControls: View {
         start(accepted.choice)
     }
 
-    private func start(_ choice: GuideAction, alone: Bool = false) {
+    private func start(_ choice: GuideAction, alone: Bool = false, confirmedMove: Bool = false) {
         let skipping = choice.command == .skipTitle || choice.command == .skipTurn
         let expected = skipping ? skips.first(where: { $0.command == choice.command }) : (choice.updated ? update : action)
         guard let player, features.session == directory.session, choice == expected,
@@ -249,14 +265,22 @@ struct GuidePlaybackControls: View {
         let caller = navigator.caller
         let visit = directory.visit
         let title = card.title
-        let allowLocal = groupAction == nil || (groupAction == .join && alone)
-        let local: @MainActor () -> Bool = { [weak player] in
-            guard allowLocal, directory.visit == visit, features.session == directory.session else { return false }
-            return player?.playChannel(choice.command, title: title, caller: caller, port: port) == true
+        let local: @MainActor (Bool) -> Bool = { [weak player] idle in
+            guard directory.visit == visit, features.session == directory.session,
+                  groupAction != .together, skipping || choice.updated || self.action == choice else { return false }
+            guard let command = choice.localCommand(idle: idle, confirmedMove: confirmedMove) else {
+                confirmAlone = false
+                confirm = choice
+                return false
+            }
+            if player?.playChannel(command, title: title, caller: caller, port: port) == true { return true }
+            message = "Couldn’t open the player. Refresh and try again."
+            return false
         }
         if let party = player.party, !skipping {
             if party.tune(card.id, alone: alone || choice.updated, from: caller, local: local) { return }
-        } else if local() {
+        } else if skipping || groupAction == nil {
+            _ = local(false)
             return
         }
         message = "Couldn’t open the player. Refresh and try again."

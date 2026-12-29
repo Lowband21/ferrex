@@ -73,7 +73,7 @@ class PhoneChannelRenderTest {
                 root.layout(0, 0, 1080, height)
             }
         }
-        fun tap(label: String) {
+        fun actions(label: String): List<SemanticsNode> {
             settle()
             fun views(root: View): List<View> = listOf(root) + if (root is ViewGroup)
                 (0 until root.childCount).flatMap { views(root.getChildAt(it)) } else emptyList()
@@ -82,10 +82,13 @@ class PhoneChannelRenderTest {
                 view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
                     ?.invoke(view) as? SemanticsOwner
             }
-            val node = tree(owner.rootSemanticsNode).single { node ->
+            return tree(owner.rootSemanticsNode).filter { node ->
                 node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
                     node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
             }
+        }
+        fun tap(label: String) {
+            val node = actions(label).single()
             assertNull(node.config.getOrNull(SemanticsProperties.Disabled))
             assertTrue(node.config[SemanticsActions.OnClick].action!!.invoke())
             settle()
@@ -97,7 +100,7 @@ class PhoneChannelRenderTest {
         }
     }
     @Test fun playAddsThisPhoneWithoutAskingToMoveTheOtherScreensPlayback() {
-        for ((progress, label) in listOf(ChannelProgress.Shared to "Play together", ChannelProgress.Individual to "Join playback")) {
+        for ((progress, label) in listOf(ChannelProgress.Shared to "Play together", ChannelProgress.Individual to "Play channel")) {
             val binding = channelBinding()
             val definition = ChannelDocument.Personal(personalDefinition().copy(access = ChannelAccess("shared", true, progress)))
             val state = ChannelFeatureState(
@@ -113,12 +116,44 @@ class PhoneChannelRenderTest {
                 FerrexTheme {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), {}, {}, { joins++ }, {}, {},
                         artwork = { _, title, modifier -> ChannelCover(title.orEmpty(), modifier) },
-                        recovery = {}, currentFence = model.fence, onPlayAlone = { error("Unexpected transfer") })
+                        recovery = {}, currentFence = model.fence, onPlayOption = { error("Unexpected transfer") })
                 }
             }
             screen.use {
+                assertTrue(it.actions("Move playback here").isEmpty())
                 it.tap(label)
                 assertEquals(1, joins)
+            }
+        }
+    }
+
+    @Test fun privateChannelDisplaysMoveOnlyForTheCheckedSelection() {
+        val binding = channelBinding()
+        val definition = ChannelDocument.Personal(personalDefinition().copy(
+            access = ChannelAccess("private", true, ChannelProgress.Individual)))
+        val mode = ChannelMode(3, CH_CHANNEL, CH_SOURCE, 3)
+        val scene = ChannelScene(1, ChannelSurface.TurnBoard, CH_CHANNEL)
+        val state = ChannelFeatureState(
+            binding = binding, scene = scene, status = ChannelFeatureStatus.Ready, selected = definition,
+            definitions = listOf(definition), session = ChannelSessionDocument.Personal(
+                personalSession(binding).copy(status = PersonalSessionStatus.Paused, ticket = null)),
+            recoveryRestored = true, capabilities = channelCapabilities(), mode = mode)
+        val offer = ChannelMoveOffer(scene, mode, "Friday on Living room")
+        for (checked in listOf(null, offer, offer.copy(mode = mode.copy(revision = 2)))) {
+            val model = channelFeatureReadModel(state.copy(moveOffer = checked), null, emptyList(), ChannelRuntimeReadState(true),
+                { _, _, _ -> null }, 100)
+            var plays = 0
+            PhoneScreen(height = 2200) {
+                FerrexTheme {
+                    PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), {}, {}, { plays++ }, {}, {},
+                        artwork = { _, title, modifier -> ChannelCover(title.orEmpty(), modifier) },
+                        recovery = {}, currentFence = model.fence, onPlayOption = { error("Unexpected transfer") })
+                }
+            }.use {
+                assertEquals(checked == offer, it.actions("Move playback here").isNotEmpty())
+                assertEquals(checked != offer, it.actions("Play on my own").isNotEmpty())
+                it.tap("Play channel")
+                assertEquals(1, plays)
             }
         }
     }

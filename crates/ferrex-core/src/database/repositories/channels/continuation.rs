@@ -1797,7 +1797,7 @@ impl PostgresChannelRepository {
             bump_counter(&mut stored.session.revision)?;
             self.store(owner, &stored, tx).await?;
         }
-        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1", owner, serde_json::to_value(mode)?).execute(&mut **tx).await?;
+        super::presence::save(tx, owner, &mode, None).await?;
         Ok(())
     }
     /// EOF closes only this viewing and retains committed continuation before load.
@@ -2627,6 +2627,7 @@ impl PostgresChannelRepository {
             row.delivery_id.ok_or(DomainHookError::Superseded)?;
         inner.server_generation = ledger::unsigned(row.server_generation)?;
         inner.resume_position_ms = ledger::unsigned(row.position_ms)?;
+        let renderer = super::presence::Renderer::opening(&inner);
         let prepared = match context {
             DomainContext::Finite { ticket, .. } => {
                 let mut stored = self
@@ -2671,7 +2672,7 @@ impl PostgresChannelRepository {
             }
             _ => unreachable!(),
         };
-        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1", owner, serde_json::to_value(mode)?).execute(&mut **tx).await?;
+        super::presence::save(tx, owner, &mode, Some(renderer)).await?;
         Ok((prepared, row))
     }
 }

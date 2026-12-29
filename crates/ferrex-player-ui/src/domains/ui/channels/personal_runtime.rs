@@ -2,6 +2,7 @@
 //! engine, resets an attempt, navigates or loads media. Owners supply confirmed
 //! samples and consume only a matching acknowledged personal directive.
 use super::PlaybackIntent;
+use crate::domains::ui::channels::tuning::foreign;
 use ferrex_core::api::types::channels::*;
 use ferrex_player_api::channels::{
     PersonalChannelApi, PersonalChannelCommandPort, PersonalChannelError,
@@ -274,7 +275,10 @@ fn control_command(
     Ok(match intent {
         PlaybackIntent::Play(channel_id)
         | PlaybackIntent::Resume(channel_id)
-            if input
+            // A different device's selection never contributes an outgoing
+            // sample or Exit. A normal request retains the server's ownership
+            // conflict. A guarded or confirmed move is a distinct intent.
+            if !foreign(&input.mode, input.device_id) && input
                 .mode
                 .active_channel_id
                 .is_some_and(|id| id != channel_id) =>
@@ -295,6 +299,17 @@ fn control_command(
             PersonalChannelCommand::Switch {
                 channel_id,
                 observation: input.observation.clone(),
+            }
+        }
+        PlaybackIntent::PlayIfIdle(channel_id, resume) => {
+            if foreign(&input.mode, input.device_id) {
+                PersonalChannelCommand::AcquireIdle { channel_id }
+            } else {
+                return control_command(if resume {
+                    PlaybackIntent::Resume(channel_id)
+                } else {
+                    PlaybackIntent::Play(channel_id)
+                }, input);
             }
         }
         PlaybackIntent::TakeOver(channel_id) => {
@@ -553,6 +568,36 @@ mod tests {
         paused.active_personal = Some(channel_id);
         assert!(
             control_command(PlaybackIntent::Play(channel_id), &paused).is_err()
+        );
+    }
+    #[test]
+    fn guarded_play_chooses_the_command_after_reading_the_real_owner() {
+        let mut paused = input(sample());
+        paused.ticket = None;
+        paused.observation = None;
+        let channel_id = paused.mode.active_channel_id.unwrap();
+        let intent = PlaybackIntent::PlayIfIdle(channel_id, true);
+        paused.mode.device_id = Some(Uuid::new_v4());
+        assert_eq!(
+            control_command(intent, &paused).unwrap(),
+            PersonalChannelCommand::AcquireIdle { channel_id }
+        );
+        // Another screen selected a lineup while this one opened a rotation.
+        // There is no local source to release and no implicit move.
+        let other = Uuid::new_v4();
+        assert_eq!(
+            control_command(PlaybackIntent::Resume(other), &paused).unwrap(),
+            PersonalChannelCommand::Resume { channel_id: other }
+        );
+        assert_eq!(
+            control_command(PlaybackIntent::PlayIfIdle(other, false), &paused)
+                .unwrap(),
+            PersonalChannelCommand::AcquireIdle { channel_id: other }
+        );
+        paused.mode.device_id = Some(paused.device_id);
+        assert_eq!(
+            control_command(intent, &paused).unwrap(),
+            PersonalChannelCommand::Resume { channel_id }
         );
     }
     #[test]

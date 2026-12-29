@@ -11,6 +11,8 @@ mod independent_selection;
 mod mixed_video;
 mod personal;
 mod personal_source;
+mod presence;
+pub use presence::ChannelPresence;
 pub(super) mod publication;
 mod read;
 mod screening;
@@ -920,10 +922,12 @@ impl PostgresChannelRepository {
         if source_version.is_some() {
             collection_source::negotiated(source_version)?;
         }
-        let mut mode = self.lock_mode(owner, tx).await?;
+        let selection = self.lock_selection(owner, tx).await?;
+        let mut mode = selection.mode.clone();
         let target = match &request.command {
             ChannelCommand::Start { channel_id }
             | ChannelCommand::Resume { channel_id }
+            | ChannelCommand::AcquireIdle { channel_id }
             | ChannelCommand::TakeOver { channel_id }
             | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
             ChannelCommand::ResumeRetained { ticket } => {
@@ -934,17 +938,11 @@ impl PostgresChannelRepository {
         if let Some(id) = target {
             publication::prepare_playback(tx, owner, id).await?;
         }
-        let takeover =
-            matches!(request.command, ChannelCommand::TakeOver { .. });
-        // Cross-kind ownership is released inside this same transaction; target
-        // decoding remains kind-specific and no old observation is invented.
-        if takeover && mode.revision == request.expected_mode_revision {
-            if let Some(previous) =
-                mode.active_channel_id.filter(|id| Some(*id) != target)
-            {
-                self.release_personal_on(tx, owner, previous).await?;
-            }
-        }
+        let takeover = matches!(
+            request.command,
+            ChannelCommand::TakeOver { .. }
+                | ChannelCommand::AcquireIdle { .. }
+        );
         for id in [
             target,
             if takeover {
@@ -1001,6 +999,24 @@ impl PostgresChannelRepository {
             Self::disclose_command_on(tx, owner, &response).await?;
             return Ok(response);
         }
+        // Keep the claim's distinct identity in the receipt even though the
+        // validated transition shares the cursor-preserving takeover reducer.
+        let mut request = request;
+        if let ChannelCommand::AcquireIdle { channel_id } = request.command {
+            selection
+                .require_idle(request.expected_mode_revision)
+                .map_err(conflict)?;
+            request.command = ChannelCommand::TakeOver { channel_id };
+        }
+        // Cross-kind ownership is released inside this same transaction; target
+        // decoding remains kind-specific and no old observation is invented.
+        if takeover
+            && mode.revision == request.expected_mode_revision
+            && let Some(previous) =
+                mode.active_channel_id.filter(|id| Some(*id) != target)
+        {
+            self.release_personal_on(tx, owner, previous).await?;
+        }
         let mut stored =
             if disposition == CompletionDisposition::RetainContinuation {
                 let id = mode.active_channel_id.ok_or_else(not_found)?;
@@ -1023,6 +1039,7 @@ impl PostgresChannelRepository {
         let target = match &request.command {
             ChannelCommand::Start { channel_id }
             | ChannelCommand::Resume { channel_id }
+            | ChannelCommand::AcquireIdle { channel_id }
             | ChannelCommand::TakeOver { channel_id }
             | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
             ChannelCommand::ResumeRetained { ticket } => {
@@ -1232,7 +1249,19 @@ impl PostgresChannelRepository {
                 self.store(owner, item, tx).await?;
             }
         }
-        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" , owner, serde_json::to_value(&mode)?).execute(&mut **tx).await?;
+        let renderer = match &request.command {
+            ChannelCommand::Checkpoint { observation }
+            | ChannelCommand::Pause { observation } => {
+                Some(presence::Renderer::observed(&observation.ticket, &mode))
+            }
+            ChannelCommand::ApplyUpcoming { .. } => selection.renderer,
+            _ => transition
+                .response
+                .directive
+                .as_ref()
+                .map(presence::Renderer::opening),
+        };
+        presence::save(tx, owner, &mode, renderer).await?;
         if hidden_exit {
             transition.response.session = None;
         }
@@ -1336,8 +1365,7 @@ impl PostgresChannelRepository {
             .revision
             .checked_add(1)
             .ok_or_else(|| conflict("channel mode revision exhausted"))?;
-        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1", owner, serde_json::to_value(&mode)?)
-            .execute(&mut **tx).await?;
+        presence::save(tx, owner, &mode, None).await?;
         Ok(())
     }
 
@@ -1346,6 +1374,14 @@ impl PostgresChannelRepository {
         owner: Uuid,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<ChannelMode> {
+        Ok(self.lock_selection(owner, tx).await?.mode)
+    }
+
+    async fn lock_selection(
+        &self,
+        owner: Uuid,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<presence::Selection> {
         // All channel writers use users → watch account → mode → authority.
         // Acquire this before any snapshot read, including preview/save/follow.
         PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;

@@ -196,6 +196,7 @@ pub enum WriteResponse {
 pub enum PlaybackIntent {
     Play(Uuid),
     Resume(Uuid),
+    PlayIfIdle(Uuid, bool),
     TakeOver(Uuid),
     NextTurn(Uuid),
     Exit(Uuid),
@@ -316,6 +317,7 @@ pub enum Message {
     Play(Uuid),
     PlayAlone(Uuid),
     Resume(Uuid),
+    PlayIfIdle(Uuid, bool),
     TakeOver(Uuid),
     NextTurn(Uuid),
     Exit(Uuid),
@@ -1577,6 +1579,9 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         Message::PlayAlone(_) => Vec::new(), // Consumed by the admission adapter.
         Message::Play(id) => state.playback(PlaybackIntent::Play(id)),
         Message::Resume(id) => state.playback(PlaybackIntent::Resume(id)),
+        Message::PlayIfIdle(id, resume) => {
+            state.playback(PlaybackIntent::PlayIfIdle(id, resume))
+        }
         Message::TakeOver(id) if state.takeover_offered(id) => {
             state.playback(PlaybackIntent::TakeOver(id))
         }
@@ -1632,6 +1637,7 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
                         |(_, intent)| match intent {
                             PlaybackIntent::Play(id)
                             | PlaybackIntent::Resume(id)
+                            | PlaybackIntent::PlayIfIdle(id, _)
                             | PlaybackIntent::TakeOver(id)
                             | PlaybackIntent::NextTurn(id)
                             | PlaybackIntent::Exit(id)

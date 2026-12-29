@@ -27,6 +27,7 @@ pub(super) use view::{indicator, panel, problem};
 #[derive(Clone)]
 pub enum Input {
     Open,
+    CancelChannel(Uuid),
     Close,
     Back,
     Code(String),
@@ -553,7 +554,7 @@ pub(crate) async fn expect_test_channel_join(
     channel: Uuid,
 ) -> Uuid {
     assert!(tuning_channel(state));
-    drop(welcome(state, Uuid::new_v4(), Some(CHANNEL_VERSION)));
+    drop(welcome(state, Uuid::new_v4(), Some(PRESENCE_VERSION)));
     let frames = super::test_protocol_frames(state);
     loop {
         if let ClientFrame::Intent {
@@ -581,6 +582,15 @@ pub(crate) async fn expect_test_channel_join(
 /// Complete the correlated decision before checking a native command.
 #[cfg(test)]
 pub(crate) async fn admit_test_channel(state: &mut State, channel: Uuid) {
+    admit_test_channel_with_presence(state, channel, false).await;
+}
+
+#[cfg(test)]
+pub(crate) async fn admit_test_channel_with_presence(
+    state: &mut State,
+    channel: Uuid,
+    idle: bool,
+) {
     let request = expect_test_channel_join(state, channel).await;
     drop(receive(
         state,
@@ -588,6 +598,7 @@ pub(crate) async fn admit_test_channel(state: &mut State, channel: Uuid) {
             request,
             channel,
             publish: true,
+            idle,
         },
     ));
     assert!(!tuning_channel(state));
@@ -738,13 +749,15 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
             if !start.current(state, channel) {
                 return step(state, PartyInput::CancelChannelStart);
             }
-            if let Some(reason) = start.local_refusal(state) {
+            if let Some(reason) =
+                start.local_refusal(state, update.idle_channel)
+            {
                 let cancel = step(state, PartyInput::CancelChannelStart);
                 let panel = open(state);
                 state.remote.party.notice = Some(reason);
                 return Task::batch([cancel, panel]);
             }
-            return start.play(state);
+            return start.play(state, update.idle_channel);
         } else if let Some(live) =
             update.view.current.as_ref().and_then(PartySnapshot::live)
         {
@@ -1212,6 +1225,7 @@ pub(super) fn needs_tick(state: &State) -> bool {
     (!state.remote.linked && v.available)
         || v.joining
         || v.publishing.is_some()
+        || (v.channels && channels::has_renderer(state))
         || v.searching
         || v.choosing
         || v.routing.is_some()
@@ -1440,6 +1454,19 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
     state.remote.party.notice = None;
     match input {
         Input::Open => return open(state),
+        Input::CancelChannel(token) => {
+            return if state
+                .remote
+                .party
+                .tuning
+                .as_ref()
+                .is_some_and(|t| t.token == token)
+            {
+                withdraw(state)
+            } else {
+                Task::none()
+            };
+        }
         Input::ChannelStep(previous) => return channels::next(state, previous),
         Input::Queue
             if current(state).and_then(PartySnapshot::live).is_some() =>

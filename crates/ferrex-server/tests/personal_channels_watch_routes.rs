@@ -220,6 +220,18 @@ impl Fixture {
         Ok(sqlx::query_scalar("SELECT count(*) FROM watch_events WHERE owner_id=$1 AND kind='completion'").bind(self.owner).fetch_one(&self.pool).await?)
     }
 }
+async fn another_device(f: &Fixture) -> Result<(Uuid, String)> {
+    let next_device = Uuid::now_v7();
+    let device_session = Uuid::now_v7();
+    let next_token = Uuid::now_v7().to_string();
+    sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,trusted_until,metadata) VALUES($1,$2,$3,'Takeover destination','trusted',$2,now()+interval '1 day',$4)")
+        .bind(device_session).bind(f.owner).bind(device_session.simple().to_string().repeat(2))
+        .bind(json!({"device_id":next_device})).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO auth_sessions(id,user_id,device_session_id,session_token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour')")
+        .bind(Uuid::now_v7()).bind(f.owner).bind(device_session).bind(f._state.auth_crypto().hash_token(&next_token)).execute(&f.pool).await?;
+    Ok((next_device, next_token))
+}
+
 fn source(series: MediaID) -> SourceEntry {
     SourceEntry {
         source_id: Uuid::now_v7(),
@@ -982,14 +994,7 @@ async fn explicit_takeover_http_preserves_cursor_and_fences_previous_device(
             },
         )
         .await?;
-    let next_device = Uuid::now_v7();
-    let device_session = Uuid::now_v7();
-    let next_token = Uuid::now_v7().to_string();
-    sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,trusted_until,metadata) VALUES($1,$2,$3,'Takeover destination','trusted',$2,now()+interval '1 day',$4)")
-        .bind(device_session).bind(f.owner).bind(device_session.simple().to_string().repeat(2))
-        .bind(json!({"device_id":next_device})).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO auth_sessions(id,user_id,device_session_id,session_token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour')")
-        .bind(Uuid::now_v7()).bind(f.owner).bind(device_session).bind(f._state.auth_crypto().hash_token(&next_token)).execute(&f.pool).await?;
+    let (next_device, next_token) = another_device(&f).await?;
     let mut request = f.request(
         &saved,
         PersonalChannelCommand::Resume {
@@ -1047,5 +1052,107 @@ async fn explicit_takeover_http_preserves_cursor_and_fences_previous_device(
         old.json::<Value>()["error"]["code"],
         "channel_playback_owned_by_another_device"
     );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn idle_personal_play_preserves_ticketless_pause_and_cannot_steal_a_returning_player(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::database::repositories::channels::PostgresChannelRepository;
+    let f = Fixture::new(pool.clone(), 3, TurnLength::OneItem, false).await?;
+    let repo = PostgresChannelRepository::new(pool);
+    let started = f.start().await?;
+    let previous = started.directive.clone().unwrap();
+    let channel = f.definition.id;
+    let paused = f
+        .command(
+            &started,
+            PersonalChannelCommand::Pause {
+                observation: sample(previous.clone(), 123_000, 1),
+            },
+        )
+        .await?;
+    assert!(paused.session.as_ref().unwrap().ticket.is_none());
+    assert!(
+        repo.channel_rendering(
+            f.owner,
+            f.device,
+            channel,
+            previous.ticket.directive_id
+        )
+        .await?
+    );
+    let (device, token) = another_device(&f).await?;
+    let mut claim = f.request(
+        &paused,
+        PersonalChannelCommand::AcquireIdle {
+            channel_id: channel,
+        },
+    );
+    claim.device_id = device;
+    let send = |request: &PersonalChannelCommandRequest| {
+        f.server
+            .post(COMMAND)
+            .add_header("authorization", format!("Bearer {token}"))
+            .json(request)
+    };
+    let conflict = send(&claim).await;
+    assert_eq!(
+        conflict.status_code(),
+        StatusCode::CONFLICT,
+        "{}",
+        conflict.text()
+    );
+    assert_eq!(
+        conflict.json::<Value>()["error"]["code"],
+        "channel_playback_owned_by_another_device"
+    );
+    // Simulate process death with no Exit. The private presence deadline
+    // never leaks into the public mode or bumps either optimistic revision.
+    sqlx::query("UPDATE channel_modes SET document=jsonb_set(document,'{renderer,until}','0') WHERE owner_id=$1")
+        .bind(f.owner).execute(&f.pool).await?;
+    assert!(repo.channel_presence(f.owner).await?.is_none());
+    let current = f
+        .server
+        .get(&format!("/api/v1/channel-mode?{NEGOTIATED}"))
+        .add_header("authorization", format!("Bearer {}", f.token))
+        .await;
+    assert!(!current.text().contains("renderer"));
+    assert_eq!(
+        data::<NegotiatedChannelModeResponse>(current)?.mode,
+        paused.mode
+    );
+    claim.command_id = Uuid::now_v7();
+    let acquired = personal(send(&claim).await)?;
+    let ticket = acquired.directive.as_ref().unwrap();
+    assert_eq!(ticket.ticket.resume_position_ms, 123_000);
+    assert_eq!(ticket.viewing_binding, previous.viewing_binding);
+    assert_eq!(ticket.ticket.occurrence_id, previous.ticket.occurrence_id);
+    assert_ne!(ticket.ticket.directive_id, previous.ticket.directive_id);
+    assert_eq!(acquired.mode.device_id, Some(device));
+    let replay = personal(send(&claim).await)?;
+    assert!(replay.receipt.replayed);
+    assert_eq!(replay.directive, acquired.directive);
+    assert_eq!(replay.mode, acquired.mode);
+    assert!(
+        !repo
+            .channel_rendering(
+                f.owner,
+                f.device,
+                channel,
+                previous.ticket.directive_id
+            )
+            .await?
+    );
+    let late = f
+        .send(&f.request(
+            &paused,
+            PersonalChannelCommand::Exit { observation: None },
+        ))
+        .await;
+    assert_eq!(late.status_code(), StatusCode::CONFLICT);
+    assert!(repo.channel_presence(f.owner).await?.is_some());
+    assert_eq!(f.count().await?, 0);
     Ok(())
 }

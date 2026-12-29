@@ -59,9 +59,41 @@ internal class ChannelRuntimeControllerBinding(
     private fun retainedResumeCurrent(intent: RetainedResumeIntent): Boolean = intent.capture.current() &&
         authorityCurrent(intent.capture.source.binding) && controller.admittedState().binding == intent.capture.source.binding &&
         intent.continuationCurrent()
+    // Back can be queued behind End, including a failed next item without a
+    // directive. Only the exact acknowledgement from this source may extend
+    // that close to its successor. A fresh read alone can never do so.
+    private data class ItemHandoff(val source: ChannelDirective, val mode: ChannelMode, val revision: Long, val launch: Long)
+    private var acknowledgedHandoff: ItemHandoff? = null
+    private fun ChannelPlaybackContext.sourceTicket(): ChannelDirective = when (this) {
+        is ChannelPlaybackContext.Finite -> ChannelDirective.Finite(ticket)
+        is ChannelPlaybackContext.Personal -> ChannelDirective.Personal(ticket)
+    }
+    private fun itemSource(mutation: ChannelMutation): ChannelDirective? {
+        if (mutation.commandKind !in setOf("complete_item", "advance", "next_item", "previous_item", "skip_turn")) return null
+        return when (mutation.kind) {
+            ChannelMutationKind.FiniteCommand -> when (val command = channelRequestJson.decodeFromString<FiniteCommandRequest>(mutation.body).command) {
+                is FiniteCommand.Advance -> ChannelDirective.Finite(command.ticket)
+                is FiniteCommand.NextItem -> ChannelDirective.Finite(command.ticket)
+                is FiniteCommand.PreviousItem -> ChannelDirective.Finite(command.ticket)
+                else -> null
+            }
+            ChannelMutationKind.PersonalCommand -> when (val command = channelRequestJson.decodeFromString<PersonalCommandRequest>(mutation.body).command) {
+                is PersonalCommand.CompleteItem -> ChannelDirective.Personal(command.ticket)
+                is PersonalCommand.NextItem -> ChannelDirective.Personal(command.ticket)
+                is PersonalCommand.PreviousItem -> ChannelDirective.Personal(command.ticket)
+                is PersonalCommand.SkipTurn -> ChannelDirective.Personal(command.ticket)
+                else -> null
+            }
+            else -> null
+        }
+    }
+
     private fun pinRetainedResumePublication(binding: ChannelBinding, mutation: ChannelMutation, response: ChannelCommandResponse) {
-        if (response.receipt?.directive_current == false) return
+        acknowledgedHandoff = null
         val revision = response.session?.revision ?: return
+        val source = itemSource(mutation)
+        if (source != null) acknowledgedHandoff = ItemHandoff(source, response.mode, revision, host.launchId)
+        if (response.receipt?.directive_current == false) return
         val next = when (val directive = response.directive) {
             is ChannelDirective.Finite -> ChannelPlaybackContext.Finite(binding, response.mode.revision, revision, directive.ticket)
             is ChannelDirective.Personal -> ChannelPlaybackContext.Personal(binding, response.mode.revision, revision, directive.ticket)
@@ -75,26 +107,9 @@ internal class ChannelRuntimeControllerBinding(
         }
         // Keep the logical UI visit across acknowledged automatic item preparation. This does
         // not keep the outgoing executable ticket current or prevent normal native retirement.
-        if (mutation.commandKind !in setOf("complete_item", "advance", "next_item", "previous_item", "skip_turn")) return
         val outgoing = host.context as? ChannelExecutionContext ?: return
-        if (outgoing.channel.binding != binding || !adapter.ownsPlayback(outgoing.channel)) return
-        val submittedTicket = when (outgoing.channel) {
-            is ChannelPlaybackContext.Finite -> channelRequestJson.decodeFromString<FiniteCommandRequest>(mutation.body).command.let { command -> when (command) {
-                is FiniteCommand.Advance -> command.ticket
-                is FiniteCommand.NextItem -> command.ticket
-                is FiniteCommand.PreviousItem -> command.ticket
-                else -> null
-            } }
-            is ChannelPlaybackContext.Personal -> channelRequestJson.decodeFromString<PersonalCommandRequest>(mutation.body).command.let { command -> when (command) {
-                is PersonalCommand.CompleteItem -> command.ticket.ticket
-                is PersonalCommand.NextItem -> command.ticket.ticket
-                is PersonalCommand.PreviousItem -> command.ticket.ticket
-                is PersonalCommand.SkipTurn -> command.ticket.ticket
-                else -> null
-            } }
-        }
-        val oldTicket = when (val source = outgoing.channel) { is ChannelPlaybackContext.Finite -> source.ticket; is ChannelPlaybackContext.Personal -> source.ticket.ticket }
-        if (submittedTicket != oldTicket) return
+        if (source == null || outgoing.channel.binding != binding || outgoing.channel.sourceTicket() != source ||
+            !adapter.ownsPlayback(outgoing.channel)) return
         visitTransition = host.beginPresentationTransition(mutation.operationId, outgoing, next) {
             authorityCurrent(binding) && controller.admittedState().binding == binding && controller.remotePlaybackAllowed(mutation.operationId)
         }
@@ -237,13 +252,17 @@ internal class ChannelRuntimeControllerBinding(
             if (shown.pending && currentRecovery(shown) != null) controller.discardAndReload()
         }
         scope.launch {
-            combine(controller.state, host.updates, host.state, host.controlChanges) { state, _, _, _ -> state }.collect { state ->
-                val context = (host.context as? ChannelExecutionContext)?.channel
+            // A combined emission can predate the installed player. Use it only as a wake-up.
+            combine(controller.state, host.updates, host.state, host.controlChanges) { _, _, _, _ -> Unit }.collect {
+                val state = controller.admittedState()
+                val execution = host.context as? ChannelExecutionContext
+                val launch = host.launchId
+                val context = execution?.channel
                 val id = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id; null -> null }
                 val definition = id?.let(controller::retainedDefinition)
                 val session = id?.let(controller::queueSession)
                 val title = definition?.title ?: "Channel"
-                val moved = context != null && state.mode?.let { it.active_channel_id == id && it.device_id != null && it.device_id != context.binding.deviceId } == true
+                val moved = context != null && displaced(context, state)
                 val rotation = (session as? ChannelSessionDocument.Personal)?.session
                 val following = rotation?.let { session ->
                     val committed = session.current_turn?.items
@@ -275,11 +294,16 @@ internal class ChannelRuntimeControllerBinding(
                     recovery = recovery(state, session),
                     lineupAction = if (moved || host.remoteControlSelected || !adapter.canSteer(context)) null
                         else channelLineupAction(context, session, host.nativeGeneration, state.capabilities?.item_navigation_version == 1))
-                if (moved) {
+                if (moved && execution != null) {
                     val device = state.mode?.device_id?.let(host.channelDeviceName) ?: "another device"
-                    val message = "This channel is now playing on $device."
+                    val message = if (state.mode?.active_channel_id == id) "This channel is now playing on $device."
+                        else "Channel playback switched to $device."
+                    if (host.launchId != launch || host.context !== execution || !displaced(execution.channel)) return@collect
                     host.channelStatus.value = host.channelStatus.value?.copy(problem = message, moved = true)
-                    host.channelMoved(message)
+                    com.ferrex.android.core.diagnostics.DiagnosticLog.info("ChannelRuntime",
+                        "Retiring displaced player launchRevision=${context?.modeRevision} observedRevision=${state.mode?.revision} " +
+                            "currentRevision=${controller.admittedState().mode?.revision} generation=${state.mode?.generation}")
+                    host.channelMoved(execution, launch, message)
                 }
             }
         }
@@ -461,11 +485,16 @@ internal class ChannelRuntimeControllerBinding(
         }
     }
 
-    private fun displaced(context: ChannelPlaybackContext): Boolean {
-        val state = controller.admittedState(); val binding = state.binding ?: return false
+    private fun displaced(context: ChannelPlaybackContext, state: ChannelFeatureState = controller.admittedState()): Boolean {
+        val binding = state.binding ?: return false
         if (!authorityCurrent(binding) || ChannelJournalScope.from(binding) != ChannelJournalScope.from(context.binding)) return false
-        val id = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id }
-        return state.mode?.let { it.active_channel_id == id && it.device_id != null && it.device_id != binding.deviceId } == true
+        val ticket = when (context) {
+            is ChannelPlaybackContext.Finite -> context.ticket
+            is ChannelPlaybackContext.Personal -> context.ticket.ticket
+        }
+        val mode = state.mode ?: return false
+        return mode.revision > context.modeRevision && mode.generation > ticket.server_generation &&
+            mode.active_channel_id != null && mode.device_id != null && mode.device_id != binding.deviceId
     }
 
     private fun recoverySession(context: ChannelPlaybackContext): ChannelSessionDocument? {
@@ -495,19 +524,18 @@ internal class ChannelRuntimeControllerBinding(
         }
         // The scene's selected session may be detached or show another channel. Exact ticket checks
         // remain in the controller's retained session at admission, never in a second UI cache.
-        val paused = when (val session = controller.retainedSession(ticket.channel_id)) {
-            is ChannelSessionDocument.Finite -> session.session.status == FiniteSessionStatus.Paused && session.session.ticket == null
-            is ChannelSessionDocument.Personal -> session.session.status == PersonalSessionStatus.Paused && session.session.ticket == null
-            null -> false
-        }
         return mode.active_channel_id == ticket.channel_id &&
-            mode.device_id == context.binding.deviceId && (mode.generation == ticket.server_generation || paused)
+            mode.device_id == context.binding.deviceId &&
+            (mode.generation == ticket.server_generation || retainedPausedItem(context))
     }
 
     /** Success means local admission only. Controller state/effects carry actual settlement. */
     private suspend fun enqueue(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit> {
         val exiting = (command as? ChannelRuntimeCommand.Finite)?.command is FiniteCommand.Exit || (command as? ChannelRuntimeCommand.Personal)?.command is PersonalCommand.Exit
-        if (exiting) return admissions.withLock { exitCaptured(context, command) }
+        if (exiting) {
+            val launch = host.launchId
+            return admissions.withLock { exitCaptured(context, command, launch) }
+        }
         val checkpoint = when (command) {
             is ChannelRuntimeCommand.Finite -> command.command is FiniteCommand.Checkpoint
             is ChannelRuntimeCommand.Personal -> command.command is PersonalCommand.Checkpoint
@@ -678,7 +706,7 @@ internal class ChannelRuntimeControllerBinding(
     private fun cleanupCancelledRemote(mutation: ChannelMutation, response: ChannelCommandResponse) {
         val operation = remoteOperations[mutation.operationId] ?: return
         if (mutation.commandKind == "exit") { operation.cancellationSettled = true; return }
-        if (mutation.commandKind !in setOf("resume", "start", "take_over") || operation.cleanupPending) return
+        if (mutation.commandKind !in setOf("resume", "start", "take_over", "acquire_idle") || operation.cleanupPending) return
         operation.cleanupPending = true
         scope.launch {
             controller.state.first { !it.sending }; yield()
@@ -814,16 +842,39 @@ internal class ChannelRuntimeControllerBinding(
         return controller.queueSession(id)?.let { controller.retainedDefinition(id) to it }
     }
 
-    private suspend fun exitCaptured(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit> {
+    private suspend fun exitCaptured(context: ChannelPlaybackContext, command: ChannelRuntimeCommand, launch: Long): ApiResult<Unit> {
         val channel = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id }
-        when (val ready = controller.prepareExit(channel)) {
-            is ChannelResult.Failure -> return ApiResult.HttpError(ready.error.httpStatus ?: 503, ready.error.displayMessage)
+        // A late native Exit must never borrow the fresh revision of another
+        // launch on this very device. A retained pause can revoke its ticket.
+        fun sameLaunch(): Boolean {
+            val state = controller.admittedState()
+            val binding = state.binding ?: return false
+            if (!authorityCurrent(binding) || ChannelJournalScope.from(binding) != ChannelJournalScope.from(context.binding)) return false
+            if (host.context is ChannelExecutionContext) return false
+            val mode = state.mode ?: return false
+            if (mode.active_channel_id != channel || mode.device_id != binding.deviceId) return false
+            if (retainedPausedItem(context)) return true
+            val session = controller.retainedSession(channel)
+            val next = acknowledgedHandoff
+            if (next != null && next.launch == launch && next.mode == mode &&
+                next.revision == session?.revision && next.source == context.sourceTicket()) return true
+            return when (context) {
+                is ChannelPlaybackContext.Finite -> mode.generation == context.ticket.server_generation &&
+                    (session as? ChannelSessionDocument.Finite)?.session?.ticket == context.ticket
+                is ChannelPlaybackContext.Personal -> mode.generation == context.ticket.ticket.server_generation &&
+                    (session as? ChannelSessionDocument.Personal)?.session?.ticket == context.ticket
+            }
+        }
+        if (!sameLaunch()) return ApiResult.Success(Unit)
+        when (val ready = controller.prepareExit(channel, ::sameLaunch)) {
+            is ChannelResult.Failure -> return if (!sameLaunch()) ApiResult.Success(Unit) else ApiResult.HttpError(ready.error.httpStatus ?: 503, ready.error.displayMessage)
             else -> Unit
         }
         val state = controller.admittedState()
         val binding = state.binding ?: return stale()
         if (state.mode?.active_channel_id != channel) return ApiResult.Success(Unit)
         if (state.mode.device_id != binding.deviceId) return ApiResult.HttpError(409, "This channel is now playing on another device.")
+        if (!sameLaunch()) return ApiResult.Success(Unit)
         val accepted = when (val session = controller.retainedSession(channel)) {
             is ChannelSessionDocument.Finite -> {
                 val observation = ((command as? ChannelRuntimeCommand.Finite)?.command as? FiniteCommand.Exit)?.observation?.takeIf { it.ticket == session.session.ticket }

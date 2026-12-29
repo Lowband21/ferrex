@@ -105,6 +105,60 @@ async fn second_device_primary_action_joins_even_after_a_previous_transfer_offer
     }
 }
 
+#[tokio::test]
+async fn idle_private_lineup_uses_a_single_guarded_command_even_after_an_old_move_offer()
+ {
+    for same in [false, true] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        let mut lineup = ready();
+        let channel = lineup.selected.unwrap();
+        lineup.mode.mode.revision = 17;
+        lineup.mode.mode.active_channel_id =
+            Some(if same { channel } else { Uuid::new_v4() });
+        lineup.mode.mode.device_id = Some(Uuid::new_v4());
+        lineup.personal_finite = true;
+        lineup.takeover_offer = Some((channel, Uuid::new_v4()));
+        let mut session =
+            ferrex_core::application::channels::new_channel_session(
+                &lineup.definitions[0],
+            );
+        session.has_started = true;
+        session.revision = 19;
+        lineup.mode.sessions.push(session);
+        let device = lineup.device_id;
+        state.domains.ui.state.channels = lineup;
+        drop(crate::domains::ui::channels::update(
+            &mut state,
+            ChannelsMessage::Resume,
+        ));
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        crate::remote::party::admit_test_channel_with_presence(
+            &mut state, channel, true,
+        )
+        .await;
+        let command = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            command.command,
+            ChannelCommand::AcquireIdle {
+                channel_id: channel
+            }
+        );
+        assert_eq!(command.device_id, device);
+        assert_eq!(command.expected_mode_revision, 17);
+        assert_eq!(command.expected_session_revision, Some(19));
+    }
+}
+
 #[test]
 fn shared_lineup_hides_the_stored_run_and_individual_progress_restores_it() {
     use ferrex_core::api::types::sharing::{

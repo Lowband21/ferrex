@@ -7,6 +7,13 @@ use super::*;
 mod playback;
 mod publisher;
 mod waiting;
+pub(super) use waiting::Probe;
+
+// Cover a slow first frame, including a pending feed with no sample yet.
+// Keep one deadline from the original tap across rechecks and title changes.
+// The v5 client allows 60s and the database reserves an opening for 45s.
+const OPENING_TIMEOUT: u64 = 45 * SECOND;
+const TUNE_TIMEOUT: u64 = OPENING_TIMEOUT + ACCESS_TIMEOUT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelCheck {
@@ -51,6 +58,12 @@ pub struct LiveChannel {
 #[derive(Debug, Clone)]
 pub enum ChannelGrant {
     Local,
+    LocalIdle,
+    /// A reservation alone is not proof that a remote screen is still playing.
+    Occupied {
+        launch: Uuid,
+        stamp: i64,
+    },
     Empty,
     Programme {
         live: Box<LiveChannel>,
@@ -244,13 +257,21 @@ impl HubCore {
             action,
             viewers: Vec::new(),
         });
+        let timeout = if self.devices[&key].party_version >= PRESENCE_VERSION
+            && matches!(admission, Admission::Tune { .. })
+        {
+            TUNE_TIMEOUT
+        } else {
+            ACCESS_TIMEOUT
+        };
         self.parties.pending.insert(
             link,
             PendingAccess {
                 check: check.clone(),
                 request,
                 admission,
-                deadline: now.us.saturating_add(ACCESS_TIMEOUT),
+                probe: None,
+                deadline: now.us.saturating_add(timeout),
             },
         );
         if action != ChannelCheck::Waiting {
@@ -301,6 +322,21 @@ impl HubCore {
                 return;
             }
         }
+        // Never interrupt a reconnecting or recently closed solo screen
+        // based on one stale reading. The normal join check still wins above.
+        if let Some(ChannelGrant::Occupied { launch, stamp }) =
+            grant.as_ref().and_then(|grant| grant.live.as_ref())
+            && matches!(action, ChannelCheck::Tune { .. })
+            && self.devices[&key].party_version >= PRESENCE_VERSION
+            && self
+                .parties
+                .pending
+                .get(&link)
+                .is_some_and(|p| matches!(p.admission, Admission::Tune { .. }))
+            && self.probe_renderer(link, *launch, *stamp, now)
+        {
+            return;
+        }
         let pending = self.parties.pending.remove(&link).unwrap();
         let request = pending.request;
         if let Admission::Restore(output) = pending.admission {
@@ -330,7 +366,14 @@ impl HubCore {
             return;
         }
         if matches!(action, ChannelCheck::Tune { .. })
-            && matches!(grant.live, Some(ChannelGrant::Local))
+            && matches!(
+                grant.live,
+                Some(
+                    ChannelGrant::Local
+                        | ChannelGrant::LocalIdle
+                        | ChannelGrant::Occupied { .. }
+                )
+            )
         {
             if !matches!(pending.admission, Admission::Tune { .. }) {
                 return;
@@ -365,6 +408,8 @@ impl HubCore {
                     request,
                     channel,
                     publish,
+                    idle: self.devices[&key].party_version >= PRESENCE_VERSION
+                        && matches!(grant.live, Some(ChannelGrant::LocalIdle)),
                 },
                 now,
             );

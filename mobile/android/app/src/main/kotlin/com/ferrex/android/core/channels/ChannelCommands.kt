@@ -9,6 +9,7 @@ import java.util.UUID
     @Serializable @SerialName("resume") data class Resume(val channel_id: String) : FiniteCommand()
     @Serializable @SerialName("resume_retained") data class ResumeRetained(val ticket: FinitePlaybackTicket) : FiniteCommand()
     @Serializable @SerialName("take_over") data class TakeOver(val channel_id: String) : FiniteCommand()
+    @Serializable @SerialName("acquire_idle") data class AcquireIdle(val channel_id: String) : FiniteCommand()
     @Serializable @SerialName("switch") data class Switch(val channel_id: String, val observation: FiniteObservation? = null) : FiniteCommand()
     @Serializable @SerialName("checkpoint") data class Checkpoint(val observation: FiniteObservation) : FiniteCommand()
     @Serializable @SerialName("pause") data class Pause(val observation: FiniteObservation) : FiniteCommand()
@@ -25,6 +26,7 @@ import java.util.UUID
     @Serializable @SerialName("resume") data class Resume(val channel_id: String) : PersonalCommand()
     @Serializable @SerialName("resume_retained") data class ResumeRetained(val ticket: PersonalPlaybackTicket) : PersonalCommand()
     @Serializable @SerialName("take_over") data class TakeOver(val channel_id: String) : PersonalCommand()
+    @Serializable @SerialName("acquire_idle") data class AcquireIdle(val channel_id: String) : PersonalCommand()
     @Serializable @SerialName("switch") data class Switch(val channel_id: String, val observation: PersonalObservation? = null) : PersonalCommand()
     @Serializable @SerialName("checkpoint") data class Checkpoint(val observation: PersonalObservation) : PersonalCommand()
     @Serializable @SerialName("pause") data class Pause(val observation: PersonalObservation) : PersonalCommand()
@@ -55,6 +57,7 @@ internal fun FiniteCommand.validate() {
         is FiniteCommand.Resume -> channelUuid(channel_id)
         is FiniteCommand.ResumeRetained -> ticket.validate()
         is FiniteCommand.TakeOver -> channelUuid(channel_id)
+        is FiniteCommand.AcquireIdle -> channelUuid(channel_id)
         is FiniteCommand.Switch -> { channelUuid(channel_id); observation?.validate() }
         is FiniteCommand.Checkpoint -> observation.validate()
         is FiniteCommand.Pause -> observation.validate()
@@ -72,6 +75,7 @@ internal fun PersonalCommand.validate() {
         is PersonalCommand.Resume -> channelUuid(channel_id)
         is PersonalCommand.ResumeRetained -> ticket.validate()
         is PersonalCommand.TakeOver -> channelUuid(channel_id)
+        is PersonalCommand.AcquireIdle -> channelUuid(channel_id)
         is PersonalCommand.Switch -> { channelUuid(channel_id); observation?.validate() }
         is PersonalCommand.Checkpoint -> observation.validate()
         is PersonalCommand.Pause -> observation.validate()
@@ -84,8 +88,8 @@ internal fun PersonalCommand.validate() {
         is PersonalCommand.LoadFailed -> ticket.validate()
     }
 }
-internal val FiniteCommand.mayLoad get() = this is FiniteCommand.ResumeRetained || this is FiniteCommand.NextItem || this is FiniteCommand.PreviousItem || this is FiniteCommand.Start || this is FiniteCommand.Resume || this is FiniteCommand.TakeOver || this is FiniteCommand.Switch || this is FiniteCommand.Advance
-internal val PersonalCommand.mayLoad get() = this is PersonalCommand.ResumeRetained || this is PersonalCommand.NextItem || this is PersonalCommand.PreviousItem || this is PersonalCommand.Start || this is PersonalCommand.Resume || this is PersonalCommand.TakeOver || this is PersonalCommand.Switch || this is PersonalCommand.CompleteItem || this is PersonalCommand.SkipTurn || this is PersonalCommand.RetryCurrent
+internal val FiniteCommand.mayLoad get() = this is FiniteCommand.ResumeRetained || this is FiniteCommand.NextItem || this is FiniteCommand.PreviousItem || this is FiniteCommand.Start || this is FiniteCommand.Resume || this is FiniteCommand.TakeOver || this is FiniteCommand.AcquireIdle || this is FiniteCommand.Switch || this is FiniteCommand.Advance
+internal val PersonalCommand.mayLoad get() = this is PersonalCommand.ResumeRetained || this is PersonalCommand.NextItem || this is PersonalCommand.PreviousItem || this is PersonalCommand.Start || this is PersonalCommand.Resume || this is PersonalCommand.TakeOver || this is PersonalCommand.AcquireIdle || this is PersonalCommand.Switch || this is PersonalCommand.CompleteItem || this is PersonalCommand.SkipTurn || this is PersonalCommand.RetryCurrent
 
 @Serializable internal enum class ChannelArchiveTarget { Finite, Personal }
 @Serializable internal enum class ChannelMutationKind { SaveFinite, SavePersonal, UpdateFinite, UpdatePersonal, FiniteCommand, PersonalCommand, Archive, Follow }

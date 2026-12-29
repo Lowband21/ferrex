@@ -47,14 +47,15 @@ Saved progress remains theirs if the owner grants access again.
 
 ### Joining live playback
 
-On a link with party protocol 4, request `WatchChannel` with the channel
+On a link with party protocol 4 or later, request `WatchChannel` with the channel
 ID and `alone: false`. Match the reply to that request before launching.
 The server checks the current audience and media grants. Joining by channel
 does not expose an invitation code or grant access to a device. Copies
 added to an invitation party continue to use the party queue.
 
-- `ChannelReady` authorizes the original local channel command. The first
-  viewer of an individual channel sends `ChannelPlayback` from the installed
+- `ChannelReady` returns the request to the local channel controller. It
+  cannot authorize an unconfirmed move. The first viewer of an individual
+  channel sends `ChannelPlayback` from the installed
   renderer. Guests follow its clock and never take the source ticket or
   change their own channel sessions. `alone: true` starts an individual
   session outside the group. After reconnecting, the presenter sends
@@ -77,6 +78,59 @@ added to an invitation party continue to use the party queue.
   Independent sources suppress library writes, including late playback
   observations after leaving the group. A room membership alone never
   marks a title watched.
+
+### Play, move and solo playback
+
+Home and the guide use the same **Play** decision. A private channel can
+have multiple screens on its owner's account. Shared and public channels
+also admit other accounts with current channel and file access. Join a
+live presentation in its current state, including a paused presentation.
+Shared progress always uses the group. The rest of this section applies
+to individual progress, including private channels.
+
+A saved selection remembers a place even when its player has gone away.
+With party protocol 5, the server also tracks the current player. After
+checking for a live programme, use the matching `ChannelReady` reply
+once.
+
+- If this device already owns the selection, use the usual local command.
+- For another device's selection and `idle: true`, send `acquire_idle`
+  with the target channel, device, original command ID and expected
+  revisions. The server rechecks the player under the same lock that
+  changes ownership. An expired selection can resume at its saved cursor
+  without prompting. A returning player or a concurrent start can still
+  reject the request. Refresh and check for a group again.
+- While another player is starting or reconnecting, show **Checking
+  playback…**. The server checks for a new sample from that launch and
+  gives a returning presenter priority. A confirmed active screen that
+  cannot be joined can be moved with **Move playback here**. Check again
+  with `alone: false` so the new player can host. Only a confirmed move
+  can issue `take_over` against a live player.
+- **Play on my own** requests `alone: true`. It keeps playback outside
+  the group and grants no takeover permission. An older server omitting
+  `idle` has never authorized an idle claim. A timeout, lost link or
+  refusal grants no local start. Retry an uncertain command with its
+  identical ID and body.
+
+The server reserves a new ticket for 45 seconds during preparation.
+A second screen can wait through this opening period. A cancelled or
+abandoned opening triggers another access check. Waiting for an output,
+checking access and rechecking presence share a 55-second budget. The
+client stops waiting after 60 seconds and ignores late replies.
+Once attached, the player renews its 24-second window every four seconds,
+including on pause. Presenters already send their directive ID as
+`ChannelOutput.launch`. Solo players send only `ChannelPulse` with
+channel and directive IDs over the authenticated link. They disclose
+no clock, position or media title. The server checks account, device,
+channel, current generation and launch. A retained personal pause
+keeps that launch while retiring the executable ticket. Exit and failed
+delivery release the reservation. A lost process expires automatically.
+A sample cannot create a reservation, change a revision or write history.
+
+An older client can still join a broadcast using protocol 4. It does not
+send a separate heartbeat for solo playback. Upgrade both screens for
+reliable detection of a paused solo player. Old saved selections without
+an associated player can be claimed after a fresh server check.
 
 ## Programme review in the clients
 
@@ -175,7 +229,7 @@ With `item_navigation_version` 1, `PreviousItem` and `NextItem` address a delive
 
 A personal session reports `item_replay: true` while playback is retracing earlier deliveries. During replay, use `NextItem` to move forward. The server rejects `SkipTurn` until the schedule resumes. The flag is omitted outside replay. On older servers a `next_item` outside the current turn can also identify a replay. A replay may have no visible successor. Never use a forecast as a substitute for an actual navigation target.
 
-Only an acknowledged `ChannelPlaybackTicket` can drive a channel load. Its directive ID is stable in the receipt; local delivery deduplicates it. Server generation and local engine generation are distinct. `lease_epoch` is optional and absent in v1: ownership changes use the existing generation; no lease timeout is used. Command device identity must match the authenticated device session's persisted client UUID; a payload cannot impersonate another active device. Legacy sessions without that mapping need device-aware sign-in before playback commands. Confirmed observations retain ticket, local generation and sequence; requested seek offsets are never recorded as if observed.
+Only an acknowledged `ChannelPlaybackTicket` can drive a channel load. Its directive ID is stable in the receipt; local delivery deduplicates it. Server generation and local engine generation are distinct. `lease_epoch` is optional and absent in v1. Ownership changes use the existing generation. The private renderer deadline only governs idle acquisition. Command device identity must match the authenticated device session's persisted client UUID; a payload cannot impersonate another active device. Legacy sessions without that mapping need device-aware sign-in before playback commands. Confirmed observations retain ticket, local generation and sequence; requested seek offsets are never recorded as if observed.
 
 If a reply is lost, retry the same command ID, ticket and outgoing observation. Wait for the original action to settle before offering a second skip. An immediate retry returns the committed command receipt. Once later commands or logout supersede that receipt's mode, retry returns a conflict requiring refresh; it cannot reissue a stale load directive or roll the client back. The original receipt remains stored and its command ID cannot be reused.
 
@@ -185,7 +239,7 @@ Pause/Switch/Exit can reuse the exact last acknowledged observation to apply a c
 
 `ApplyUpcoming` accepts an ordered subset of future occurrence IDs and the session revision seen by the editor. It retains current/completed entries and position, preserves locked membership, and creates a new immutable lineup version. The persisted `has_started` flag keeps the current occurrence protected even after Exit clears its ticket. Empty channels cannot start; repeat-off exhaustion stops. Explicit Start after exhaustion begins a new occurrence cycle from zero; Resume does not silently repeat. Unavailable upcoming content enters a visible needs-attention state with an explicit skip option; v1 has no background retry loop or automatic replenishment.
 
-Exit clears device ownership and fences late callbacks. Same-device process restart can explicitly resume its saved cursor. Another device receives `channel_playback_owned_by_another_device`; the explicit `take_over {channel_id}` command moves ownership at the last acknowledged cursor. It freezes the old owner, fences its ticket using the existing mode generation, retains occurrence/viewing identity and issues a fresh ticket to the new owner. Start and Resume never take ownership implicitly. Account-wide logout must call `PostgresChannelRepository::release_user_in_transaction` inside the auth revocation transaction when composing the lanes; the standalone `release_user` wrapper is also provided. This freezes the last acknowledged cursor, fences tickets and clears ownership without inventing a final watch observation. The independent channel lane does not change auth handlers.
+Exit clears device ownership and fences late callbacks. Same-device process restart can explicitly resume its saved cursor. An ordinary Start or Resume from another device receives `channel_playback_owned_by_another_device`. The guarded `acquire_idle {channel_id}` and explicit `take_over {channel_id}` commands move ownership at the last acknowledged cursor. Each freezes the old owner, fences its ticket using the existing mode generation, retains occurrence and viewing identity and issues a fresh ticket to the new owner. Start and Resume never take ownership implicitly. Account-wide logout must call `PostgresChannelRepository::release_user_in_transaction` inside the auth revocation transaction when composing the lanes; the standalone `release_user` wrapper is also provided. This freezes the last acknowledged cursor, fences tickets and clears ownership without inventing a final watch observation. The independent channel lane does not change auth handlers.
 
 A failed delivery may leave the selected session in `NeedsAttention` with
 a current ticket. The iPhone guide can offer a confirmed skip for this

@@ -66,11 +66,13 @@ Choose **Shared** to pick people or **Public** for everyone on the server. Each 
 
 ## Watch together
 
-Open the same **Shared** or **Public** channel and press **Play** or **Resume**. If someone is already watching, you join at the current scene without a party code. This works on another device signed in to your account and across accounts. The first screen keeps playing. Closing your player leaves the group.
+Open the channel on a second screen and press **Play** or **Resume**. You join at the same scene without a party code. If the first screen is paused, you join paused. Close your player to leave.
+
+This works on your own devices even for a **Private** channel. Other accounts can join a **Shared** or **Public** channel if they have access to the channel and the same copy of the title.
 
 The usual [Sync Play permissions](/operator/auth-security/) apply. You need permission to host to start a group, or permission to join to watch with someone who’s already playing.
 
-The owner sets **Channel progress** alongside the audience.
+Private channels use **Individual** progress. When sharing a channel, the owner chooses **Channel progress** alongside the audience.
 
 | Progress | Where playback starts | Who has controls |
 | --- | --- | --- |
@@ -81,7 +83,7 @@ Newly shared and public channels start with shared progress. The group starts at
 
 Existing channels keep individual progress. Changing the setting ends the group and keeps the saved places separate. When you switch back, you can pick up where you left off.
 
-With **Individual** progress, **Join playback** adds this screen even if the first viewer is using your account. Only the first screen has controls. Choose **Play on my own** to use your saved place separately. Moving playback to this device stops it on the other one.
+With **Individual** progress, choose **Play on my own** to watch from your saved place outside the group. Other screens won’t join that player automatically.
 
 **Watch history** applies to each source. **Channel progress** applies to the whole channel. With **Shared** progress, the group uses its own place even when a title updates your library. A fixed lineup uses library history for every title.
 
@@ -111,7 +113,12 @@ Exit the active channel and open the edited one. Choose **Review updated lineup*
 
 ## Pick up where you left off
 
-Use **Resume** in the guide or on Home. Switching channels keeps your place. If another screen has control, confirm a move only if you want to take over. To hide a channel, exit it and choose **Archive**. Use **Archived → Restore** to bring it back.
+Choose **Play** or **Resume** in the guide or on Home. If the last screen closed, the channel resumes from its saved place. Switching channels keeps your place in each one.
+
+- **Checking playback…** can appear while another screen starts or reconnects. If the app closed unexpectedly, give Ferrex up to a minute to check. You can cancel safely.
+- **Move playback here** stops another player on your account. Use it only if that player can’t be joined and you want to interrupt it. Keep both devices up to date so Ferrex can tell when a solo player is still open, even on pause.
+
+To hide a channel, exit it and choose **Archive**. Use **Archived → Restore** to bring it back.
 
 ## If playback stops
 

@@ -508,7 +508,7 @@ impl HubCore {
         let party_version = hello
             .party_version
             .unwrap_or(1)
-            .clamp(1, crate::party::CHANNEL_VERSION);
+            .clamp(1, crate::party::PRESENCE_VERSION);
         self.devices.insert(
             key,
             LiveDevice {

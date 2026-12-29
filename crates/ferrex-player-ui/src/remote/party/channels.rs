@@ -73,6 +73,13 @@ pub(super) fn next(state: &mut State, previous: bool) -> Task<DomainMessage> {
     request(state, input)
 }
 
+pub(super) fn has_renderer(state: &State) -> bool {
+    matches!(
+        &state.domains.player.state.playback_context,
+        PlaybackContext::Channel(_)
+    )
+}
+
 fn sample(state: &State) -> Option<ChannelOutput> {
     let player = &state.domains.player.state;
     let PlaybackContext::Channel(ticket) = &player.playback_context else {
@@ -106,7 +113,9 @@ fn sample(state: &State) -> Option<ChannelOutput> {
 }
 
 pub(super) fn publish(state: &mut State) {
-    if !supports_channels(state) || !state.remote.party.client.publishing() {
+    if !supports_channels(state)
+        || (!state.remote.party.client.publishing() && !has_renderer(state))
+    {
         return;
     }
     let output = sample(state);

@@ -190,7 +190,25 @@ pub(super) async fn authorize(
                 .ok()?
                 == ChannelProgress::Individual
             {
-                return Some(ChannelGrant::Local);
+                return Some(
+                    match audience
+                        .repo
+                        .channel_presence(key.account_id)
+                        .await
+                        .ok()?
+                    {
+                        None => ChannelGrant::LocalIdle,
+                        Some(player)
+                            if player.device == key.client_device_id =>
+                        {
+                            ChannelGrant::Local
+                        }
+                        Some(player) => ChannelGrant::Occupied {
+                            launch: player.launch,
+                            stamp: player.stamp,
+                        },
+                    },
+                );
             }
             if alone || !user.can_host {
                 return None;

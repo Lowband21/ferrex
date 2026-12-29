@@ -325,6 +325,7 @@ fn board_contents<'a>(
         .and_then(|(_, intent)| match intent {
             personal::PlaybackIntent::Play(channel)
             | personal::PlaybackIntent::Resume(channel)
+            | personal::PlaybackIntent::PlayIfIdle(channel, _)
             | personal::PlaybackIntent::TakeOver(channel)
             | personal::PlaybackIntent::Retry(channel)
                 if channel == id =>

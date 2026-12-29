@@ -109,7 +109,17 @@ internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean
     val state by party.state.collectAsState()
     val room = state.current
     if (!open) {
-        if (playingHere && room != null && (room.waiting || state.reconnecting)) {
+        if (state.joining && party.checkingChannel) {
+            // A quick join should not flash a dialog. An abandoned player may
+            // need a reconnect window before the server can grant a safe start.
+            var waiting by remember(party) { mutableStateOf(false) }
+            LaunchedEffect(party) { kotlinx.coroutines.delay(600); waiting = true }
+            fun cancel() { if (party.checkingChannel) party.withdraw() }
+            if (waiting) AlertDialog(onDismissRequest = ::cancel,
+                title = { Text("Checking playback…") },
+                text = { Text("Waiting for the other screen to reconnect. If playback has ended, this channel will start here.") },
+                confirmButton = { TextButton(onClick = ::cancel) { Text("Cancel") } })
+        } else if (playingHere && room != null && (room.waiting || state.reconnecting)) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 24.dp),
                 contentAlignment = Alignment.TopCenter) {
                 Text(if (state.reconnecting) "Reconnecting to watch party…" else "Watch party · Waiting for buffering…",

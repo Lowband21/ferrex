@@ -517,6 +517,7 @@ fn local_home(
     session: ChannelSession,
     device: Uuid,
     caller: super::playback_ui::origin::HomeChannelCaller,
+    idle: bool,
 ) -> Task<DomainMessage> {
     if state.domains.ui.state.channels.connected_finite.is_some()
         || !personal_playback::home_action_available(state)
@@ -551,6 +552,9 @@ fn local_home(
     let active = mode.mode.active_channel_id;
     let has_started = session.has_started;
     let command = match active {
+        _ if idle && tuning::foreign(&mode.mode, device) => {
+            ChannelCommand::AcquireIdle { channel_id }
+        }
         Some(active) if active != channel_id && !active_personal => {
             ChannelCommand::Switch {
                 channel_id,
@@ -615,6 +619,7 @@ fn send_command(
     if crate::remote::party::invitation(state)
         && let ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::AcquireIdle { channel_id }
         | ChannelCommand::TakeOver { channel_id }
         | ChannelCommand::Switch { channel_id, .. } = &command
     {
@@ -645,6 +650,7 @@ fn send_command(
         command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::AcquireIdle { .. }
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) {
@@ -683,6 +689,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::AcquireIdle { .. }
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) && let Some(task) = super::playback_ui::ordinary::before_finite_with_id(
@@ -696,6 +703,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::AcquireIdle { .. }
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) && personal_playback::selected_for_switch(state).is_some()
@@ -747,6 +755,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::AcquireIdle { .. }
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) {
@@ -756,6 +765,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::AcquireIdle { .. }
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
             | ChannelCommand::Exit { .. }
@@ -784,6 +794,7 @@ fn send_command_with_id(
     let channel_id = match &command {
         ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::AcquireIdle { channel_id }
         | ChannelCommand::TakeOver { channel_id }
         | ChannelCommand::ApplyUpcoming { channel_id, .. } => Some(*channel_id),
         ChannelCommand::Checkpoint { observation }
@@ -1172,6 +1183,7 @@ pub fn update(
                 s.takeover_offer = match &request.command {
                     ChannelCommand::Start { channel_id }
                     | ChannelCommand::Resume { channel_id }
+                    | ChannelCommand::AcquireIdle { channel_id }
                     | ChannelCommand::Switch { channel_id, .. }
                         if error.owned_by_another_device() =>
                     {
@@ -2203,10 +2215,10 @@ pub fn update(
             if matches!(lineup::takeover(s),Some(ChannelsMessage::MovePlaybackHere(id,token)) if channel_id==id && refused==token)
                 && matches!(state.domains.ui.state.view, ViewState::Channels)
             {
-                work = send_command(
-                    state,
-                    ChannelCommand::TakeOver { channel_id },
-                );
+                work = tuning::Start::Lineup(ChannelCommand::TakeOver {
+                    channel_id,
+                })
+                .tune(state, channel_id, false);
             }
         }
         ChannelsMessage::Command(command) => {
@@ -4379,6 +4391,7 @@ pub(crate) fn retire_home_transition(
     let target = match command {
         ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::AcquireIdle { channel_id }
         | ChannelCommand::TakeOver { channel_id }
         | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
         _ => None,
@@ -4400,6 +4413,7 @@ pub(super) fn install_home_transition(
     let target = match command {
         ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::AcquireIdle { channel_id }
         | ChannelCommand::TakeOver { channel_id }
         | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
         _ => None,

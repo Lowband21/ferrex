@@ -71,8 +71,9 @@ internal class WatchParty(
     private var readyToHost: HostScene? = null
     private var starting: HostScene? = null
     private var position = 0uL
-    private data class Tune(val id: Uuid, val valid: () -> Boolean, val start: () -> Unit)
+    private data class Tune(val id: Uuid, val valid: () -> Boolean, val start: (idle: Boolean) -> Unit)
     private var tune: Tune? = null
+    val checkingChannel get() = tune != null && mutable.value.joining
     private var channelSample: ChannelOutput? = null
     private var channelClosedAt: Long? = null
     val active get() = mutable.value.current != null
@@ -80,7 +81,7 @@ internal class WatchParty(
     val invitation get() = continuous && current?.programme?.live == null
     val watching get() = active && !mutable.value.browsing
     private val returning get() = mutable.value.run { joining && browsing && !reconnecting }
-    val retained get() = active || tune != null || mutable.value.publishing != null ||
+    val retained get() = active || tune != null || mutable.value.publishing != null || host.context is ChannelExecutionContext ||
         mutable.value.joining || mutable.value.routing != null || visible.value
     private val current get() = mutable.value.current
     private var replayClock: Pair<RemoteClock, StoryClock>? = null
@@ -169,7 +170,7 @@ internal class WatchParty(
 
     /** Only an explicit server decision can start the saved local lineup.
      * A joined screen uses the normal party admission, including Begin. */
-    fun tune(id: Uuid, alone: Boolean, valid: () -> Boolean, start: () -> Unit): Boolean {
+    fun tune(id: Uuid, alone: Boolean, valid: () -> Boolean, start: (idle: Boolean) -> Unit): Boolean {
         if (tune != null || mutable.value.joining || !valid()) return false
         if (!alone && current?.programme?.live?.channel == id) { open(); return true }
         if (active) withdraw()
@@ -464,7 +465,7 @@ internal class WatchParty(
                 return
             }
             when {
-                step.localChannel == pending.id -> { pending.start(); return }
+                step.localChannel == pending.id -> { pending.start(step.idleChannel); return }
                 room?.programme?.live?.channel != pending.id -> {
                     notification.value = if (next.problem == null || next.problem == PartyProblem.UNAVAILABLE)
                         "Couldn’t join the channel. Check your connection and access, then try again." else null
@@ -676,21 +677,20 @@ internal class WatchParty(
     }
 
     private fun observeChannel(rendering: Rendering, sample: Sample?) {
-        val expected = mutable.value.publishing ?: return
         val route = host.activeRoute ?: return
         val ticket = when (val channel = (host.context as? ChannelExecutionContext)?.channel) {
             is ChannelPlaybackContext.Finite -> channel.ticket
             is ChannelPlaybackContext.Personal -> channel.ticket.ticket
             null -> return
         }
-        if (ticket.channel_id != expected) return
+        // The shared client publishes only an admitted host. Solo output sends just its launch identity.
         val target = PartyTarget(route.logicalMediaId, route.targetMediaId, route.mediaType == BrowseMediaType.Episode)
         // A rebuffer has no new clock. Hold the last rendered position for
         // this exact installation until its decoder advances again.
         val position = sample?.positionUs ?: channelSample?.takeIf {
             rendering == Rendering.BUFFERING && it.launch == ticket.directive_id && it.target == target
         }?.positionUs ?: return
-        channelSample = ChannelOutput(expected, ticket.directive_id, target, position, rendering == Rendering.PLAYING)
+        channelSample = ChannelOutput(ticket.channel_id, ticket.directive_id, target, position, rendering == Rendering.PLAYING)
         reduce(PartyInput.PublishChannel(channelSample))
     }
 
@@ -744,7 +744,10 @@ internal class WatchParty(
         if (channelSample != null && mutable.value.channels && host.context !is ChannelExecutionContext) {
             // Give the next turn a chance to install its replacement player.
             val closed = channelClosedAt ?: now.also { channelClosedAt = it }
-            if (now - closed >= 2_000_000L) reduce(PartyInput.PublishChannel(null))
+            if (now - closed >= 2_000_000L) {
+                channelSample = null
+                reduce(PartyInput.PublishChannel(null))
+            }
         } else channelClosedAt = null
         if (tune?.valid?.invoke() == false) withdraw()
         if ((mutable.value.joining || mutable.value.searching || mutable.value.choosing || mutable.value.routing != null) && now - lastTick >= 250_000L) {

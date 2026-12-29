@@ -235,6 +235,7 @@ internal fun finiteCommandCurrent(id: String, command: FiniteCommand, session: F
         is FiniteCommand.Resume -> require(command.channel_id == id)
         is FiniteCommand.ResumeRetained -> { ticket(command.ticket); require(session?.status == FiniteSessionStatus.Paused) }
         is FiniteCommand.TakeOver -> require(command.channel_id == id)
+        is FiniteCommand.AcquireIdle -> require(command.channel_id == id)
         is FiniteCommand.Switch -> {
             require(command.channel_id == id && session != null && session.channel_id != id)
             command.observation?.let { require(it.ticket == session.ticket) }
@@ -271,6 +272,7 @@ internal fun personalCommandCurrent(id: String, command: PersonalCommand, sessio
         is PersonalCommand.Resume -> require(command.channel_id == id)
         is PersonalCommand.ResumeRetained -> require(personalPausedTicketMatches(id, command.ticket, session))
         is PersonalCommand.TakeOver -> require(command.channel_id == id)
+        is PersonalCommand.AcquireIdle -> require(command.channel_id == id)
         is PersonalCommand.Switch -> {
             require(command.channel_id == id && session != null && session.channel_id != id)
             command.observation?.let { require(it.ticket == session.ticket) }

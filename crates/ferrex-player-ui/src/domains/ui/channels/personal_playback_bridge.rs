@@ -465,6 +465,7 @@ impl Capture {
             Command::Intent(
                 PlaybackIntent::Play(id)
                 | PlaybackIntent::Resume(id)
+                | PlaybackIntent::PlayIfIdle(id, _)
                 | PlaybackIntent::TakeOver(id)
                 | PlaybackIntent::NextTurn(id)
                 | PlaybackIntent::Exit(id)
@@ -513,6 +514,7 @@ impl Capture {
                     Command::Intent(
                         PlaybackIntent::Play(_)
                             | PlaybackIntent::Resume(_)
+                            | PlaybackIntent::PlayIfIdle(_, _)
                             | PlaybackIntent::TakeOver(_)
                             | PlaybackIntent::Exit(_)
                     ) | Command::Engine(
