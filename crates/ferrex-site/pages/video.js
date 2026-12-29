@@ -1,6 +1,6 @@
 // Pages can return the full file for a byte request. Browsers use these
 // single ranges to probe a film and jump to a later scene.
-// pack.py supplies movieSizes and adds the separate setup handler.
+// pack.py supplies the movie lengths and digests and adds the separate setup handler.
 function interval(range, size) {
   const match = /^bytes=(\d*)-(\d*)$/i.exec(range);
   if (!match || !(match[1] || match[2])) return null;
@@ -9,24 +9,46 @@ function interval(range, size) {
   return [Number(match[1]), end];
 }
 
-async function copyRange(body, writable, first, last) {
-  const writer = writable.getWriter();
-  let offset = 0;
+// Keep the bytes in the runtime's native streams. Iterating over network
+// chunks in JavaScript can exhaust a Pages Function's CPU budget mid-film.
+function exactLength(body, length, ctx) {
+  const { readable, writable } = new FixedLengthStream(length);
+  // A seek or a closed player cancels the previous response.
+  ctx.waitUntil(body.pipeTo(writable).catch(() => {}));
+  return readable;
+}
+
+async function seek(request, env, ctx, asset, movie, first, last) {
+  const { size, digest } = movie;
+  const span = `bytes ${first}-${last}/${size}`;
+  // Pages may ignore Range. The Cache API can slice a complete response
+  // with a known length. A content key keeps previous deployments isolated.
+  const key = new URL(`/films/${digest}`, request.url).href;
+  const query = new Request(key, { headers: { Range: `bytes=${first}-${last}` } });
   try {
-    for await (const chunk of body) {
-      const next = offset + chunk.byteLength;
-      if (next > first) {
-        const start = Math.max(0, first - offset);
-        await writer.write(chunk.subarray(start, last + 1 - offset));
-      }
-      if (next > last) break;
-      offset = next;
+    const cache = await caches.open("ferrex-films");
+    let hit = await cache.match(query);
+    if (!hit) {
+      const body = exactLength(asset.body, size, ctx);
+      await cache.put(key, new Response(body, {
+        headers: { "Cache-Control": "public, max-age=86400" },
+      }));
+      hit = await cache.match(query);
     }
-    await writer.close();
-  } catch (error) {
-    // The browser may cancel the current stream when a user seeks again.
-    await writer.abort(error);
+    if (hit?.status === 206 && hit.headers.get("content-range") === span) {
+      if (!asset.bodyUsed && !asset.body.locked) await asset.body.cancel();
+      return hit.body;
+    }
+    await hit?.body?.cancel();
+  } catch {
+    // A cache can be unavailable or decline the insert.
   }
+
+  // Keep seeking available without a cache. Each build enforces the
+  // 25 MiB per-file limit. Read at most one asset for this fallback.
+  if (asset.bodyUsed || asset.body.locked) asset = await env.ASSETS.fetch(request);
+  if (asset.status !== 200) throw new Error("Film unavailable");
+  return new Uint8Array(await asset.arrayBuffer(), first, last - first + 1);
 }
 
 export default {
@@ -35,14 +57,16 @@ export default {
     if (path === "/get-started/" && ["GET", "HEAD"].includes(request.method)) {
       return setupGuide(request, env);
     }
-    const size = movieSizes[path];
-    if (!size || !["GET", "HEAD"].includes(request.method)) {
+    const movie = movies[path];
+    if (!movie || !["GET", "HEAD"].includes(request.method)) {
       return env.ASSETS.fetch(request);
     }
+    const { size } = movie;
     const upstream = new Headers(request.headers);
     upstream.delete("range");
     upstream.delete("if-range");
-    const asset = await env.ASSETS.fetch(new Request(request, { headers: upstream }));
+    const original = new Request(request, { headers: upstream });
+    const asset = await env.ASSETS.fetch(original);
     if (asset.status !== 200) return asset;
 
     const headers = new Headers(asset.headers);
@@ -60,10 +84,9 @@ export default {
       return new Response(null, { status: 416, headers });
     }
     if (bytes) headers.set("Content-Range", `bytes ${first}-${last}/${size}`);
-    // A browser may start with a complete GET. Advertise the known length
-    // there too, so it can request a new range before the download finishes.
-    const { readable, writable } = new FixedLengthStream(last - first + 1);
-    ctx.waitUntil(copyRange(asset.body, writable, first, last));
-    return new Response(readable, { status: bytes ? 206 : 200, headers });
+    const body = first === 0 && last === size - 1
+      ? exactLength(asset.body, size, ctx)
+      : await seek(original, env, ctx, asset, movie, first, last);
+    return new Response(body, { status: bytes ? 206 : 200, headers });
   },
 };

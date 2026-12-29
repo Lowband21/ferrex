@@ -5,9 +5,11 @@ import re
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import expect, sync_playwright
 
+from media import FILES, verify
 from preview import Website, preview
 
 
@@ -399,6 +401,25 @@ def check(browser, base, out):
     page.close()
 
 
+def check_movie_delivery(base):
+    # A player can receive the right status and still lose most of the
+    # response. Read through the end, including when seeking on a cold edge.
+    for name, (size, _) in FILES.items():
+        url = base + "assets/" + name
+        with urlopen(url, timeout=45) as response:
+            assert response.status == 200
+            data = response.read(size + 1)
+            verify(data, name)
+        for start in (0, size // 3, size - 256_000):
+            request = Request(url, headers={"Range": f"bytes={start}-"})
+            with urlopen(request, timeout=45) as response:
+                assert response.status == 206, (name, start, response.status)
+                assert response.headers["Content-Range"] == f"bytes {start}-{size - 1}/{size}"
+                assert int(response.headers["Content-Length"]) == size - start
+                assert response.read(size + 1) == data[start:], (name, start)
+        print("Complete film and open-ended ranges passed", name)
+
+
 def deployment(pw, base):
     """Check the Pages rules on the emulator or a deployment without following redirects."""
     http = pw.request.new_context(base_url=base)
@@ -424,6 +445,7 @@ def run(base, screenshots, *, pages=False):
     with sync_playwright() as pw:
         if pages:
             deployment(pw, base)
+            check_movie_delivery(base)
         for engine in [pw.chromium, pw.webkit, pw.firefox]:
             browser = engine.launch()
             try:

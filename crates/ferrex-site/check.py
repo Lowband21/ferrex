@@ -1,6 +1,7 @@
 """Check the output of ferrex-site without a browser or network."""
 
 import argparse
+import hashlib
 import json
 from html.parser import HTMLParser
 from pathlib import Path
@@ -141,6 +142,8 @@ def verify(pages, *, cloudflare=False):
         assert set(rules["include"]) == {"/get-started/", *("/assets/" + m.name for m in movies)}
         worker = (SITE / "_worker.js").read_text(encoding="utf-8")
         assert all(json.dumps(a["data-package"]) in worker for a in packages)
+        for movie in movies:
+            assert hashlib.sha256(movie.read_bytes()).hexdigest() in worker
     assert (assets / "share.jpg").is_file() and (assets / "OFL.txt").is_file()
     assert (assets / "inter.woff2").is_file()
     print(f"Verified {len(pages)} pages and {len(files)} files, {sum(f.stat().st_size for f in files):,} bytes")
