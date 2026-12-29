@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_review_sources SET approved_evidence=$3\n                    WHERE library_id=$1 AND item_id=$2 AND approved_evidence IS NOT NULL\n                      AND approved_evidence IS DISTINCT FROM $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "afc032b6897f6e42ef38952d8c3c64b2b8a11a1de63876cf51cfbcb9dbeb5ef7"
+}

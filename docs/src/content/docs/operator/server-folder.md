@@ -21,9 +21,9 @@ If the database is missing, Ferrex first tries to [restore a backup](/operator/b
 | File | What is in it |
 | --- | --- |
 | `server.json` | Server identity used by paired devices |
-| `libraries.json` | Folders, scan settings and access to private libraries |
+| `libraries.json` | Folders, scan settings, anime matching and access to private libraries |
 | `people.json` | Accounts, preferences, roles, permissions, library access and linked identities. Ferrex encrypts authenticator secrets and stores hashes of passwords, PINs and recovery codes |
-| `matches.json` | Manually chosen or confirmed title matches, ignored files and files kept as trailers |
+| `matches.json` | Manually chosen or confirmed matches, local approvals, Music and Anime corrections, ignored files and files kept as trailers |
 | `ferrex.toml` and `secrets.toml` | Settings and secret values saved in the console |
 | `connections.toml` | [API key hashes, notification credentials and connected programs](/operator/connections/) |
 | `keys.toml` | Generated authentication secrets. Keep these with your accounts |
@@ -45,7 +45,8 @@ When Ferrex has no archive to restore, it reads the files above.
 | Titles and downloaded artwork | After a scan. Automatic libraries start scanning on their own. Ferrex reuses confirmed matches |
 | Settings and [connections](/operator/connections/), including keys | Available from their files in the server folder |
 | Sign-ins | Everybody signs in again, on every device |
-| Watch history, collections, channels and artwork that you added | Only from a backup of the database |
+| Watch and listening history, personal playlists, queues, viewing orders, collections, channels and artwork that you added | Only from a backup of the database |
+| [Music and Anime](/operator/music-and-anime/#back-up-the-library) | Scan the original folders to recover local tags, sidecars and file playlists. A local approval or correction needs a matching source. Look in **Review** for changes |
 
 Check the account and library counts in the startup log and verify that your old password still works.
 

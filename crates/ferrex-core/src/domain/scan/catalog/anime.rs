@@ -266,6 +266,18 @@ fn nfo(
             }
             continue;
         }
+        // A series description belongs to the series, never to each
+        // episode. A plot wins over an outline in either element order.
+        if !show && (node.has_tag_name("plot") || node.has_tag_name("outline"))
+        {
+            if (node.has_tag_name("plot") || tags.synopsis.is_none())
+                && let Some(text) =
+                    node.text().and_then(AnimeTags::synopsis_text)
+            {
+                tags.synopsis = Some(text);
+            }
+            continue;
+        }
         let Some(value) = node.text().and_then(|v| clean(v, 512)) else {
             continue;
         };
@@ -407,6 +419,7 @@ fn validated_episodes(
 #[serde(default, deny_unknown_fields)]
 struct Override {
     title: Option<String>,
+    synopsis: Option<String>,
     series: Option<String>,
     aliases: Vec<String>,
     studios: Vec<String>,
@@ -447,6 +460,9 @@ fn apply(
     length: Option<i64>,
 ) -> Result<(), ()> {
     *title = accepted(value.title)?.or_else(|| title.take());
+    if let Some(description) = value.synopsis {
+        tags.synopsis = AnimeTags::synopsis_text(&description);
+    }
     tags.series = accepted(value.series)?.or_else(|| tags.series.take());
     tags.franchise = accepted(value.franchise)?;
     tags.episode_key = accepted(value.episode_key)?;
@@ -523,12 +539,69 @@ fn apply(
     Ok(())
 }
 
+/// Read exactly the metadata used for classification and bind the proposal
+/// to the bytes we parsed. Include absences so new sidecars also invalidate it.
+struct ReleaseInputs {
+    show: Option<Vec<u8>>,
+    file: Option<Vec<u8>>,
+    sidecar: Option<Vec<u8>>,
+    revision: String,
+}
+
+async fn release_inputs(
+    root: &Path,
+    file: &Path,
+    paths: &mut Vec<PathBuf>,
+) -> Result<ReleaseInputs, ()> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let mut read = async |path: PathBuf, cap| -> Result<Option<Vec<u8>>, ()> {
+        let bytes = read_bounded(root, &path, cap).await.map_err(|_| ())?;
+        paths.push(path);
+        if let Some(data) = &bytes {
+            digest.update((data.len() as u64).to_be_bytes());
+            digest.update(data);
+        } else {
+            digest.update(u64::MAX.to_be_bytes());
+        }
+        Ok(bytes)
+    };
+    let show = match series_folder(file) {
+        Some(folder) => read(folder.join("tvshow.nfo"), 512 * 1024).await?,
+        None => None,
+    };
+    let local = read(file.with_extension("nfo"), 512 * 1024).await?;
+    let sidecar = read(file.with_extension("ferrex.json"), 128 * 1024).await?;
+    Ok(ReleaseInputs {
+        show,
+        file: local,
+        sidecar,
+        revision: format!("{:x}", digest.finalize()),
+    })
+}
+
+pub(crate) async fn release_revision(
+    root: &Path,
+    file: &Path,
+) -> Result<String, ()> {
+    Ok(release_inputs(root, file, &mut Vec::new()).await?.revision)
+}
+
 pub(super) async fn load(
     candidate: &Candidate,
     facts: &StreamFacts,
     title: &mut Option<String>,
     paths: &mut Vec<PathBuf>,
-) -> Result<(AnimeTags, Vec<Marker>, Vec<EpisodeSlice>, Vec<Theme>), ()> {
+) -> Result<
+    (
+        AnimeTags,
+        Vec<Marker>,
+        Vec<EpisodeSlice>,
+        Vec<Theme>,
+        String,
+    ),
+    (),
+> {
     let path = &candidate.relative;
     let mut tags = from_path(path);
     let mut episodes = Vec::new();
@@ -536,30 +609,14 @@ pub(super) async fn load(
     tags.languages.clone_from(&facts.notes.languages);
     tags.subtitles.clone_from(&facts.notes.subtitles);
     let mut markers = facts.notes.markers.clone();
-    if let Some(folder) = series_folder(path) {
-        let show = folder.join("tvshow.nfo");
-        paths.push(show.clone());
-        if let Some(bytes) = read_bounded(&candidate.root, &show, 512 * 1024)
-            .await
-            .map_err(|_| ())?
-        {
-            nfo(&bytes, &mut tags, title, true)?;
-        }
+    let inputs = release_inputs(&candidate.root, path, paths).await?;
+    if let Some(bytes) = inputs.show {
+        nfo(&bytes, &mut tags, title, true)?;
     }
-    let file = path.with_extension("nfo");
-    paths.push(file.clone());
-    if let Some(bytes) = read_bounded(&candidate.root, &file, 512 * 1024)
-        .await
-        .map_err(|_| ())?
-    {
+    if let Some(bytes) = inputs.file {
         nfo(&bytes, &mut tags, title, false)?;
     }
-    let sidecar = path.with_extension("ferrex.json");
-    paths.push(sidecar.clone());
-    if let Some(bytes) = read_bounded(&candidate.root, &sidecar, 128 * 1024)
-        .await
-        .map_err(|_| ())?
-    {
+    if let Some(bytes) = inputs.sidecar {
         let mut value: Override =
             serde_json::from_slice(&bytes).map_err(|_| ())?;
         validated_episodes(&mut value.episodes, facts.duration_ms)?;
@@ -591,7 +648,7 @@ pub(super) async fn load(
         }
         tags.season.get_or_insert(1);
     }
-    Ok((tags, markers, episodes, themes))
+    Ok((tags, markers, episodes, themes, inputs.revision))
 }
 
 pub(super) fn chapter(
@@ -641,12 +698,16 @@ mod tests {
      {
         let mut tags = AnimeTags::default();
         let mut title = None;
-        nfo(br#"<tvshow><title>A</title><uniqueid type="tvdb">8</uniqueid>
+        nfo(br#"<tvshow><title>A</title><plot>Whole series</plot><uniqueid type="tvdb">8</uniqueid>
             <uniqueid type="anidb" default="true">31</uniqueid><genre>Drama</genre>
             <actor><name>Sample</name><role>Guest</role></actor></tvshow>"#,&mut tags,&mut title,true).unwrap();
-        nfo(br#"<episodedetails><title>B</title><uniqueid type="anidb">999</uniqueid>
+        assert!(tags.synopsis.is_none());
+        nfo(br#"<episodedetails><title>B</title><outline>Short</outline>
+            <plot>One
+                episode &amp; a sequel</plot><outline>Other outline</outline><uniqueid type="anidb">999</uniqueid>
             <director>Test</director><actor><name>Sample</name></actor></episodedetails>"#,
              &mut tags, &mut title, false).unwrap();
+        assert_eq!(tags.synopsis.as_deref(), Some("One episode & a sequel"));
         assert_eq!(tags.series_key.as_deref(), Some("anidb:31"));
         assert_eq!(tags.cast, ["Sample"]);
         assert_eq!(tags.directors, ["Test"]);
@@ -695,4 +756,23 @@ mod tests {
         assert!(chapter("ED", "120", "145", Some(140_000)).is_none());
         assert!(chapter("OP + dialogue", "0", "120", Some(140_000)).is_none());
     }
+}
+
+#[test]
+fn catalog_review_synopsis_is_plain_bounded_utf8() {
+    assert_eq!(AnimeTags::synopsis_text("  \t\n"), None);
+    assert_eq!(AnimeTags::synopsis_text("a\u{0}b"), None);
+    let story = "海".repeat(1400);
+    let value = AnimeTags::synopsis_text(&story).unwrap();
+    assert!(value.ends_with('…') && value.len() <= 2048);
+    assert_eq!(AnimeTags::synopsis_text(&value).as_ref(), Some(&value));
+    let mut tags = AnimeTags::default();
+    nfo(
+        b"<movie><outline>Low tide</outline></movie>",
+        &mut tags,
+        &mut None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(tags.synopsis.as_deref(), Some("Low tide"));
 }

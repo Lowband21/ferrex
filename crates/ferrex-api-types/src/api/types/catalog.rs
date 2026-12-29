@@ -399,6 +399,8 @@ pub struct SetMembership {
 pub struct ScanReport {
     pub inspected: u64,
     pub published: u64,
+    #[serde(default)]
+    pub awaiting_review: u64,
     pub unchanged: u64,
     pub unavailable: u64,
     pub quarantined: u64,
@@ -550,6 +552,9 @@ pub struct LibraryControls {
     /// Zero for viewing sessions and servers with downloads disabled.
     #[serde(default)]
     pub offline_days: u8,
+    /// Older servers can offer Music and mixed copies without film transfers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profile_downloads: bool,
     /// A full login may save and reopen an ordered queue.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume_queue: bool,

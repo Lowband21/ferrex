@@ -338,6 +338,7 @@ pub(super) fn said(report: &ScanReport) -> String {
         count => format!(" {count} {more}."),
     };
     let new = match report.published {
+        0 if report.awaiting_review > 0 => "Scan finished.".to_owned(),
         0 => "Nothing is new.".to_owned(),
         1 => "One video is new or changed.".to_owned(),
         count => format!("{count} videos are new or changed."),
@@ -345,7 +346,12 @@ pub(super) fn said(report: &ScanReport) -> String {
     let gone = count(report.unavailable, "is gone", "are gone");
     let unread = report.quarantined + report.warnings;
     let unread = count(unread, "could not be read", "could not be read");
-    format!("{new}{gone}{unread}")
+    let review = match report.awaiting_review {
+        0 => String::new(),
+        1 => " One release awaits approval in Review.".into(),
+        n => format!(" {n} releases await approval in Review."),
+    };
+    format!("{new}{review}{gone}{unread}")
 }
 
 #[cfg(test)]

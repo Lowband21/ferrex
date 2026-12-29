@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH file AS (\n                SELECT id\n                FROM media_files\n                WHERE library_id = $1 AND file_path = $3 AND $2 = 'film'\n            ),\n            moved AS (\n                -- The file was somewhere else the last time.\n                DELETE FROM ferrex.match_decisions old\n                USING file\n                WHERE old.file_id = file.id AND old.path <> $3\n            )\n            INSERT INTO ferrex.match_decisions AS known (\n                library_id, subject, path, file_id, media_id, said, candidates,\n                chosen, how, grade, reasons, measured, compared, waits_since\n            )\n            SELECT $1, $2, $3, (SELECT id FROM file), $4, $5, $6, $7, $8, $9,\n                   $10, $11, $12,\n                   CASE WHEN $9::text IN ('doubtful','unmatched') THEN now() END\n            -- It can have turned out to be a trailer in the meantime.\n            WHERE NOT EXISTS (\n                SELECT\n                FROM ferrex.trailers kept\n                JOIN file ON file.id = kept.file_id\n            )\n            ON CONFLICT (id) DO UPDATE\n            SET subject = EXCLUDED.subject,\n                file_id = EXCLUDED.file_id,\n                media_id = EXCLUDED.media_id,\n                said = EXCLUDED.said,\n                candidates = EXCLUDED.candidates,\n                chosen = EXCLUDED.chosen,\n                how = EXCLUDED.how,\n                grade = EXCLUDED.grade,\n                reasons = EXCLUDED.reasons,\n                measured = EXCLUDED.measured,\n                compared = EXCLUDED.compared,\n                decided_at = CASE WHEN known.how='local' AND EXCLUDED.how='local'\n                      AND (known.subject,known.path,known.media_id,known.said)\n                          IS NOT DISTINCT FROM (EXCLUDED.subject,EXCLUDED.path,EXCLUDED.media_id,EXCLUDED.said)\n                    THEN known.decided_at ELSE now() END,\n                waits_since = CASE WHEN EXCLUDED.waits_since IS NOT NULL\n                              THEN COALESCE(known.waits_since, now()) END\n            WHERE $13\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Jsonb",
+        "Jsonb",
+        "Int8",
+        "Text",
+        "Text",
+        "TextArray",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "063181555f946eefd666e16c6353c183b6307e01c2ca6797319bb5455c8b551f"
+}

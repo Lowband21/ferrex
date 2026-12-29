@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id,COALESCE(sm.name,s.title) AS \"title!\" FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id WHERE ((NOT $3::boolean AND s.tmdb_id=$1) OR ($3 AND s.tmdb_id IS NULL AND s.local_watch_id=$1)) AND s.library_id=ANY($2) ORDER BY s.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "UuidArray",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "ab9ec373a1776636f46a7c13d61f7f94dc6a40945b8014a03ffbe8a4aef47895"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ferrex.match_verdicts said\n        SET path = $2\n        WHERE said.library_id = $1 AND said.place = ferrex.place_in($1, $2)\n          AND said.verdict <> 'local' AND said.path <> $2\n          AND NOT EXISTS (SELECT FROM ferrex.match_verdicts same_file\n                          WHERE same_file.library_id=$1 AND same_file.path=$2)\n          AND NOT COALESCE(said.before ? 'goes_back', false)\n          -- It can also be on both disks.\n          AND (\n              said.place <> ferrex.place_in($1, said.path)\n              OR NOT EXISTS (\n                  SELECT\n                  FROM ferrex.match_decisions known\n                  LEFT JOIN ferrex.media_files file ON file.id = known.file_id\n                  WHERE known.id = said.id\n                    AND (\n                        file.id IS NULL\n                        OR file.is_available AND file.file_path = known.path\n                    )\n              )\n          )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "04ccc64df3e4f82ff496af52222543ff62296766d502f348b6a4f9ae349011e2"
+}

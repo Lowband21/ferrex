@@ -185,6 +185,7 @@ pub struct CatalogResource {
 /// commands stay bound to the grant that authorized this plan.
 #[derive(Clone)]
 pub struct OpenedCatalogItem {
+    pub(super) profile_transfer: bool,
     pub(super) authority: Arc<Authority>,
     pub(super) plan: OpenPlan,
     pub(super) audio_kbps: Option<u16>,
@@ -218,7 +219,8 @@ impl OpenedCatalogItem {
         current: &FeatureGrant,
     ) -> Result<CatalogVideoSelection, Refusal> {
         self.authority.check(current)?;
-        if self.plan.delivery != Delivery::CatalogResource
+        if self.profile_transfer
+            || self.plan.delivery != Delivery::CatalogResource
             || self.plan.presentation != Presentation::Video
         {
             return Err(Refusal::Unsupported);
@@ -308,6 +310,9 @@ impl OpenedCatalogItem {
         };
         Ok(CatalogResource {
             path: match self.audio_kbps {
+                None if self.profile_transfer => {
+                    format!("{}/offline", request.path())
+                }
                 None => request.path(),
                 Some(kbps) => format!("{}/audio/{kbps}", request.path()),
             },
@@ -324,7 +329,9 @@ impl OpenedCatalogItem {
         expected_revision: i64,
         location: CatalogLocation,
     ) -> Result<CatalogCall, Refusal> {
-        if self.plan.delivery != Delivery::CatalogResource {
+        if self.profile_transfer
+            || self.plan.delivery != Delivery::CatalogResource
+        {
             return Err(Refusal::Unsupported);
         }
         let m = &self.plan.manifest;

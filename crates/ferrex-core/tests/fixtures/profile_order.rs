@@ -611,6 +611,7 @@ async fn catalog_profile_remote_keeps_the_source_show_order(pool: PgPool) {
         .bind(&ids)
         .bind(viewer.account_id())
         .bind(source)
+        .bind(false)
         .fetch_optional(&mut *tx)
         .await
         .unwrap();

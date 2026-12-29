@@ -1505,6 +1505,9 @@ async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_d
     };
     generate("Example - 01.avi", 12)?;
     generate("Example - 02.avi", 12)?;
+    generate("Example - 03.avi", 12)?;
+    generate("Example - 04.avi", 12)?;
+    generate("Example - 05.avi", 12)?;
     let user = person(&pool, "watcher").await?;
     let ordinary = library(&pool, "Films", &base.join("other")).await?;
     sqlx::query("UPDATE libraries SET anime_profile=true WHERE id=$1")
@@ -1557,13 +1560,62 @@ async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_d
         },
     };
     let rows = repo.review_local(&corpus, &find).await?.entries;
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 5);
+    let plain = rows
+        .iter()
+        .filter(|r| {
+            r.filename.ends_with("03.avi") || r.filename.ends_with("05.avi")
+        })
+        .map(|row| row.target.clone())
+        .collect();
+    let feature = rows
+        .iter()
+        .find(|r| r.filename.ends_with("04.avi"))
+        .unwrap()
+        .target
+        .clone();
+    assert!(rows.iter().all(|r| r.awaiting_review));
     repo.review_local(
         &corpus,
         &ReviewLocalRequest {
             library: library.0,
             action: ReviewLocal::Revise {
-                targets: rows.into_iter().map(|r| r.target).collect(),
+                targets: plain,
+                commit: true,
+                revision: LocalRevision::Publish,
+            },
+        },
+    )
+    .await?;
+    repo.review_local(
+        &corpus,
+        &ReviewLocalRequest {
+            library: library.0,
+            action: ReviewLocal::Revise {
+                targets: vec![feature],
+                commit: true,
+                revision: LocalRevision::Change(Box::new(LocalCorrection {
+                    film: Some(true),
+                    title: Some("Feature".into()),
+                    ..Default::default()
+                })),
+            },
+        },
+    )
+    .await?;
+    repo.review_local(
+        &corpus,
+        &ReviewLocalRequest {
+            library: library.0,
+            action: ReviewLocal::Revise {
+                targets: rows
+                    .into_iter()
+                    .filter(|r| {
+                        r.filename.ends_with("01.avi")
+                            || r.filename.ends_with("02.avi")
+                    })
+                    .map(|r| r.target)
+                    .collect(),
                 commit: true,
                 revision: LocalRevision::Change(Box::new(LocalCorrection {
                     volume: Some(7),
@@ -1579,9 +1631,13 @@ async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_d
         serde_json::from_slice(&fs::read(backup.path().join(MATCHES))?)?;
     assert_eq!(
         saved["local"].as_array().context("local decisions")?.len(),
-        2
+        5
     );
     generate("Example - 02.avi", 20)?;
+    fs::write(
+        folder.join("Example - 05.ferrex.json"),
+        br#"{"title":"Changed","episode":"5"}"#,
+    )?;
     let pool = new_database(&pool).await?;
     let keep = Keeper::start(&pool, backup.path()).await;
     assert!(
@@ -1592,23 +1648,37 @@ async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_d
         .fetch_one(&pool)
         .await?
     );
-    assert_eq!(count(&pool, "catalog_deferred_matches").await?, 2);
+    assert_eq!(count(&pool, "catalog_deferred_matches").await?, 5);
     keep.write().await?;
     let corpus = authorized(&pool).resolve_corpus(user).await?;
     let input = catalog(&pool).scan_source(&corpus, library).await?;
     scan(&pool).full(&input).await?;
     let rows = catalog(&pool).review_local(&corpus, &find).await?.entries;
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 5);
     for row in rows {
-        assert_eq!(row.corrected, row.filename.ends_with("01.avi"));
-        if row.corrected {
+        let feature = row.filename.ends_with("04.avi");
+        assert_eq!(row.corrected, row.filename.ends_with("01.avi") || feature);
+        assert_eq!(
+            row.awaiting_review,
+            row.filename.ends_with("02.avi")
+                || row.filename.ends_with("05.avi")
+        );
+        if feature {
+            let kind: String = sqlx::query_scalar("SELECT kind FROM catalog_items WHERE library_id=$1 AND id=$2 AND title='Feature'")
+                .bind(library.0).bind(row.target.id).fetch_one(&pool).await?;
+            assert_eq!(
+                kind,
+                ferrex_core::api::types::catalog::ItemKind::Movie.code()
+            );
+        } else if row.corrected {
             assert!(
                 row.current.contains("S7 E1") || row.current.contains("S7 E01")
             );
         }
     }
-    assert_eq!(count(&pool, "catalog_deferred_matches").await?, 1);
-    assert_eq!(scan(&pool).full(&input).await?.unchanged, 2);
+    assert_eq!(count(&pool, "catalog_deferred_matches").await?, 2);
+    let stable = scan(&pool).full(&input).await?;
+    assert_eq!((stable.unchanged, stable.awaiting_review), (3, 2));
     keep.write().await?;
     Ok(())
 }

@@ -194,7 +194,7 @@ mod tests {
 #[test]
 #[ignore = "writes a short synthetic FLAC sequence and captures the decoded output using libmpv"]
 fn catalog_continuous_pcm() {
-    use std::{fs, process::Command, time::Instant};
+    use std::{fs, process::Command};
     const TRACKS: usize = 101;
     const FRAMES: usize = 23_040;
     let root =
@@ -268,7 +268,42 @@ fn catalog_continuous_pcm() {
         .filter(|entry| entry.path().extension().is_some_and(|s| s == "flac"))
         .count();
     assert_eq!(files, TRACKS);
-    let capture = root.join("captured.pcm");
+    let bytes = play_into_pcm(&root, "flac", TRACKS);
+    assert_eq!(
+        bytes.len(),
+        signal.len(),
+        "rendered a different number of samples"
+    );
+    assert!(
+        bytes == signal,
+        "first changed byte at {:?}",
+        bytes.iter().zip(&signal).position(|(a, b)| a != b)
+    );
+    eprintln!(
+        "Matched {} frames across {} FLAC boundaries at 48 kHz",
+        bytes.len() / 4,
+        TRACKS - 1
+    );
+}
+
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+fn play_into_pcm(
+    root: &std::path::Path,
+    extension: &str,
+    tracks: usize,
+) -> Vec<u8> {
+    capture_pcm(root, extension, tracks, Duration::ZERO, &[])
+}
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+fn capture_pcm(
+    root: &std::path::Path,
+    extension: &str,
+    tracks: usize,
+    start: Duration,
+    clocks: &[crate::contract::AacClock],
+) -> Vec<u8> {
+    use std::{fs, time::Instant};
+    let capture = root.join(format!("captured-{}.pcm", start.as_millis()));
     let config = MpvSessionConfig::native_window()
         .with_option("vo", "null")
         .with_option("ao", "pcm")
@@ -288,14 +323,19 @@ fn catalog_continuous_pcm() {
     .unwrap();
     let source = |i| {
         PlaybackSource::new(
-            url::Url::from_file_path(root.join(format!("{i:03}.flac")))
+            url::Url::from_file_path(root.join(format!("{i:03}.{extension}")))
                 .unwrap(),
         )
         .with_audio_only(true)
+        .with_aac_clock(if clocks.is_empty() {
+            None
+        } else {
+            Some(clocks[i % clocks.len()])
+        })
     };
     let first = build_load_command_with_preferences(
         &source(0),
-        Duration::ZERO,
+        start,
         &crate::companion_receiver::selected_start::NativeStartPreferences {
             paused: true,
             ..Default::default()
@@ -304,7 +344,7 @@ fn catalog_continuous_pcm() {
     .unwrap();
     let mut pending = std::collections::HashSet::new();
     pending.insert(mpv.command_node_async(first).unwrap());
-    for i in 1..TRACKS {
+    for i in 1..tracks {
         let command = append_command(&source(i)).unwrap();
         pending.insert(mpv.command_node_async(command).unwrap());
     }
@@ -312,7 +352,7 @@ fn catalog_continuous_pcm() {
     let mut loaded = false;
     let mut count = 0;
     let began = Instant::now();
-    while count < TRACKS {
+    while count < tracks {
         for event in mpv.drain_events() {
             match event {
                 MpvEvent::FileLoaded => loaded = true,
@@ -341,20 +381,213 @@ fn catalog_continuous_pcm() {
         std::thread::sleep(Duration::from_millis(3));
     }
     mpv.shutdown().unwrap();
-    let bytes = fs::read(&capture).unwrap();
-    assert_eq!(
-        bytes.len(),
-        signal.len(),
-        "rendered a different number of samples"
-    );
+    fs::read(capture).unwrap()
+}
+
+/// Check decoder delay and trailing padding on independent encodes, not
+/// cuts from one bitstream. The short impulses contain no musical content.
+/// Durations fall between both millisecond ticks and codec block boundaries.
+/// Capturing PCM never opens a real sound card.
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+#[test]
+#[ignore = "requires libmpv and FFmpeg with libmp3lame, libopus and AAC"]
+fn catalog_continuous_compressed() {
+    use std::{fs, process::Command};
+    const TRACKS: usize = 101;
+    const LENGTHS: [usize; 3] = [11_913, 11_153, 12_279];
+    let root = std::env::temp_dir()
+        .join(format!("ferrex-compressed-{}", Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let mut probes = vec![];
+    let mut length = 0;
+    for index in 0..TRACKS {
+        let n = LENGTHS[index % LENGTHS.len()];
+        probes.extend([length + 85, length + n - 86]);
+        length += n;
+    }
+    let mut failures = vec![];
+    for (ext, rate) in [
+        ("mp3", 48000usize),
+        ("opus", 48000),
+        ("m4a", 48000),
+        ("m4a", 44100),
+    ] {
+        let hz = rate.to_string();
+        let encoder: &[&str] = match ext {
+            "mp3" => &["-c:a", "libmp3lame", "-q:a", "2"],
+            "opus" => &["-c:a", "libopus", "-b:a", "128k"],
+            _ => &[
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+                "-ar",
+                &hz,
+                "-b:a",
+                "128k",
+                "-movie_timescale",
+                &hz,
+                "-movflags",
+                "+faststart",
+                "-f",
+                "ipod",
+            ],
+        };
+        let dir = root.join(format!("{ext}-{rate}"));
+        let mut clocks = Vec::new();
+        fs::create_dir(&dir).unwrap();
+        for (i, &frames) in LENGTHS.iter().enumerate() {
+            let mut raw = vec![0_u8; frames * 4];
+            for at in [85, frames - 86] {
+                let v = 22000_i16.to_le_bytes();
+                raw[at * 4..at * 4 + 4]
+                    .copy_from_slice(&[v[0], v[1], v[0], v[1]]);
+            }
+            fs::write(dir.join("source.pcm"), raw).unwrap();
+            let output = Command::new("ffmpeg")
+                .current_dir(&dir)
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    &hz,
+                    "-ac",
+                    "2",
+                    "-i",
+                    "source.pcm",
+                    "-vn",
+                    "-threads",
+                    "1",
+                ])
+                .args(encoder)
+                .arg(format!("{i:03}.{ext}"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{ext} encoder: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if ext == "m4a" {
+                use crate::contract::AacClock;
+                let path = dir.join(format!("{i:03}.{ext}"));
+                let clock = if rate == 48000 {
+                    // The conversion reads the same small header as the
+                    // desktop stream and encrypted download code.
+                    AacClock::converted(&fs::read(&path).unwrap())
+                        .expect("movie clock")
+                } else {
+                    let probe = Command::new("ffprobe")
+                        .args([
+                            "-v",
+                            "error",
+                            "-select_streams",
+                            "a:0",
+                            "-show_entries",
+                            "stream=duration_ts",
+                            "-of",
+                            "default=nk=1:nw=1",
+                        ])
+                        .arg(&path)
+                        .output()
+                        .unwrap();
+                    assert!(probe.status.success());
+                    let count = std::str::from_utf8(&probe.stdout)
+                        .unwrap()
+                        .trim()
+                        .parse::<u64>()
+                        .unwrap();
+                    let ms = ((frames * 1000 + rate / 2) / rate) as u64;
+                    AacClock::source(count, rate as u32, Some(ms))
+                        .expect("source clock")
+                };
+                assert_eq!(
+                    (clock.frames, clock.rate),
+                    (frames as u64, rate as u32)
+                );
+                clocks.push(clock);
+            }
+        }
+        for n in LENGTHS.len()..TRACKS {
+            let i = n % LENGTHS.len();
+            fs::hard_link(
+                dir.join(format!("{i:03}.{ext}")),
+                dir.join(format!("{n:03}.{ext}")),
+            )
+            .unwrap();
+        }
+        let bytes = capture_pcm(&dir, ext, TRACKS, Duration::ZERO, &clocks);
+        let frames = bytes.len() / 4;
+        // Lossy coding changes amplitude. Check both sides of each join
+        // against the source clock as well as the total number of frames.
+        let aligned = aligned_impulses(&bytes, &probes, 0);
+        eprintln!(
+            "{ext} at {rate} Hz: {frames}/{length} stereo frames, {aligned}/{} impulses on time across {} joins",
+            probes.len(),
+            TRACKS - 1
+        );
+        if bytes.len() != length * 4 || aligned != probes.len() {
+            failures.push((ext, rate, frames, aligned));
+        }
+        if ext == "m4a" {
+            // A seek starts inside the first file. A filter that counted
+            // emitted samples from zero would append the first tail again.
+            let skipped = rate / 10;
+            let resumed =
+                capture_pcm(&dir, ext, 3, Duration::from_millis(100), &clocks);
+            let wanted = LENGTHS.iter().sum::<usize>() - skipped;
+            let matched = aligned_impulses(&resumed, &probes[1..6], skipped);
+            eprintln!(
+                "resumed {ext} at {rate} Hz: {}/{wanted} frames, {matched}/5 on time",
+                resumed.len() / 4
+            );
+            if resumed.len() != wanted * 4 || matched != 5 {
+                failures.push((ext, rate, resumed.len() / 4, matched));
+            }
+        }
+    }
     assert!(
-        bytes == signal,
-        "first changed byte at {:?}",
-        bytes.iter().zip(&signal).position(|(a, b)| a != b)
+        failures.is_empty(),
+        "lossy trim differs from the source clock: {failures:?}"
     );
-    eprintln!(
-        "Matched {} frames across {} FLAC boundaries at 48 kHz",
-        bytes.len() / 4,
-        count - 1
-    );
+}
+
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+fn aligned_impulses(pcm: &[u8], probes: &[usize], skipped: usize) -> usize {
+    let mut aligned = 0;
+    for (index, &at) in probes.iter().enumerate() {
+        let expected = at - skipped;
+        let peak = |radius: i32| {
+            (-radius..=radius)
+                .filter_map(|delta| {
+                    let offset =
+                        expected.checked_add_signed(delta as isize)? * 4;
+                    let v = pcm.get(offset..offset + 4)?;
+                    let left = i16::from_le_bytes([v[0], v[1]]).unsigned_abs();
+                    let right = i16::from_le_bytes([v[2], v[3]]).unsigned_abs();
+                    Some((left.min(right), delta))
+                })
+                .max()
+                .unwrap_or((0, 0))
+        };
+        if peak(3).0 > 1200 {
+            aligned += 1;
+        } else if index - aligned < 5 {
+            let (level, shift) = peak(80);
+            eprintln!(
+                "Missing impulse {index} at frame {expected}. Nearby stereo peak {level} at {shift:+} frames."
+            );
+        }
+    }
+    aligned
 }

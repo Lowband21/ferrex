@@ -16,7 +16,7 @@ actor SavedFiles {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
-        storage = try login.open(root: directory.path, quota: 16 * 1024 * 1024 * 1024)
+        storage = try login.open(root: directory.path, quota: 256 * 1024 * 1024 * 1024)
     }
 
     func page(_ index: Int, _ list: String?) throws -> CatalogLocalPage {
@@ -30,6 +30,8 @@ actor SavedFiles {
     func saveList(_ list: CatalogPlaylist, _ keys: [String]) throws {
         try storage.saveList(library: list.library, id: list.id, name: list.name, keys: keys)
     }
+
+    func setLimit(_ gib: UInt16) throws { try storage.setLimit(gib: gib) }
 
     func removeList(_ id: String) throws { try storage.removeList(id: id) }
 
@@ -100,6 +102,9 @@ final class SavedSource {
 final class DeviceDownloads {
     private(set) var rows: [CatalogDownloadEntry] = []
     private(set) var lists: [CatalogLocalList] = []
+    private(set) var limitsGib: [UInt16] = []
+    private(set) var reservedMib: UInt64 = 0
+    private(set) var limitGib: UInt64 = 16
     private(set) var list: String?
     private(set) var more = false
     private(set) var page = 0
@@ -122,7 +127,7 @@ final class DeviceDownloads {
     @ObservationIgnored private var stamp = UUID()
     @ObservationIgnored private var loading: (UUID, Task<SavedFiles, Error>)?
 
-    var visible: Bool { !rows.isEmpty || transferring || notice != nil }
+    var visible: Bool { !rows.isEmpty || !limitsGib.isEmpty || transferring || notice != nil }
     var online: Bool { client?.featureSession != nil }
     var canPrevious: Bool { index > 0 && !switching }
     var canNext: Bool { index + 1 < queue.count && !switching }
@@ -146,6 +151,9 @@ final class DeviceDownloads {
         owner = nil
         rows = []
         lists = []
+        limitsGib = []
+        reservedMib = 0
+        limitGib = 16
         list = nil
         page = 0
         more = false
@@ -207,6 +215,7 @@ final class DeviceDownloads {
                 let directory = try await self.reconcile(connection, ready)
                 await self.refresh(ready, self.page)
                 var deferred = false
+                var positionsChanged = false
                 while let report = try await ready.pending() {
                     try Task.checkCancellation()
                     guard self.files === ready else { return }
@@ -218,6 +227,7 @@ final class DeviceDownloads {
                         guard self.files === ready else { return }
                         guard case .synced(let receipt) = answer.value else { throw NativeRequestError.undecodable }
                         try await ready.acknowledge(receipt)
+                        if report.writePosition && receipt.revision == nil { positionsChanged = true }
                     } catch NativeRequestError.http(let status) {
                         try Task.checkCancellation()
                         try connection.data.requireCurrent(connection.session)
@@ -226,6 +236,9 @@ final class DeviceDownloads {
                         try await ready.deferUnavailable(report.operationId, code)
                         deferred = true
                     }
+                }
+                if positionsChanged, self.files === ready, !Task.isCancelled {
+                    await self.refresh(ready, self.page)
                 }
                 if deferred, self.files === ready, !Task.isCancelled {
                     self.notice = "Some plays are waiting for unavailable media. Reconnect to retry."
@@ -241,10 +254,11 @@ final class DeviceDownloads {
         let answer = try await connection.send(CatalogRequestHandle.directory(grant: connection.grant))
         guard case .directory(let directory) = answer.value else { throw NativeRequestError.undecodable }
         let folders = try directory.libraries(current: connection.grant)
-        let enabled = folders.filter {
-            $0.enabled && !$0.isPrivate && ($0.family == "music" || $0.family == "mixed_video")
-        }.map(\.id)
         let controls = try directory.controls(current: connection.grant)
+        let enabled = folders.filter {
+            $0.enabled && !$0.isPrivate &&
+                ($0.family == "music" || $0.family == "mixed_video" || (controls.profileDownloads && controls.animeProfiles.contains($0.id)))
+        }.map(\.id)
         try await files.refresh(connection.grant, enabled, controls.offlineDays)
         try connection.data.requireCurrent(connection.session)
         return directory
@@ -256,6 +270,9 @@ final class DeviceDownloads {
               let login, owner?.permitsSavedMedia(login) == true else { return }
         if result.rows.isEmpty && target > 0 { await refresh(ready, 0); return }
         lists = result.lists
+        limitsGib = result.limitsGib
+        reservedMib = (result.reservedBytes + 1_048_575) >> 20
+        limitGib = result.limitBytes >> 30
         list = result.selected
         rows = Array(result.rows.prefix(50))
         more = result.rows.count > 50
@@ -265,6 +282,20 @@ final class DeviceDownloads {
     func showList(_ id: String?) {
         list = id
         showPage(0)
+    }
+
+    func changeLimit(_ gib: UInt16) {
+        guard let files, !transferring, player == nil, limitsGib.contains(gib) else { return }
+        Task {
+            do {
+                try await files.setLimit(gib)
+                guard self.files === files else { return }
+                notice = nil
+                await refresh(files, page)
+            } catch {
+                if self.files === files { notice = "Could not change the download limit. Check the space reserved for saved items." }
+            }
+        }
     }
 
     func removeList(_ id: String) {
@@ -357,7 +388,7 @@ final class DeviceDownloads {
             } catch {
                 if self.stamp == visit {
                     self.notice = Task.isCancelled ? "Paused. Continue from Downloads." :
-                        "Download interrupted. Check access and free space."
+                        "Download interrupted. Check access, free space and the download limit."
                 }
             }
             if self.stamp == visit, let files = self.files { await self.refresh(files, self.page) }
@@ -369,7 +400,7 @@ final class DeviceDownloads {
         try Task.checkCancellation()
         let answer = try await connection.send(directory.detail(target: title.target))
         guard case .detail(let detail) = answer.value else { throw NativeRequestError.undecodable }
-        let opened = try await connection.send(directory.play(detail: detail, rendition: nil))
+        let opened = try await connection.send(directory.forDownload(detail: detail))
         guard case .opened(let original) = opened.value else { throw NativeRequestError.undecodable }
         let grant = connection.grant
         let rate = title.kind == "music.recording" && detail.media?.video == false ? kbps : nil

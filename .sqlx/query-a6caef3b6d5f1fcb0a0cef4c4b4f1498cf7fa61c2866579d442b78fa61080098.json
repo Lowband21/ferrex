@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) SELECT $1,provider_id,season,episode,0,0,$3,true,id FROM jsonb_to_recordset($2) t(id uuid,media_type smallint,provider_id bigint,season smallint,episode smallint) WHERE media_type=3 AND provider_id IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a6caef3b6d5f1fcb0a0cef4c4b4f1498cf7fa61c2866579d442b78fa61080098"
+}

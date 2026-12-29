@@ -64,11 +64,43 @@ pub async fn case(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> Answer<Case> {
-    let case = review::case(&state, user.id, &id).await;
+    one_case(&state, user.id, &id, None).await
+}
+
+/// The normal GET does not consult external services.
+pub async fn compare_shoko(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Json(version): Json<i64>,
+) -> Answer<Case> {
+    one_case(&state, user.id, &id, Some(version)).await
+}
+
+async fn one_case(
+    state: &AppState,
+    account: Uuid,
+    id: &str,
+    consult: Option<i64>,
+) -> Answer<Case> {
+    let case = review::case(state, account, id).await;
     let case = case.map_err(|error| {
         AppError::internal_logged("The file cannot be looked up", error)
     })?;
-    Ok(Json(ApiResponse::success(case.ok_or_else(gone)?)))
+    let (mut case, release) = case.ok_or_else(gone)?;
+    let release = release
+        .filter(|one| metadata::comparison::configured(state, one.library));
+    case.shoko = release.as_ref().map(|one| one.version);
+    if let Some(observed) = consult {
+        let release = release
+            .filter(|one| one.version == observed)
+            .ok_or_else(gone)?;
+        let evidence =
+            metadata::comparison::check(state, account, &release).await;
+        case.story.push_str("\n\n");
+        case.story.push_str(evidence.as_deref().unwrap_or("Shoko could not verify one accessible release. Check the managed folder, title and numbering before deciding."));
+    }
+    Ok(Json(ApiResponse::success(case)))
 }
 
 #[derive(Debug, Deserialize)]

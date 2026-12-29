@@ -184,7 +184,56 @@ class WatchRepositoryTest {
         assertEquals("Next episode identity changed", carriedState.lastError)
     }
 
+    @Test
+    fun logoutBeforeLocalDispatchCancelsTheRead() = runTest {
+        val transport = FakeWatchStateTransport()
+        val repository = WatchRepository(transport, WatchStateInvalidationBus(),
+            kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
+        val id = "caa13377-6042-4243-8669-51130e438529"
+        var calls = 0
+        transport.onLocalRead = { calls++ }
+        val read = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            repository.refreshSeriesCopy(id, null) { true }
+        }
+        repository.clearResidentAuthority()
+        read.join()
+        assertEquals(0, calls)
+        assertTrue(repository.state.value.localSeries.isEmpty())
+    }
+
+    @Test
+    fun localSeriesAreScopedToTheCopyAndClearedWithTheAccount() = runTest {
+        val transport = FakeWatchStateTransport()
+        val repository = WatchRepository(transport, WatchStateInvalidationBus(), UnconfinedTestDispatcher(testScheduler))
+        val first = "caa13377-6042-4243-8669-51130e438529"
+        val second = "caa13377-6042-4243-8669-51130e438530"
+        val status = WatchSeriesStatus(0, 2, 1, 0, emptyMap(), null, localSeriesId = first)
+        transport.seriesStatus = ApiResult.Success(status)
+        val loaded = repository.refreshSeriesCopy(first.uppercase(), null) { true }
+        assertEquals(status, loaded.seriesStatus(0, first))
+        assertNull(loaded.seriesStatus(0))
+        assertNull(loaded.seriesStatus(null, second))
+        val refused = repository.refreshSeriesCopy(second, 0) { true }
+        assertNull(refused.seriesStatus(0, second))
+        assertEquals("Series watch identity changed", refused.lastError)
+        transport.seriesStatus = ApiResult.Success(status.copy(localSeriesId = second, watched = 2))
+        val both = repository.refreshSeriesCopy(second, 0) { true }
+        assertEquals(2, both.seriesStatus(null, second)?.watched)
+        assertEquals(1, both.seriesStatus(null, first)?.watched)
+        assertTrue(both.series.isEmpty())
+        repository.clearResidentAuthority()
+        assertTrue(repository.state.value.localSeries.isEmpty())
+        transport.onLocalRead = { repository.clearResidentAuthority() }
+        val stale = repository.refreshSeriesCopy(second, null) { true }
+        assertTrue(stale.localSeries.isEmpty())
+    }
+
     private class FakeWatchStateTransport : WatchStateTransport {
+        var onLocalRead: () -> Unit = {}
+        override suspend fun fetchLocalSeriesWatchStatus(seriesId: String): ApiResult<WatchSeriesStatus> {
+            onLocalRead()
+            return seriesStatus
+        }
         var mediaProgress: ApiResult<WatchMediaProgress?> = ApiResult.Success(null)
         var watchState: ApiResult<WatchStateSnapshot> = ApiResult.Success(WatchStateSnapshot())
         var seriesStatus: ApiResult<WatchSeriesStatus> = ApiResult.Success(

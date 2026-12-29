@@ -53,7 +53,7 @@ internal fun DownloadsButton(login: SignedInSession, network: CatalogNetwork?) {
     val scope = rememberCoroutineScope()
     val copies by SavedMedia.copies.collectAsState()
     if (copies.account != login.user.id || copies.generation != login.loginGeneration ||
-        (copies.entries.isEmpty() && !copies.transferring && copies.notice == null)) return
+        (copies.entries.isEmpty() && copies.limitsGib.isEmpty() && !copies.transferring && copies.notice == null)) return
     var expanded by remember(copies.generation) { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val current by MusicOutput.offline.collectAsState()
@@ -72,7 +72,26 @@ internal fun DownloadsButton(login: SignedInSession, network: CatalogNetwork?) {
                     Text("Downloads", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = { expanded = false }) { Text("Done") }
                 }
-                Text("16 GiB limit · Signing out removes these copies.")
+                Text("Signing out removes these copies.")
+                if (copies.limitsGib.isNotEmpty()) {
+                    var choosing by remember(copies.generation) { mutableStateOf(false) }
+                    Box {
+                        TextButton(enabled = !copies.transferring, onClick = { choosing = true }) {
+                            Text(copies.reservedMib.toString() + " MiB reserved · Download limit " + copies.limitGib + " GiB")
+                        }
+                        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                            copies.limitsGib.forEach { gib ->
+                                DropdownMenuItem(
+                                    text = { Text(gib.toString() + " GiB") },
+                                    onClick = {
+                                        choosing = false
+                                        SavedMedia.changeLimit(copies, gib)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 (problem ?: copies.notice)?.let { Text(it) }
                 if (copies.transferring) TextButton(onClick = { SavedMedia.cancel() }) { Text("Pause download") }
                 LazyColumn(Modifier.weight(1f)) {
@@ -101,6 +120,10 @@ internal fun DownloadsButton(login: SignedInSession, network: CatalogNetwork?) {
                             else -> "Until " + expires
                         }
                         Text(row.title.title, style = MaterialTheme.typography.titleMedium)
+                        if (row.localPositionOnly) {
+                            Text("Position saved on this device only. Renew to resume syncing.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         Text(listOfNotNull(row.artist, row.album, row.audioKbps?.let { "AAC " + it }, status)
                             .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                         Row {

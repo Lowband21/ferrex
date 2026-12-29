@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE movie_references SET tmdb_id = $1, updated_at = NOW() WHERE id = $2 AND local_watch_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "48325c9efd47478a0859cf481b62fcb3abad714b7f3f38ad663b6c7ff8d0eb30"
+}

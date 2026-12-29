@@ -34,6 +34,31 @@ pub struct ChannelPlaybackObservation {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum CanonicalProvider {
     Tmdb,
+    /// Library-local title, never a remote metadata provider ID.
+    Local,
+}
+
+impl CanonicalProvider {
+    /// Stable name used in viewing and channel keys.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Tmdb => "tmdb",
+            Self::Local => "local",
+        }
+    }
+
+    /// Prefer the provider relationship. A missing relationship requires
+    /// an explicitly allocated local identity, never a sentinel number.
+    pub fn resolve(
+        provider: Option<i64>,
+        local: Option<i64>,
+    ) -> Option<(Self, u64)> {
+        match (provider, local) {
+            (Some(id), _) if id > 0 => Some((Self::Tmdb, id as u64)),
+            (None, Some(id)) if id > 0 => Some((Self::Local, id as u64)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,7 +85,7 @@ pub enum CanonicalMediaKey {
 }
 impl CanonicalSeriesKey {
     pub fn storage_key(self) -> String {
-        format!("v1:tmdb:series:{}", self.series_id)
+        format!("v1:{}:series:{}", self.provider.code(), self.series_id)
     }
     pub fn is_valid(self) -> bool {
         self.series_id > 0 && self.series_id <= i64::MAX as u64
@@ -69,14 +94,17 @@ impl CanonicalSeriesKey {
 impl CanonicalMediaKey {
     pub fn storage_key(self) -> String {
         match self {
-            Self::Movie { movie_id, .. } => format!("v1:tmdb:movie:{movie_id}"),
+            Self::Movie { provider, movie_id } => {
+                format!("v1:{}:movie:{movie_id}", provider.code())
+            }
             Self::Episode {
                 series_id,
                 season_number,
                 episode_number,
-                ..
+                provider,
             } => format!(
-                "v1:tmdb:episode:{series_id}:{season_number}:{episode_number}"
+                "v1:{}:episode:{series_id}:{season_number}:{episode_number}",
+                provider.code()
             ),
         }
     }

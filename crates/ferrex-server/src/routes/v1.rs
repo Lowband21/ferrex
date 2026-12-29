@@ -897,6 +897,7 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(review::DECIDE, post(admin_review::decide))
         .route(review::local::PATH, post(admin_review::local))
         .route(review::CASE, get(admin_review::case))
+        .route(review::SHOKO, post(admin_review::compare_shoko))
         .route(review::SEARCH, get(admin_review::search))
         .route(review::EFFECT, get(admin_review::effect))
         .route(review::ART, get(admin_review::picture))

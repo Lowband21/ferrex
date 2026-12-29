@@ -56,7 +56,8 @@ pub(in super::super) fn profile<'a>(
                 .trail(out),
         )
         .push(name)
-        .push(login);
+        .push(login)
+        .push(ferrex_player_kit::credits::metadata(kit.px(1.0)));
     let page = super::super::scrolls(state, kit, rows);
 
     let bar = differs.then(|| {

@@ -680,7 +680,7 @@ async fn load_movie_details_for_batch_with_connection(
         let details = EnhancedMovieDetails {
             original_language: None,
             metadata_coverage: Vec::new(),
-            id: row.tmdb_id as u64,
+            id: row.tmdb_id.unwrap_or_default() as u64,
             title: row.title.clone(),
             original_title: row.original_title.clone(),
             overview: row.overview.clone(),

@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH target AS(SELECT COALESCE(f.media_id,$1) id FROM (VALUES(1)) x(n) LEFT JOIN media_files f ON f.id=$1)\n        SELECT mr.id AS \"id!\",'movie'::text AS \"kind!\",mr.tmdb_id AS \"provider_id?\",mr.local_watch_id AS \"local_id?\",0::smallint AS \"season!\",0::smallint AS \"episode!\" FROM movie_references mr JOIN target t ON t.id=mr.id\n        WHERE mr.library_id=ANY($2) AND ($3::text IS NULL OR $3='movie')\n        UNION ALL SELECT er.id,'episode',er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number FROM episode_references er JOIN target t ON t.id=er.id\n        JOIN series s ON s.id=er.series_id AND (er.tmdb_series_id=s.tmdb_id OR (s.local_watch_id IS NOT NULL AND s.tmdb_id IS NULL AND er.tmdb_series_id IS NULL))\n        WHERE s.library_id=ANY($2) AND ($3::text IS NULL OR $3='episode')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "provider_id?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "local_id?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "season!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "episode!",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ebce5112abfaca9a73034866e9c3bdedf30ca744082b342554da0c1489f5b54f"
+}

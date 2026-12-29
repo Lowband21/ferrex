@@ -204,6 +204,8 @@ pub struct CatalogChoice {
     pub available: bool,
     /// A supported choice for the built-in player or the film and TV planner.
     pub playable: bool,
+    /// The item occupies this entire file. A shared video can still play online.
+    pub whole_file: bool,
 }
 
 /// An authorized artwork slot with its normalized dimensions.
@@ -270,6 +272,7 @@ impl From<Detail> for CatalogDetail {
                 label: r.label,
                 content: r.content.code().into(),
                 available: r.available && kind.is_some(),
+                whole_file: r.whole_file,
                 playable: r.available
                     && match kind {
                         // The existing movie and TV planner owns shared episodes.
@@ -404,6 +407,9 @@ pub struct CatalogNotes {
     pub quality: String,
     /// Original audio sampling frequency in Hz, when detected.
     pub sample_rate: Option<u32>,
+    /// Sample-accurate AAC presentation length for the original file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aac_frames: Option<u64>,
     /// Original channel count, when detected.
     pub channels: Option<u16>,
     /// Peak-limited linear trim for players whose per-item volume is 0–1.
@@ -423,6 +429,9 @@ pub struct CatalogNotes {
     pub descriptors: Vec<String>,
     /// Original, translated or alternate titles.
     pub aliases: Vec<String>,
+    /// Description of the selected film or episode, when visible to this account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synopsis: Option<String>,
     /// Series display name.
     pub series: Option<String>,
     /// Display label independent of watch identity.
@@ -541,6 +550,7 @@ impl From<MediaNotes> for CatalogNotes {
             viewer: value.viewer,
             rooms: value.rooms,
             sample_rate: music.sample_rate,
+            aac_frames: music.aac_frames,
             channels: music.channels,
             cue_tracks: music.cue_tracks,
             video: music.video,
@@ -565,6 +575,7 @@ impl From<MediaNotes> for CatalogNotes {
             track_peak: music.track_peak,
             album_peak: music.album_peak,
             aliases: anime.aliases,
+            synopsis: anime.synopsis,
             episode: anime.episode,
             absolute: anime.absolute,
             series: anime.series,

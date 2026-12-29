@@ -116,7 +116,7 @@ impl MatchDecisions {
         let rows = sqlx::query!(
             r#"
             SELECT file.library_id, file.file_path, film.id AS media_id,
-                   film.tmdb_id, about.title, about.original_title,
+                   film.tmdb_id AS "tmdb_id!", about.title, about.original_title,
                    about.release_date, about.runtime, about.poster_path,
                    about.backdrop_path, about.vote_count, about.imdb_id,
                    (
@@ -601,7 +601,10 @@ impl MatchDecisions {
                 reasons = EXCLUDED.reasons,
                 measured = EXCLUDED.measured,
                 compared = EXCLUDED.compared,
-                decided_at = now(),
+                decided_at = CASE WHEN known.how='local' AND EXCLUDED.how='local'
+                      AND (known.subject,known.path,known.media_id,known.said)
+                          IS NOT DISTINCT FROM (EXCLUDED.subject,EXCLUDED.path,EXCLUDED.media_id,EXCLUDED.said)
+                    THEN known.decided_at ELSE now() END,
                 waits_since = CASE WHEN EXCLUDED.waits_since IS NOT NULL
                               THEN COALESCE(known.waits_since, now()) END
             WHERE $13
@@ -646,6 +649,26 @@ impl MatchLog for MatchDecisions {
         path: &str,
     ) -> Result<Option<u64>> {
         title_before(&self.pool, library_id.to_uuid(), path).await
+    }
+
+    async fn local_approval(
+        &self,
+        decision: &Decision,
+    ) -> Result<Option<bool>> {
+        Ok(sqlx::query_scalar!(r#"SELECT (
+            verdict='local' AND path=$2 AND before #>> '{decision,subject}'=$3 AND
+            before #> '{decision,said}'=$4::jsonb
+        ) IS TRUE AS "approved!" FROM ferrex.match_verdicts
+        WHERE library_id=$1 AND (place=$2 OR place=ferrex.place_in($1,$2))
+        ORDER BY (place=$2) DESC LIMIT 1"#,
+            decision.library_id.to_uuid(),&decision.path,word(&decision.subject)?,
+            serde_json::to_value(&decision.said)?)
+            .fetch_optional(&self.pool).await?)
+    }
+
+    async fn was_local(&self, item: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar!(r#"SELECT EXISTS (SELECT FROM ferrex.local_watch_subjects WHERE item_id=$1) AS "known!""#,item)
+            .fetch_one(&self.pool).await?)
     }
 
     async fn hinted(&self, path: &str) -> Result<Vec<ProviderId>> {

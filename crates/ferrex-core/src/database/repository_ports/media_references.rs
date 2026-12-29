@@ -255,6 +255,17 @@ pub trait MediaReferencesRepository: Send + Sync {
     ) -> Result<MediaID>;
     async fn store_series_reference(&self, series: &Series) -> Result<MediaID>;
 
+    /// A new provider-free series needs a live verdict, locked in the write
+    /// transaction. A regular store cannot silently fall back to this mode.
+    async fn publish_reviewed_series(
+        &self,
+        _series: &Series,
+    ) -> Result<MediaID> {
+        Err(crate::error::MediaError::InvalidMedia(
+            "local series publication is unavailable".into(),
+        ))
+    }
+
     /// The numbers of the seasons that the folder of a series has files of.
     async fn seasons_in_folder(
         &self,

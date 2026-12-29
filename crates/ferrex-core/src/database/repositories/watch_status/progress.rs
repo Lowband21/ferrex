@@ -40,6 +40,7 @@ struct PreparedTargetRow {
     cleanup_ids: Option<Vec<Uuid>>,
     tmdb_series_id: Option<i64>,
     tmdb_movie_id: Option<i64>,
+    local_watch_id: Option<i64>,
     resolved_series_id: Option<i64>,
     season_number: Option<i16>,
     episode_number: Option<i16>,
@@ -99,30 +100,26 @@ fn canonical_key(
 ) -> Option<CanonicalMediaKey> {
     match media_type {
         VideoMediaType::Movie => {
-            row.tmdb_movie_id.filter(|id| *id > 0).map(|id| {
-                CanonicalMediaKey::Movie {
-                    provider: CanonicalProvider::Tmdb,
-                    movie_id: id as u64,
-                }
-            })
+            let (provider, movie_id) = CanonicalProvider::resolve(
+                row.tmdb_movie_id,
+                row.local_watch_id,
+            )?;
+            Some(CanonicalMediaKey::Movie { provider, movie_id })
         }
         VideoMediaType::Episode
             if row.tmdb_series_id == row.resolved_series_id
                 && row.episode_identity_consistent =>
         {
-            match (row.tmdb_series_id, row.season_number, row.episode_number) {
-                (Some(id), Some(season), Some(episode))
-                    if id > 0 && season >= 0 && episode >= 0 =>
-                {
-                    Some(CanonicalMediaKey::Episode {
-                        provider: CanonicalProvider::Tmdb,
-                        series_id: id as u64,
-                        season_number: season as u16,
-                        episode_number: episode as u16,
-                    })
-                }
-                _ => None,
-            }
+            let (provider, series_id) = CanonicalProvider::resolve(
+                row.tmdb_series_id,
+                row.local_watch_id,
+            )?;
+            Some(CanonicalMediaKey::Episode {
+                provider,
+                series_id,
+                season_number: u16::try_from(row.season_number?).ok()?,
+                episode_number: u16::try_from(row.episode_number?).ok()?,
+            })
         }
         _ => None,
     }
@@ -263,7 +260,15 @@ pub(super) async fn prepare_on(
             ));
         }
     }
-    let episode = if media_type == VideoMediaType::Episode {
+    // EpisodeKey is specifically the TMDB projection. Local episodes use
+    // the ordinary UUID progress and completion rows plus the same ledger.
+    let key = canonical_key(&row, media_type);
+    let episode = if media_type == VideoMediaType::Episode
+        && row.tmdb_series_id.is_none()
+    {
+        key.ok_or_else(missing)?;
+        None
+    } else if media_type == VideoMediaType::Episode {
         Some(EpisodeKey {
             tmdb_series_id: row.tmdb_series_id.ok_or_else(missing)? as u64,
             season_number: row.season_number.ok_or_else(missing)? as u16,
@@ -277,9 +282,8 @@ pub(super) async fn prepare_on(
             || input.validation == WatchProgressValidation::ExistingStreaming)
             .then_some(input.media_id)
     });
-    let canonical_key = canonical_key(&row, media_type);
     Ok(PreparedProgress {
-        canonical_key,
+        canonical_key: key,
         progress: UpdateProgressRequest {
             media_id: row.logical_id,
             media_type,
@@ -293,7 +297,7 @@ pub(super) async fn prepare_on(
 }
 
 impl PostgresWatchStatusRepository {
-    pub(super) async fn update_authorized_progress_on(
+    pub(in crate::database::repositories) async fn update_authorized_progress_on(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         corpus: &AuthorizedCorpus,

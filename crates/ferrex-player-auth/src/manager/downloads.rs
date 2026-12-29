@@ -172,7 +172,7 @@ impl AuthManager {
                 key.device.to_string(),
                 server.to_string(),
                 account.to_string(),
-                16 * 1024 * 1024 * 1024,
+                256 * 1024 * 1024 * 1024,
             )
         })
         .await

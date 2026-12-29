@@ -213,6 +213,15 @@ async fn snapshot_on(
             WHERE user_id=$1 AND tmdb_series_id=$2 AND season_number=$3 AND episode_number=$4"#,
             owner, signed(k.tmdb_series_id)?, k.season_number as i16, k.episode_number as i16)
             .fetch_all(&mut **tx).await?
+    } else if p.progress.media_type == VideoMediaType::Episode {
+        sqlx::query_scalar!(
+            r#"SELECT to_jsonb(r) AS "snapshot!" FROM user_resume_local_episodes r
+            WHERE user_id=$1 AND episode_id=$2"#,
+            owner,
+            p.progress.media_id
+        )
+        .fetch_all(&mut **tx)
+        .await?
     } else {
         sqlx::query_scalar!(
             r#"SELECT to_jsonb(r) AS "snapshot!" FROM user_resume_movies r
@@ -282,6 +291,8 @@ async fn restore_ordinary_on(
         for v in resume {
             if p.progress.episode.is_some() {
                 sqlx::query!("INSERT INTO user_resume_episodes SELECT (jsonb_populate_record(NULL::user_resume_episodes,$1)).*", v).execute(&mut **tx).await?;
+            } else if p.progress.media_type == VideoMediaType::Episode {
+                sqlx::query!("INSERT INTO user_resume_local_episodes SELECT (jsonb_populate_record(NULL::user_resume_local_episodes,$1)).*", v).execute(&mut **tx).await?;
             } else {
                 sqlx::query!("INSERT INTO user_resume_movies SELECT (jsonb_populate_record(NULL::user_resume_movies,$1)).*", v).execute(&mut **tx).await?;
             }
@@ -1345,17 +1356,21 @@ pub(crate) async fn legacy_raw_on(
     let libraries =
         corpus.library_ids().iter().map(|l| l.0).collect::<Vec<_>>();
     let rows=sqlx::query!(r#"WITH target AS(SELECT COALESCE(f.media_id,$1) id FROM (VALUES(1)) x(n) LEFT JOIN media_files f ON f.id=$1)
-        SELECT mr.id AS "id!",'movie'::text AS "kind!",mr.tmdb_id provider_id,0::smallint AS "season!",0::smallint AS "episode!" FROM movie_references mr JOIN target t ON t.id=mr.id
+        SELECT mr.id AS "id!",'movie'::text AS "kind!",mr.tmdb_id AS "provider_id?",mr.local_watch_id AS "local_id?",0::smallint AS "season!",0::smallint AS "episode!" FROM movie_references mr JOIN target t ON t.id=mr.id
         WHERE mr.library_id=ANY($2) AND ($3::text IS NULL OR $3='movie')
-        UNION ALL SELECT er.id,'episode',er.tmdb_series_id,er.season_number,er.episode_number FROM episode_references er JOIN target t ON t.id=er.id
-        JOIN series s ON s.id=er.series_id AND s.tmdb_id=er.tmdb_series_id
+        UNION ALL SELECT er.id,'episode',er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number FROM episode_references er JOIN target t ON t.id=er.id
+        JOIN series s ON s.id=er.series_id AND (er.tmdb_series_id=s.tmdb_id OR (s.local_watch_id IS NOT NULL AND s.tmdb_id IS NULL AND er.tmdb_series_id IS NULL))
         WHERE s.library_id=ANY($2) AND ($3::text IS NULL OR $3='episode')"# ,raw,&libraries,kind.map(|k|k.to_string().to_ascii_lowercase())).fetch_all(&mut **tx).await?;
     if rows.len() != 1 {
         return Ok(());
     }
     let r = &rows[0];
-    let id: Option<i64> = r.provider_id.clone();
-    let Some(id) = id.filter(|id| *id > 0) else {
+    let Some((provider, id)) =
+        ferrex_model::channels::CanonicalProvider::resolve(
+            r.provider_id,
+            r.local_id,
+        )
+    else {
         return Ok(());
     };
     let season: i16 = r.season.clone();
@@ -1367,16 +1382,16 @@ pub(crate) async fn legacy_raw_on(
         (
             MediaID::Movie(MovieID(r.id.clone())),
             CanonicalMediaKey::Movie {
-                provider: ferrex_model::channels::CanonicalProvider::Tmdb,
-                movie_id: id as u64,
+                provider,
+                movie_id: id,
             },
         )
     } else {
         (
             MediaID::Episode(EpisodeID(r.id.clone())),
             CanonicalMediaKey::Episode {
-                provider: ferrex_model::channels::CanonicalProvider::Tmdb,
-                series_id: id as u64,
+                provider,
+                series_id: id,
                 season_number: season as u16,
                 episode_number: episode as u16,
             },

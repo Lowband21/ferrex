@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT true AS \"ok!\"\n                FROM ferrex.match_verdicts v WHERE v.library_id=$1 AND v.verdict='local'\n                  AND v.id=ferrex.place_id($1,$2) AND v.path=$2\n                  AND v.before #>> '{decision,said,local_item}'=$3::uuid::text\n                  AND v.before #>> '{decision,said,local_episode_of}'=$4::uuid::text\n                FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ok!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "38f924fdc44adfa1e1ea688b41d4073b62a577e2fa6f1c751531b479ca881fda"
+}

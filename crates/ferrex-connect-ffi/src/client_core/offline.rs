@@ -32,6 +32,10 @@ pub struct CatalogLocalList {
 
 #[uniffi::remote(Record)]
 pub struct CatalogLocalPage {
+    /// Full reservations include incomplete transfers, artwork and subtitles.
+    pub reserved_bytes: u64,
+    pub limit_bytes: u64,
+    pub limits_gib: Vec<u16>,
     pub lists: Vec<CatalogLocalList>,
     pub selected: Option<String>,
     pub rows: Vec<CatalogDownloadEntry>,
@@ -62,6 +66,7 @@ pub struct CatalogDownloadEntry {
     pub track: Option<u16>,
     pub duration_ms: Option<u64>,
     pub resume_ms: Option<u64>,
+    pub local_position_only: bool,
 }
 
 #[derive(Debug, uniffi::Error, thiserror::Error)]
@@ -147,6 +152,11 @@ impl CatalogStorageHandle {
         keys: Vec<String>,
     ) -> Result<(), DownloadError> {
         Ok(self.shelf()?.save_list(library, id, name, keys)?)
+    }
+
+    /// Apply an offered download limit to this sign-in only.
+    pub fn set_limit(&self, gib: u16) -> Result<(), DownloadError> {
+        Ok(self.shelf()?.set_limit(gib)?)
     }
 
     pub fn remove_list(&self, id: String) -> Result<(), DownloadError> {

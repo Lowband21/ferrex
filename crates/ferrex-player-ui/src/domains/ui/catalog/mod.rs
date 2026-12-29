@@ -245,11 +245,16 @@ impl Surface {
                 f.id == library
                     && f.enabled
                     && !f.is_private
-                    && f.family == "tvshows"
+                    && matches!(f.family.as_str(), "movies" | "tvshows")
             })
     }
-    fn series_profile(&self) -> bool {
+    fn video_profile(&self) -> bool {
         self.selected().is_some_and(|f| self.profile_library(&f.id))
+    }
+    fn series_profile(&self) -> bool {
+        self.selected().is_some_and(|f| {
+            f.family == "tvshows" && self.profile_library(&f.id)
+        })
     }
     fn local_video(&self) -> bool {
         self.selected().is_some_and(|f| f.family == "mixed_video")
@@ -420,9 +425,14 @@ impl Surface {
                     self.session()?
                         .browse(&library, view, &self.submitted)
                         .ok()?
-                } else if self.series_profile() {
+                } else if self.video_profile() {
+                    let shelf = if self.series_profile() {
+                        "series"
+                    } else {
+                        "films"
+                    };
                     self.session()?
-                        .browse(&library, "series", &self.submitted)
+                        .browse(&library, shelf, &self.submitted)
                         .ok()?
                 } else {
                     self.session()?.page(&library, WINDOW).ok()?
@@ -514,7 +524,7 @@ impl Surface {
             Back => {
                 if self.managing
                     || self.creating()
-                    || (self.series_profile()
+                    || (self.video_profile()
                         && matches!(
                             self.nav.visit().route,
                             CatalogRoute::Titles { .. }
@@ -535,7 +545,7 @@ impl Surface {
                 }
                 return self.on_route();
             }
-            Search(value) if self.is_collection() || self.series_profile() => {
+            Search(value) if self.is_collection() || self.video_profile() => {
                 if value.len() <= 256 {
                     self.search = value;
                 }
@@ -549,7 +559,7 @@ impl Surface {
             {
                 let topic =
                     self.refinements().iter().any(|(key, _)| *key == view);
-                let profile_search = self.series_profile() && view == "library";
+                let profile_search = self.video_profile() && view == "library";
                 if !profile_search
                     && !topic
                     && !self.shelves().iter().any(|(key, _)| key == &view)
@@ -1329,6 +1339,12 @@ pub(crate) fn profile_toggle(
     }
     let label = if visible(state) {
         "Standard view"
+    } else if s
+        .folders
+        .iter()
+        .any(|f| f.id == library && f.family == "movies")
+    {
+        "Anime films"
     } else {
         "Anime orders"
     };
@@ -1407,7 +1423,7 @@ pub(crate) fn handles_back(state: &State) -> bool {
         CatalogRoute::Detail { .. } | CatalogRoute::Children { .. } => {
             visible(state)
         }
-        CatalogRoute::Titles { .. } => s.series_profile() && visible(state),
+        CatalogRoute::Titles { .. } => s.video_profile() && visible(state),
         CatalogRoute::Sharing { .. } => on_page(state),
         CatalogRoute::Create => on_page(state) && !s.registering,
         _ => false,
@@ -1972,7 +1988,7 @@ pub(crate) fn update(
                         && (matches!(
                             detail.summary.kind.as_str(),
                             "personal.video" | "music.recording"
-                        ) || ((s.local_video() || s.series_profile())
+                        ) || ((s.local_video() || s.video_profile())
                             && matches!(
                                 detail.summary.kind.as_str(),
                                 "film.movie" | "tv.episode"

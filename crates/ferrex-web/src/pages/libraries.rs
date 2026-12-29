@@ -316,7 +316,7 @@ fn form(bench: Bench, draft: &Draft, all: &Libraries) -> Element {
             if let Some(on) = draft.anime {
                 {turned(
                     "Anime matching",
-                    "Read release names and absolute episode numbers on new scans. Keep existing matches and watch history.",
+                    "Read release names and absolute episode numbers. Approve local-only matches in Review. Existing matches and watch history stay in place.",
                     on,
                     move |on| edit(Edit::Anime(on)),
                 )}

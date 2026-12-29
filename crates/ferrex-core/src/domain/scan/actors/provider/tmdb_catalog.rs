@@ -14,6 +14,7 @@ use crate::infra::media::providers::{ProviderError, TmdbApiProvider};
 #[derive(Deserialize)]
 struct Details {
     id: u64,
+    overview: Option<String>,
     #[serde(alias = "name")]
     title: String,
     #[serde(default, alias = "original_name")]
@@ -130,6 +131,32 @@ impl From<Details> for About {
     }
 }
 
+impl TmdbApiProvider {
+    /// Return the overview with an explicit lookup without adding the plot
+    /// to routine searches, decision candidates or provider comparisons.
+    pub async fn review_title(
+        &self,
+        subject: Subject,
+        tmdb_id: u64,
+    ) -> Result<(About, Option<String>), ProviderError> {
+        let (path, also) = match subject {
+            Subject::Film => {
+                ("movie", "alternative_titles,translations,credits")
+            }
+            Subject::Series => ("tv", "alternative_titles,translations"),
+        };
+        let mut found: Details =
+            self.title_with(&format!("/{path}/{tmdb_id}"), also).await?;
+        if found.id != tmdb_id {
+            return Err(ProviderError::ParseError(
+                "TMDB answered with another title".into(),
+            ));
+        }
+        let overview = found.overview.take();
+        Ok((found.into(), overview))
+    }
+}
+
 #[async_trait]
 impl Catalog for TmdbApiProvider {
     async fn search(
@@ -162,20 +189,7 @@ impl Catalog for TmdbApiProvider {
         subject: Subject,
         tmdb_id: u64,
     ) -> Result<About, ProviderError> {
-        let (path, also) = match subject {
-            Subject::Film => {
-                ("movie", "alternative_titles,translations,credits")
-            }
-            Subject::Series => ("tv", "alternative_titles,translations"),
-        };
-        let found: Details =
-            self.title_with(&format!("/{path}/{tmdb_id}"), also).await?;
-        if found.id != tmdb_id {
-            return Err(ProviderError::ParseError(
-                "TMDB answered with another title".into(),
-            ));
-        }
-        Ok(found.into())
+        Ok(self.review_title(subject, tmdb_id).await?.0)
     }
 
     async fn number_of(

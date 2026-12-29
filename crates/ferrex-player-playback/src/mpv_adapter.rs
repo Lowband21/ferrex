@@ -3290,6 +3290,20 @@ fn build_load_command_with_preferences(
 
     if source.audio_only() {
         use crate::contract::MusicGain;
+        if let Some(clock) = source.aac_clock {
+            // Keep the priming packet. Expanding a simple edit into a
+            // packet index drops its overlap on the first cold open.
+            // We still honor the media offset and sample-accurate end.
+            options.push((
+                "demuxer-lavf-o".into(),
+                MpvNode::String("advanced_editlist=0".into()),
+            ));
+            // mpv excludes samples at and beyond the stop point. Place the
+            // stop strictly between sample indices to absorb rounding on
+            // the container and player clocks, including on a resumed play.
+            let end = (clock.frames as f64 + 0.5) / f64::from(clock.rate);
+            options.push(("end".into(), MpvNode::String(format!("{end:.12}"))));
+        }
         // A single decoder clock drives both outputs. The visual branch
         // never feeds the audio sink and receives no user-supplied filter.
         if let Some([red, green, blue]) = source.spectrum {
@@ -4717,6 +4731,26 @@ mod tests {
         };
         assert_eq!(map_str(opts, "vid"), Some("no"));
         assert_eq!(map_str(opts, "audio-display"), Some("no"));
+        assert_eq!(map_str(opts, "end"), None);
+        let bounded = source.clone().with_audio_only(true).with_aac_clock(
+            crate::contract::AacClock::source(11913, 48000, Some(248)),
+        );
+        let MpvNode::Array(aac) =
+            build_load_command(&bounded, Duration::from_millis(100)).unwrap()
+        else {
+            panic!()
+        };
+        let MpvNode::Map(trim) = &aac[4] else {
+            panic!()
+        };
+        assert_eq!(map_str(trim, "start"), Some("0.1"));
+        assert_eq!(map_str(opts, "demuxer-lavf-o"), None);
+        assert_eq!(
+            map_str(trim, "demuxer-lavf-o"),
+            Some("advanced_editlist=0")
+        );
+        let end: f64 = map_str(trim, "end").unwrap().parse().unwrap();
+        assert!((end * 48000. - 11913.5).abs() < 0.0001);
         assert_eq!(map_str(opts, "lavfi-complex"), None);
         let visual = source.clone().with_audio_only(true).with_listening(
             crate::contract::MusicGain::Album,

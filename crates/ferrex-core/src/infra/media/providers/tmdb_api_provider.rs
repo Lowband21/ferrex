@@ -162,6 +162,8 @@ pub struct CatalogEpisode {
     pub air_date: Option<chrono::NaiveDate>,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub overview: Option<String>,
 }
 
 fn catalog_air_date<'de, D>(
@@ -202,6 +204,27 @@ fn decode_tv_details<T: DeserializeOwned>(
 ) -> Result<T, ProviderError> {
     serde_json::from_value(body)
         .map_err(|error| ProviderError::ParseError(error.to_string()))
+}
+
+#[derive(Deserialize)]
+struct IndexedSeason {
+    season_number: u16,
+    episodes: Vec<CatalogEpisode>,
+}
+
+impl IndexedSeason {
+    fn scoped(self, number: u16) -> Result<Vec<CatalogEpisode>, ProviderError> {
+        if self.season_number != number
+            || self.episodes.iter().any(|episode| {
+                episode.id == 0 || episode.season_number != number
+            })
+        {
+            return Err(ProviderError::ParseError(
+                "TMDB season episode index scope mismatch".into(),
+            ));
+        }
+        Ok(self.episodes)
+    }
 }
 
 type EpisodeIndex = std::sync::Arc<Vec<CatalogEpisode>>;
@@ -1267,11 +1290,6 @@ impl TmdbApiProvider {
             id: u64,
             seasons: Vec<SeasonNumber>,
         }
-        #[derive(Deserialize)]
-        struct Season {
-            season_number: u16,
-            episodes: Vec<CatalogEpisode>,
-        }
         let params = [("api_key", access.api_key.as_str())];
         let show: Show = self
             .get_tmdb_json(
@@ -1284,23 +1302,21 @@ impl TmdbApiProvider {
         let mut entries = Vec::new();
         for season in show.seasons {
             let number = season.season_number;
-            let season: Season = self
+            let season: IndexedSeason = self
                 .get_tmdb_json(
                     &access,
                     &format!("{TMDB_V3_BASE}/tv/{series_id}/season/{number}"),
                     &params,
                 )
                 .await?;
-            if season.season_number != number
-                || season.episodes.iter().any(|episode| {
-                    episode.id == 0 || episode.season_number != number
-                })
-            {
-                return Err(ProviderError::ParseError(
-                    "TMDB season episode index scope mismatch".into(),
-                ));
-            }
-            entries.extend(season.episodes);
+            // Routine matching caches one small index across all seasons.
+            // A plot is needed only for an explicitly reviewed release.
+            entries.extend(season.scoped(number)?.into_iter().map(
+                |mut episode| {
+                    episode.overview = None;
+                    episode
+                },
+            ));
         }
         let entries = std::sync::Arc::new(entries);
         cache.retain(|_, (created, _)| created.elapsed() < TTL);
@@ -1309,6 +1325,47 @@ impl TmdbApiProvider {
         }
         cache.insert(series_id, (Instant::now(), entries.clone()));
         Ok(entries)
+    }
+
+    /// Names for an explicit order picker. Matching still fetches and checks
+    /// group membership on this series before it accepts any coordinates.
+    pub async fn review_orders(
+        &self,
+        series_id: u64,
+    ) -> Result<Vec<(String, String, Option<u32>)>, ProviderError> {
+        #[derive(Deserialize)]
+        struct Entry {
+            id: String,
+            name: Option<String>,
+            episode_count: Option<u32>,
+        }
+        #[derive(Deserialize)]
+        struct List {
+            results: Vec<Entry>,
+        }
+        let body = self
+            .tv_details_json(&format!("/tv/{series_id}/episode_groups"), None)
+            .await?;
+        Ok(decode_tv_details::<List>(body)?
+            .results
+            .into_iter()
+            .filter_map(|o| Some((o.id, o.name?, o.episode_count)))
+            .collect())
+    }
+
+    /// A review of one season should not fetch every season in a long show.
+    pub async fn review_season(
+        &self,
+        series_id: u64,
+        season_number: u16,
+    ) -> Result<Vec<CatalogEpisode>, ProviderError> {
+        let body = self
+            .tv_details_json(
+                &format!("/tv/{series_id}/season/{season_number}"),
+                None,
+            )
+            .await?;
+        decode_tv_details::<IndexedSeason>(body)?.scoped(season_number)
     }
 
     /// Map one-based local group and episode positions to the aired entries
@@ -1413,7 +1470,11 @@ impl TmdbApiProvider {
                         "invalid TMDB group episode identity".into(),
                     ));
                 }
-                entries.insert((season, number), item.episode);
+                let mut episode = item.episode;
+                episode.overview = episode.overview.as_deref().and_then(
+                    crate::api::types::catalog::AnimeTags::synopsis_text,
+                );
+                entries.insert((season, number), episode);
             }
         }
         let entries = std::sync::Arc::new(entries);
@@ -1563,6 +1624,7 @@ impl TmdbApiProvider {
                         chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
                     }),
                     name: episode.name.unwrap_or_default(),
+                    overview: None,
                 });
             }
             if response.links.and_then(|links| links.next).is_none() {

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH removed AS (DELETE FROM ferrex.catalog_anime_proposals\n                WHERE library_id=$1 AND asset_id=$2 AND item_id=$3 AND replacing RETURNING item_id)\n             UPDATE ferrex.catalog_review_sources r SET revision=r.revision+1 FROM removed p\n              WHERE r.library_id=$1 AND r.item_id=p.item_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7b648993c76518978330e52ac607c419ee79d41147a48d86dedc19b6abdf66f1"
+}

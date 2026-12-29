@@ -252,10 +252,10 @@ suspend fun WatchRepository.refreshDetailProgress(
     return when (result) {
         is DetailLoadResult.Movie -> refreshMediaProgress(result.detail.id, stillCurrent)
         is DetailLoadResult.Episode -> refreshMediaProgress(result.detail.id, stillCurrent)
-        is DetailLoadResult.Series -> result.detail.series.tmdbId?.let { refreshSeries(it, stillCurrent) } ?: state.value
+        is DetailLoadResult.Series -> result.detail.series.let { refreshSeriesCopy(it.id, it.tmdbId, stillCurrent) }
         is DetailLoadResult.Season -> coroutineScope {
             val parent = async(start = CoroutineStart.UNDISPATCHED) { refreshParentResume(seasonResumeDemand(result.route, result.episodes), stillCurrent) }
-            result.series?.tmdbId?.let { refreshSeries(it, stillCurrent) }
+            result.series?.let { refreshSeriesCopy(it.id, it.tmdbId, stillCurrent) }
             parent.await()
             state.value
         }
@@ -298,7 +298,10 @@ object DetailRouteContracts {
             ?: episodeServerResume(result.detail, result.route)
         is DetailLoadResult.Series -> seriesNext(
             series = result.detail,
-            nextEpisode = result.detail.series.tmdbId?.let { watchState.seriesStatus(it)?.nextEpisode ?: watchState.nextEpisodes[it] },
+            nextEpisode = result.detail.series.let { show ->
+                watchState.seriesStatus(show.tmdbId, show.id)?.nextEpisode
+                    ?: show.tmdbId?.takeIf { it > 0 }?.let { watchState.nextEpisodes[it] }
+            },
             sourceRoute = result.route,
         ) ?: seriesStartOver(result.detail, result.route)
         is DetailLoadResult.Season -> seasonPlayback(result.route, result.episodes, watchState)

@@ -1,0 +1,91 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT p.input_kind,p.artwork,p.dependencies,p.evidence,p.metadata_revision,p.replacing,a.content,\n                   a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key\n              FROM ferrex.catalog_anime_proposals p\n              JOIN ferrex.catalog_assets a ON a.library_id=p.library_id AND a.id=p.asset_id\n              JOIN ferrex.libraries l ON l.id=p.library_id AND l.enabled AND l.library_type='mixed_video'\n                   AND l.private_owner_id IS NULL AND a.root_path=ANY(l.paths)\n              LEFT JOIN ferrex.catalog_review_sources r ON p.replacing AND r.library_id=p.library_id AND r.item_id=p.item_id\n             WHERE p.library_id=$1 AND p.item_id=$2 AND p.asset_id=$4 AND a.available\n               AND (CASE WHEN p.replacing THEN r.revision ELSE p.revision END)=$3\n               AND p.stamp=jsonb_build_array(a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key)\n               AND ((NOT p.replacing AND NOT EXISTS (SELECT FROM ferrex.catalog_parts t WHERE t.library_id=p.library_id AND t.asset_id=p.asset_id))\n                    OR (p.replacing AND EXISTS (SELECT FROM ferrex.catalog_local_bindings b\n                        WHERE b.library_id=p.library_id AND b.item_id=p.item_id AND b.asset_id=p.asset_id)))\n             FOR UPDATE OF p",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "input_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "artwork",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "dependencies",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 3,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "metadata_revision",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "replacing",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "content",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "root_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "relative_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "byte_len",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "modified_ns",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "file_key",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "12dc0acef8282c9e45a2818537085d7f66e3aaae2b91a280272d810ae36cef19"
+}

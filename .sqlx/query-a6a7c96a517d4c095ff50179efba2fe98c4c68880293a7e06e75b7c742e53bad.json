@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT er.id AS \"id!\" FROM episode_references er JOIN series s ON s.id=er.series_id\n            JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode'\n            WHERE s.library_id=ANY($1) AND er.id=ANY($3) AND (er.tmdb_series_id=s.tmdb_id OR (s.local_watch_id IS NOT NULL AND s.tmdb_id IS NULL AND er.tmdb_series_id IS NULL))\n            UNION ALL SELECT mr.id FROM movie_references mr WHERE mr.library_id=ANY($1) AND mr.id=ANY($2)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a6a7c96a517d4c095ff50179efba2fe98c4c68880293a7e06e75b7c742e53bad"
+}

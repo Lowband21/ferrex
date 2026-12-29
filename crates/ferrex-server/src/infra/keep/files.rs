@@ -347,6 +347,9 @@ pub(super) struct LocalMatch {
     pub file_key: Option<String>,
     pub input_kind: String,
     pub correction: serde_json::Value,
+    /// A positive anime review can leave all scanned fields unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_evidence: Option<String>,
 }
 
 impl Document for Matches {
@@ -369,6 +372,9 @@ pub(super) struct Match {
     /// Inside the library, wherever its disk is mounted.
     pub place: String,
     pub verdict: String,
+    /// Exact evidence for a local approval. Any drift needs a fresh review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_proposal: Option<serde_json::Value>,
     /// Missing if somebody only ignored it.
     pub subject: Option<String>,
     pub tmdb_id: Option<i64>,

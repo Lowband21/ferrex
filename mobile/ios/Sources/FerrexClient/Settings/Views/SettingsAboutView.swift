@@ -25,6 +25,24 @@ struct SettingsAboutView: View {
                 noticeLink(.ferrex, title: "License")
             }
             Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    Image("TMDB")
+                        .renderingMode(.original)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 124)
+                        .padding(10)
+                        .background(Color.black, in: RoundedRectangle(cornerRadius: 6))
+                        .accessibilityLabel("The Movie Database")
+                    Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                        .font(.subheadline)
+                        .foregroundStyle(SettingsPalette.text)
+                }
+                .padding(.vertical, 6)
+            } header: {
+                SettingsSectionHeader("Metadata credits")
+            }
+            Section {
                 ForEach(model.notices) { notice in
                     noticeLink(notice, title: notice.name)
                 }

@@ -120,11 +120,12 @@ internal data class CatalogScreen(
             "genres", "studios", "premieres", "formats", "staff", "cast", "years", "languages", "subtitles")
         else -> emptyList()
     }
-    // Existing Series keep their one library picker entry and normal cache.
-    fun seriesProfile(id: String?): CatalogFolder? = libraries.singleOrNull {
-        it.id == id && it.enabled && !it.isPrivate && it.family == "tvshows" &&
+    // Existing Films and Series keep their one library picker entry and normal cache.
+    fun animeProfile(id: String?): CatalogFolder? = libraries.singleOrNull {
+        it.id == id && it.enabled && !it.isPrivate && it.family in setOf("movies", "tvshows") &&
             it.id in controls?.animeProfiles.orEmpty()
     }
+    val profileVideo get() = animeProfile(selected?.id) != null
     val seriesOrders get() = selected?.family == "tvshows"
 
     val selected: CatalogFolder? get() {
@@ -136,7 +137,7 @@ internal data class CatalogScreen(
             is CatalogRoute.Sharing -> route.library
             else -> return null
         }
-        return browseLibraries.singleOrNull { it.id == id } ?: seriesProfile(id)
+        return browseLibraries.singleOrNull { it.id == id } ?: animeProfile(id)
     }
     val managed get() = personalLibraries.filter { it.id in controls?.owned.orEmpty() }
     override fun toString() = "CatalogScreen"
@@ -299,7 +300,7 @@ internal class CatalogBrowser(
     }
 
     suspend fun select(folder: CatalogFolder) {
-        if (!network.current() || closed || (folder !in state.value.browseLibraries && folder != state.value.seriesProfile(folder.id)) || state.value.playback != null) return
+        if (!network.current() || closed || (folder !in state.value.browseLibraries && folder != state.value.animeProfile(folder.id)) || state.value.playback != null) return
         deselect()
         act(nav.visit(), CatalogCommand.Go(CatalogRoute.Titles(folder.id)))
     }
@@ -866,7 +867,7 @@ internal class CatalogBrowser(
             else -> Unit
         }
         if (command is CatalogCommand.Browse && (shown.route !is CatalogRoute.Titles ||
-            (command.view !in old.shelves && !(old.seriesOrders && command.view == "library")) ||
+            (command.view !in old.shelves && !(old.profileVideo && command.view == "library")) ||
             command.search.toByteArray().size > 256)) return
         if (command is CatalogCommand.Go && command.preset != null &&
             (command.route != CatalogRoute.Create || command.preset !in old.controls?.presets.orEmpty())) return
@@ -919,7 +920,10 @@ internal class CatalogBrowser(
                     ?: requireNotNull(session).folders(model.parent)
                 is CatalogRoute.Children -> requireNotNull(session).children(CatalogTarget(route.library, route.parent), route.scheme)
                 is CatalogRoute.Titles -> if (managing) CatalogRequestHandle.directory(grant)
-                    else if (model.seriesProfile(route.library) != null) requireNotNull(session).browse(route.library, "series", model.search)
+                    else if (model.animeProfile(route.library) != null) {
+                        val shelf = if (model.seriesOrders) "series" else "films"
+                        requireNotNull(session).browse(route.library, shelf, model.search)
+                    }
                     else if (model.shelves.isNotEmpty()) requireNotNull(session).browse(route.library, model.shelf, model.search)
                     else requireNotNull(session).page(route.library, 12u)
                 is CatalogRoute.Sharing -> requireNotNull(session).people(route.library, model.query)
@@ -1009,7 +1013,8 @@ internal class CatalogBrowser(
                     }
                     is CatalogManaged.Scanned -> {
                         val report = result.report
-                        model = model.copy(noticeKind = CatalogNoticeKind.Confirmation, notice = "Scan finished. ${report.published} changed · ${report.unchanged} unchanged · ${report.unavailable} unavailable · ${report.quarantined} skipped · ${report.warnings} warnings")
+                        val review = if (report.awaitingReview == 0uL) "" else " · ${report.awaitingReview} awaiting approval in Review"
+                        model = model.copy(noticeKind = CatalogNoticeKind.Confirmation, notice = "Scan finished. ${report.published} changed · ${report.unchanged} unchanged · ${report.unavailable} unavailable · ${report.quarantined} skipped · ${report.warnings} warnings$review")
                         reload = true
                     }
                     is CatalogManaged.Shared -> {

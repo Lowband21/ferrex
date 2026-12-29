@@ -111,7 +111,7 @@ impl PostgresCompanionRepository {
         let allowed: bool = match media_id {
             ferrex_model::MediaID::Movie(_) => {
                 sqlx::query_scalar!(
-                    "SELECT EXISTS(SELECT 1 FROM movie_references m JOIN media_files f ON f.id=m.file_id WHERE m.id=$1 AND m.library_id=ANY($2::uuid[]) AND m.tmdb_id>0 AND f.library_id=m.library_id AND f.media_id=m.id AND f.media_type='movie' AND f.is_available) AS \"exists!\"",
+                    "SELECT EXISTS(SELECT 1 FROM movie_references m JOIN media_files f ON f.id=m.file_id WHERE m.id=$1 AND m.library_id=ANY($2::uuid[]) AND (m.tmdb_id>0 OR m.local_watch_id>0) AND f.library_id=m.library_id AND f.media_id=m.id AND f.media_type='movie' AND f.is_available) AS \"exists!\"",
                     media_id.as_uuid(),
                     &libraries
                 )
@@ -120,7 +120,7 @@ impl PostgresCompanionRepository {
             }
             ferrex_model::MediaID::Episode(_) => {
                 sqlx::query_scalar!(
-                    "SELECT EXISTS(SELECT 1 FROM episode_references e JOIN series s ON s.id=e.series_id JOIN season_references r ON r.id=e.season_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND e.tmdb_series_id=s.tmdb_id AND s.tmdb_id>0 AND e.season_number>=0 AND e.episode_number>0 AND r.series_id=s.id AND r.library_id=s.library_id AND r.season_number=e.season_number AND r.tmdb_series_id=e.tmdb_series_id AND f.library_id=s.library_id AND (f.media_id=e.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=e.id)) AND f.media_type='episode' AND f.is_available) AS \"exists!\"",
+                    "SELECT EXISTS(SELECT 1 FROM episode_references e JOIN series s ON s.id=e.series_id JOIN season_references r ON r.id=e.season_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND e.tmdb_series_id IS NOT DISTINCT FROM s.tmdb_id AND (s.tmdb_id>0 OR s.local_watch_id>0) AND e.season_number>=0 AND e.episode_number>0 AND r.series_id=s.id AND r.library_id=s.library_id AND r.season_number=e.season_number AND r.tmdb_series_id IS NOT DISTINCT FROM e.tmdb_series_id AND f.library_id=s.library_id AND (f.media_id=e.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=e.id)) AND f.media_type='episode' AND f.is_available) AS \"exists!\"",
                     media_id.as_uuid(),
                     &libraries
                 )

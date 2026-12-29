@@ -1488,6 +1488,14 @@ impl ApiService for TestApiService {
         Ok(None)
     }
 
+    async fn get_next_for_series_id(
+        &self,
+        _series: Uuid,
+    ) -> RepositoryResult<Option<ferrex_core::player_prelude::NextEpisode>>
+    {
+        Ok(None)
+    }
+
     async fn trailers(&self, title: Uuid) -> RepositoryResult<Vec<Trailer>> {
         let state = self.inner.read().unwrap();
         Ok(state.trailers.get(&title).cloned().unwrap_or_default())

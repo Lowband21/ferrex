@@ -771,8 +771,8 @@ impl IndicesRepository for PostgresIndicesRepository {
                AND ucm.user_id = $10
               LEFT JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$10
               LEFT JOIN user_global_watch_state global_watch
-                ON global_watch.owner_id=$10 AND mr.tmdb_id>0
-               AND global_watch.canonical_media_key='v1:tmdb:movie:'||mr.tmdb_id
+                ON global_watch.owner_id=$10
+               AND global_watch.canonical_media_key=ferrex.film_watch_key(mr.tmdb_id,mr.local_watch_id)
              WHERE mf.is_available = TRUE
                AND mr.library_id = $1
                AND msp.library_id = $1

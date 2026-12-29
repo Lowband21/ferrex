@@ -155,9 +155,9 @@ final class CatalogBrowser {
     }
 
     // Indexed Series retain their one picker row and ordinary video identity.
-    func seriesProfile(_ id: String?) -> CatalogFolder? {
+    func animeProfile(_ id: String?) -> CatalogFolder? {
         guard current, let id, screen.controls?.animeProfiles.contains(id) == true else { return nil }
-        return screen.libraries.first { $0.id == id && $0.enabled && !$0.isPrivate && $0.family == "tvshows" }
+        return screen.libraries.first { $0.id == id && $0.enabled && !$0.isPrivate && ["movies", "tvshows"].contains($0.family) }
     }
 
     var selected: CatalogFolder? {
@@ -167,7 +167,7 @@ final class CatalogBrowser {
             id = library
         default: return nil
         }
-        return browseLibraries.first { $0.id == id } ?? seriesProfile(id)
+        return browseLibraries.first { $0.id == id } ?? animeProfile(id)
     }
 
     var canCreate: Bool { current && connection.session.fullAccess && screen.controls?.create == true }
@@ -206,7 +206,7 @@ final class CatalogBrowser {
     }
 
     func select(_ folder: CatalogFolder) async {
-        guard browseLibraries.contains(folder) || seriesProfile(folder.id) == folder, screen.playback == nil else { return }
+        guard browseLibraries.contains(folder) || animeProfile(folder.id) == folder, screen.playback == nil else { return }
         deselect()
         await act(.go(.titles(library: folder.id)), shown: screen.visit)
     }
@@ -355,8 +355,9 @@ final class CatalogBrowser {
             return try directory.children(parent: CatalogTarget(library: library, item: parent), scheme: scheme)
         case .titles(let library):
             if managing { return try CatalogRequestHandle.directory(grant: connection.grant) }
-            if seriesProfile(library) != nil {
-                return try directory.browse(library: library, view: "series", query: screen.search)
+            if let profile = animeProfile(library) {
+                let shelf = profile.family == "movies" ? "films" : "series"
+                return try directory.browse(library: library, view: shelf, query: screen.search)
             }
             if screen.libraries.contains(where: { $0.id == library && ["music", "mixed_video"].contains($0.family) }) {
                 return try directory.browse(library: library, view: screen.shelf, query: screen.search)
@@ -710,7 +711,7 @@ final class CatalogBrowser {
                 call = pages[pages.count - 1]
             case .browse(let view, let text):
                 guard case .titles = visit.route,
-                      shelves.contains(view) || (selected?.family == "tvshows" && view == "library"),
+                      shelves.contains(view) || (animeProfile(selected?.id) != nil && view == "library"),
                       text.utf8.count <= 256 else {
                     throw FeatureRequestError.Invalid
                 }
@@ -796,7 +797,8 @@ final class CatalogBrowser {
                     return
                 case .scanned(_, let counts):
                     model.noticeKind = .confirmation
-                    model.notice = "Scan finished. \(counts.published) changed · \(counts.unchanged) unchanged · \(counts.unavailable) unavailable · \(counts.quarantined) skipped · \(counts.warnings) warnings"
+                    let review = counts.awaitingReview == 0 ? "" : " · \(counts.awaitingReview) awaiting approval in Review"
+                    model.notice = "Scan finished. \(counts.published) changed · \(counts.unchanged) unchanged · \(counts.unavailable) unavailable · \(counts.quarantined) skipped · \(counts.warnings) warnings\(review)"
                     reload = true
                 case .shared(_, _, let shared):
                     model.noticeKind = .confirmation
@@ -1155,7 +1157,7 @@ final class CatalogBrowser {
         let resolved = try await connection.data.resolve([ref], in: connection.session)
         guard valid(visit), let item = resolved[ref], item.libraryId == detail.summary.target.library,
               let route = item.detailRoute else { throw NativeRequestError.stale }
-        if let file, seriesProfile(route.library.value) != nil, let seriesPlayer {
+        if let file, animeProfile(route.library.value)?.family == "tvshows", let seriesPlayer {
             guard case .play(let replay, _) = command, route.kind == .episode else { throw NativeRequestError.stale }
             let started = await seriesPlayer(route, file, replay, { self.valid(visit) })
             if navigation.visit() == visit, !closed {

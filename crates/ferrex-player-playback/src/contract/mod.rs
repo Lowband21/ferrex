@@ -3,6 +3,8 @@
 //! The embedded mpv adapter translates these commands and events without
 //! exposing native types to player policy or UI code.
 
+mod aac;
+pub use aac::AacClock;
 mod channel;
 mod model;
 mod policy;

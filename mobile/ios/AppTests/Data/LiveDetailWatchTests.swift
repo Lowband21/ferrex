@@ -125,9 +125,9 @@ final class LiveDetailWatchTests: XCTestCase {
     }
 
     /// A status that cannot be read leaves the page without series state and
-    /// says why; a series without a TMDB id reads nothing.
+    /// says why. A local show uses its own library identity.
     @MainActor
-    func testAFailedStatusIsUnavailableAndNoTMDBIDReadsNothing() async throws {
+    func testAFailedStatusIsUnavailableAndALocalShowUsesItsCopyID() async throws {
         let (fixture, watch) = await fixture()
         fixture.json.answer(LiveDetailWatch.seriesPath(95_396), NativeResponse(status: 500, body: Data("boom".utf8)))
         let record = DetailRecord.series(series, seasons: [], episodes: .available(episodes))
@@ -137,9 +137,23 @@ final class LiveDetailWatchTests: XCTestCase {
 
         let untracked = DetailRecord.series(DetailSeries(id: id(0x201), title: "Severance"), seasons: [],
                                             episodes: .available(episodes))
-        let none = await watch.snapshot(for: untracked)
-        XCTAssertEqual(none, readOnly())
-        XCTAssertEqual(fixture.json.requests.count, 1)
+        let copy = id(0x201).lowercased()
+        let path = "api/v1/watch/series/" + copy
+        let response = """
+        {"status":"success","data":{"series_id":"\(copy)","tmdb_series_id":0,"total_episodes":2,"watched":1,
+        "in_progress":0,"seasons":{},"next_episode":null}}
+        """
+        fixture.json.answer(path, NativeResponse(status: 200, body: Data(response.utf8)))
+        let local = await watch.snapshot(for: untracked)
+        let counts = DetailWatchCounts(watched: 1, total: 2, inProgress: 0, completed: false)
+        XCTAssertEqual(local, readOnly(series: DetailSeriesWatch(counts: counts)))
+        XCTAssertEqual(fixture.json.paths(), [LiveDetailWatch.seriesPath(95_396), path])
+
+        let otherCopy = response.replacingOccurrences(of: copy, with: id(0x202).lowercased())
+        fixture.json.answer(path, NativeResponse(status: 200, body: Data(otherCopy.utf8)))
+        let unrelated = await watch.snapshot(for: untracked)
+        XCTAssertNil(unrelated.series)
+        guard case .unavailable = unrelated.availability else { return XCTFail("Accepted another copy’s watch status") }
     }
 
     /// An episode page reads its own progress whatever the series' status
@@ -170,7 +184,7 @@ final class LiveDetailWatchTests: XCTestCase {
         XCTAssertTrue(refused.progress.isEmpty)
     }
 
-    /// A season page without the series' status (no TMDB id, or a status that
+    /// A season page without the series' status (a local or remote status that
     /// cannot be read) reads each of its episodes' progress, four at a time
     /// (five episodes here: two chunks), so a ready snapshot has read every
     /// episode on the page.
@@ -188,10 +202,13 @@ final class LiveDetailWatchTests: XCTestCase {
         XCTAssertEqual(everyEpisode.count, 5)
 
         let untracked = DetailSeries(id: id(0x201), title: "Severance")
+        let localPath = "api/v1/watch/series/" + untracked.id.lowercased()
+        fixture.json.answer(localPath, NativeResponse(status: 404, body: Data()))
         let unknown = await watch.snapshot(for: .season(season, series: untracked, episodes: page))
         XCTAssertEqual(unknown, readOnly(progress: progress))
-        XCTAssertEqual(fixture.json.requests.count, 5)
-        XCTAssertEqual(Set(fixture.json.paths()), everyEpisode)
+        XCTAssertEqual(fixture.json.requests.count, 6)
+        XCTAssertEqual(fixture.json.paths().first, localPath)
+        XCTAssertEqual(Set(fixture.json.paths().dropFirst()), everyEpisode)
         XCTAssertEqual(fixture.json.paths().last, LiveDetailWatch.progressPath(id(0x421)), "Season 2's episode is the second chunk")
 
         fixture.json.answer(LiveDetailWatch.seriesPath(95_396), NativeResponse(status: 500, body: Data("boom".utf8)))

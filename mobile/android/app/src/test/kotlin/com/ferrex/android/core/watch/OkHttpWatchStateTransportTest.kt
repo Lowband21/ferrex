@@ -59,6 +59,23 @@ class OkHttpWatchStateTransportTest {
     }
 
     @Test
+    fun localSeriesUseTheLibraryCopyAndReadTheReturnedId() = runTest {
+        MockWebServer().use { server ->
+            val id = "87442244-8044-45e6-9f91-0ff7036d3482"
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"status":"success","data":{"tmdb_series_id":0,"series_id":"$id","total_episodes":2,"watched":1}}""",
+                ),
+            )
+            val result = transport(server).fetchLocalSeriesWatchStatus(id.uppercase()) as ApiResult.Success<WatchSeriesStatus>
+            assertEquals(id, result.data.localSeriesId)
+            assertEquals(0L, result.data.tmdbSeriesId)
+            assertEquals(1, result.data.watched)
+            assertEquals("/api/v1/watch/series/$id", server.takeRequest().path)
+        }
+    }
+
+    @Test
     fun mutationsUseCurrentPostDeleteRoutesWithoutWatchFlatBuffers() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(204))

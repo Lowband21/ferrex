@@ -246,6 +246,40 @@ impl SeriesWatch {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<Self, ResponseError> {
+        if requested_tmdb_series_id == 0 {
+            return Err(ResponseError::Malformed);
+        }
+        Self::decode_target(
+            requested_tmdb_series_id,
+            None,
+            status,
+            retry_after,
+            body,
+        )
+    }
+
+    /// Read a provider-free series only if the reply identifies this library copy.
+    pub fn decode_local(
+        series: &str,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Self, ResponseError> {
+        let id = uuid::Uuid::parse_str(series)
+            .map_err(|_| ResponseError::Malformed)?;
+        if id.is_nil() {
+            return Err(ResponseError::Malformed);
+        }
+        Self::decode_target(0, Some(id), status, retry_after, body)
+    }
+
+    fn decode_target(
+        requested_tmdb_series_id: u64,
+        requested_series: Option<uuid::Uuid>,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Self, ResponseError> {
         let mut data = response::decode_json(
             status,
             retry_after,
@@ -267,7 +301,9 @@ impl SeriesWatch {
         let next_reason = data.get_mut("next_episode").and_then(known_reason);
         let status: SeriesWatchStatus = serde_json::from_value(data)
             .map_err(|_| ResponseError::Malformed)?;
-        if status.tmdb_series_id != requested_tmdb_series_id {
+        if status.tmdb_series_id != requested_tmdb_series_id
+            || status.series_id != requested_series
+        {
             return Err(ResponseError::Malformed);
         }
         let mut seasons: Vec<SeriesSeasonWatch> = status
@@ -554,6 +590,41 @@ mod tests {
                 b"Failed to get watch state"
             ),
             Err(ResponseError::ServerFailure { status: 500 })
+        );
+    }
+
+    #[test]
+    fn catalog_local_video_status_requires_the_exact_library_copy() {
+        let id = uuid::Uuid::from_u128(0x201);
+        let mut local = started_series();
+        local.series_id = Some(id);
+        local.tmdb_series_id = 0;
+        local.next_episode.as_mut().unwrap().key.tmdb_series_id = 0;
+        let data = body(&local);
+        let status =
+            SeriesWatch::decode_local(&id.to_string(), 200, None, &data)
+                .unwrap();
+        assert_eq!(status.summary().episode_count, 5);
+        assert!(status.summary().next_episode.is_some());
+        assert!(
+            SeriesWatch::decode_local(
+                &uuid::Uuid::from_u128(0x202).to_string(),
+                200,
+                None,
+                &data
+            )
+            .is_err()
+        );
+        assert!(SeriesWatch::decode(0, 200, None, &data).is_err());
+        local.series_id = None;
+        assert!(
+            SeriesWatch::decode_local(
+                &id.to_string(),
+                200,
+                None,
+                &body(&local)
+            )
+            .is_err()
         );
     }
 

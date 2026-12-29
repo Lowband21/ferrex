@@ -38,6 +38,8 @@ pub enum Verdict {
     Choose,
     /// The title that it had is right.
     Confirm,
+    /// Publish the reviewed path and title without making an external claim.
+    Local,
     /// Nobody needs to hear of it again.
     Ignore,
     /// It is a trailer, and none of the films.
@@ -73,6 +75,9 @@ impl KeptVerdict {
         let subject = match self.verdict {
             // Only a file among films can be one, also if no film fitted it.
             Verdict::Trailer => Some(Subject::Film),
+            Verdict::Local => {
+                self.decision_before(&self.path).map(|one| one.subject)
+            }
             _ => self.title.as_ref().map(|(subject, _)| *subject),
         };
         Place {
@@ -775,6 +780,7 @@ impl MatchVerdicts {
                 -- A trailer that no film fitted can still become one.
                 SELECT library_id, path,
                        CASE WHEN verdict = 'trailer' THEN 'film'
+                            WHEN verdict = 'local' THEN before #>> '{decision,subject}'
                             ELSE subject END, 2
                 FROM ferrex.match_verdicts
                 WHERE id = $1
@@ -1501,8 +1507,10 @@ pub(super) async fn come_along(
                 )
             ) one
             CROSS JOIN ferrex.place_in(this.id, one.path) AS here(place)
-            WHERE this.id = $1 AND here.place <> one.path
+            WHERE this.id = $1 AND here.place <> one.path AND said.verdict <> 'local'
               AND ferrex.place_in(other.id, one.path) = one.path
+              AND NOT EXISTS (SELECT FROM ferrex.match_verdicts same_file
+                               WHERE same_file.library_id=$1 AND same_file.path=one.path)
             ORDER BY here.place, one.path = said.path DESC,
                      said.decided_at DESC
         ),
@@ -1567,7 +1575,7 @@ pub(super) async fn moved(
         WHERE said.id = (
               SELECT known.id
               FROM ferrex.match_verdicts known
-              WHERE known.library_id = $1
+              WHERE known.library_id = $1 AND known.verdict <> 'local'
                 -- The library can have other folders since then.
                 AND (known.place = ferrex.place_in($1, $2) OR known.path = $2)
               ORDER BY known.place = ferrex.place_in($1, $2) DESC
@@ -1577,7 +1585,7 @@ pub(super) async fn moved(
               SELECT
               FROM ferrex.match_verdicts known
               WHERE known.library_id = $1 AND known.place <> said.place
-                AND known.place = ferrex.place_in($1, $3)
+                AND (known.place = ferrex.place_in($1, $3) OR known.path = $3)
           )
         "#,
         library,
@@ -1602,7 +1610,9 @@ pub(super) async fn found(
         UPDATE ferrex.match_verdicts said
         SET path = $2
         WHERE said.library_id = $1 AND said.place = ferrex.place_in($1, $2)
-          AND said.path <> $2
+          AND said.verdict <> 'local' AND said.path <> $2
+          AND NOT EXISTS (SELECT FROM ferrex.match_verdicts same_file
+                          WHERE same_file.library_id=$1 AND same_file.path=$2)
           AND NOT COALESCE(said.before ? 'goes_back', false)
           -- It can also be on both disks.
           AND (
@@ -1830,7 +1840,7 @@ async fn title_of(
         )
         .fetch_optional(connection)
         .await?
-        .map(|row| (row.id, row.tmdb_id)),
+        .and_then(|row| Some((row.id, row.tmdb_id?))),
         Subject::Series => sqlx::query!(
             r#"
             SELECT series.id, series.tmdb_id
@@ -1936,6 +1946,7 @@ impl Verdict {
             Self::Confirm => "confirm",
             Self::Ignore => "ignore",
             Self::Trailer => "trailer",
+            Self::Local => "local",
         }
     }
 }
@@ -1964,6 +1975,7 @@ impl TryFrom<VerdictRow> for KeptVerdict {
             Verdict::Confirm,
             Verdict::Ignore,
             Verdict::Trailer,
+            Verdict::Local,
         ];
         let verdict = all.into_iter().find(|one| one.word() == row.verdict);
         Ok(Self {
@@ -2008,4 +2020,42 @@ fn number(tmdb_id: u64) -> Result<i64> {
     i64::try_from(tmdb_id).map_err(|_| {
         MediaError::InvalidMedia(format!("{tmdb_id} is no number of TMDB"))
     })
+}
+
+impl MatchVerdicts {
+    /// Only the exact version shown to this reviewer may be approved. The
+    /// original decision remains available for audit and folder recovery.
+    pub async fn approve_local(
+        &self,
+        id: Uuid,
+        version: i64,
+        by: Uuid,
+    ) -> Result<bool> {
+        let affected=sqlx::query!(r#"
+            WITH proposed AS (
+                SELECT d.* FROM ferrex.match_decisions d
+                JOIN ferrex.libraries l ON l.id=d.library_id
+                WHERE d.id=$1 AND d.how='local' AND d.grade='unmatched' AND d.chosen IS NULL
+                  AND d.media_id IS NULL AND d.said ? 'local_item' AND d.said #>> '{title,value}' <> ''
+                  AND (extract(epoch FROM d.decided_at)*1000000)::bigint=$2
+                  AND current_setting('ferrex.catalog_anime',true)='on'
+                  AND l.enabled AND l.anime_profile AND l.private_owner_id IS NULL
+                  AND ((d.subject='film' AND l.library_type='movies') OR (d.subject='series' AND l.library_type='tvshows'))
+                  AND ferrex.content_account_can_read_library($3,l.id)
+                  AND EXISTS(SELECT FROM ferrex.review_open o WHERE o.id=d.id AND o.section='unmatched')
+                FOR UPDATE OF d
+            )
+            INSERT INTO ferrex.match_verdicts AS old
+                (library_id,place,path,verdict,title,before,decided_by)
+            SELECT d.library_id,d.path,d.path,'local',
+                   d.said #>> '{title,value}',jsonb_build_object('decision',to_jsonb(d)),$3
+              FROM proposed d
+            ON CONFLICT(library_id,place) DO UPDATE SET
+                title=excluded.title,before=excluded.before,decided_by=excluded.decided_by,decided_at=now()
+              WHERE old.verdict='local' AND old.path=excluded.path
+                AND old.before #> '{decision,said}' IS DISTINCT FROM excluded.before #> '{decision,said}'
+            "#,id,version,by)
+            .execute(&self.pool).await?.rows_affected();
+        Ok(affected == 1)
+    }
 }

@@ -55,6 +55,10 @@ pub struct ProbeNotes {
     /// Local evidence only, omitted from every public metadata response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) audio_digest: Option<String>,
+    // A missing clock can also mean the edit list is not usable. Remember
+    // that distinction so a coarse MP4 is not inspected on every scan.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    aac_checked: bool,
     pub music: MusicTags,
     pub lyrics: Option<Lyrics>,
     pub markers: Vec<Marker>,
@@ -84,6 +88,11 @@ struct Stream {
     codec_type: Option<String>,
     codec_name: Option<String>,
     sample_rate: Option<String>,
+    time_base: Option<String>,
+    // A container without a timestamp may report a placeholder instead
+    // of omitting the value. A missing clock must never hide the track.
+    duration_ts: Option<serde_json::Value>,
+    start_pts: Option<serde_json::Value>,
     channels: Option<u16>,
     bits_per_sample: Option<u16>,
     bits_per_raw_sample: Option<String>,
@@ -202,6 +211,29 @@ fn parse(
     music.sample_rate = audio
         .and_then(|s| s.sample_rate.as_deref())
         .and_then(|s| s.parse().ok());
+    // Container duration is rounded for browsing. For AAC we also need
+    // the audio stream's edit-list duration on its native sample clock.
+    // Never infer a trim from packet count, average bitrate or file size.
+    let aac_checked = content == Content::Audio
+        && music.codec.as_deref() == Some("aac")
+        && media_type(&format.format_name, content) == Some("audio/mp4");
+    if aac_checked
+        && local.simple_audio_edit
+        && let (Some(track), Some(rate)) = (audio, music.sample_rate)
+        && rate > 0
+        && track.time_base.as_ref() == Some(&format!("1/{rate}"))
+        && track
+            .start_pts
+            .as_ref()
+            .is_some_and(|v| v.as_i64() == Some(0))
+        && let Some(frames) = track
+            .duration_ts
+            .as_ref()
+            .and_then(|v| v.as_u64())
+            .filter(|v| *v > 0)
+    {
+        music.aac_frames = Some(frames);
+    }
     music.bits_per_sample = audio.and_then(|s| {
         s.bits_per_raw_sample
             .as_deref()
@@ -246,6 +278,7 @@ fn parse(
         .collect();
     let notes = ProbeNotes {
         audio_digest: None,
+        aac_checked,
         music,
         lyrics,
         markers,
@@ -287,6 +320,21 @@ impl MediaTools {
         stamp: &Observation,
         music: bool,
     ) -> Result<StreamFacts> {
+        let mut facts =
+            self.probe_streams(root, relative, stamp, music).await?;
+        if music && facts.content == Content::Audio {
+            facts.notes.audio_digest =
+                recording::identify(self, root, relative, stamp, &facts).await;
+        }
+        Ok(facts)
+    }
+    async fn probe_streams(
+        &self,
+        root: &Path,
+        relative: &Path,
+        stamp: &Observation,
+        music: bool,
+    ) -> Result<StreamFacts> {
         let mut file = open_checked(root, relative, stamp).await?;
         let embedded = if music {
             use tokio::io::AsyncSeekExt;
@@ -298,12 +346,35 @@ impl MediaTools {
             Default::default()
         };
         let data = self.run(root, relative, file, None).await?;
-        let mut facts = parse(&data, embedded)?;
-        if music && facts.content == Content::Audio {
-            facts.notes.audio_digest =
-                recording::identify(self, root, relative, stamp, &facts).await;
+        parse(&data, embedded)
+    }
+
+    /// Bring a previously verified, unchanged AAC file up to date using
+    /// only the bounded container probe. A filesystem change or notification
+    /// goes through the regular audio verification path instead.
+    pub(super) async fn complete_clock(
+        &self,
+        known: &mut StreamFacts,
+        root: &Path,
+        relative: &Path,
+        stamp: &Observation,
+    ) {
+        if known.notes.aac_checked
+            || known.content != Content::Audio
+            || known.audio_codec.as_deref() != Some("aac")
+            || known.media_type != "audio/mp4"
+        {
+            return;
         }
-        Ok(facts)
+        if let Ok(current) =
+            self.probe_streams(root, relative, stamp, true).await
+            && current.notes.aac_checked
+            && current.notes.music.sample_rate == known.notes.music.sample_rate
+            && current.duration_ms == known.duration_ms
+        {
+            known.notes.music.aac_frames = current.notes.music.aac_frames;
+            known.notes.aac_checked = true;
+        }
     }
 
     pub(super) async fn picture(
@@ -379,7 +450,7 @@ impl MediaTools {
         } else {
             args.extend(["-show_entries",
                 concat!(
-                    "stream=index,codec_type,codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,bit_rate:",
+                    "stream=index,codec_type,codec_name,sample_rate,time_base,duration_ts,start_pts,channels,bits_per_sample,bits_per_raw_sample,bit_rate:",
                     "stream_disposition=attached_pic:stream_tags:format=format_name,duration,bit_rate:format_tags:",
                     "chapter=start_time,end_time:chapter_tags=title"
                 ),
@@ -400,5 +471,108 @@ impl MediaTools {
             return Err(unreadable());
         }
         Ok(output.stdout)
+    }
+}
+
+#[cfg(test)]
+mod sample_clock {
+    use super::*;
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and FFprobe"]
+    async fn catalog_aac_refresh_keeps_the_existing_verification_and_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let name = Path::new("clock.m4a");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=48000:cl=stereo:d=1",
+                    "-af",
+                    "atrim=end_sample=11913",
+                    "-c:a",
+                    "aac",
+                    "-movie_timescale",
+                    "48000",
+                    "-movflags",
+                    "+faststart",
+                    "-f",
+                    "ipod",
+                ])
+                .arg(root.join(name))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let tools = MediaTools::default();
+        let stamp = super::super::path::observe(&root, name).await.unwrap();
+        let mut current =
+            tools.inspect(&root, name, &stamp, true).await.unwrap();
+        assert_eq!(current.notes.music.aac_frames, Some(11913));
+        assert!(current.notes.audio_digest.is_some());
+        current.notes.music.artists = vec!["Saved credit".into()];
+        let mut stored = serde_json::to_value(&current.notes).unwrap();
+        stored.as_object_mut().unwrap().remove("aac_checked");
+        stored["music"]
+            .as_object_mut()
+            .unwrap()
+            .remove("aac_frames");
+        let mut earlier = current.clone();
+        earlier.notes = serde_json::from_value(stored).unwrap();
+        assert!(!earlier.notes.aac_checked);
+        assert!(earlier.notes.music.aac_frames.is_none());
+        let reader = MediaTools {
+            ffmpeg: root.join("no-second-verification"),
+            ..tools
+        };
+        reader
+            .complete_clock(&mut earlier, &root, name, &stamp)
+            .await;
+        assert_eq!(earlier, current);
+    }
+
+    #[test]
+    fn catalog_aac_only_accepts_a_native_zero_based_clock() {
+        let mut data = serde_json::json!({
+           "streams":[{"index":0, "codec_type":"audio","codec_name":"aac","sample_rate":"48000",
+                "time_base":"1/48000","start_pts":0,"duration_ts":11913}],
+           "format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"0.248188"}
+        });
+        let ordinary =
+            parse(&serde_json::to_vec(&data).unwrap(), Default::default())
+                .unwrap();
+        assert_eq!(ordinary.notes.music.aac_frames, None);
+        let read = |data: &serde_json::Value| {
+            parse(
+                &serde_json::to_vec(data).unwrap(),
+                super::super::tag_reader::Embedded {
+                    simple_audio_edit: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .notes
+            .music
+        };
+        let track = read(&data);
+        assert_eq!(track.duration_ms, Some(248));
+        assert_eq!(track.aac_frames, Some(11913));
+        data["streams"][0]["time_base"] = "1/1000".into();
+        assert_eq!(read(&data).aac_frames, None);
+        data["streams"][0]["time_base"] = "1/48000".into();
+        data["streams"][0]["start_pts"] = 1024.into();
+        assert_eq!(read(&data).aac_frames, None);
+        data["streams"][0]["start_pts"] = 0.into();
+        data["streams"][0]["duration_ts"] = "N/A".into();
+        assert_eq!(read(&data).aac_frames, None);
+        data["streams"][0]["duration_ts"] = 11913.into();
+        data["format"]["format_name"] = "aac".into();
+        assert_eq!(read(&data).aac_frames, None);
     }
 }

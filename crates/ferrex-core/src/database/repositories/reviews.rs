@@ -60,6 +60,7 @@ pub struct Waiting {
     /// What is wrong, unless only its title is in doubt.
     pub problem: Option<ProblemCode>,
     pub since: DateTime<Utc>,
+    pub local_review: bool,
 }
 
 /// How much waits.
@@ -179,7 +180,10 @@ impl Reviews {
             r#"
             SELECT open.id AS "id!", open.library_id AS "library_id!",
                    open.path AS "path!", open.section AS "section!",
-                   open.code, open.since AS "since!"
+                   open.code, open.since AS "since!",
+                   (library.enabled AND library.anime_profile AND library.private_owner_id IS NULL
+                       AND library.library_type IN ('movies','tvshows')
+                       AND current_setting('ferrex.catalog_anime',true) IS NOT DISTINCT FROM 'on') AS "local_review!"
             FROM ferrex.review_open open
             JOIN ferrex.libraries library ON library.id = open.library_id
             WHERE open.section = $3
@@ -209,10 +213,14 @@ impl Reviews {
         let row = sqlx::query_as!(
             WaitingRow,
             r#"
-            SELECT id AS "id!", library_id AS "library_id!", path AS "path!",
-                   section AS "section!", code, since AS "since!"
-            FROM ferrex.review_open
-            WHERE id = $1
+            SELECT open.id AS "id!", open.library_id AS "library_id!", open.path AS "path!",
+                   open.section AS "section!", open.code, open.since AS "since!",
+                   (library.enabled AND library.anime_profile AND library.private_owner_id IS NULL
+                       AND library.library_type IN ('movies','tvshows')
+                       AND current_setting('ferrex.catalog_anime',true) IS NOT DISTINCT FROM 'on') AS "local_review!"
+            FROM ferrex.review_open open
+            JOIN ferrex.libraries library ON library.id = open.library_id
+            WHERE open.id = $1
             "#,
             id,
         )
@@ -304,6 +312,19 @@ impl Reviews {
         )
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// Enabled roots for a comparison. A scan or a role can have changed
+    /// since the case was opened.
+    pub async fn anime_paths(
+        &self,
+        account: Uuid,
+        library: Uuid,
+    ) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT paths FROM ferrex.libraries WHERE id=$2 AND enabled AND anime_profile
+                AND ferrex.content_account_can_read_library($1,id)"#,account,library
+        ).fetch_optional(&self.pool).await?.unwrap_or_default())
     }
 
     /// The name of its library, and the folders in between.
@@ -661,6 +682,7 @@ struct WaitingRow {
     section: String,
     code: Option<String>,
     since: DateTime<Utc>,
+    local_review: bool,
 }
 
 impl WaitingRow {
@@ -672,6 +694,7 @@ impl WaitingRow {
             section: Section::parse(&self.section)?,
             problem: self.code.as_deref().and_then(ProblemCode::parse),
             since: self.since,
+            local_review: self.local_review,
         })
     }
 }

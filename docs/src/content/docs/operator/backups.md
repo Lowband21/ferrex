@@ -57,6 +57,8 @@ Choose **Keep what is there now** only if you want to continue with the new hist
 
 If the bundled database is damaged, first preserve the entire server folder and verify that you have an archive. Stop the container, move the `postgres` directory out of the host folder mounted at `/config`, then restart. Keep the old copy until you verify recovery. For an external database, provide a fresh database instead. [What survives without a database backup](/operator/server-folder/#what-a-new-database-gets-back).
 
+If you use [Music or Anime](/operator/music-and-anime/), also check a repeated song in a saved playlist, listening history and an episode bookmark. Compare **Review** with the last scan. Restoring files alone cannot recover account activity. Keep the original backup until you have verified both the server and a signed-in player.
+
 ## Move to another machine
 
 1. Make and download a fresh archive. Preserve [external secrets and the remote identity](#keep-them-safe). Stop the old server before bringing its replacement online.

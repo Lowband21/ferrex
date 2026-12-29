@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT paths AS \"roots!\",file_path AS \"path!\",file_size AS \"bytes!\",\n                  fingerprint_mtime_ms AS \"modified?\", fingerprint_inode AS \"inode?\"\n             FROM ferrex.profile_video_parts\n            WHERE library_id=$1 AND item_id=$2 AND file_id=$3 AND manifest_revision=$4 AND asset_revision=$5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "roots!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "bytes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "modified?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "inode?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8d7e07639ee4fc284a1e6a7a20a14745db61a2bccc12d79c20b5c4375a54ab15"
+}

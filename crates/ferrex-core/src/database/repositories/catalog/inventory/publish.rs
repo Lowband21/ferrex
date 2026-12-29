@@ -13,14 +13,17 @@ impl PostgresCatalogRepository {
         content: Content,
         local: LocalItem,
         previous: Option<&Previous>,
-    ) -> Result<bool> {
+        approval: Option<(ItemId, i64)>,
+    ) -> Result<Publication> {
         if !family.accepts_kind(local.kind) || !local.kind.accepts(content) {
             return Err(invalid());
         }
         let existing = previous.and_then(|p| p.item);
         let target = ItemRef {
             library,
-            item: existing.unwrap_or_else(ItemId::generate),
+            item: existing
+                .or(approval.map(|(id, _)| id))
+                .unwrap_or_else(ItemId::generate),
         };
         let reviewable =
             matches!(family, LibraryFamily::Music | LibraryFamily::MixedVideo)
@@ -31,9 +34,18 @@ impl PostgresCatalogRepository {
         // A lost database does not have catalog item IDs yet. Recover
         // reviewed fields only for an unambiguous unchanged local file.
         let mut recovered = None;
-        if reviewable && existing.is_none() {
+        let mixed = family == LibraryFamily::MixedVideo;
+        let signature = if mixed {
+            Some(format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&fields)?)
+            ))
+        } else {
+            None
+        };
+        if approval.is_none() && reviewable && existing.is_none() {
             let mut candidates=sqlx::query!(
-                "SELECT saved.source_id,saved.correction
+                "SELECT saved.source_id,saved.correction,saved.approved_evidence
                    FROM ferrex.catalog_assets a JOIN ferrex.catalog_deferred_matches saved
                      ON saved.library_id=a.library_id AND saved.root_path=a.root_path
                     AND saved.relative_path=a.relative_path AND saved.byte_len=a.byte_len
@@ -44,6 +56,8 @@ impl PostgresCatalogRepository {
             let mut revised = fields.clone();
             if candidates.len() == 1
                 && let Some(row) = candidates.pop()
+                && (row.approved_evidence.is_none()
+                    || row.approved_evidence == signature)
                 && let Ok(edit) = serde_json::from_value::<LocalCorrection>(
                     row.correction.clone(),
                 )
@@ -63,14 +77,6 @@ impl PostgresCatalogRepository {
                 kind = classification;
             }
         }
-        if existing.is_some() && reviewable {
-            let edit = Self::remember_source(tx, target, kind, &fields).await?;
-            kind = super::corrections::project(kind, &mut fields, &edit)?;
-        }
-        let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&fields)?));
-        let previous_key = previous.and_then(|p| p.metadata_key.as_deref());
-        let edit_fields = existing.is_none()
-            || (!local.metadata_invalid && previous_key != Some(&key));
         let mut dependencies: Vec<_> = local
             .sidecars
             .iter()
@@ -83,6 +89,69 @@ impl PostgresCatalogRepository {
         }
         dependencies.sort();
         dependencies.dedup();
+        if mixed
+            && existing.is_some()
+            && approval.is_none()
+            && reviewable
+            && super::pending::reassigned(tx, target, asset, kind, &fields)
+                .await?
+        {
+            Self::propose_release(
+                tx,
+                library,
+                asset,
+                kind,
+                &fields,
+                &local.artwork,
+                &dependencies,
+                local.release_revision.as_deref().ok_or_else(invalid)?,
+                existing,
+            )
+            .await?;
+            return Ok(Publication::AwaitingReview);
+        }
+        if existing.is_some() && reviewable {
+            let edit = Self::remember_source(tx, target, kind, &fields).await?;
+            if mixed && approval.is_none() {
+                sqlx::query!("UPDATE ferrex.catalog_review_sources SET approved_evidence=$3
+                    WHERE library_id=$1 AND item_id=$2 AND approved_evidence IS NOT NULL
+                      AND approved_evidence IS DISTINCT FROM $3", library.0,target.item.0,signature)
+                    .execute(&mut *tx).await?;
+            }
+            kind = super::corrections::project(kind, &mut fields, &edit)?;
+        }
+        let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&fields)?));
+        let previous_key = previous.and_then(|p| p.metadata_key.as_deref());
+        let edit_fields = existing.is_none()
+            || (!local.metadata_invalid && previous_key != Some(&key));
+        if mixed
+            && existing.is_none()
+            && approval.is_none()
+            && recovered.is_none()
+        {
+            if reviewable {
+                Self::propose_release(
+                    tx,
+                    library,
+                    asset,
+                    kind,
+                    &fields,
+                    &local.artwork,
+                    &dependencies,
+                    local.release_revision.as_deref().ok_or_else(invalid)?,
+                    None,
+                )
+                .await?;
+            } else {
+                sqlx::query!("DELETE FROM ferrex.catalog_anime_proposals WHERE library_id=$1 AND asset_id=$2",
+                    library.0,asset.0).execute(&mut *tx).await?;
+            }
+            return Ok(if reviewable {
+                Publication::AwaitingReview
+            } else {
+                Publication::Invalid
+            });
+        }
         let art = Self::changed_artwork(tx, target, local.artwork).await?;
         let update = edit_fields
             || !art.is_empty()
@@ -96,7 +165,7 @@ impl PostgresCatalogRepository {
                      library.0,asset.0,&dependencies
                 ).execute(tx).await?;
             }
-            return Ok(false);
+            return Ok(Publication::Unchanged);
         }
         let title = fields.title.as_deref().unwrap_or("Untitled");
         let revision = if existing.is_some() {
@@ -111,7 +180,7 @@ impl PostgresCatalogRepository {
             let revision=sqlx::query_scalar!(
                 "INSERT INTO ferrex.catalog_items(library_id,id,kind,family,title,published_on)
                  VALUES($1,$2,$3,$4,$5,$6) RETURNING revision",
-                library.0,target.item.0,local.kind.code(),family.code(),title,fields.published_on
+                library.0,target.item.0,kind.code(),family.code(),title,fields.published_on
             ).fetch_one(&mut *tx).await?;
             let edition = EditionId::generate();
             let rendition = RenditionId::generate();
@@ -150,6 +219,14 @@ impl PostgresCatalogRepository {
         } else if existing.is_none() && reviewable {
             Self::remember_source(tx, target, kind, &fields).await?;
         }
+        if mixed && (existing.is_none() || approval.is_some()) {
+            let version = approval.map(|(_, revision)| revision).unwrap_or(1);
+            sqlx::query!("UPDATE ferrex.catalog_review_sources SET approved_evidence=$3,revision=greatest(revision,$4)
+                WHERE library_id=$1 AND item_id=$2",library.0,target.item.0,signature,version)
+                .execute(&mut *tx).await?;
+            sqlx::query!("DELETE FROM ferrex.catalog_anime_proposals WHERE library_id=$1 AND asset_id=$2",library.0,asset.0)
+                .execute(&mut *tx).await?;
+        }
         if edit_fields {
             Self::local_evidence(tx, target, kind, &fields).await?;
         }
@@ -185,7 +262,7 @@ impl PostgresCatalogRepository {
         {
             Self::organize(tx, target, kind, &fields, notes).await?;
         }
-        Ok(true)
+        Ok(Publication::Published)
     }
 
     async fn changed_artwork(

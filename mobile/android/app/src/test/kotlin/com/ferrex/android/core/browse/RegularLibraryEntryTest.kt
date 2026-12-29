@@ -57,7 +57,7 @@ class RegularLibraryEntryTest {
         val shows = folder("tvshows")
         val other = shows.copy(id = "other")
         val controls = CatalogControls(animeProfiles = listOf(shows.id), create = false,
-            presets = emptyList(), offlineDays = 0u, resumeQueue = false, scan = false, owned = emptyList())
+            presets = emptyList(), offlineDays = 0u, profileDownloads = false, resumeQueue = false, scan = false, owned = emptyList())
         val current = CatalogScreen(CatalogVisit(3uL, CatalogRoute.Titles(shows.id)),
             controls = controls, libraries = listOf(shows, other, folder("movies")))
         assertEquals(shows, current.selected)
@@ -65,7 +65,18 @@ class RegularLibraryEntryTest {
         assertEquals(LibraryTypeChoice.Movies, LibraryTypeChoice.forFolder(folder("movies")))
         assertTrue(current.seriesOrders)
         assertTrue(current.browseLibraries.isEmpty())
-        assertNull(current.seriesProfile(other.id))
+        assertNull(current.animeProfile(other.id))
+        val films = folder("movies")
+        assertNull(current.animeProfile(films.id))
+        val filmView = current.copy(
+            visit = CatalogVisit(4uL, CatalogRoute.Titles(films.id)),
+            controls = controls.copy(animeProfiles = listOf(films.id)),
+        )
+        assertEquals(films, filmView.selected)
+        assertTrue(filmView.profileVideo)
+        assertFalse(filmView.seriesOrders)
+        assertNull(filmView.animeProfile(shows.id))
+        assertTrue(filmView.browseLibraries.isEmpty())
         assertNull(current.copy(controls = null).selected)
         assertNull(current.copy(libraries = listOf(shows.copy(enabled = false))).selected)
         assertNull(current.copy(libraries = listOf(shows.copy(isPrivate = true))).selected)

@@ -13,10 +13,11 @@ pub(super) const MAX_INPUT: usize =
 
 pub use crate::api::types::catalog::ArtSlot as ArtworkSlot;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
     pub fingerprint: String,
     pub provenance: String,
+    #[serde(skip)]
     pub jpeg: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -24,14 +25,14 @@ pub struct Picture {
 
 /// A broken or partially written source retains the last good image. Confirmed
 /// absence clears only the externally selected slot.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Selection {
     Selected(Picture),
     Absent,
     Invalid,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Artwork {
     pub slot: ArtworkSlot,
     pub selection: Selection,

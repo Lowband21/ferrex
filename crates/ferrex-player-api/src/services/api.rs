@@ -582,6 +582,12 @@ pub trait ApiService: Send + Sync + Debug {
         tmdb_series_id: u64,
     ) -> RepositoryResult<Option<NextEpisode>>;
 
+    /// Look up one library copy, including locally matched series.
+    async fn get_next_for_series_id(
+        &self,
+        series: Uuid,
+    ) -> RepositoryResult<Option<NextEpisode>>;
+
     /// The trailers that lie beside a film or a series.
     async fn trailers(&self, title: Uuid) -> RepositoryResult<Vec<Trailer>>;
 

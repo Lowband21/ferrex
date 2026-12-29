@@ -4,7 +4,9 @@ use super::transfer::access;
 use super::*;
 use crate::domains::player::{messages::PlayerMessage, update::update_player};
 use ferrex_connect::local_resource::LocalResource;
-use ferrex_player_playback::contract::{PlaybackSource, PlaybackState};
+use ferrex_player_playback::contract::{
+    AacClock, PlaybackSource, PlaybackState,
+};
 use ferrex_presentation::catalog::CatalogProgress;
 
 pub struct Prepared {
@@ -13,6 +15,7 @@ pub struct Prepared {
     pub(super) item: CatalogDownload,
     pub(super) cover: Option<iced::widget::image::Handle>,
     local: LocalResource,
+    clock: Option<AacClock>,
     rights: offline::PlaybackRights,
     subtitles: playback::SubtitleFiles,
 }
@@ -30,12 +33,27 @@ pub(super) async fn prepare(
     key: String,
 ) -> Option<Arc<Prepared>> {
     let id = key.clone();
-    let (item, rights, picture, subtitles) = access(&store, move |s| {
+    let (item, clock, rights, picture, subtitles) = access(&store, move |s| {
         let item = s.open_item(&id)?;
+        let converted = if item.playback.audio_kbps.is_some()
+            && item.byte_len >= AacClock::PREFIX as u64
+        {
+            let head = s.read(&id, &item.permit, 0, AacClock::PREFIX as u32)?;
+            AacClock::converted(&head)
+        } else {
+            None
+        };
+        let clock = playback::aac_clock(
+            &item.playback,
+            item.media_type == "audio/mp4",
+            item.media.as_ref(),
+            converted,
+        );
         let tracks = s.subtitles(&id, &item.permit)?;
         let clip = item.playback.clip_start_ms.zip(item.playback.duration_ms);
         Ok((
             item,
+            clock,
             s.playback_rights(),
             s.cover(&id).ok().flatten(),
             playback::SubtitleFiles::prepare(tracks, clip),
@@ -68,6 +86,7 @@ pub(super) async fn prepare(
         store,
         key,
         item,
+        clock,
         local,
         rights,
         subtitles,
@@ -114,6 +133,7 @@ pub(super) fn start(
     let source = PlaybackSource::new(input.local.url().clone())
         .with_header("Authorization", input.local.authorization())
         .with_audio_only(!playback.video)
+        .with_aac_clock(input.clock)
         .with_video_interval(playback.clip_start_ms, playback.duration_ms)
         .with_dialogue(
             view.and_then(|v| {

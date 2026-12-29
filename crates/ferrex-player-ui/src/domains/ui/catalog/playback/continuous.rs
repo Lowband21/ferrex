@@ -58,6 +58,7 @@ fn candidate(s: &Surface) -> Option<Armed> {
         source: PlaybackSource::new(next.local.url().clone())
             .with_header("Authorization", next.local.authorization())
             .with_audio_only(true)
+            .with_aac_clock(next.clock(song.detail.media.as_ref()))
             .with_listening(s.sequence.gain, None)
             .with_title(song.detail.summary.title.clone()),
     };

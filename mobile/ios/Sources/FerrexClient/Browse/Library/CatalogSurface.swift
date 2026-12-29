@@ -234,7 +234,7 @@ struct PersonalLibraryContent: View {
                 Text(ordering(scheme)).font(.headline)
                 Spacer()
             }.padding(12)
-        } else if case .titles = screen.visit.route, !browser.shelves.isEmpty || browser.selected?.family == "tvshows" {
+        } else if case .titles = screen.visit.route, !browser.shelves.isEmpty || browser.animeProfile(browser.selected?.id) != nil {
             HStack {
                 TextField("Search this library", text: $query)
                     .textFieldStyle(.roundedBorder).submitLabel(.search)
@@ -333,8 +333,11 @@ struct PersonalLibraryContent: View {
                 LibraryPageButtons(browser: browser, screen: screen)
             } else if !screen.busy {
                 let owner = browser.managed.contains { $0.id == browser.selected?.id }
+                let instruction = browser.selected?.family == "mixed_video"
+                    ? "After scanning, open Review in the server console to approve new releases."
+                    : "Scan the folders in Administration under Libraries."
                 BrowseEmptyState(title: browser.selected?.isPrivate == true ? "No videos yet" : "No titles in this view",
-                                 message: owner && screen.controls?.scan == true ? "Scan the folders in Administration under Libraries." : "")
+                                 message: owner && screen.controls?.scan == true ? instruction : "")
                     .padding(16)
             }
             Spacer(minLength: 0)
@@ -398,6 +401,7 @@ struct PersonalLibraryContent: View {
             if let disc = media.disc { Text("Disc \(disc)") }
             if let track = media.track { Text("Track \(track)") }
             if !media.aliases.isEmpty { Text(media.aliases.joined(separator: " · ")) }
+            if let synopsis = media.synopsis { Text(verbatim: synopsis).font(.body).textSelection(.enabled) }
             if !media.descriptors.isEmpty { Text(media.descriptors.joined(separator: " · ")) }
             if !media.genres.isEmpty { Text(media.genres.joined(separator: " · ")) }
             if !media.quality.isEmpty { Text(media.quality) }
@@ -486,7 +490,7 @@ struct PersonalLibraryContent: View {
         let audio = title.kind == "music.recording" && detail.media?.video != true
         let action = catalogAction(kind: title.kind, available: title.available, audio: true, video: true)
         let playable = canPlay && detail.choices.contains { $0.playable } && (!browser.shelves.isEmpty || action == .video || action == .audio ||
-            (browser.selected?.family == "tvshows" && action == .viewing))
+            (browser.animeProfile(browser.selected?.id) != nil && action == .viewing))
         return PageScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let key = title.poster {
@@ -514,8 +518,10 @@ struct PersonalLibraryContent: View {
                     }.buttonStyle(.ferrexFilled).disabled(!playable || screen.busy)
                 }
                 if let device = browser.downloads, (screen.controls?.offlineDays ?? 0) > 0,
-                   browser.selected?.family == "music" || browser.selected?.family == "mixed_video",
-                   playable || detail.orderings.contains("album") {
+                   browser.selected?.family == "music" || browser.selected?.family == "mixed_video" ||
+                       (screen.controls?.profileDownloads == true && screen.controls?.animeProfiles.contains(title.target.library) == true &&
+                        detail.choices.first(where: { $0.available && $0.playable })?.wholeFile == true),
+                   detail.choices.contains(where: { $0.available && $0.playable }) || detail.orderings.contains("album") {
                     Button(detail.orderings.contains("album") ? "Download album" : "Download",
                            systemImage: "arrow.down.circle") { browser.download(detail) }
                         .disabled(screen.busy || device.transferring || device.player != nil)

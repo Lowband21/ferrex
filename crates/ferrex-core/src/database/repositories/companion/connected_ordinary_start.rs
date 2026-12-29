@@ -64,7 +64,7 @@ async fn resume_hint(
             corpus.account_id(), id.0, ferrex_model::VideoMediaType::Movie as i16,
         ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
         MediaID::Episode(id) => sqlx::query!(
-            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM episode_references e JOIN user_resume_episodes w ON w.user_id=$1 AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number AND w.episode_number=e.episode_number WHERE e.id=$2",
+            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM ferrex.episode_resume_history w WHERE w.user_id=$1 AND w.episode_id=$2",
             corpus.account_id(), id.0,
         ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
         _ => return Err(CompanionError::Conflict("unsupported_context")),

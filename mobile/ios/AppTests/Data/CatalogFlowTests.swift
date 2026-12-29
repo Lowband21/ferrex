@@ -679,7 +679,7 @@ final class CatalogFlowTests: XCTestCase {
                                   body: try JSONSerialization.data(withJSONObject: json))
         }
 
-        for (film, profile) in [(true, false), (false, false), (false, true)] {
+        for (film, profile) in [(true, false), (true, true), (false, false), (false, true)] {
             let fixture = CorpusDataFixture()
             await fixture.ready()
             fixture.data.makeRequestID = { LibraryFixtures.id(0xbeef) }
@@ -697,7 +697,7 @@ final class CatalogFlowTests: XCTestCase {
             let choice: [String: Any] = ["edition": edition, "rendition": rendition, "content": "video",
                                          "available": true, "whole_file": true]
             let controls: [String: Any] = ["create": false, "scan": false, "owned": [String](),
-                                           "anime_profiles": profile ? [shows] : []]
+                                           "anime_profiles": profile ? [library] : []]
             fixture.json.answer(base + "libraries", try reply(["access": access, "controls": controls, "libraries": folders]))
             fixture.json.answer(base + "page", try reply(["library": library, "revision": 1, "entries": [summary]]))
             fixture.json.answer(base + "detail", try reply(["summary": summary, "renditions": [choice],
@@ -742,12 +742,12 @@ final class CatalogFlowTests: XCTestCase {
             }
             await browser.act(.refresh, shown: browser.screen.visit)
             XCTAssertTrue(browser.browseLibraries.isEmpty)
-            XCTAssertNil(browser.seriesProfile(films))
+            XCTAssertNil(browser.animeProfile(film ? shows : films))
             if profile {
-                await browser.select(try XCTUnwrap(browser.seriesProfile(shows)))
-                XCTAssertEqual(browser.selected?.id, shows)
+                await browser.select(try XCTUnwrap(browser.animeProfile(library)))
+                XCTAssertEqual(browser.selected?.id, library)
             } else {
-                XCTAssertNil(browser.seriesProfile(shows))
+                XCTAssertNil(browser.animeProfile(library))
                 await browser.act(.go(.titles(library: library)), shown: browser.screen.visit)
             }
             let selected = try XCTUnwrap(browser.screen.page?.titles.first)

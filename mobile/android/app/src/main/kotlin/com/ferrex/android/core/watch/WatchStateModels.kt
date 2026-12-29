@@ -128,6 +128,7 @@ data class WatchSeriesStatus(
     val seasons: Map<Int, WatchSeasonStatus>,
     val nextEpisode: WatchNextEpisode?,
     val pendingMutation: Boolean = false,
+    val localSeriesId: String? = null,
 ) {
     val progressRatio: Float = if (totalEpisodes > 0) (watched.toFloat() / totalEpisodes.toFloat()).coerceIn(0f, 1f) else 0f
     val isCompleted: Boolean = totalEpisodes > 0 && watched >= totalEpisodes
@@ -186,9 +187,13 @@ data class WatchRepositoryState(
     val nextEpisodes: Map<Long, WatchNextEpisode?> = emptyMap(),
     val lastError: String? = null,
     val parentResume: WatchParentResumeRead? = null,
+    val localSeries: Map<String, WatchSeriesStatus> = emptyMap(),
 ) {
     fun mediaProgress(mediaId: String?): WatchMediaProgress? = mediaId?.let { media[it] }
-    fun seriesStatus(tmdbSeriesId: Long?): WatchSeriesStatus? = tmdbSeriesId?.let { series[it] }
+    fun seriesStatus(tmdbSeriesId: Long?): WatchSeriesStatus? = tmdbSeriesId?.takeIf { it > 0 }?.let { series[it] }
+    fun seriesStatus(tmdbSeriesId: Long?, seriesId: String?): WatchSeriesStatus? =
+        if (tmdbSeriesId != null && tmdbSeriesId > 0) series[tmdbSeriesId]
+        else seriesId?.let { localSeries[it.lowercase()] }
 }
 
 data class WatchStateInvalidation(
@@ -211,6 +216,7 @@ interface WatchStateTransport {
     suspend fun fetchMediaProgress(mediaId: String): ApiResult<WatchMediaProgress?>
     suspend fun fetchWatchState(): ApiResult<WatchStateSnapshot>
     suspend fun fetchSeriesWatchStatus(tmdbSeriesId: Long): ApiResult<WatchSeriesStatus>
+    suspend fun fetchLocalSeriesWatchStatus(seriesId: String): ApiResult<WatchSeriesStatus> = ApiResult.EmptyBody
     suspend fun fetchSeriesNextEpisode(tmdbSeriesId: Long): ApiResult<WatchNextEpisode?>
     suspend fun clearProgress(mediaId: String): ApiResult<Unit>
     suspend fun markMovieWatched(mediaId: String, watched: Boolean): ApiResult<Unit>
@@ -247,8 +253,9 @@ class WatchRepository(
     private var parentSequence = 0L
     private val mediaReads = mutableMapOf<String, Long>()
     private val seriesReads = mutableMapOf<Long, Long>()
+    private val localReads = mutableMapOf<String, Long>()
     private fun clearFacts() = synchronized(readLock) {
-        authorityEpoch.incrementAndGet(); parentSequence++; mediaReads.clear(); seriesReads.clear(); _state.value = WatchRepositoryState()
+        authorityEpoch.incrementAndGet(); parentSequence++; mediaReads.clear(); seriesReads.clear(); localReads.clear(); _state.value = WatchRepositoryState()
     }
     fun clearResidentAuthority() {
         bulkWatch.invalidate(); clearFacts(); globalOwner?.invalidateResident()
@@ -369,6 +376,40 @@ class WatchRepository(
                 synchronized(readLock) { publish(epoch, _state.value.copy(media = _state.value.media + merged, lastError = null)) }
             }
             else -> synchronized(readLock) { publish(epoch, _state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch state"))) }
+        }
+    }
+
+    suspend fun refreshSeriesCopy(seriesId: String, provider: Long?, stillCurrent: () -> Boolean): WatchRepositoryState {
+        if (provider != null && provider > 0) return refreshSeries(provider, stillCurrent)
+        val key = runCatching { java.util.UUID.fromString(seriesId).toString() }.getOrNull()
+            ?.takeIf { it.equals(seriesId, true) } ?: return state.value
+        // Bind the read to the initiating account before dispatch can suspend.
+        val epoch = authorityEpoch.get()
+        return withContext(ioDispatcher) {
+            val token = synchronized(readLock) {
+                if (authorityEpoch.get() != epoch || !stillCurrent()) return@withContext _state.value
+                (++readSequence).also { localReads[key] = it }
+            }
+            try {
+                val result = transport.fetchLocalSeriesWatchStatus(key)
+                synchronized(readLock) {
+                    if (authorityEpoch.get() != epoch || localReads[key] != token || !stillCurrent()) return@synchronized _state.value
+                    val before = _state.value
+                    val after = when (result) {
+                        is ApiResult.Success -> {
+                            val status = result.data
+                            if (status.tmdbSeriesId == 0L && status.localSeriesId.equals(key, true) &&
+                                status.nextEpisode?.key?.tmdbSeriesId?.let { it != 0L } != true
+                            ) before.copy(localSeries = before.localSeries + (key to status), lastError = null)
+                            else before.copy(lastError = "Series watch identity changed")
+                        }
+                        else -> before.copy(lastError = result.messageOrFallback("Unable to refresh series watch state"))
+                    }
+                    publish(epoch, after)
+                }
+            } finally {
+                synchronized(readLock) { if (localReads[key] == token) localReads.remove(key) }
+            }
         }
     }
 

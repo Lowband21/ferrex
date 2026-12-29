@@ -1,0 +1,119 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT file.library_id, file.file_path, film.id AS media_id,\n                   film.tmdb_id AS \"tmdb_id!\", about.title, about.original_title,\n                   about.release_date, about.runtime, about.poster_path,\n                   about.backdrop_path, about.vote_count, about.imdb_id,\n                   (\n                       SELECT whole.payload->>'original_language'\n                       FROM media_metadata_snapshots whole\n                       WHERE whole.media_kind = 'movie'\n                         AND whole.media_id = film.id\n                   ) AS language,\n                   ARRAY(\n                       SELECT other.title\n                       FROM movie_alternative_titles other\n                       WHERE other.movie_id = film.id\n                       UNION\n                       SELECT other.title\n                       FROM movie_translations other\n                       WHERE other.movie_id = film.id AND other.title <> ''\n                   ) AS \"other_names!\",\n                   ARRAY(\n                       SELECT language.iso_639_1\n                       FROM movie_spoken_languages language\n                       WHERE language.movie_id = film.id\n                         AND language.iso_639_1 IS NOT NULL\n                   ) AS \"spoken!\",\n                   ARRAY(\n                       SELECT DISTINCT person.name\n                       FROM movie_crew crew\n                       JOIN persons person ON person.id = crew.person_id\n                       WHERE crew.movie_id = film.id AND crew.job = 'Director'\n                   ) AS \"by!\",\n                   NOT EXISTS (\n                       SELECT 1\n                       FROM unnest(library.paths) AS root(path)\n                       WHERE rtrim(root.path, '/')\n                           = regexp_replace(file.file_path, '/[^/]*$', '')\n                   ) AS \"own_folder!\"\n            FROM media_files file\n            JOIN movie_references film ON film.id = file.media_id\n            JOIN movie_metadata about ON about.movie_id = film.id\n            JOIN libraries library ON library.id = file.library_id\n            WHERE file.media_type = 'movie'\n              AND file.is_available\n              AND file.file_path > $1\n              AND film.tmdb_id > 0\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM ferrex.match_decisions known\n                  WHERE known.id\n                      = ferrex.place_id(file.library_id, file.file_path)\n              )\n            ORDER BY file.file_path\n            LIMIT $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "file_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "tmdb_id!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "original_title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "release_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "runtime",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "poster_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "backdrop_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "vote_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "imdb_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "language",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "other_names!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 14,
+        "name": "spoken!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 15,
+        "name": "by!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 16,
+        "name": "own_folder!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "1ea0049d79c1f16cc1980809e4f2b2fee3a05b709b5b902c8bfe3ffff9922aee"
+}

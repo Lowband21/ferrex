@@ -1,0 +1,98 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT library_id AS library, place, verdict, subject, tmdb_id, title,\n                CASE WHEN verdict='local' THEN before END AS local_proposal,\n                year, says, file_size, file_modified, was, decided_by,\n                decided_at\n         FROM ferrex.match_verdicts\n         ORDER BY library_id, place",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "place",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "verdict",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "local_proposal",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "says",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "file_size",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "file_modified",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "was",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "decided_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "decided_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "2d50b0a74bc67f0a5929722ff2ef6e8c1cd4616219e75c89b46a7e3170bb6f29"
+}

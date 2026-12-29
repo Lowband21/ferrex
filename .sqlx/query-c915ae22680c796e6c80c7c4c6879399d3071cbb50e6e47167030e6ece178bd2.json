@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM movie_references m JOIN media_files f ON f.id=m.file_id WHERE m.id=$1 AND m.library_id=ANY($2::uuid[]) AND (m.tmdb_id>0 OR m.local_watch_id>0) AND f.library_id=m.library_id AND f.media_id=m.id AND f.media_type='movie' AND f.is_available) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c915ae22680c796e6c80c7c4c6879399d3071cbb50e6e47167030e6ece178bd2"
+}

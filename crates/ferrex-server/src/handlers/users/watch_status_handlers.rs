@@ -92,39 +92,6 @@ async fn mark_system_discovery_watch_state_stale(
         })
 }
 
-async fn resolve_episode_key_for_logical_media(
-    state: &AppState,
-    logical_media_id: Uuid,
-) -> Result<EpisodeKey, (StatusCode, String)> {
-    let postgres = state.postgres();
-    let row = sqlx::query!(
-        r#"
-        SELECT tmdb_series_id, season_number, episode_number
-        FROM episode_references
-        WHERE id = $1
-        "#,
-        logical_media_id
-    )
-    .fetch_optional(postgres.pool())
-    .await
-    .map_err(|e| watch_internal("Failed to resolve episode identity", e))?
-    .ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Unable to resolve logical episode {} to an episode identity",
-                logical_media_id
-            ),
-        )
-    })?;
-
-    Ok(EpisodeKey {
-        tmdb_series_id: row.tmdb_series_id as u64,
-        season_number: row.season_number as u16,
-        episode_number: row.episode_number as u16,
-    })
-}
-
 /// Update watch progress for a media item
 ///
 /// Updates the user's viewing progress for a specific media item.
@@ -328,9 +295,6 @@ pub async fn mark_episode_watched_handler(
         VideoMediaType::Episode,
         "episode watched",
     )?;
-    let _episode_key =
-        resolve_episode_key_for_logical_media(&state, target.logical_media_id)
-            .await?;
 
     state
         .unit_of_work()
@@ -361,9 +325,6 @@ pub async fn mark_episode_unwatched_handler(
         VideoMediaType::Episode,
         "episode unwatched",
     )?;
-    let _episode_key =
-        resolve_episode_key_for_logical_media(&state, target.logical_media_id)
-            .await?;
 
     state
         .unit_of_work()
@@ -527,19 +488,38 @@ pub async fn is_completed_handler(
     Ok(Json(is_completed))
 }
 
+/// A numeric selector keeps the cross-library TMDB behavior. A UUID
+/// addresses one permitted library copy, including an offline match.
+async fn series_status(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    series: &str,
+) -> Result<SeriesWatchStatus, (StatusCode, String)> {
+    let work = state.unit_of_work();
+    if let Ok(provider) = series.parse::<u64>() {
+        work.watch_status
+            .get_series_watch_status_authorized(corpus, provider)
+            .await
+            .map_err(progress_write_error)
+    } else {
+        let id = Uuid::parse_str(series).map_err(|_| {
+            (StatusCode::BAD_REQUEST, "Invalid series".to_owned())
+        })?;
+        work.watch_status
+            .series_watch_by_id(corpus, id)
+            .await
+            .map_err(progress_write_error)
+    }
+}
+
 /// Get series watch state (identity-based aggregation)
 pub async fn get_series_watch_state_handler(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
-    Path(tmdb_series_id): Path<u64>,
+    Path(series): Path<String>,
 ) -> Result<Json<ApiResponse<SeriesWatchStatus>>, (StatusCode, String)> {
-    let status = state
-        .unit_of_work()
-        .watch_status
-        .get_series_watch_status_authorized(&corpus, tmdb_series_id)
-        .await
-        .map_err(progress_write_error)?;
+    let status = series_status(&state, &corpus, &series).await?;
     Ok(Json(ApiResponse::success(status)))
 }
 
@@ -548,14 +528,9 @@ pub async fn get_season_watch_state_handler(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
-    Path((tmdb_series_id, season_number)): Path<(u64, u16)>,
+    Path((series, season_number)): Path<(String, u16)>,
 ) -> Result<Json<ApiResponse<SeasonWatchStatus>>, (StatusCode, String)> {
-    let status = state
-        .unit_of_work()
-        .watch_status
-        .get_series_watch_status_authorized(&corpus, tmdb_series_id)
-        .await
-        .map_err(progress_write_error)?;
+    let status = series_status(&state, &corpus, &series).await?;
     let season = status
         .seasons
         .get(&season_number)
@@ -569,14 +544,9 @@ pub async fn get_series_next_episode_handler(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
-    Path(tmdb_series_id): Path<u64>,
+    Path(series): Path<String>,
 ) -> Result<Json<ApiResponse<Option<NextEpisode>>>, (StatusCode, String)> {
-    let next = state
-        .unit_of_work()
-        .watch_status
-        .get_series_watch_status_authorized(&corpus, tmdb_series_id)
-        .await
-        .map_err(progress_write_error)?;
+    let next = series_status(&state, &corpus, &series).await?;
     Ok(Json(ApiResponse::success(next.next_episode)))
 }
 
@@ -635,7 +605,10 @@ pub async fn watch_command_handler(
 }
 /// A failed cache invalidation cannot change an already committed command into
 /// a rejected write. The watch sequence also invalidates indexed readers.
-async fn stale_after_identified_commit(state: &AppState, owner: Uuid) {
+pub(in crate::handlers) async fn stale_after_identified_commit(
+    state: &AppState,
+    owner: Uuid,
+) {
     if let Err((_, detail)) =
         mark_system_discovery_watch_state_stale(state, owner).await
     {

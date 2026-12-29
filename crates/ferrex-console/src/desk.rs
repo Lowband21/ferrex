@@ -256,12 +256,16 @@ pub enum Message {
     Pick(String),
     /// Adds one to those that are decided about together, or takes it out.
     Also(String),
+    /// Select other visible local proposals for this series or library.
+    PickRelated,
     /// Chooses a title for it, by its number.
     ChooseTitle(u64),
     /// Something was typed into the search for another title.
     TypeTitle(String),
     /// Searches for it.
     FindTitle,
+    /// Compare the publisher's proposed release with a managed Shoko file.
+    CompareShoko,
     /// Decides about everything that is picked.
     Decide(Verdict),
     /// Shows what one person changed, by what they sign in as, or everybody.
@@ -697,7 +701,10 @@ impl Desk {
             Message::FillLibrary(kind, folder) => {
                 let mut requests = self.open(Page::Libraries);
                 requests.extend(self.write_library(None));
-                self.library = Some(libraries::Draft::with(kind, folder));
+                self.library = Some(
+                    libraries::Draft::with(kind, folder)
+                        .presets(self.console.libraries.as_ref()),
+                );
                 requests
             }
             // It would take the place of what can be seen only once.
@@ -767,9 +774,11 @@ impl Desk {
             Message::OlderReview => self.console.review.go_back(),
             Message::Pick(id) => self.console.review.pick(id),
             Message::Also(id) => self.console.review.also(id),
+            Message::PickRelated => self.console.review.pick_related(),
             Message::ChooseTitle(tmdb) => self.console.review.choose(tmdb),
             Message::TypeTitle(text) => self.console.review.type_find(text),
             Message::FindTitle => self.console.review.search(),
+            Message::CompareShoko => self.console.review.compare_shoko(),
             Message::Decide(verdict) => self.console.review.decide(verdict),
             Message::ChangesOf(person) => {
                 self.subject = None;
@@ -1490,7 +1499,10 @@ impl Desk {
         let Some(id) = id else {
             // The new one lies where another was explained.
             self.subject = None;
-            self.library = Some(libraries::Draft::new());
+            self.library = Some(
+                libraries::Draft::new()
+                    .presets(self.console.libraries.as_ref()),
+            );
             // Nobody knows by heart where the folders are.
             return look_into(None, false);
         };

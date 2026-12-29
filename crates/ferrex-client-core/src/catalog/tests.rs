@@ -1061,3 +1061,74 @@ fn catalog_version_change_only_transfers_a_matching_music_occurrence() {
     );
     assert!(legacy.claim_move(&grant(), &video).unwrap().is_none());
 }
+
+#[test]
+fn catalog_profile_transfer_is_explicit_and_bound_to_the_default_cut() {
+    for (family, kind) in [("movies", "film.movie"), ("tvshows", "tv.episode")]
+    {
+        let mut s = session(family);
+        let current = grant();
+        let call = s
+            .detail(&CatalogTarget {
+                library: uid(3),
+                item: uid(4),
+            })
+            .unwrap();
+        let payload = answer(json!({
+            "summary":title(kind),"orderings":[],"credits":[],"more_credits":false,
+            "artwork":[],"renditions":[{"edition":uid(4),"rendition":uid(6),"content":"audio_video","available":true,"whole_file":true}]
+        }));
+        let CatalogData::Detail(mut detail) =
+            call.decode(&current, 1, 200, None, &payload).unwrap().data
+        else {
+            panic!()
+        };
+        s.controls = Some(LibraryControls {
+            offline_days: 7,
+            ..Default::default()
+        });
+        assert!(s.for_download(&detail).is_err());
+        s.controls.as_mut().unwrap().anime_profiles =
+            vec![LibraryId(Uuid::from_u128(3))];
+        // A server with profile ordering and Music downloads may still
+        // only know about regular online playback for a film.
+        assert!(s.for_download(&detail).is_err());
+        s.controls.as_mut().unwrap().profile_downloads = true;
+        let online = s.play(&detail, None).unwrap();
+        assert_eq!(online.request(&current).unwrap().path, route::OPEN);
+        let transfer = s.for_download(&detail).unwrap();
+        assert_eq!(
+            transfer.request(&current).unwrap().path,
+            route::PROFILE_OPEN
+        );
+        let mut value = manifest(kind, "audio_video", "video");
+        value["manifest"]["edition"] = json!(uid(4));
+        value["manifest"]["parts"][0] = json!({"id":uid(6),"asset":uid(6),"asset_revision":7,
+            "duration_ms":3600000,"extent":{"kind":"whole"}});
+        assert!(
+            online
+                .decode(&current, 1, 200, None, &answer(value.clone()))
+                .is_err()
+        );
+        let plan = opened(&transfer, value.clone());
+        let source = plan.resource(&current, &uid(6), 1).unwrap();
+        assert!(source.path.ends_with("/offline"));
+        assert!(plan.video_selection(&current).is_err());
+        let permit =
+            s.download(&current, &plan, &detail, &uid(13), 10).unwrap();
+        assert_eq!(
+            permit.request(&current).unwrap().path,
+            route::PROFILE_PERMIT
+        );
+        value["delivery"] = json!("film_ticket");
+        value["lease"] = Value::Null;
+        assert!(
+            transfer
+                .decode(&current, 1, 200, None, &answer(value))
+                .is_err()
+        );
+        detail.choices[0].whole_file = false;
+        assert!(s.for_download(&detail).is_err());
+        assert!(s.play(&detail, None).is_ok());
+    }
+}

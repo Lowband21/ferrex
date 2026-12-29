@@ -13,16 +13,20 @@ use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
+pub(super) mod comparison;
 mod musicbrainz;
 #[cfg(target_os = "linux")]
 mod sequences;
 mod shoko;
+mod tmdb;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profiles {
     #[serde(default)]
     shoko: Option<shoko::Profile>,
+    #[serde(default)]
+    tmdb: Option<tmdb::Profile>,
     #[serde(default)]
     musicbrainz: Option<musicbrainz::Profile>,
 }
@@ -32,8 +36,24 @@ enum Service {
     MusicBrainz(musicbrainz::Profile),
 }
 
+fn client() -> reqwest::Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(4))
+        .build()
+}
+
 impl Service {
-    fn configured(state: &AppState, library: Uuid) -> Option<Self> {
+    fn configured(state: &AppState, library: Uuid) -> (Option<Self>, bool) {
+        Self::profiles(state, library).unwrap_or_default()
+    }
+
+    fn profiles(
+        state: &AppState,
+        library: Uuid,
+    ) -> Option<(Option<Self>, bool)> {
         let raw = state
             .config()
             .settings
@@ -49,9 +69,15 @@ impl Service {
         let music = config
             .musicbrainz
             .filter(|p| features.music && p.enabled(library));
+        let tmdb = features.anime
+            && config.tmdb.is_some_and(|p| p.enabled(library))
+            && state.discovery_tmdb().is_some();
         match (shoko, music) {
-            (Some(provider), None) => Some(Self::Shoko(provider)),
-            (None, Some(provider)) => Some(Self::MusicBrainz(provider)),
+            (Some(provider), None) => Some((Some(Self::Shoko(provider)), tmdb)),
+            (None, Some(provider)) if !tmdb => {
+                Some((Some(Self::MusicBrainz(provider)), false))
+            }
+            (None, None) => Some((None, tmdb)),
             _ => None,
         }
     }
@@ -68,13 +94,7 @@ impl Service {
         library: Uuid,
         inputs: &[ReviewInput],
     ) -> Vec<SuggestedCorrection> {
-        let Ok(client) = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(4))
-            .build()
-        else {
+        let Ok(client) = client() else {
             return vec![];
         };
         let mut results = vec![];
@@ -86,7 +106,8 @@ impl Service {
             let fetch = async {
                 match self {
                     Self::Shoko(p)
-                        if item.family == LibraryFamily::MixedVideo =>
+                        if item.family == LibraryFamily::MixedVideo
+                            && item.release.is_some() =>
                     {
                         p.lookup(&client, library, item, &mut cache).await
                     }
@@ -155,9 +176,63 @@ pub(super) async fn review(
     corpus: &AuthorizedCorpus,
     mut request: ReviewLocalRequest,
 ) -> Result<LocalReviewPage> {
-    let provider = Service::configured(state, request.library);
+    let (provider, tmdb) = Service::configured(state, request.library);
     let mut matches = vec![];
-    let mut source = provider.as_ref().map(Service::source);
+    let mut choices = vec![];
+    let mut issue = None;
+    let mut source = match (provider.as_ref().map(Service::source), tmdb) {
+        (Some(LookupSource::Shoko), true) => Some(LookupSource::ShokoAndTmdb),
+        (None, true) => Some(LookupSource::Tmdb),
+        (service, _) => service,
+    };
+    if let ReviewLocal::Revise {
+        targets,
+        revision,
+        commit,
+    } = &mut request.action
+        && matches!(
+            revision,
+            LocalRevision::CheckTmdb { .. } | LocalRevision::BrowseTmdb { .. }
+        )
+    {
+        let service = state
+            .discovery_tmdb()
+            .filter(|_| tmdb && !*commit)
+            .ok_or_else(|| {
+                MediaError::InvalidMedia("Metadata lookup unavailable".into())
+            })?;
+        let sources =
+            repo.review_inputs(corpus, request.library, targets).await?;
+        let limit = Duration::from_secs(15);
+        match revision {
+            LocalRevision::BrowseTmdb { query } => {
+                match tokio::time::timeout(
+                    limit,
+                    tmdb::choices(&service, &sources, query),
+                )
+                .await
+                {
+                    Ok(Ok(hits)) => choices = hits,
+                    Ok(Err(reason)) => issue = Some(reason),
+                    Err(_) => issue = Some(TmdbIssue::Timeout),
+                }
+            }
+            LocalRevision::CheckTmdb { query, group } => {
+                match tokio::time::timeout(
+                    limit,
+                    tmdb::lookup(&service, &sources, query, group.as_deref()),
+                )
+                .await
+                {
+                    Ok(Ok(hits)) => matches = hits,
+                    Ok(Err(reason)) => issue = Some(reason),
+                    Err(_) => issue = Some(TmdbIssue::Timeout),
+                }
+            }
+            _ => unreachable!(),
+        }
+        *revision = LocalRevision::Matched(matches.clone());
+    }
     if let ReviewLocal::Revise {
         targets,
         revision,
@@ -209,5 +284,7 @@ pub(super) async fn review(
     let mut page = repo.review_local(corpus, &request).await?;
     page.source = source;
     page.suggestions = matches;
+    page.choices = choices;
+    page.tmdb_issue = issue;
     Ok(page)
 }

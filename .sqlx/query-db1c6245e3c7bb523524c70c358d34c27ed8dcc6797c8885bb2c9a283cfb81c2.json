@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT jsonb_build_array(w.revision,g.revision,p.position,p.duration,p.updated_at,\n                   c.completed_at,o.position,o.duration,o.is_completed,o.last_watched)\n                   AS \"stamp!\",\n             (CASE WHEN o.is_completed THEN NULL ELSE coalesce(o.position,p.position) END)::double precision AS \"position?\"\n           FROM (SELECT $1::uuid AS account, $2::uuid AS item, $3::text AS key) a\n           LEFT JOIN ferrex.watch_ordinary_mutations w ON w.owner_id=a.account AND w.canonical_media_key=a.key\n           LEFT JOIN ferrex.user_global_watch_state g ON g.owner_id=a.account AND g.canonical_media_key=a.key\n           LEFT JOIN ferrex.user_watch_progress p ON p.user_id=a.account AND p.media_uuid=a.item\n           LEFT JOIN ferrex.user_completed_media c ON c.user_id=a.account AND c.media_uuid=a.item\n           LEFT JOIN ferrex.episode_references e ON e.id=a.item\n           LEFT JOIN ferrex.user_episode_state o ON o.user_id=a.account AND o.tmdb_series_id=e.tmdb_series_id\n                AND o.season_number=e.season_number AND o.episode_number=e.episode_number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stamp!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "position?",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "db1c6245e3c7bb523524c70c358d34c27ed8dcc6797c8885bb2c9a283cfb81c2"
+}

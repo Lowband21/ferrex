@@ -396,7 +396,7 @@ async fn held(tx: &mut Tx<'_>, series: Uuid) -> Result<Vec<Held>> {
                        = file.file_path AS "is_leaving!",
                file.media_id = episode.id AS "is_first!",
                copy.source AS "source?",
-               COALESCE(about.tmdb_id = 0, false) AS "is_local!"
+               (about.episode_id IS NOT NULL AND coalesce(about.tmdb_id,0)=0) AS "is_local!"
         FROM ferrex.episode_references episode
         CROSS JOIN LATERAL (
             SELECT member.file_id, member.source
@@ -824,6 +824,10 @@ pub(crate) async fn take_over(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(changed)?;
+    if known.tmdb_id == 0 {
+        // A local title has no provider aliases to carry between libraries.
+        return Err(changed());
+    }
     let old = Was {
         id: series,
         tmdb_id: known.tmdb_id.unsigned_abs(),

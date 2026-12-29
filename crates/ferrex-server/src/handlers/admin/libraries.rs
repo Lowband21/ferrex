@@ -78,10 +78,10 @@ pub async fn add(
         state.needs().soon();
         return read(State(state), Extension(user)).await;
     }
-    if wanted.anime.is_some() {
-        return Err(AppError::bad_request(
-            "Choose Anime matching after adding the library",
-        ));
+    if wanted.anime.is_some()
+        && !crate::infra::config::catalog_features(state.config()).anime
+    {
+        return Err(AppError::not_found("Anime matching is unavailable"));
     }
     let paths = checked(&state, &corpus, &wanted, None).await?;
     let now = Utc::now();
@@ -113,7 +113,7 @@ pub async fn add(
         by = user.display_name,
         "adding a library"
     );
-    add_library(&state, &author, library, scan).await?;
+    add_library(&state, &author, library, scan, wanted.anime).await?;
     state.needs().soon();
     read(State(state), Extension(user)).await
 }

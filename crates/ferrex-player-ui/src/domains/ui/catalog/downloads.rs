@@ -29,6 +29,9 @@ pub(super) struct Device {
     page: u32,
     more: bool,
     rows: Vec<Entry>,
+    reserved_bytes: u64,
+    limit_gib: u16,
+    limits_gib: Vec<u16>,
     lists: Vec<offline::CatalogLocalList>,
     list: Option<String>,
     next: std::collections::VecDeque<String>,
@@ -52,6 +55,8 @@ pub enum Event {
     Lyrics(u64, u32, LyricAction),
     Toggle,
     Page(u32),
+    Limit(u16),
+    LimitSaved(bool),
     Cancel,
     Open(u32, String),
     List(Option<String>),
@@ -114,6 +119,7 @@ impl Device {
             || self.notice.is_some()
             || self.saving.is_some()
             || !self.rows.is_empty()
+            || !self.limits_gib.is_empty()
     }
     pub(super) fn ticking(&self) -> bool {
         self.reader.is_some() || self.shown || self.saving.is_some()
@@ -210,12 +216,9 @@ enum Selection {
 }
 
 pub(super) fn download(state: &mut State) -> Task<DomainMessage> {
-    let Some(s) = state
-        .catalog
-        .surface
-        .as_ref()
-        .filter(|s| s.current(state) && s.is_collection())
-    else {
+    let Some(s) = state.catalog.surface.as_ref().filter(|s| {
+        s.current(state) && (s.is_collection() || s.video_profile())
+    }) else {
         return Task::none();
     };
     if s.lists.visible {
@@ -364,6 +367,35 @@ pub(super) fn handle(
             }
         }
         Event::Toggle => return done(toggle(state)),
+        Event::Limit(gib)
+            if !d.busy
+                && d.saving.is_none()
+                && d.reader.is_none()
+                && d.limits_gib.contains(&gib)
+                && gib != d.limit_gib =>
+        {
+            let Some(store) = d.store.clone() else {
+                return none();
+            };
+            d.busy = true;
+            return done(Task::perform(
+                async move {
+                    access(&store, move |s| s.set_limit(gib)).await.is_some()
+                },
+                move |ok| event(stamp, Event::LimitSaved(ok)),
+            ));
+        }
+        Event::LimitSaved(ok) => {
+            d.busy = false;
+            d.notice = if ok {
+                None
+            } else {
+                Some(
+                    "Could not change the download limit. Check the space reserved for saved items.",
+                )
+            };
+            return done(refresh(state));
+        }
         Event::List(list) if !d.busy => {
             d.list = list;
             d.page = 0;
@@ -392,6 +424,9 @@ pub(super) fn handle(
             d.busy = false;
             if let Some(page) = entries {
                 d.lists = page.lists.clone();
+                d.reserved_bytes = page.reserved_bytes;
+                d.limit_gib = (page.limit_bytes >> 30) as u16;
+                d.limits_gib = page.limits_gib.clone();
                 d.list = page.selected.clone();
                 d.more = page.rows.len() > 50;
                 d.rows = page.rows.iter().take(50).cloned().collect();
@@ -496,7 +531,7 @@ pub(super) fn handle(
             } else if store.is_none() {
                 "Downloads require automatic sign-in and secure storage on this device."
             } else {
-                "Download interrupted. Check access and free space, then continue."
+                "Download interrupted. Check access, free space and the download limit."
             });
             if let Some(store) = store {
                 d.store = Some(store);

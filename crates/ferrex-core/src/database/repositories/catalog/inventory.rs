@@ -15,11 +15,20 @@ mod corrections;
 pub use corrections::ReviewInput;
 mod cues;
 mod grouping;
+mod pending;
 mod playlists;
 mod publish;
 mod retag;
 mod slices;
 mod summaries;
+
+enum Publication {
+    Published,
+    Unchanged,
+    AwaitingReview,
+    Invalid,
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -96,6 +105,10 @@ impl PostgresCatalogRepository {
             r#"SELECT a.relative_path AS "path!" FROM ferrex.catalog_local_bindings b
                JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
               WHERE b.library_id=$1 AND a.root_path=$2 AND b.dependencies && $3
+              UNION
+             SELECT a.relative_path FROM ferrex.catalog_anime_proposals p
+               JOIN ferrex.catalog_assets a ON a.library_id=p.library_id AND a.id=p.asset_id
+              WHERE p.library_id=$1 AND a.root_path=$2 AND p.dependencies && $3
               UNION
              SELECT a.relative_path FROM ferrex.catalog_assets a
                JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id
@@ -401,7 +414,7 @@ impl PostgresCatalogRepository {
             }
         } else if let Some(item) = result.item {
             let content = facts.ok_or_else(invalid)?.content;
-            if Self::publish_local(
+            match Self::publish_local(
                 &mut tx,
                 run.library,
                 asset,
@@ -409,12 +422,18 @@ impl PostgresCatalogRepository {
                 content,
                 item,
                 previous,
+                None,
             )
             .await?
             {
-                report.published += 1;
-            } else {
-                report.unchanged += 1;
+                Publication::Published => report.published += 1,
+                Publication::Unchanged => report.unchanged += 1,
+                Publication::AwaitingReview => report.awaiting_review += 1,
+                Publication::Invalid => {
+                    report.quarantined += 1;
+                    tx.commit().await?;
+                    return Ok(());
+                }
             }
             if issue.is_some() {
                 report.warnings += 1;

@@ -115,8 +115,14 @@ impl Field {
 #[derive(Clone, Debug)]
 pub enum Action {
     Query(String),
+    TmdbTitle(String),
+    EpisodeGroup(String),
+    CheckTmdb,
+    BrowseTmdb,
+    UseTmdb(usize),
     Find,
     Edited,
+    Awaiting,
     Next,
     Select(Uuid),
     All,
@@ -143,8 +149,14 @@ pub struct Editor {
     fields: BTreeMap<Field, String>,
     /// Current filename, title or credit filter.
     pub query: String,
+    /// Explicit lookup values stay separate from the local filename filter.
+    pub tmdb_title: String,
+    pub choices: Vec<ferrex_api_types::api::types::catalog::TmdbChoice>,
+    pub episode_group: String,
     /// Limit to files with overrides.
     pub edited: bool,
+    /// Search only releases that still need a decision.
+    pub awaiting: bool,
     /// Whether the current library uses music tags.
     pub music: bool,
     /// Outcome for this selection.
@@ -189,6 +201,27 @@ impl Editor {
         self.selected.len()
     }
     /// Confirmation can affect one recording at a time.
+    pub fn publishing(&self) -> bool {
+        !self.music
+            && self
+                .rows()
+                .iter()
+                .any(|row| self.picked(row.target.id) && row.awaiting_review)
+    }
+    pub fn apply_label(&self) -> &'static str {
+        if self.publishing() {
+            "Publish selection"
+        } else {
+            "Apply corrections"
+        }
+    }
+    pub fn preview_label(&self) -> &'static str {
+        if self.publishing() {
+            "Preview publication"
+        } else {
+            "Preview"
+        }
+    }
     pub fn retag_label(&self) -> Option<&'static str> {
         if !self.music || self.count() != 1 {
             return None;
@@ -204,13 +237,40 @@ impl Editor {
             "Preview keeping this recording’s history"
         })
     }
+    pub fn browse_label(&self) -> &'static str {
+        if self.tmdb_title.trim().starts_with("tv/") {
+            "Find episode orders"
+        } else {
+            "Find titles"
+        }
+    }
+
+    pub fn can_browse(&self) -> bool {
+        let query = self.tmdb_title.trim();
+        self.tmdb_enabled()
+            && self.count() > 0
+            && !query.is_empty()
+            && !query.starts_with("movie/")
+    }
+
+    pub fn tmdb_enabled(&self) -> bool {
+        !self.music
+            && self.page.as_ref().is_some_and(|page| {
+                matches!(
+                    page.source,
+                    Some(LookupSource::Tmdb | LookupSource::ShokoAndTmdb)
+                )
+            })
+    }
     /// Provider labels are only offered for the configured library.
     pub fn lookup(&self) -> Option<&'static str> {
         match self.page.as_ref()?.source? {
             LookupSource::MusicBrainz if self.music => {
                 Some("Check MusicBrainz")
             }
-            LookupSource::Shoko if !self.music => Some("Check Shoko"),
+            LookupSource::Shoko | LookupSource::ShokoAndTmdb if !self.music => {
+                Some("Check Shoko")
+            }
             _ => None,
         }
     }
@@ -330,8 +390,41 @@ impl Editor {
         if !matches!(action, Action::Apply) {
             self.preview = None;
         }
+        // A catalog result can only fill this form. It never grants an
+        // Apply action or changes the selected local files.
+        if let Action::UseTmdb(index) = &action {
+            if let Some(choice) = self.choices.get(*index)
+                && self.tmdb_enabled()
+            {
+                self.tmdb_title = choice.query.clone();
+                self.episode_group = choice.group.clone().unwrap_or_default();
+                self.notice = Some(format!(
+                    "{} selected. Check TMDB to preview the files.",
+                    choice.label
+                ));
+            }
+            self.choices.clear();
+            return vec![];
+        }
+        self.choices.clear();
         let operation = match action {
+            Action::UseTmdb(_) => return vec![],
             Action::Cancel => return vec![],
+            Action::TmdbTitle(text) => {
+                if self.tmdb_enabled() && text.len() <= 256 {
+                    if text != self.tmdb_title {
+                        self.episode_group.clear();
+                    }
+                    self.tmdb_title = text;
+                }
+                return vec![];
+            }
+            Action::EpisodeGroup(text) => {
+                if self.tmdb_enabled() && text.len() <= 64 {
+                    self.episode_group = text;
+                }
+                return vec![];
+            }
             Action::Query(text) => {
                 self.query = text;
                 return vec![];
@@ -367,7 +460,7 @@ impl Editor {
                 }
                 request
             }
-            Action::Find | Action::Next | Action::Edited => {
+            Action::Find | Action::Next | Action::Edited | Action::Awaiting => {
                 let after = if matches!(action, Action::Next) {
                     let Some(next) = self.page.as_ref().and_then(|p| p.next)
                     else {
@@ -379,22 +472,51 @@ impl Editor {
                 };
                 if matches!(action, Action::Edited) {
                     self.edited = !self.edited;
+                    self.awaiting = false;
+                } else if matches!(action, Action::Awaiting) {
+                    if self.music {
+                        return vec![];
+                    }
+                    self.awaiting = !self.awaiting;
+                    self.edited = false;
                 }
                 self.selected.clear();
                 self.fields.clear();
-                ReviewLocal::Find {
-                    query: self.query.clone(),
-                    after,
-                    edited: self.edited,
+                self.tmdb_title.clear();
+                self.episode_group.clear();
+                if self.awaiting {
+                    ReviewLocal::Awaiting {
+                        query: self.query.clone(),
+                        after,
+                    }
+                } else {
+                    ReviewLocal::Find {
+                        query: self.query.clone(),
+                        after,
+                        edited: self.edited,
+                    }
                 }
             }
             Action::Preview
             | Action::Lookup
+            | Action::CheckTmdb
+            | Action::BrowseTmdb
             | Action::DetectScenes
             | Action::Retag
             | Action::Undo
             | Action::Reset => {
-                if self.selected.is_empty() {
+                if self.selected.is_empty()
+                    || (self.publishing()
+                        && matches!(action, Action::Undo | Action::Reset))
+                {
+                    return vec![];
+                }
+                if self.publishing()
+                    && self.rows().iter().any(|row| {
+                        self.picked(row.target.id) && !row.awaiting_review
+                    })
+                {
+                    self.notice=Some("Review new releases separately from edits to published ones.".into());
                     return vec![];
                 }
                 let targets = self
@@ -421,10 +543,46 @@ impl Editor {
                         return vec![];
                     }
                     LocalRevision::DetectScenes
+                } else if matches!(action, Action::BrowseTmdb) {
+                    if !self.can_browse() {
+                        return vec![];
+                    }
+                    LocalRevision::BrowseTmdb {
+                        query: self.tmdb_title.trim().into(),
+                    }
+                } else if matches!(action, Action::CheckTmdb) {
+                    let title = self.tmdb_title.trim();
+                    let group = self.episode_group.trim();
+                    if !self.tmdb_enabled() || title.is_empty() {
+                        return vec![];
+                    }
+                    if !group.is_empty()
+                        && (group.len() != 24
+                            || !group.bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        self.notice=Some("Use the 24-character TMDB episode group ID or leave it blank for the usual seasons.".into());
+                        return vec![];
+                    }
+                    LocalRevision::CheckTmdb {
+                        query: title.to_owned(),
+                        group: (!group.is_empty()).then(|| group.to_string()),
+                    }
+                } else if matches!(action, Action::Preview)
+                    && self.tmdb_enabled()
+                    && (!self.tmdb_title.trim().is_empty()
+                        || !self.episode_group.trim().is_empty())
+                {
+                    self.notice=Some("Choose Check TMDB to preview that match. Clear the TMDB fields to preview local details instead.".into());
+                    return vec![];
                 } else if matches!(action, Action::Lookup)
                     && self.lookup().is_some()
                 {
                     LocalRevision::Lookup
+                } else if matches!(action, Action::Preview)
+                    && self.publishing()
+                    && self.fields.values().all(|value| value.trim().is_empty())
+                {
+                    LocalRevision::Publish
                 } else if let Some(patch) = self.changes() {
                     LocalRevision::Change(Box::new(patch))
                 } else {
@@ -479,7 +637,7 @@ impl Editor {
             }
         };
         match &action {
-            ReviewLocal::Find { .. } => {
+            ReviewLocal::Find { .. } | ReviewLocal::Awaiting { .. } => {
                 if page.entries.is_empty() {
                     self.notice = Some("No matching files. Check the filter and the latest scan.".into());
                 }
@@ -505,8 +663,49 @@ impl Editor {
                         Some("The selection changed. Reload the files.".into());
                     return;
                 }
+                if let Some(issue) = page.tmdb_issue {
+                    use ferrex_api_types::api::types::catalog::TmdbIssue::*;
+                    self.notice=Some(match issue {
+                        Selection=>"Choose one film or episodes of one series, up to four seasons. Check duplicate cuts separately.",
+                        Query=>"Enter a title, optionally followed by a year in parentheses, or use movie/123 or tv/123.",
+                        Title=>"More information is needed to identify the title. Choose Find titles to compare results, then select the right ID.",
+                        Order=>"The episode numbers need an order. Select a TV ID and choose Find episode orders, or correct the season and episode first.",
+                        Identity=>"The provider references disagree with these files or map more than one release to the same episode. Check them individually.",
+                        NotFound=>"TMDB could not find this ID, season or group. Check the title and episode order.",
+                        Credentials=>"TMDB refused the server key. Check the key in Metadata settings before trying again.",
+                        Throttled=>"TMDB is limiting requests. Wait before trying again.",
+                        Unavailable=>"TMDB could not be reached or returned an unreadable result. Try again later.",
+                        Timeout=>"TMDB took too long to respond. Try a smaller selection or try again later.",
+                    }.into());
+                    return;
+                }
+                if let LocalRevision::BrowseTmdb { query } = revision {
+                    if *commit
+                        || page.applied
+                        || !self.tmdb_enabled()
+                        || page.source
+                            != self.page.as_ref().and_then(|p| p.source)
+                        || !page.suggestions.is_empty()
+                        || page.choices.len() > 20
+                        || query != self.tmdb_title.trim()
+                    {
+                        self.notice=Some("Could not confirm these catalog results. Try again.".into());
+                        return;
+                    }
+                    let orders = query.starts_with("tv/");
+                    if page.choices.is_empty() {
+                        self.notice=Some(if orders{
+                            "No alternate order returned. For ordinary seasons, leave the group blank. You can also check the provider connection."
+                        }else{
+                            "No titles returned. Check the title, year or provider connection."
+                        }.into());
+                    }
+                    self.choices = page.choices;
+                    return;
+                }
                 let local = matches!(revision, LocalRevision::DetectScenes);
-                if (matches!(revision, LocalRevision::Lookup) || local)
+                let tmdb = matches!(revision, LocalRevision::CheckTmdb { .. });
+                if (matches!(revision, LocalRevision::Lookup) || tmdb || local)
                     && !commit
                 {
                     if local && page.source == Some(LookupSource::Analysing) {
@@ -514,11 +713,16 @@ impl Editor {
                         return;
                     }
                     let mut ids = BTreeSet::new();
+                    if page.suggestions.is_empty() && tmdb {
+                        self.notice=Some("No single TMDB match was verified. Check the connection, use a movie/ or tv/ ID and check the episode order. Select one film or episodes from a single series.".into());
+                        return;
+                    }
                     if page.suggestions.is_empty() {
                         self.notice=Some(if local {"No repeated opening or ending was confirmed. You can set markers on an individual episode."} else {"No verified match. Check the provider connection, identifiers and selected files."}.into());
                         return;
                     }
                     if page.source.is_none()
+                        || (tmdb && !self.tmdb_enabled())
                         || page.source
                             != if local {
                                 Some(LookupSource::Recurring)
@@ -576,8 +780,22 @@ impl Editor {
                             }
                         }
                     }
+                    self.tmdb_title.clear();
+                    self.episode_group.clear();
+                    if self.awaiting
+                        && let Some(current) = &mut self.page
+                    {
+                        current.entries.retain(|row| row.awaiting_review);
+                        self.selected.retain(|id| {
+                            current
+                                .entries
+                                .iter()
+                                .any(|row| row.target.id == *id)
+                        });
+                    }
                     self.fields.clear();
                     self.notice = Some(match revision{
+                        LocalRevision::Publish=>"Published the reviewed releases.",
                         LocalRevision::Retag{keep:true}=>"Confirmed. Scan the library to recheck and use this recording.",
                         LocalRevision::Retag{keep:false}=>"Confirmation withdrawn.",
                         _=>"Corrections saved. Original media files are unchanged.",
@@ -600,6 +818,8 @@ mod tests {
             applied: false,
             source: None,
             suggestions: vec![],
+            choices: vec![],
+            tmdb_issue: None,
             entries: vec![ReviewedLocal {
                 target: ReviewVersion { id, revision: 1 },
                 filename: "01.flac".into(),
@@ -607,11 +827,139 @@ mod tests {
                 current: "Track 1".into(),
                 proposed: None,
                 corrected: false,
+                awaiting_review: false,
                 undo: false,
                 retain_audio: None,
                 has_cover: false,
             }],
         }
+    }
+
+    #[test]
+    fn catalog_review_publishes_only_a_checked_release_selection() {
+        let mut editor = Editor::default();
+        let library = Uuid::from_u128(1);
+        editor.open(library, Kind::Anime);
+        let mut page = example(library, Uuid::from_u128(2));
+        page.entries[0].awaiting_review = true;
+        editor.hear(editor.serial, Ok(page.clone()));
+        editor.act(Action::Awaiting);
+        editor.hear(editor.serial, Ok(page.clone()));
+        editor.act(Action::All);
+        assert_eq!(editor.preview_label(), "Preview publication");
+        assert!(editor.act(Action::Apply).is_empty());
+        assert_eq!(editor.act(Action::Preview).len(), 1);
+        page.entries[0].proposed = Some("Publish · Episode".into());
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert_eq!(editor.apply_label(), "Publish selection");
+        let applied = editor.act(Action::Apply).remove(0);
+        let parsed: ReviewLocalRequest =
+            serde_json::from_str(applied.body.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            parsed.action,
+            ReviewLocal::Revise {
+                targets: vec![page.entries[0].target.clone()],
+                revision: LocalRevision::Publish,
+                commit: true
+            }
+        );
+        page.applied = true;
+        page.entries[0].awaiting_review = false;
+        page.entries[0].target.revision += 1;
+        editor.hear(editor.serial, Ok(page));
+        assert!(editor.rows().is_empty());
+        assert!(editor.act(Action::Apply).is_empty());
+    }
+
+    #[test]
+    fn catalog_review_tmdb_finishes_the_proposal_without_a_second_request() {
+        let mut editor = Editor::default();
+        let library = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        editor.open(library, Kind::Anime);
+        let mut page = example(library, first);
+        page.entries[0].awaiting_review = true;
+        page.source = Some(LookupSource::ShokoAndTmdb);
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert!(editor.tmdb_enabled());
+        assert_eq!(editor.lookup(), Some("Check Shoko"));
+        editor.act(Action::All);
+        editor.act(Action::Query("Local video file".into()));
+        assert!(editor.act(Action::CheckTmdb).is_empty());
+        editor.act(Action::TmdbTitle("Harbor".into()));
+        let mut pick = page.clone();
+        pick.entries[0].proposed = Some("Unchanged".into());
+        for group in [None, Some("abcdef012345abcdef012345".to_owned())] {
+            assert_eq!(
+                editor.browse_label(),
+                if group.is_some() {
+                    "Find episode orders"
+                } else {
+                    "Find titles"
+                }
+            );
+            let body = editor.act(Action::BrowseTmdb).remove(0).body.unwrap();
+            assert!(!body.contains("Local video file"));
+            pick.choices =
+                vec![ferrex_api_types::api::types::catalog::TmdbChoice {
+                    label: "Harbor".into(),
+                    query: "tv/41".into(),
+                    group: group.clone(),
+                }];
+            editor.hear(editor.serial, Ok(pick.clone()));
+            assert_eq!(editor.choices.len(), 1);
+            assert!(editor.act(Action::UseTmdb(0)).is_empty());
+            assert_eq!(editor.tmdb_title, "tv/41");
+            assert_eq!(editor.episode_group, group.unwrap_or_default());
+            assert!(editor.act(Action::Apply).is_empty());
+        }
+        editor.act(Action::TmdbTitle("tv/73".into()));
+        assert!(editor.episode_group.is_empty());
+        editor.act(Action::TmdbTitle("tv/41".into()));
+        assert!(editor.act(Action::Preview).is_empty());
+        editor.act(Action::EpisodeGroup("other".into()));
+        assert!(editor.act(Action::CheckTmdb).is_empty());
+        editor.act(Action::EpisodeGroup(String::new()));
+        let _ = editor.act(Action::CheckTmdb).remove(0);
+        pick.choices.clear();
+        pick.tmdb_issue =
+            Some(ferrex_api_types::api::types::catalog::TmdbIssue::Throttled);
+        editor.hear(editor.serial, Ok(pick));
+        assert!(
+            editor
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("limiting requests")
+        );
+        assert!(editor.act(Action::Apply).is_empty());
+        let preview = editor.act(Action::CheckTmdb).remove(0);
+        let body = preview.body.unwrap();
+        assert!(!body.contains("Local video file"));
+        assert!(body.contains("tv/41"));
+        page.entries[0].proposed = Some("Publish · Episode".into());
+        page.suggestions.push(
+            ferrex_api_types::api::types::catalog::SuggestedCorrection {
+                id: first,
+                fields: LocalCorrection {
+                    series_key: Some("tmdb:41".into()),
+                    ..Default::default()
+                },
+            },
+        );
+        editor.hear(editor.serial, Ok(page));
+        assert_eq!(editor.apply_label(), "Publish selection");
+        let request = editor.act(Action::Apply).remove(0);
+        let parsed: ReviewLocalRequest =
+            serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+        assert!(matches!(
+            parsed.action,
+            ReviewLocal::Revise {
+                commit: true,
+                revision: LocalRevision::Matched(_),
+                ..
+            }
+        ));
     }
 
     #[test]

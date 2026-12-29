@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT paths FROM ferrex.libraries WHERE id=$2 AND enabled AND anime_profile\n                AND ferrex.content_account_can_read_library($1,id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "paths",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "710459d4756c8ae04b1989b24e3c92338884eadeb1df5ec52a0d19351e42c72d"
+}

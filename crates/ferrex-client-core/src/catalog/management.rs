@@ -13,6 +13,8 @@ pub struct CatalogControls {
     pub presets: Vec<String>,
     /// Maximum validity for a new offline copy. Zero disables the action.
     pub offline_days: u8,
+    /// This login may request device copies of profile videos.
+    pub profile_downloads: bool,
     /// A full login may save and reopen an ordered queue.
     pub resume_queue: bool,
     /// May scan a visible ordinary library or an owned private library.
@@ -113,6 +115,7 @@ impl CatalogSession {
                 .collect(),
             create: controls.create,
             offline_days: controls.offline_days,
+            profile_downloads: controls.profile_downloads,
             resume_queue: controls.resume_queue,
             presets: controls
                 .presets

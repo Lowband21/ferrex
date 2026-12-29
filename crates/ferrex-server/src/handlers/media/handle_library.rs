@@ -1228,7 +1228,8 @@ pub async fn create_library_handler(
         return Ok(Json(ApiResponse::error(message)));
     }
 
-    match add_library(&state, &author, library, request.start_scan).await {
+    match add_library(&state, &author, library, request.start_scan, None).await
+    {
         Ok(id) => Ok(Json(ApiResponse::success(id.to_string()))),
         Err(error) => Ok(Json(ApiResponse::error(error.message))),
     }
@@ -1241,8 +1242,10 @@ pub(crate) async fn add_library(
     author: &Author,
     mut library: Library,
     start_scan: bool,
+    anime: Option<bool>,
 ) -> Result<LibraryId, AppError> {
-    let libraries = libraries_by(state, author.clone());
+    let libraries = libraries_by(state, author.clone())
+        .with_anime(anime.map(|on| (false, on)));
     let id = libraries.create_library(library.clone()).await?;
     library.id = id;
     let watch = library.watch_for_changes;

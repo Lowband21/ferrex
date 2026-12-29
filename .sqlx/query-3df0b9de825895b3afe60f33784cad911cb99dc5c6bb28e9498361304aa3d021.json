@@ -22,7 +22,7 @@
     },
     "nullable": [
       false,
-      false
+      true
     ]
   },
   "hash": "3df0b9de825895b3afe60f33784cad911cb99dc5c6bb28e9498361304aa3d021"

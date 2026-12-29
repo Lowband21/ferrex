@@ -184,6 +184,7 @@ pub struct PlaybackSource {
     uri: Url,
     title: Option<String>,
     audio_only: bool,
+    pub(crate) aac_clock: Option<super::AacClock>,
     pub(crate) video_interval: Option<(u64, u64)>,
     pub(crate) music_gain: MusicGain,
     /// The color of the bars, as red, green and blue.
@@ -213,6 +214,7 @@ impl PlaybackSource {
             dialogue: None,
             title: None,
             audio_only: false,
+            aac_clock: None,
             video_interval: None,
             music_gain: MusicGain::Off,
             spectrum: None,
@@ -289,7 +291,6 @@ impl PlaybackSource {
         self.playback_defaults.as_ref()
     }
 
-    /// Suppress video streams and attached pictures on a listening plan.
     /// Local origin and duration of an explicitly bounded video episode.
     pub fn with_video_interval(
         mut self,
@@ -300,8 +301,15 @@ impl PlaybackSource {
         self
     }
 
+    /// Suppress video streams and attached pictures on a listening plan.
     pub fn with_audio_only(mut self, audio_only: bool) -> Self {
         self.audio_only = audio_only;
+        self
+    }
+
+    /// End AAC in MP4 at the edit list's end, before any padded samples.
+    pub fn with_aac_clock(mut self, clock: Option<super::AacClock>) -> Self {
+        self.aac_clock = clock;
         self
     }
 

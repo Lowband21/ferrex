@@ -58,13 +58,14 @@ LEFT JOIN LATERAL (
     LEFT JOIN LATERAL (
         SELECT bool_and(coalesce(state.is_watched,false)) watched,bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at
         FROM (SELECT DISTINCT CASE
-          WHEN e.kind='movie' AND mr.tmdb_id>0 THEN 'v1:tmdb:movie:'||mr.tmdb_id
-          WHEN e.kind='series' AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
-            THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number
+          WHEN e.kind='movie' THEN ferrex.film_watch_key(mr.tmdb_id,mr.local_watch_id)
+          WHEN e.kind='series' AND er.season_number>=0 AND er.episode_number>=0
+            THEN ferrex.episode_watch_key(er.tmdb_series_id,ws.local_watch_id,er.season_number,er.episode_number)
           END canonical_key
           FROM unnest(e.watch_ids) wid
           LEFT JOIN movie_references mr ON e.kind='movie' AND mr.id=wid AND mr.library_id=e.library_id
           LEFT JOIN episode_references er ON e.kind='series' AND er.id=wid AND er.series_id=e.media_id
+          LEFT JOIN series ws ON ws.id=er.series_id AND ws.library_id=e.library_id
         ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=$2 AND state.canonical_media_key=keys.canonical_key
         WHERE ctx.global_watch_ready AND $19::boolean
     ) g ON true

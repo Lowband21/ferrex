@@ -6,6 +6,9 @@ use super::*;
 #[serde(default, deny_unknown_fields)]
 pub struct LocalCorrection {
     pub title: Option<String>,
+    /// Use a catalog overview only where this release has no local plot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synopsis: Option<String>,
     pub collection: Option<String>,
     /// The wider story. An empty value detaches this work from it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +50,7 @@ impl LocalCorrection {
         }
         replace!(
             title,
+            synopsis,
             collection,
             franchise,
             artist,
@@ -85,6 +89,14 @@ impl LocalCorrection {
     }
 
     pub fn valid(&self, family: LibraryFamily) -> bool {
+        if let Some(text) = &self.synopsis
+            && (family != LibraryFamily::MixedVideo
+                || text.len() > 2048
+                || text.trim().is_empty()
+                || text.chars().any(char::is_control))
+        {
+            return false;
+        }
         if [
             &self.title,
             &self.collection,
@@ -176,9 +188,22 @@ pub struct ReviewVersion {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalRevision {
+    /// Publish the selected local releases with their reviewed, scanned fields.
+    Publish,
     Change(Box<LocalCorrection>),
     /// Server-side lookup requested by an administrator. Preview only.
     Lookup,
+    /// Look up the supplied catalog title or numeric ID. A group is an
+    /// explicit alternate episode order for this show.
+    CheckTmdb {
+        query: String,
+        group: Option<String>,
+    },
+    /// A human can disambiguate a title or choose a show's episode group
+    /// before previewing any assignments.
+    BrowseTmdb {
+        query: String,
+    },
     /// Request a bounded local comparison of episode starts and ends.
     DetectScenes,
     /// One independently reviewed match per file. Never trigger a second
@@ -195,6 +220,8 @@ pub enum LocalRevision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReviewLocal {
+    /// Unpublished releases, with the same bounded search and pagination.
+    Awaiting { query: String, after: Option<Uuid> },
     Find {
         query: String,
         after: Option<Uuid>,
@@ -222,6 +249,9 @@ pub struct ReviewedLocal {
     pub current: String,
     pub proposed: Option<String>,
     pub corrected: bool,
+    /// The proposed assignment has not been published. The prior one, if any, stays in place.
+    #[serde(default)]
+    pub awaiting_review: bool,
     pub undo: bool,
     pub has_cover: bool,
     /// A proposed replacement, and whether a reviewer already confirmed it.
@@ -239,6 +269,37 @@ pub struct LocalReviewPage {
     pub source: Option<LookupSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<SuggestedCorrection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<TmdbChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_issue: Option<TmdbIssue>,
+}
+
+/// Sanitized outcomes only. An upstream error can contain credentials,
+/// provider URLs, titles or other information the client should not log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TmdbIssue {
+    Selection,
+    Query,
+    Title,
+    Order,
+    Identity,
+    NotFound,
+    Credentials,
+    Throttled,
+    Unavailable,
+    Timeout,
+}
+
+/// One selectable catalog reference. Choosing it fills the editor. Only a
+/// subsequent check can propose a correction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TmdbChoice {
+    pub label: String,
+    /// A namespaced movie or TV identifier.
+    pub query: String,
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +308,8 @@ pub enum LookupSource {
     Analysing,
     Recurring,
     Shoko,
+    Tmdb,
+    ShokoAndTmdb,
     MusicBrainz,
 }
 

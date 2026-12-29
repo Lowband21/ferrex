@@ -95,6 +95,7 @@ enum Subject {
     Selection(VideoSelection, Vec<LibraryId>),
     CollectionVideo(CollectionVideoId, Vec<LibraryId>),
     Open(OpenRequest, ItemKind),
+    ProfileTransfer(OpenRequest, ItemKind),
     Position(SavePosition, Option<PlaybackEvidence>),
     Viewer(ViewerEdit),
     Room(RoomRequest),
@@ -140,10 +141,18 @@ impl CatalogCall {
             subject: Subject::Directory,
         })
     }
+    fn profile_file(&self) -> bool {
+        matches!(
+            self.family,
+            Some(LibraryFamily::Movies | LibraryFamily::Series)
+        )
+    }
     fn limit(&self) -> usize {
         match self.subject {
             Subject::Directory => MAX_DIRECTORY_BYTES,
-            Subject::Open(_, _) => MAX_MANIFEST_BYTES,
+            Subject::Open(_, _) | Subject::ProfileTransfer(..) => {
+                MAX_MANIFEST_BYTES
+            }
             _ => MAX_PAGE_BYTES,
         }
     }
@@ -185,6 +194,12 @@ impl CatalogCall {
                 read(route::VIDEO_SELECTION).with_body(target)
             }
             // Opening allocates a stream lease. Automatic replay is unsafe.
+            Subject::ProfileTransfer(p, _) => FeatureRequest::new(
+                FeatureMethod::Post,
+                route::PROFILE_OPEN,
+                self.limit(),
+            )
+            .with_body(p),
             Subject::Open(p, _) => FeatureRequest::new(
                 FeatureMethod::Post,
                 route::OPEN,
@@ -210,13 +225,21 @@ impl CatalogCall {
             }
             Subject::Download(p) => FeatureRequest::new(
                 FeatureMethod::Post,
-                route::OFFLINE,
+                if self.profile_file() {
+                    route::PROFILE_PERMIT
+                } else {
+                    route::OFFLINE
+                },
                 self.limit(),
             )
             .with_body(&p.request),
             Subject::Sync(report) => FeatureRequest::new(
                 FeatureMethod::Post,
-                route::OFFLINE_EVENT,
+                if self.profile_file() {
+                    route::PROFILE_EVENT
+                } else {
+                    route::OFFLINE_EVENT
+                },
                 self.limit(),
             )
             .with_body(report),

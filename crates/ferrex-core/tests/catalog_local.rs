@@ -1516,7 +1516,8 @@ async fn correcting_a_season_keeps_the_episode_and_position_and_includes_the_fil
         MediaTools::default(),
         Duration::ZERO,
     );
-    assert_eq!(scan.full(&source).await.unwrap().published, 2);
+    assert_eq!(scan.full(&source).await.unwrap().published, 0);
+    approve_local_releases(&repo, &corpus, library, 2).await;
     let shows = repo
         .page(&corpus, &browse(library, "series", "例"))
         .await
@@ -1594,9 +1595,12 @@ async fn correcting_a_season_keeps_the_episode_and_position_and_includes_the_fil
         scan.changed(&source, std::slice::from_ref(&sidecar))
             .await
             .unwrap()
-            .published,
+            .awaiting_review,
         1
     );
+    let old = repo.detail(&corpus, target).await.unwrap().media.unwrap();
+    assert_eq!(old.anime.unwrap().season, Some(1));
+    approve_changes(&repo, &corpus, library, 1, false).await;
     let info = repo.detail(&corpus, target).await.unwrap().media.unwrap();
     let tags = info.anime.unwrap();
     assert_eq!(
@@ -1712,6 +1716,7 @@ async fn correcting_a_season_keeps_the_episode_and_position_and_includes_the_fil
     scan.changed(&source, std::slice::from_ref(&sidecar))
         .await
         .unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     let refreshed = repo
         .review_local(&corpus, &find)
         .await
@@ -1759,6 +1764,7 @@ async fn correcting_a_season_keeps_the_episode_and_position_and_includes_the_fil
     };
     edition("extended");
     scan.full(&source).await.unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     let primary = repo
         .children(&corpus, &ordered(show, "story"))
         .await
@@ -1802,6 +1808,7 @@ async fn correcting_a_season_keeps_the_episode_and_position_and_includes_the_fil
     scan.changed(&source, std::slice::from_ref(&alt))
         .await
         .unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     assert!(
         repo.detail(&corpus, target)
             .await
@@ -2009,7 +2016,8 @@ async fn catalog_verified_double_episode_uses_stable_separate_clocks(
     );
 
     edit("2", 20000);
-    scan.full(&source).await.unwrap();
+    assert_eq!(scan.full(&source).await.unwrap().published, 0);
+    approve_local_releases(&repo, &corpus, library, 1).await;
     let page = repo
         .page(&corpus, &browse(library, "episodes", ""))
         .await
@@ -2122,6 +2130,7 @@ async fn catalog_verified_double_episode_uses_stable_separate_clocks(
     scan.changed(&source, std::slice::from_ref(&sidecar))
         .await
         .unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     assert_eq!(
         repo.open(&corpus, &open)
             .await
@@ -2136,6 +2145,8 @@ async fn catalog_verified_double_episode_uses_stable_separate_clocks(
     scan.changed(&source, std::slice::from_ref(&sidecar))
         .await
         .unwrap();
+    assert!(repo.open(&corpus, &open).await.is_ok());
+    approve_changes(&repo, &corpus, library, 1, false).await;
     assert!(repo.open(&corpus, &open).await.is_err());
     assert!(repo.selected_video(&corpus, selection).await.is_err());
     assert!(repo.resource(&corpus, &resource).await.is_err());
@@ -2160,6 +2171,7 @@ async fn catalog_verified_double_episode_uses_stable_separate_clocks(
     scan.changed(&source, std::slice::from_ref(&sidecar))
         .await
         .unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     let replaced = repo.open(&corpus, &open).await.unwrap();
     let adjusted =
         ferrex_core::api::types::catalog::VideoSelection::from_manifest(
@@ -2183,6 +2195,7 @@ async fn catalog_verified_double_episode_uses_stable_separate_clocks(
     scan.changed(&source, std::slice::from_ref(&sidecar))
         .await
         .unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     let changed = repo.open(&corpus, &open).await.unwrap();
     assert!(changed.manifest.resolve(&saved).is_none());
     assert!(repo.selected_video(&corpus, adjusted).await.is_err());
@@ -2247,7 +2260,8 @@ async fn catalog_franchise_preserves_series_seasons_and_the_exact_episode(
         Duration::ZERO,
     );
 
-    assert_eq!(scan.full(&source).await.unwrap().published, 3);
+    assert_eq!(scan.full(&source).await.unwrap().published, 0);
+    approve_local_releases(&repo, &corpus, library, 3).await;
     let shows = repo
         .page(&corpus, &browse(library, "series", ""))
         .await
@@ -2363,6 +2377,7 @@ async fn catalog_franchise_preserves_series_seasons_and_the_exact_episode(
     };
     add(3);
     scan.full(&source).await.unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     let gap = repo
         .children(&corpus, &ordered(beacon, "story"))
         .await
@@ -2408,6 +2423,7 @@ async fn catalog_franchise_preserves_series_seasons_and_the_exact_episode(
     assert_eq!(restored.titles[1].gap_from, Some(episodes[0].item));
     add(2);
     scan.full(&source).await.unwrap();
+    approve_changes(&repo, &corpus, library, 1, false).await;
     let repaired = repo
         .children(&corpus, &ordered(beacon, "story"))
         .await
@@ -2517,9 +2533,9 @@ async fn catalog_soundtrack_follows_both_grants_and_exact_release(
     );
     let audio = repo.scan_source(&corpus, songs).await.unwrap();
     let video = repo.scan_source(&corpus, stories).await.unwrap();
-    for source in [&audio, &video] {
-        assert_eq!(scan.full(source).await.unwrap().published, 1);
-    }
+    assert_eq!(scan.full(&audio).await.unwrap().published, 1);
+    assert_eq!(scan.full(&video).await.unwrap().published, 0);
+    approve_local_releases(&repo, &corpus, stories, 1).await;
     let target = repo
         .page(&corpus, &browse(stories, "episodes", ""))
         .await
@@ -2686,4 +2702,228 @@ async fn catalog_verification_follows_in_place_writes(pool: PgPool) {
     fs::remove_file(&sibling).unwrap();
     let removed = scan.changed(&source, &[sibling]).await.unwrap();
     assert_eq!((removed.inspected, removed.unavailable), (1, 1));
+}
+
+/// Use the same revisioned preview as both consoles. Look up the pending
+/// IDs deliberately to verify a filename never implies playback.
+async fn approve_local_releases(
+    repo: &PostgresCatalogRepository,
+    corpus: &ferrex_core::domain::content_access::AuthorizedCorpus,
+    library: ferrex_core::api::types::catalog::LibraryId,
+    count: usize,
+) {
+    approve_changes(repo, corpus, library, count, true).await;
+}
+
+async fn approve_changes(
+    repo: &PostgresCatalogRepository,
+    corpus: &ferrex_core::domain::content_access::AuthorizedCorpus,
+    library: ferrex_core::api::types::catalog::LibraryId,
+    count: usize,
+    first_scan: bool,
+) {
+    use ferrex_core::api::types::catalog::*;
+    let find = ReviewLocalRequest {
+        library: library.0,
+        action: ReviewLocal::Awaiting {
+            query: String::new(),
+            after: None,
+        },
+    };
+    let input = repo.review_local(corpus, &find).await.unwrap().entries;
+    assert_eq!(input.len(), count);
+    assert!(input.iter().all(|v| v.awaiting_review));
+    let revise = |commit| ReviewLocalRequest {
+        library: library.0,
+        action: ReviewLocal::Revise {
+            targets: input.iter().map(|r| r.target.clone()).collect(),
+            revision: LocalRevision::Publish,
+            commit,
+        },
+    };
+    let preview = repo.review_local(corpus, &revise(false)).await.unwrap();
+    assert!(!preview.applied);
+    for row in &preview.entries {
+        assert!(
+            row.proposed
+                .as_ref()
+                .is_some_and(|v| v.starts_with("Publish"))
+        );
+        let target = ItemRef {
+            library,
+            item: ItemId(row.target.id),
+        };
+        if first_scan {
+            assert!(repo.detail(corpus, target).await.is_err());
+        }
+    }
+    assert!(
+        !first_scan
+            || repo
+                .page(corpus, &browse(library, "episodes", ""))
+                .await
+                .unwrap()
+                .entries
+                .is_empty()
+    );
+    assert!(
+        repo.review_local(corpus, &revise(true))
+            .await
+            .unwrap()
+            .applied
+    );
+    assert!(repo.review_local(corpus, &revise(true)).await.is_err());
+    assert!(
+        repo.review_local(corpus, &find)
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_review_mixed_selection_is_unlisted_until_every_release_is_checked(
+    pool: PgPool,
+) {
+    use ferrex_core::{
+        api::types::catalog::*,
+        database::repositories::catalog::CatalogFeatures,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("animation");
+    fs::create_dir(&root).unwrap();
+    camera(&root, "Lantern - 01.avi");
+    camera(&root, "Lantern - 02.avi");
+    let sidecar = root.join("Lantern - 02.ferrex.json");
+    fs::write(
+        &sidecar,
+        r#"{"title":"Proposed","series":"Lantern","episode":"2"}"#,
+    )
+    .unwrap();
+    let viewer = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,'viewer','Viewer')")
+        .bind(viewer).execute(&pool).await.unwrap();
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let repo = PostgresCatalogRepository::new(pool.clone()).with_features(
+        CatalogFeatures {
+            anime: true,
+            ..Default::default()
+        },
+    );
+    let library = repo
+        .register(
+            &access.resolve_corpus(viewer).await.unwrap(),
+            &base,
+            &RegisterLibrary {
+                name: "Animation".into(),
+                family: LibraryFamily::MixedVideo,
+                roots: vec!["animation".into()],
+                watch_for_changes: false,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let corpus = access.resolve_corpus(viewer).await.unwrap();
+    let source = repo.scan_source(&corpus, library).await.unwrap();
+    let scan = CatalogScanner::new(
+        repo.clone(),
+        ScannerFileFilterPolicy::default(),
+        MediaTools::default(),
+        Duration::ZERO,
+    );
+    let report = scan.full(&source).await.unwrap();
+    assert_eq!(
+        (
+            report.inspected,
+            report.published,
+            report.unchanged,
+            report.awaiting_review
+        ),
+        (2, 0, 0, 2)
+    );
+    let find = ReviewLocalRequest {
+        library: library.0,
+        action: ReviewLocal::Awaiting {
+            query: "Lantern".into(),
+            after: None,
+        },
+    };
+    let first = repo.review_local(&corpus, &find).await.unwrap().entries;
+    assert_eq!(first.len(), 2);
+    scan.full(&source).await.unwrap();
+    assert_eq!(
+        first,
+        repo.review_local(&corpus, &find).await.unwrap().entries
+    );
+    let selection = |commit| ReviewLocalRequest {
+        library: library.0,
+        action: ReviewLocal::Revise {
+            targets: first.iter().map(|r| r.target.clone()).collect(),
+            revision: LocalRevision::Publish,
+            commit,
+        },
+    };
+    assert!(repo.review_local(&corpus, &selection(false)).await.is_ok());
+    let missing = root.join(&first[1].filename);
+    let saved = root.join("standby");
+    fs::rename(&missing, &saved).unwrap();
+    assert!(repo.review_local(&corpus, &selection(true)).await.is_err());
+    fs::rename(saved, missing).unwrap();
+    fs::write(&sidecar,r#"{"title":"Corrected","series":"Lantern","episode":"2","synopsis":"The missing lantern returns."}"#).unwrap();
+    // A reviewer can confirm before the watcher notices the edit.
+    assert!(repo.review_local(&corpus, &selection(true)).await.is_err());
+    scan.changed(&source, &[sidecar]).await.unwrap();
+    assert!(repo.review_local(&corpus, &selection(true)).await.is_err());
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM catalog_items WHERE library_id=$1",
+    )
+    .bind(library.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+    approve_local_releases(&repo, &corpus, library, 2).await;
+    let list = repo
+        .page(&corpus, &browse(library, "episodes", "Corrected"))
+        .await
+        .unwrap();
+    assert_eq!(list.entries.len(), 1);
+    let episode = list.entries[0].target;
+    let show = repo
+        .page(&corpus, &browse(library, "series", "Lantern"))
+        .await
+        .unwrap()
+        .entries[0]
+        .target;
+    let visible = repo.detail(&corpus, episode).await.unwrap();
+    assert_eq!(
+        visible.media.unwrap().anime.unwrap().synopsis.as_deref(),
+        Some("The missing lantern returns.")
+    );
+    sqlx::query("INSERT INTO ferrex.catalog_viewers(account_id,library_id,item_id,hide_episode_titles)
+        VALUES($1,$2,$3,true) ON CONFLICT(account_id,library_id,item_id)
+        DO UPDATE SET hide_episode_titles=true")
+        .bind(viewer).bind(library.0).bind(show.item.0).execute(&pool).await.unwrap();
+    let hidden = repo.detail(&corpus, episode).await.unwrap();
+    assert!(hidden.media.unwrap().anime.unwrap().synopsis.is_none());
+    assert!(!hidden.summary.title.contains("Corrected"));
+    sqlx::query(
+        "UPDATE ferrex.catalog_viewers SET hide_episode_titles=false
+        WHERE account_id=$1 AND library_id=$2 AND item_id=$3",
+    )
+    .bind(viewer)
+    .bind(library.0)
+    .bind(show.item.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let visible = repo.detail(&corpus, episode).await.unwrap();
+    assert_eq!(
+        visible.media.unwrap().anime.unwrap().synopsis.as_deref(),
+        Some("The missing lantern returns.")
+    );
+    assert_eq!(scan.full(&source).await.unwrap().published, 0);
 }

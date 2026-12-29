@@ -102,7 +102,8 @@ impl PostgresCatalogRepository {
                     AND l.enabled AND l.anime_profile
                     AND l.library_type='tvshows' AND l.private_owner_id IS NULL
                  JOIN ferrex.episode_references e ON e.file_id=f.id
-                 JOIN ferrex.series s ON s.id=e.series_id AND s.library_id=l.id AND s.tmdb_id=e.tmdb_series_id
+                 JOIN ferrex.series s ON s.id=e.series_id AND s.library_id=l.id AND (s.tmdb_id=e.tmdb_series_id OR
+                        (s.local_watch_id IS NOT NULL AND s.tmdb_id IS NULL AND e.tmdb_series_id IS NULL))
                  LEFT JOIN ferrex.profile_series_orders v ON v.series_id=s.id AND v.account_id=$2
                 WHERE f.id=$1 AND f.media_type='episode' AND f.is_available AND f.tombstoned_at IS NULL
                   AND current_setting('ferrex.catalog_anime',true)='on'

@@ -91,7 +91,7 @@ struct MovieCandidateRow {
     rating: Option<f64>,
     popularity: Option<f64>,
     content_rating: Option<String>,
-    tmdb_id: i64,
+    tmdb_id: Option<i64>,
     file_size_bytes: i64,
     is_available: bool,
     tombstone_reason: Option<String>,
@@ -572,7 +572,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 mm.vote_average::double precision AS "rating?",
                 mm.popularity::double precision AS "popularity?",
                 mm.primary_certification AS "content_rating?",
-                mr.tmdb_id AS "tmdb_id!",
+                mr.tmdb_id AS "tmdb_id?",
                 mf.file_size AS "file_size_bytes!",
                 mf.is_available AS "is_available!",
                 mf.tombstone_reason AS "tombstone_reason?",
@@ -626,8 +626,8 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             JOIN media_files mf ON mf.id = mr.file_id
             LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id
             LEFT JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$1
-            LEFT JOIN user_global_watch_state gw ON gw.owner_id=$1 AND mr.tmdb_id>0
-              AND gw.canonical_media_key='v1:tmdb:movie:'||mr.tmdb_id
+            LEFT JOIN user_global_watch_state gw ON gw.owner_id=$1
+              AND gw.canonical_media_key=ferrex.film_watch_key(mr.tmdb_id,mr.local_watch_id)
             LEFT JOIN user_watch_progress uwp
               ON $1::uuid IS NOT NULL
              AND uwp.user_id = $1
@@ -747,8 +747,8 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             LEFT JOIN LATERAL (
                 SELECT bool_and(coalesce(state.is_watched,false)) watched,
                   bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at
-                FROM (SELECT DISTINCT CASE WHEN er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
-                    THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number END canonical_key
+                FROM (SELECT DISTINCT CASE WHEN er.season_number>=0 AND er.episode_number>=0
+                    THEN ferrex.episode_watch_key(er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number) END canonical_key
                   FROM episode_references er JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id
                   WHERE er.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL
                 ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=$1 AND state.canonical_media_key=keys.canonical_key
@@ -920,12 +920,13 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_watched?",
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_any_watched?"
             FROM episode_references er
+            JOIN series s ON s.id=er.series_id
             JOIN media_files mf ON mf.id = er.file_id
             LEFT JOIN episode_metadata em ON em.episode_id = er.id
             LEFT JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$1
             LEFT JOIN user_global_watch_state gw ON gw.owner_id=$1
-              AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
-              AND gw.canonical_media_key='v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number
+              AND er.season_number>=0 AND er.episode_number>=0
+              AND gw.canonical_media_key=ferrex.episode_watch_key(er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number)
             LEFT JOIN user_watch_progress uwp
               ON $1::uuid IS NOT NULL
              AND uwp.user_id = $1
@@ -991,7 +992,7 @@ fn movie_candidate_from_row(
         rating: row.rating,
         popularity: row.popularity,
         content_rating: row.content_rating,
-        tmdb_id: Some(row.tmdb_id),
+        tmdb_id: row.tmdb_id,
         file_size_bytes: Some(row.file_size_bytes),
         is_available: row.is_available,
         tombstone_reason: row.tombstone_reason,

@@ -116,40 +116,39 @@ async fn resolve_source_on(
             }
         })
         .collect::<Vec<_>>();
-    let series_rows=sqlx::query!("SELECT id,tmdb_id,library_id FROM series WHERE id=ANY($1) AND library_id=ANY($2) ORDER BY id" ,&series_ids,&libraries).fetch_all(&mut **tx).await?;
+    let series_rows=sqlx::query!("SELECT id,tmdb_id,local_watch_id,library_id FROM series WHERE id=ANY($1) AND library_id=ANY($2) ORDER BY id" ,&series_ids,&libraries).fetch_all(&mut **tx).await?;
     let mut used_libraries = BTreeSet::new();
     let mut series_keys = HashMap::new();
     for row in series_rows {
         used_libraries.insert(row.library_id);
-        let id: i64 = row
-            .tmdb_id
-            .ok_or_else(|| conflict("channel_source_identity_unavailable"))?;
-        if id <= 0 {
-            return Err(conflict("channel_source_identity_unavailable"));
-        }
+        let (provider, series_id) =
+            CanonicalProvider::resolve(row.tmdb_id, row.local_watch_id)
+                .ok_or_else(|| {
+                    conflict("channel_source_identity_unavailable")
+                })?;
         series_keys.insert(
-            row.id.clone(),
+            row.id,
             CanonicalSeriesKey {
-                provider: CanonicalProvider::Tmdb,
-                series_id: id as u64,
+                provider,
+                series_id,
             },
         );
     }
     if series_keys.len() != series_ids.iter().collect::<HashSet<_>>().len() {
         return Err(not_found());
     }
-    let rows=sqlx::query!(r#"SELECT er.id,er.series_id,s.library_id,er.tmdb_series_id,s.tmdb_id,er.season_number,er.episode_number,
+    let rows=sqlx::query!(r#"SELECT er.id,er.series_id,s.library_id,er.tmdb_series_id,s.tmdb_id,s.local_watch_id,er.season_number,er.episode_number,
         COALESCE(em.name,'Episode '||er.episode_number::text) AS "title!",em.runtime,
         COALESCE(es.position,wp.position,0)::real AS position,COALESCE(es.duration,wp.duration)::real AS duration,
         COALESCE(es.is_completed,false) OR EXISTS(SELECT 1 FROM user_completed_media c
             LEFT JOIN media_files af ON af.id=c.media_uuid
             JOIN episode_references ae ON ae.id=COALESCE(af.media_id,c.media_uuid)
             JOIN series ass ON ass.id=ae.series_id
-            WHERE c.user_id=$4 AND c.media_type=3 AND ae.tmdb_series_id=er.tmdb_series_id
+            WHERE c.user_id=$4 AND c.media_type=3 AND (ae.tmdb_series_id=er.tmdb_series_id OR ae.id=er.id)
               AND ae.season_number=er.season_number AND ae.episode_number=er.episode_number AND ass.library_id=ANY($3)) AS "completed!"
         FROM episode_references er JOIN series s ON s.id=er.series_id
         JOIN season_references se ON se.id=er.season_id AND se.series_id=s.id AND se.library_id=s.library_id
-            AND se.season_number=er.season_number AND se.tmdb_series_id=er.tmdb_series_id
+            AND se.season_number=er.season_number AND se.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id
         JOIN media_files f ON f.id=er.file_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode' AND f.library_id=s.library_id
         LEFT JOIN episode_metadata em ON em.episode_id=er.id
         LEFT JOIN user_episode_state es ON es.user_id=$4 AND es.tmdb_series_id=er.tmdb_series_id AND es.season_number=er.season_number AND es.episode_number=er.episode_number
@@ -165,18 +164,19 @@ async fn resolve_source_on(
     let mut direct = HashMap::new();
     for row in rows {
         used_libraries.insert(row.library_id);
-        let id: i64 = row.tmdb_series_id.clone();
-        let series_id: i64 = row
-            .tmdb_id
-            .ok_or_else(|| conflict("channel_source_identity_unavailable"))?;
+        let (provider, series_id) =
+            CanonicalProvider::resolve(row.tmdb_id, row.local_watch_id)
+                .ok_or_else(|| {
+                    conflict("channel_source_identity_unavailable")
+                })?;
         let season: i16 = row.season_number.clone();
         let episode: i16 = row.episode_number.clone();
-        if id <= 0 || id != series_id || season < 0 || episode < 0 {
+        if row.tmdb_series_id != row.tmdb_id || season < 0 || episode < 0 {
             return Err(conflict("channel_source_identity_unavailable"));
         }
         let key = CanonicalMediaKey::Episode {
-            provider: CanonicalProvider::Tmdb,
-            series_id: id as u64,
+            provider,
+            series_id,
             season_number: season as u16,
             episode_number: episode as u16,
         };
@@ -200,20 +200,21 @@ async fn resolve_source_on(
             .or_default()
             .push(item);
     }
-    let rows=sqlx::query!(r#"SELECT mr.id,mr.tmdb_id,mr.library_id,COALESCE(mm.title,mr.title) AS "title!",mm.runtime,wp.position,wp.duration,
+    let rows=sqlx::query!(r#"SELECT mr.id,mr.tmdb_id,mr.local_watch_id,mr.library_id,COALESCE(mm.title,mr.title) AS "title!",mm.runtime,wp.position,wp.duration,
         EXISTS(SELECT 1 FROM user_completed_media c LEFT JOIN media_files af ON af.id=c.media_uuid
             JOIN movie_references am ON am.id=COALESCE(af.media_id,c.media_uuid)
-            WHERE c.user_id=$3 AND c.media_type=0 AND am.tmdb_id=mr.tmdb_id AND am.library_id=ANY($2)) AS "completed!"
+            WHERE c.user_id=$3 AND c.media_type=0 AND (am.tmdb_id=mr.tmdb_id OR am.id=mr.id) AND am.library_id=ANY($2)) AS "completed!"
         FROM movie_references mr JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id AND f.library_id=mr.library_id AND f.media_type='movie'
         LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id
         LEFT JOIN user_watch_progress wp ON wp.user_id=$3 AND wp.media_uuid=mr.id AND wp.media_type=0
         WHERE mr.id=ANY($1) AND mr.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL ORDER BY mr.id"# ,&movie_ids,&libraries,history).fetch_all(&mut **tx).await?;
     for row in rows {
         used_libraries.insert(row.library_id);
-        let id: i64 = row.tmdb_id;
-        if id <= 0 {
-            return Err(conflict("channel_source_identity_unavailable"));
-        }
+        let (provider, movie_id) =
+            CanonicalProvider::resolve(row.tmdb_id, row.local_watch_id)
+                .ok_or_else(|| {
+                    conflict("channel_source_identity_unavailable")
+                })?;
         let media_id = MediaID::Movie(MovieID(row.id.clone()));
         direct.insert(
             media_id,
@@ -221,8 +222,8 @@ async fn resolve_source_on(
                 item: ForecastItem {
                     media_id,
                     canonical_media_key: CanonicalMediaKey::Movie {
-                        provider: CanonicalProvider::Tmdb,
-                        movie_id: id as u64,
+                        provider,
+                        movie_id,
                     },
                     title: row.title.clone(),
                     duration_ms: duration_ms(

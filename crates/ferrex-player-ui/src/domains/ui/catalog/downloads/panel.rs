@@ -54,9 +54,27 @@ pub(crate) fn panel(state: &State) -> Option<Element<'_, DomainMessage>> {
             button("Back").on_press(send(Event::Toggle))
         ]
         .spacing(12),
-        text("16 GiB limit · Signing out removes these copies.").size(14),
+        text("Signing out removes these copies.").size(14),
     ]
     .spacing(14);
+    if !d.limits_gib.is_empty() {
+        let stamp = d.stamp;
+        let mut budget = row![text(format!(
+            "{} MiB reserved · Download limit (GiB)",
+            d.reserved_bytes.div_ceil(1 << 20)
+        ))]
+        .spacing(10);
+        if d.busy || d.saving.is_some() || d.reader.is_some() {
+            budget = budget.push(text(d.limit_gib.to_string()));
+        } else {
+            budget = budget.push(iced::widget::pick_list(
+                d.limits_gib.as_slice(),
+                Some(d.limit_gib),
+                move |gib| event(stamp, Event::Limit(gib)),
+            ));
+        }
+        content = content.push(budget.wrap());
+    }
     if let Some(job) = &d.saving {
         content = content.push(
             row![
@@ -124,6 +142,12 @@ pub(crate) fn panel(state: &State) -> Option<Element<'_, DomainMessage>> {
             fields.push(format!("AAC {rate} kbps"));
         }
         fields.push(status);
+        if row.local_position_only {
+            fields.push(
+                "Position saved on this device only. Renew to resume syncing."
+                    .into(),
+            );
+        }
         let line = row![
             column![
                 text(&row.title.title).size(20),

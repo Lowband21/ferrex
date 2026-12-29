@@ -83,6 +83,9 @@ pub struct CatalogDownloadEntry {
     pub track: Option<u16>,
     pub duration_ms: Option<u64>,
     pub resume_ms: Option<u64>,
+    /// The server kept its newer position. Derived from the permit on read.
+    #[serde(skip)]
+    pub local_position_only: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -105,8 +108,13 @@ struct Index {
     pending: VecDeque<CatalogOfflineEvent>,
     #[serde(default)]
     lists: BTreeMap<String, lists::Collection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_gib: Option<u16>,
     last_use: i64,
 }
+
+const GIB: u64 = 1 << 30;
+const LIMITS_GIB: [u16; 9] = [1, 2, 4, 8, 16, 32, 64, 128, 256];
 
 /// A locked directory for one account and installation.
 pub struct Shelf {
@@ -195,6 +203,8 @@ fn wall() -> Result<i64> {
 impl Shelf {
     /// Use only an app-private, non-backed-up directory. A fresh random
     /// installation and secret belong to each remembered login generation.
+    /// The supplied quota is an absolute ceiling. Until the user chooses a
+    /// budget, reserve at most 16 GiB within that ceiling.
     pub fn open(
         root: &Path,
         secret: Vec<u8>,
@@ -223,7 +233,8 @@ impl Shelf {
             Some(v) => serde_json::from_slice(&v)?,
             None => Index::default(),
         };
-        if index.items.len() > MAX_ITEMS
+        if index.limit_gib.is_some_and(|g| !LIMITS_GIB.contains(&g))
+            || index.items.len() > MAX_ITEMS
             || index.pending.len() > MAX_EVENTS
             || !index.valid_lists()
             || index.items.iter().any(|(id, p)| {
@@ -277,6 +288,60 @@ impl Shelf {
             return Err(Error::Expired);
         }
         Ok(pin)
+    }
+
+    fn budget(&self) -> u64 {
+        self.quota
+            .min(u64::from(self.index.limit_gib.unwrap_or(16)) * GIB)
+    }
+
+    fn reserved(&self, excluding: Option<&str>) -> u64 {
+        self.index
+            .items
+            .iter()
+            .filter(|(key, _)| Some(key.as_str()) != excluding)
+            .fold(0_u64, |total, (_, pin)| total.saturating_add(pin.reserved))
+    }
+
+    fn limits(&self, reserved: u64) -> Vec<u16> {
+        // An empty store may survive a policy change. Avoid advertising
+        // Downloads to someone with no eligible libraries, including on a
+        // fresh offline restart where the previous grants cannot be checked.
+        if self.index.items.is_empty()
+            && !self.current.as_ref().is_some_and(|(grant, enabled, days)| {
+                *days > 0
+                    && enabled.iter().any(|id| {
+                        grant
+                            .permitted_libraries
+                            .iter()
+                            .any(|lib| lib.eq_ignore_ascii_case(id))
+                    })
+            })
+        {
+            return vec![];
+        }
+        LIMITS_GIB
+            .into_iter()
+            .filter(|n| {
+                let cap = u64::from(*n) * GIB;
+                reserved <= cap && cap <= self.quota
+            })
+            .collect()
+    }
+
+    /// Resize the local budget. Never evict a download, an unfinished
+    /// transfer or its pending history to fit a smaller value.
+    pub fn set_limit(&mut self, gib: u16) -> Result<()> {
+        self.now()?;
+        if !self.limits(self.reserved(None)).contains(&gib) {
+            return Err(Error::Quota);
+        }
+        let old = self.index.limit_gib.replace(gib);
+        if let Err(error) = self.persist() {
+            self.index.limit_gib = old;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Reserve space before starting a download. A renewal of the same
@@ -372,14 +437,8 @@ impl Shelf {
             + info.len() as u64
             + cover.as_ref().map_or(0, |v| v.len() as u64)
             + 56;
-        let used: u64 = self
-            .index
-            .items
-            .iter()
-            .filter(|(k, _)| *k != &key)
-            .map(|(_, v)| v.reserved)
-            .sum();
-        if used.saturating_add(reserved) > self.quota
+        let used = self.reserved(Some(&key));
+        if used.saturating_add(reserved) > self.budget()
             || (self.index.items.len() >= MAX_ITEMS
                 && !self.index.items.contains_key(&key))
         {
@@ -403,6 +462,7 @@ impl Shelf {
             duration_ms: copy.playback.duration_ms,
             audio_kbps: copy.playback.audio_kbps,
             resume_ms: copy.playback.resume_ms,
+            local_position_only: false,
         };
         let mut revision = copy.playback.revision;
         let mut write_position = true;
@@ -416,6 +476,7 @@ impl Shelf {
             summary.resume_ms = old.summary.resume_ms;
             revision = old.revision;
             write_position = old.write_position;
+            summary.local_position_only = !write_position;
         }
         self.disk.store(&format!("{key}.info"), &info)?;
         if let Some(bytes) = cover {

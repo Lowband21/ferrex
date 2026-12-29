@@ -78,6 +78,14 @@ static TURNS: [Mutex<()>; 64] = [const { Mutex::const_new(()) }; 64];
 pub enum Refusal {
     #[error("It is not here any more")]
     Gone,
+    #[error(
+        "This local proposal has changed or is unavailable. Open it again before publishing."
+    )]
+    LocalChanged,
+    #[error(
+        "This release belongs to a local watch history. Review the series title and episode details first."
+    )]
+    LocalIdentity,
     #[error("Nobody has decided anything about it")]
     NothingSaid,
     #[error("It has no title that could be right")]
@@ -193,6 +201,18 @@ impl Corrections {
         by: Uuid,
     ) -> Result<ChosenTitle, Refusal> {
         let subject = turn.place.subject.ok_or(Refusal::NotATitle)?;
+        if self
+            .decisions
+            .get(turn.place.id)
+            .await?
+            .is_some_and(|saved| {
+                saved.decision.said.local_episode_of.is_some()
+                    || (saved.decision.said.local_item.is_some()
+                        && saved.decision.media_id.is_some())
+            })
+        {
+            return Err(Refusal::LocalIdentity);
+        }
         let title = self.look_up(subject, tmdb_id).await?;
         let mut gone = Vec::new();
         let place = turn.place.clone();
@@ -539,6 +559,23 @@ impl Corrections {
         let said = said.ok_or(Refusal::NothingSaid)?;
         self.take_back(&said).await?;
         Ok(said)
+    }
+
+    /// The verdict is durable even if the worker is restarting. The scan
+    /// rechecks the source and proposal before writing any visible title.
+    pub async fn publish_local(
+        &self,
+        turn: &Turn,
+        version: i64,
+        by: Uuid,
+    ) -> Result<(), Refusal> {
+        let place = turn.place();
+        if !self.verdicts.approve_local(place.id, version, by).await? {
+            return Err(Refusal::LocalChanged);
+        }
+        self.verdicts.look_again(place).await?;
+        self.look_at(place).await;
+        Ok(())
     }
 
     /// Has a scan look at it once more.

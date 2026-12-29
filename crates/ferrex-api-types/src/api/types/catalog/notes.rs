@@ -66,6 +66,10 @@ pub struct MusicTags {
     pub country: Option<String>,
     pub codec: Option<String>,
     pub sample_rate: Option<u32>,
+    /// Whole source samples on the AAC track clock, excluding encoder padding.
+    /// Only present for an MP4 track with an unambiguous presentation length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aac_frames: Option<u64>,
     pub channels: Option<u16>,
     pub bits_per_sample: Option<u16>,
     pub bitrate: Option<u32>,
@@ -82,6 +86,9 @@ pub struct MusicTags {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnimeTags {
+    /// A description of this film or episode. Omitted for hidden titles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synopsis: Option<String>,
     /// File-clock hints from a Series profile. Only a playback ticket
     /// can validate these against the actual file duration.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -457,4 +464,33 @@ pub struct RoomRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination: Option<MusicRoom>,
     pub action: RoomAction,
+}
+
+impl AnimeTags {
+    /// Bound the UTF-8 payload before it enters the review and offline
+    /// records. The display surfaces render this as plain text.
+    pub fn synopsis_text(value: &str) -> Option<String> {
+        let mut result = String::new();
+        for word in value.split_whitespace() {
+            if word.chars().any(char::is_control) {
+                return None;
+            }
+            if !result.is_empty() {
+                result.push(' ');
+            }
+            if result.len().saturating_add(word.len()) > 2048 {
+                let at = word.floor_char_boundary(
+                    2048usize.saturating_sub(result.len()),
+                );
+                result.push_str(&word[..at]);
+                result.truncate(result.floor_char_boundary(2045));
+                let length = result.trim_end().len();
+                result.truncate(length);
+                result.push('…');
+                break;
+            }
+            result.push_str(word);
+        }
+        (!result.is_empty()).then_some(result)
+    }
 }

@@ -181,6 +181,7 @@ mod tests {
                 season_number: 2,
                 episode_number: 1,
                 air_date: Some(date),
+                overview: None,
                 name: "Morning News".into(),
             },
             CatalogEpisode {
@@ -188,6 +189,7 @@ mod tests {
                 season_number: 2,
                 episode_number: 2,
                 air_date: Some(date),
+                overview: None,
                 name: "Late Edition".into(),
             },
             CatalogEpisode {
@@ -195,6 +197,7 @@ mod tests {
                 season_number: 0,
                 episode_number: 1,
                 air_date: Some(date),
+                overview: None,
                 name: "Late Edition".into(),
             },
         ];

@@ -374,8 +374,34 @@ impl Decision {
         self.candidates.iter().find(|one| one.tmdb_id == chosen)
     }
 
+    pub(super) fn local(
+        library_id: LibraryId,
+        subject: Subject,
+        path: &str,
+        media_id: Uuid,
+        said: Said,
+    ) -> Self {
+        Self {
+            library_id,
+            subject,
+            path: path.to_owned(),
+            media_id: Some(media_id),
+            said,
+            candidates: Vec::new(),
+            chosen: None,
+            how: How::Local,
+            grade: Grade::Likely,
+            reasons: Vec::new(),
+            measured: true,
+            compared: true,
+        }
+    }
+
     /// Grades what is known now. Why nothing was chosen does not change.
     pub fn judge(&mut self) {
+        if self.how == How::Local {
+            return;
+        }
         let Some(chosen) = self.choice() else {
             self.grade = match self.chosen {
                 // Nobody has asked the catalog about it yet.
@@ -451,6 +477,18 @@ pub trait MatchLog: Send + Sync {
         library_id: LibraryId,
         path: &str,
     ) -> Result<Option<u64>>;
+
+    /// A published local subject stays local on rescan, including after
+    /// indexing was reset and an external service has become reachable.
+    async fn local_approval(
+        &self,
+        _decision: &Decision,
+    ) -> Result<Option<bool>> {
+        Ok(None)
+    }
+    async fn was_local(&self, _item: Uuid) -> Result<bool> {
+        Ok(false)
+    }
 
     /// The numbers that a program gave with a film file or the folder of a
     /// series, if one put it there.

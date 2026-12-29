@@ -439,7 +439,7 @@ impl Kind {
                 "Choose folders with songs, albums and optional music videos. Tags set album and track order."
             }
             Self::Anime => {
-                "Keep films and episodes together. Group each series in its own folder."
+                "Keep films and episodes together. Group each series in its own folder. After scanning, approve new releases in Review."
             }
             Self::Films => {
                 "Each film in a folder of its own, such as Dune (2021)"
@@ -813,6 +813,20 @@ impl Draft {
         Self::begin(kind, began)
     }
 
+    /// Offer the matching switch before the first scan only when
+    /// the operator enabled Anime and the server advertises that preset.
+    pub(crate) fn presets(mut self, all: Option<&Libraries>) -> Self {
+        if self.id.is_none()
+            && all.is_some_and(|list| list.presets.contains(&Kind::Anime))
+        {
+            self.began.anime = Some(false);
+            if matches!(self.kind, Kind::Films | Kind::Series) {
+                self.anime = Some(false);
+            }
+        }
+        self
+    }
+
     /// A library that is there.
     pub fn of(one: &Library) -> Self {
         Self {
@@ -934,6 +948,12 @@ impl Draft {
             Edit::Kind(kind) => {
                 if self.id.is_none() {
                     self.kind = kind;
+                    self.anime = match kind {
+                        Kind::Films | Kind::Series => {
+                            self.anime.or(self.began.anime)
+                        }
+                        Kind::Music | Kind::Anime => None,
+                    };
                 }
                 if !self.typed_name {
                     self.name = kind.title().into();
@@ -1023,7 +1043,7 @@ impl Draft {
             folders: self.folders.clone(),
             on: self.on,
             watches: self.watches,
-            anime: self.anime,
+            anime: self.anime.filter(|&on| self.id.is_some() || on),
             regular: self.regular,
             every_minutes,
             seen: self.id.map(|_| self.began.clone()),
@@ -1155,6 +1175,17 @@ mod tests {
         draft.edit(Edit::Name("Library for the house".into()));
         draft.edit(Edit::Kind(Kind::Anime));
         assert_eq!(draft.name, "Library for the house");
+        let mut draft = Draft::new().presets(Some(&libraries));
+        draft.edit(Edit::Take("/library".into()));
+        assert_eq!(draft.anime, Some(false));
+        assert!(draft.wanted().unwrap().anime.is_none());
+        draft.edit(Edit::Anime(true));
+        draft.edit(Edit::Kind(Kind::Series));
+        assert_eq!(draft.wanted().unwrap().anime, Some(true));
+        draft.edit(Edit::Kind(Kind::Anime));
+        assert!(draft.anime.is_none());
+        draft.edit(Edit::Kind(Kind::Films));
+        assert_eq!(draft.anime, Some(false));
     }
 
     #[test]

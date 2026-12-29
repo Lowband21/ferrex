@@ -202,11 +202,12 @@ internal fun LibraryDestinationContent(
                 }
                 androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
             }
-            personal?.screen?.seriesProfile(personalFolder?.id ?: activeInfo?.id)?.let { profile ->
+            personal?.screen?.animeProfile(personalFolder?.id ?: activeInfo?.id)?.let { profile ->
                 TextButton(enabled = !personal.screen.busy && personal.screen.playback == null, onClick = {
                     if (personalFolder == null) personal.select(profile) else personal.browser.deselect()
                 }) {
-                    Text(if (personalFolder == null) "Anime orders" else "Standard view")
+                    val title = if (profile.family == "movies") "Anime films" else "Anime orders"
+                    Text(if (personalFolder == null) title else "Standard view")
                 }
             }
             downloads?.invoke()
@@ -418,7 +419,14 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
         if (titles.isEmpty()) {
             if (screen.busy) return@Column
             val canScan = selected in screen.managed && screen.controls?.scan == true
-            Text(if (!selected.isPrivate) "No titles in this view." else if (canScan) "No videos yet. Scan folders in Libraries & scans." else "No videos yet.",
+            val emptyMessage = when {
+                canScan && selected.family == "mixed_video" ->
+                    "No titles in this view. After scanning, open Review in the server console to approve new releases."
+                !selected.isPrivate -> "No titles in this view."
+                canScan -> "No videos yet. Scan folders in Libraries & scans."
+                else -> "No videos yet."
+            }
+            Text(emptyMessage,
                 color = PhoneMediaColors.Secondary, modifier = Modifier.padding(vertical = 16.dp))
         } else {
             val tracks = screen.trackRows

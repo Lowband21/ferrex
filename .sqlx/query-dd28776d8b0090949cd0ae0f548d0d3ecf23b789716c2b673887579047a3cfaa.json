@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.jpeg FROM ferrex.catalog_pictures a\n                    JOIN ferrex.catalog_proposed_pictures p ON p.library_id=a.library_id AND p.picture=a.fingerprint\n                    WHERE p.library_id=$1 AND p.asset_id=$2 AND p.picture=$3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "jpeg",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dd28776d8b0090949cd0ae0f548d0d3ecf23b789716c2b673887579047a3cfaa"
+}

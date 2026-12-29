@@ -312,14 +312,30 @@ struct LookPixels: Equatable {
 
     /// Where a red look still has a color of the look before, nil if nowhere. That is what is white, what leans to
     /// green or blue more than the grays of the system do, and every other color but a red that has not changed.
-    func leftovers(of before: LookPixels, right column: Int = 0) -> String? {
-        said(places { at in
+    func leftovers(of before: LookPixels, right column: Int = 0, metadataCredit: Bool = false) -> String? {
+        let remaining = places { at in
             guard at / 4 % width >= column else { return false }
             let (red, green, blue) = (Int(bytes[at]), Int(bytes[at + 1]), Int(bytes[at + 2]))
             if min(green, blue) > 200 || max(green, blue) > red + 12 { return true }
             let colored = max(green, blue) > red / 3 && max(red, green, blue) - min(red, green, blue) > 24
             return colored && change(from: before, at: at) <= 2
-        })
+        }
+        if metadataCredit {
+            // About keeps the official TMDB wordmark on a black tile.
+            // Require a single unchanged mark at its displayed size. Other
+            // settings rows, headings and the notice must still change.
+            let columns = remaining.map { $0 / 4 % width }
+            guard let left = columns.min(), let right = columns.max(),
+                  let first = remaining.first, let last = remaining.last else {
+                return "Missing the original metadata credit"
+            }
+            if (120...124).contains(right - left + 1),
+               (15...19).contains(last / 4 / width - first / 4 / width + 1),
+               remaining.allSatisfy({ change(from: before, at: $0) <= 2 }) {
+                return nil
+            }
+        }
+        return said(remaining)
     }
 
     /// Where this looks different, nil if nowhere. Glass is never quite the same twice.

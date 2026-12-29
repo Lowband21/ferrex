@@ -8,6 +8,7 @@ mod lyrics;
 pub(crate) mod m3u;
 mod music;
 mod tag_reader;
+pub(crate) use anime::release_revision;
 pub use anime::{EpisodeSlice, Theme};
 pub(super) use anime::{
     film_names, profile_address, profile_episode, profile_film, profile_names,
@@ -294,6 +295,7 @@ pub struct LocalItem {
     pub kind: ItemKind,
     pub fields: LocalFields,
     pub metadata_invalid: bool,
+    pub release_revision: Option<String>,
     pub sidecars: Vec<PathBuf>,
     pub artwork: Vec<Artwork>,
 }
@@ -319,7 +321,19 @@ impl Candidate {
             MediaError::InvalidMedia("unsupported_catalog_family".into())
         })?;
         let streams = match existing {
-            Some(known) => Some(known),
+            Some(mut known) => {
+                if self.family == LibraryFamily::Music {
+                    tools
+                        .complete_clock(
+                            &mut known,
+                            &self.root,
+                            &self.relative,
+                            &self.observed,
+                        )
+                        .await;
+                }
+                Some(known)
+            }
             None => tools
                 .inspect(
                     &self.root,
@@ -334,6 +348,7 @@ impl Candidate {
             streams.as_ref().filter(|s| kind.accepts(s.content))
         {
             let mut metadata = metadata::Metadata::load(&self).await;
+            let mut release_revision = None;
             match self.family {
                 LibraryFamily::Music => {
                     let mut music = facts.notes.music.clone();
@@ -386,7 +401,8 @@ impl Candidate {
                     )
                     .await
                     {
-                        Ok((anime, markers, episodes, themes)) => {
+                        Ok((anime, markers, episodes, themes, revision)) => {
+                            release_revision = Some(revision);
                             metadata.fields.episodes = episodes;
                             metadata.fields.themes = themes;
                             if anime.episode.is_some() {
@@ -446,6 +462,7 @@ impl Candidate {
                 kind,
                 fields,
                 metadata_invalid: metadata.invalid,
+                release_revision,
                 sidecars: metadata.sidecars,
                 artwork,
             })

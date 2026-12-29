@@ -5,7 +5,7 @@ section! {
 
     TMDB_KEY: Option<String> = "metadata.tmdb_key" {
         "TMDB key",
-        "Ferrex asks The Movie Database for titles, artwork and cast. The key is free: create an account at themoviedb.org and copy the API key from its settings.",
+        "Ferrex asks The Movie Database for titles, artwork and cast. Get a key in your account settings at themoviedb.org. TMDB allows free noncommercial use with attribution. Ask TMDB about a license for commercial use.",
         Kind::Secret { min: 16 },
         Fallback::Text(""),
         applies: Applies::AtOnce,

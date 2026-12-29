@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (\n            verdict='local' AND path=$2 AND before #>> '{decision,subject}'=$3 AND\n            before #> '{decision,said}'=$4::jsonb\n        ) IS TRUE AS \"approved!\" FROM ferrex.match_verdicts\n        WHERE library_id=$1 AND (place=$2 OR place=ferrex.place_in($1,$2))\n        ORDER BY (place=$2) DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "approved!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "80d0e359f23507a359741b47e772cac5860ca18c2539cdf56ec94c3bfc8cff2d"
+}

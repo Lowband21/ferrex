@@ -975,6 +975,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         Ok(MediaID::from(movie_id))
     }
 
+    async fn publish_reviewed_series(
+        &self,
+        series: &Series,
+    ) -> Result<MediaID> {
+        let id = TmdbMetadataRepository::new(&self.pool)
+            .publish_reviewed_series(series)
+            .await?;
+        Ok(MediaID::from(id))
+    }
+
     async fn store_series_reference(&self, series: &Series) -> Result<MediaID> {
         let series_id = TmdbMetadataRepository::new(&self.pool)
             .store_series_reference(series)
@@ -1108,6 +1118,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         })?;
 
         Ok(tmdb_id
+            .flatten()
             .and_then(|id| u64::try_from(id).ok())
             .filter(|id| *id > 0))
     }
@@ -2055,8 +2066,8 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
     ) -> Result<()> {
         let movie_uuid = id.to_uuid();
 
-        sqlx::query!(
-            "UPDATE movie_references SET tmdb_id = $1, updated_at = NOW() WHERE id = $2",
+        let changed = sqlx::query!(
+            "UPDATE movie_references SET tmdb_id = $1, updated_at = NOW() WHERE id = $2 AND local_watch_id IS NULL",
             tmdb_id as i64,
             movie_uuid
         )
@@ -2064,6 +2075,11 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
             .await
             .map_err(|e| MediaError::Internal(format!("Update failed: {}", e)))?;
 
+        if changed.rows_affected() == 0 {
+            return Err(MediaError::Conflict(
+                "Provider assignment requires a reviewed match".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -2074,8 +2090,8 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
     ) -> Result<()> {
         let series_uuid = id.to_uuid();
 
-        sqlx::query!(
-            "UPDATE series SET tmdb_id = $1, updated_at = NOW() WHERE id = $2",
+        let changed = sqlx::query!(
+            "UPDATE series SET tmdb_id = $1, updated_at = NOW() WHERE id = $2 AND local_watch_id IS NULL",
             tmdb_id as i64,
             series_uuid
         )
@@ -2083,6 +2099,11 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         .await
         .map_err(|e| MediaError::Internal(format!("Update failed: {}", e)))?;
 
+        if changed.rows_affected() == 0 {
+            return Err(MediaError::Conflict(
+                "Provider assignment requires a reviewed match".into(),
+            ));
+        }
         Ok(())
     }
 

@@ -476,6 +476,16 @@ async fn with_presets(
     music: Option<&Path>,
     anime: bool,
 ) -> Result<Console> {
+    presets_with_downloads(pool, root, music, anime, 0).await
+}
+
+async fn presets_with_downloads(
+    pool: &PgPool,
+    root: &Path,
+    music: Option<&Path>,
+    anime: bool,
+    days: i64,
+) -> Result<Console> {
     use ferrex_settings::{
         Layer, Value,
         catalog::{experimental, folders},
@@ -486,6 +496,10 @@ async fn with_presets(
         Some(Value::Switch(music.is_some())),
     );
     settings.set(experimental::ANIME.setting(), Some(Value::Switch(anime)));
+    settings.set(
+        experimental::OFFLINE_DAYS.setting(),
+        Some(Value::Number(days)),
+    );
     if let Some(music) = music {
         settings.set(
             folders::MUSIC.setting(),
@@ -682,6 +696,19 @@ async fn anime_matching_preserves_existing_video_libraries(
     }
     drop(console);
     let disabled = with_presets(&pool, &root, None, false).await?;
+    let mut blocked = wanted("Unadvertised", &[&root]);
+    blocked.anime = Some(true);
+    let (status, _) = disabled
+        .send(
+            Method::POST,
+            LIBRARIES,
+            json!(New {
+                library: blocked,
+                scan: false
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let all = disabled.libraries().await;
     for &(id, kind) in &ids {
         let library = all.library(id).unwrap();
@@ -1367,7 +1394,11 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
                 watch: false,
             })
             .await?;
-        assert_eq!(report.published, if name == "Records" { 3 } else { 1 });
+        assert_eq!(report.published, if name == "Records" { 3 } else { 0 });
+        if name == "Animation" {
+            assert_eq!(report.awaiting_review, 1);
+            approve_anime(&console, id).await?;
+        }
     }
 
     let account: uuid::Uuid =
@@ -1570,3 +1601,723 @@ async fn listening_transfer_roundtrip(
 #[cfg(target_os = "linux")]
 #[path = "fixtures/catalog_video.rs"]
 mod catalog_video;
+
+/// Exercise the real scan scheduler and admin console with no metadata key.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_local_video_profile_needs_review_before_publication(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_console::review::{
+        CASE, Case, DECIDE, Decided, Decision, REVIEW, Review, Verdict,
+    };
+    use std::{process::Command, time::Duration};
+    use tokio::time::sleep;
+    async fn wait_for(
+        console: &Console,
+        n: usize,
+    ) -> Result<Vec<ferrex_console::review::Item>> {
+        for _ in 0..400 {
+            let review: Review =
+                console.get(&format!("{REVIEW}?group=unmatched")).await;
+            if review
+                .items
+                .iter()
+                .filter(|row| row.local_version.is_some())
+                .count()
+                == n
+            {
+                return Ok(review
+                    .items
+                    .into_iter()
+                    .filter(|row| row.local_version.is_some())
+                    .collect());
+            }
+            sleep(Duration::from_millis(125)).await;
+        }
+        let open: Review =
+            console.get(&format!("{REVIEW}?group=unmatched")).await;
+        let observed:Vec<(String,String,String)>=sqlx::query_as(
+            "SELECT subject,how,grade FROM ferrex.match_decisions ORDER BY subject")
+            .fetch_all(console.state.postgres().pool()).await?;
+        anyhow::bail!(
+            "waiting for {n} local proposals, got {:?}, {observed:?}",
+            open.items
+        );
+    }
+    async fn approve(
+        console: &Console,
+        items: &[ferrex_console::review::Item],
+    ) -> Result<()> {
+        let ids: Vec<_> = items.iter().map(|row| row.id.clone()).collect();
+        let versions = items
+            .iter()
+            .map(|row| (row.id.clone(), row.local_version.unwrap()))
+            .collect();
+        let action = Decision {
+            ids: ids.clone(),
+            verdict: Verdict::PublishLocal { versions },
+        };
+        let (status, body) =
+            console.send(Method::POST, DECIDE, json!(action)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let done: Decided = data(body);
+        assert_eq!((done.done, done.refused), (ids, vec![]));
+        Ok(())
+    }
+    async fn counts(pool: &PgPool) -> Result<(i64, i64, i64)> {
+        Ok(sqlx::query_as("SELECT
+            (SELECT count(*) FROM movie_references WHERE local_watch_id IS NOT NULL),
+            (SELECT count(*) FROM series WHERE local_watch_id IS NOT NULL),
+            (SELECT count(*) FROM episode_references WHERE tmdb_series_id IS NULL)")
+            .fetch_one(pool).await?)
+    }
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ferrex.catalog_anime='on'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let console = presets_with_downloads(&pool, &root, None, true, 7).await?;
+    assert!(!console.state.metadata_provider().is_configured());
+    console
+        .state
+        .scan_control()
+        .orchestrator()
+        .actors()
+        .enable_anime_profiles(&console.state.unit_of_work());
+    console.state.scan_control().orchestrator().start().await?;
+    let film =
+        root.join("Films/Distant Beacon (2031)/Distant Beacon (2031).mkv");
+    let series = root.join("Shows/Rain Ladder/Season 01");
+    fs::create_dir_all(film.parent().unwrap())?;
+    fs::create_dir_all(&series)?;
+    let made = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=64x36:r=4:d=2",
+            "-c:v",
+            "mpeg4",
+        ])
+        .arg(&film)
+        .status()?;
+    anyhow::ensure!(made.success(), "no fixture");
+    fs::write(
+        film.with_extension("nfo"),
+        "<movie><title>Distant Beacon</title><year>2031</year></movie>",
+    )?;
+    for n in [1, 2] {
+        fs::copy(&film, series.join(format!("Rain Ladder S01E{n:02}.mkv")))?;
+    }
+    for (name, kind) in [("Films", Kind::Films), ("Shows", Kind::Series)] {
+        let mut library = wanted(name, &[&root.join(name)]);
+        library.kind = kind;
+        library.anime = Some(true);
+        let (status, body) = console
+            .send(
+                Method::POST,
+                LIBRARIES,
+                json!(New {
+                    library,
+                    scan: true
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let first = wait_for(&console, 2).await?;
+    assert_eq!(counts(&pool).await?, (0, 0, 0));
+    for item in &first {
+        let case: Case = console.get(&CASE.replace("{id}", &item.id)).await;
+        assert!(
+            case.can
+                .iter()
+                .any(|one| matches!(one, Verdict::PublishLocal { .. }))
+        );
+        assert!(case.shoko.is_none());
+        let path = ferrex_console::review::SHOKO.replace("{id}", &item.id);
+        let (status, _) = console
+            .send(Method::POST, &path, json!(item.local_version))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    // A profile can change after selection, before the Publish action.
+    let saved = &first[0];
+    let stale = Decision {
+        ids: vec![saved.id.clone()],
+        verdict: Verdict::PublishLocal {
+            versions: [(saved.id.clone(), saved.local_version.unwrap())].into(),
+        },
+    };
+    sqlx::query("UPDATE ferrex.libraries SET anime_profile=false WHERE id=$1")
+        .bind(saved.library)
+        .execute(&pool)
+        .await?;
+    let case: Case = console.get(&CASE.replace("{id}", &saved.id)).await;
+    assert!(
+        !case
+            .can
+            .iter()
+            .any(|one| matches!(one, Verdict::PublishLocal { .. }))
+    );
+    let remaining = wait_for(&console, 1).await?;
+    assert_ne!(remaining[0].library, saved.library);
+    let (status, body) = console.send(Method::POST, DECIDE, json!(stale)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result: Decided = data(body);
+    assert!(result.done.is_empty() && result.refused.len() == 1);
+    assert_eq!(counts(&pool).await?, (0, 0, 0));
+    sqlx::query("UPDATE ferrex.libraries SET anime_profile=true WHERE id=$1")
+        .bind(saved.library)
+        .execute(&pool)
+        .await?;
+    let enabled = wait_for(&console, 2).await?;
+    approve(&console, &enabled).await?;
+    let episodes = wait_for(&console, 2).await?;
+    assert!(
+        episodes
+            .iter()
+            .all(|row| row.name.contains("S01E") && row.why.ends_with(".mkv"))
+    );
+    assert!(episodes[0].local_episode_of.is_some());
+    assert_eq!(episodes[0].local_episode_of, episodes[1].local_episode_of);
+    let episode = &episodes[0];
+    let details: Case = console.get(&CASE.replace("{id}", &episode.id)).await;
+    assert_eq!(details.item.local_episode_of, episode.local_episode_of);
+    let lookup = ferrex_console::review::SEARCH.replace("{id}", &episode.id);
+    let candidates: Vec<ferrex_console::review::Candidate> =
+        console.get(&format!("{lookup}?for=Harbor")).await;
+    assert!(candidates.is_empty());
+    assert_eq!(counts(&pool).await?.2, 0);
+    approve(&console, &episodes).await?;
+    for _ in 0..400 {
+        if counts(&pool).await? == (1, 1, 2) {
+            break;
+        }
+        sleep(Duration::from_millis(125)).await;
+    }
+    assert_eq!(counts(&pool).await?, (1, 1, 2));
+    let decisions = wait_for(&console, 0).await?;
+    assert!(decisions.is_empty());
+    let inspected: Review =
+        console.get(&format!("{REVIEW}?group=decided")).await;
+    assert_eq!(inspected.items.len(), 4);
+    exercise_profile_download(&console, &pool, &film).await?;
+    exercise_profile_download(
+        &console,
+        &pool,
+        &series.join("Rain Ladder S01E01.mkv"),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn approve_anime(console: &Console, library: uuid::Uuid) -> Result<()> {
+    use ferrex_console::review::local::PATH;
+    use ferrex_core::api::types::catalog::{
+        LocalReviewPage, LocalRevision, ReviewLocal, ReviewLocalRequest,
+    };
+    async fn send(
+        console: &Console,
+        library: uuid::Uuid,
+        action: ReviewLocal,
+    ) -> LocalReviewPage {
+        let (status, body) = console
+            .send(
+                Method::POST,
+                PATH,
+                json!(ReviewLocalRequest { library, action }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        data(body)
+    }
+    let pending = send(
+        console,
+        library,
+        ReviewLocal::Awaiting {
+            query: String::new(),
+            after: None,
+        },
+    )
+    .await;
+    assert_eq!(pending.entries.len(), 1);
+    assert!(pending.entries[0].awaiting_review);
+    for commit in [false, true] {
+        let result = send(
+            console,
+            library,
+            ReviewLocal::Revise {
+                targets: vec![pending.entries[0].target.clone()],
+                revision: LocalRevision::Publish,
+                commit,
+            },
+        )
+        .await;
+        assert_eq!(result.applied, commit);
+        assert_eq!(result.entries[0].awaiting_review, !commit);
+    }
+    Ok(())
+}
+
+/// Normal playback still opens a film ticket. A download needs a distinct
+/// transfer and permit even under the same authenticated session.
+async fn exercise_profile_download(
+    console: &Console,
+    pool: &PgPool,
+    path: &Path,
+) -> Result<()> {
+    use ferrex_core::api::{routes::v1::catalog as routes, types::catalog::*};
+    use uuid::Uuid;
+    let directory: CatalogReply<Directory> = data(
+        console
+            .server
+            .get(routes::LIBRARIES)
+            .add_header("authorization", &console.bearer)
+            .add_header(VERSION_HEADER, VERSION)
+            .await
+            .json(),
+    );
+    let (library,item,file):(Uuid,Uuid,Uuid)=sqlx::query_as(
+        "SELECT library_id,media_id,id FROM media_files WHERE file_path=$1 AND is_available")
+        .bind(path.to_str().unwrap()).fetch_one(pool).await?;
+    let controls = directory.value.controls.as_ref().unwrap();
+    assert_eq!(controls.offline_days, 7);
+    assert!(controls.profile_downloads);
+    assert!(controls.anime_profiles.contains(&LibraryId(library)));
+    let target = ItemRef {
+        library: LibraryId(library),
+        item: ItemId(item),
+    };
+    let open = OpenRequest {
+        target,
+        edition: Some(EditionId(item)),
+        rendition: Some(RenditionId(file)),
+        presentation: Presentation::Video,
+        outputs: Outputs {
+            video: true,
+            audio: true,
+            ..Default::default()
+        },
+    };
+    let post = |endpoint: &str| {
+        console
+            .server
+            .post(endpoint)
+            .add_header("authorization", &console.bearer)
+            .add_header(VERSION_HEADER, VERSION)
+    };
+    let online = post(routes::OPEN).json(&open).await;
+    online.assert_status_ok();
+    let ticket: CatalogReply<OpenPlan> = data(online.json());
+    assert_eq!(ticket.value.delivery, Delivery::FilmTicket);
+    assert!(ticket.value.lease.is_none());
+    let answer = post(routes::PROFILE_OPEN).json(&open).await;
+    answer.assert_status_ok();
+    let plan = data::<CatalogReply<OpenPlan>>(answer.json()).value;
+    assert_eq!(plan.delivery, Delivery::CatalogResource);
+    assert_eq!(plan.manifest.parts[0].duration_ms, Some(2_000));
+    if ticket.value.manifest.parts[0].duration_ms.is_none() {
+        let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM media_inspections WHERE media_file_id=$1 AND facts IS NOT NULL)").bind(file).fetch_one(pool).await?;
+        assert!(
+            found,
+            "a newly approved file must use the playback inspector"
+        );
+    }
+    let lease = plan.lease.unwrap().id;
+    let part = &plan.manifest.parts[0];
+    let resource = ResourceRequest {
+        target,
+        edition: plan.manifest.edition,
+        rendition: plan.manifest.rendition,
+        part: part.id,
+        asset_revision: part.asset_revision,
+        manifest_revision: plan.manifest.revision,
+        lease_id: lease,
+    };
+    let url = format!("{}/offline", resource.path());
+    let get = |path: &str, proof: Uuid| {
+        console
+            .server
+            .get(path)
+            .add_header("authorization", &console.bearer)
+            .add_header(VERSION_HEADER, VERSION)
+            .add_header(LEASE_HEADER, proof.to_string())
+            .add_header("range", "bytes=0-31")
+    };
+    let subs = format!("{url}/subtitles");
+    fs::write(
+        path.with_extension("en.srt"),
+        "1\n00:00:00,000 --> 00:00:01,000\nPier marker\n",
+    )?;
+    assert!(get(&subs, lease).await.status_code().is_client_error());
+    assert!(get(&url, lease).await.status_code().is_client_error());
+    let request = OfflineRequest {
+        expected: directory.scope,
+        installation: Uuid::new_v4(),
+        resource: resource.clone(),
+        audio_kbps: None,
+    };
+    assert!(
+        post(routes::OFFLINE)
+            .json(&request)
+            .await
+            .status_code()
+            .is_client_error()
+    );
+    let issued = post(routes::PROFILE_PERMIT).json(&request).await;
+    issued.assert_status_ok();
+    let permit = data::<CatalogReply<OfflinePermit>>(issued.json()).value;
+    assert_eq!(permit.expires_ms - permit.issued_ms, 604_800_000);
+    assert!(get(&url, permit.id).await.status_code().is_client_error());
+    assert!(get(&subs, permit.id).await.status_code().is_client_error());
+    let rows = get(&subs, lease).await;
+    rows.assert_status_ok();
+    let tracks: Value = rows.json();
+    let id = tracks[0]["id"].as_str().expect("subtitle");
+    let captions = get(&format!("{subs}/{id}"), lease).await;
+    captions.assert_status_ok();
+    assert!(captions.text().contains("Pier marker"));
+    assert!(
+        get(&resource.path(), lease)
+            .await
+            .status_code()
+            .is_client_error()
+    );
+    let got = get(&url, lease).await;
+    got.assert_status(StatusCode::PARTIAL_CONTENT);
+    assert_eq!(got.as_bytes().as_ref(), &fs::read(path)?[..32]);
+    let event = OfflineReport {
+        expected: request.expected,
+        event: OfflineEvent {
+            operation_id: Uuid::new_v4(),
+            installation: request.installation,
+            permit: permit.id,
+            target,
+            observed_ms: permit.issued_ms + 1000,
+            played_ms: 900,
+            source_ms: 900,
+            expected_revision: 0,
+            write_position: true,
+            finished: false,
+        },
+    };
+    for _ in 0..2 {
+        let answer = post(routes::PROFILE_EVENT).json(&event).await;
+        answer.assert_status_ok();
+        let receipt = data::<CatalogReply<OfflineReceipt>>(answer.json()).value;
+        assert_eq!(receipt.revision, Some(1));
+    }
+    Ok(())
+}
+
+/// The reviewer approves exactly the returned subset. A third file with
+/// no provider coordinates must stay invisible, including on rescan.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_review_provider_preview_is_scoped_and_publishes_once(
+    pool: PgPool,
+) -> Result<()> {
+    use axum::{Json, Router, http::Uri};
+    use ferrex_console::review::local::PATH;
+    use ferrex_core::{
+        api::types::catalog::*,
+        database::repositories::catalog::{
+            CatalogFeatures, CatalogSource, PostgresCatalogRepository,
+        },
+        domain::scan::{
+            actors::folder::ScannerFileFilterPolicy, catalog::MediaTools,
+            orchestration::catalog::CatalogScanner,
+        },
+        infra::media::providers::tmdb_api_provider::MetadataChoice,
+    };
+    use ferrex_settings::{Layer, Value as Setting, catalog::experimental};
+    use std::{
+        process::Command,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let folder = root.join("Unsorted");
+    fs::create_dir(&folder)?;
+    let first = folder.join("Harbor S02E01.mkv");
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=64x36:r=4:d=2",
+                "-c:v",
+                "mpeg4"
+            ])
+            .arg(&first)
+            .status()?
+            .success()
+    );
+    for episode in 1..=3 {
+        let file = folder.join(format!("Harbor S02E0{episode}.mkv"));
+        if episode != 1 {
+            fs::copy(&first, &file)?;
+        }
+        fs::write(file.with_extension("ferrex.json"),json!({
+            "series":"Harbor","season":2,"episode":episode.to_string(),"title":format!("Internal label {episode}")
+        }).to_string())?;
+    }
+    let original = with_presets(&pool, &root, None, true).await?;
+    let mut library = wanted("Screening", &[&folder]);
+    library.kind = Kind::Anime;
+    let (status, body) = original
+        .send(
+            Method::POST,
+            LIBRARIES,
+            json!(New {
+                library,
+                scan: false
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let library = data::<Libraries>(body)
+        .all
+        .into_iter()
+        .find(|r| r.name == "Screening")
+        .unwrap()
+        .id;
+    let source = CatalogSource {
+        id: LibraryId(library),
+        family: LibraryFamily::MixedVideo,
+        roots: vec![folder],
+        watch: false,
+    };
+    let scanner = CatalogScanner::new(
+        PostgresCatalogRepository::new(pool.clone()).with_features(
+            CatalogFeatures {
+                anime: true,
+                ..Default::default()
+            },
+        ),
+        ScannerFileFilterPolicy::default(),
+        MediaTools::default(),
+        Duration::ZERO,
+    );
+    let report = scanner.full(&source).await?;
+    assert_eq!((report.published, report.awaiting_review), (0, 3));
+    let pending = ReviewLocalRequest {
+        library,
+        action: ReviewLocal::Awaiting {
+            query: String::new(),
+            after: None,
+        },
+    };
+    let (status, body) =
+        original.send(Method::POST, PATH, json!(&pending)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let waiting = data::<LocalReviewPage>(body);
+    assert_eq!(waiting.entries.len(), 3);
+    assert!(waiting.source.is_none());
+    let request = |action| json!(ReviewLocalRequest { library, action });
+    let targets: Vec<_> =
+        waiting.entries.iter().map(|r| r.target.clone()).collect();
+    let lookup = |commit| {
+        request(ReviewLocal::Revise {
+            targets: targets.clone(),
+            revision: LocalRevision::CheckTmdb {
+                query: "tv/91".into(),
+                group: None,
+            },
+            commit,
+        })
+    };
+    assert!(
+        original
+            .send(Method::POST, PATH, lookup(false))
+            .await
+            .0
+            .is_client_error()
+    );
+    drop(original);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let routes=Router::new().fallback(move |uri:Uri|{
+        let calls=seen.clone();
+        async move{
+            calls.lock().unwrap().push(uri.path().to_string());
+            Json(match uri.path() {
+                "/tv/91"=>json!({"id":91,"name":"Harbor","original_name":"Port"}),
+                "/tv/91/season/2"=>json!({"season_number":2,"episodes":[
+                    {"id":801,"season_number":2,"episode_number":1,"name":"Arrival"},
+                    {"id":802,"season_number":2,"episode_number":2,"name":"Night"}
+                ]}),
+                _=>json!({})
+            })
+        }
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", socket.local_addr()?);
+    let listening =
+        tokio::spawn(async move { axum::serve(socket, routes).await });
+    let mut settings = Layer::default();
+    settings.set(experimental::ANIME.setting(), Some(Setting::Switch(true)));
+    settings.set(
+        experimental::REVIEW_SOURCES.setting(),
+        Some(Setting::Text(
+            json!({
+                "tmdb":{"libraries":[library]}
+            })
+            .to_string(),
+        )),
+    );
+    let app = common::build_test_app_with_presets(
+        pool.clone(),
+        &ferrex_server::infra::startup::NoopStartupHooks,
+        root,
+        settings,
+    )
+    .await?;
+    let console = Console::start(&pool, app).await?;
+    let provider = console.state.metadata_provider();
+    provider.ask_at(&address);
+    provider.choose(MetadataChoice {
+        api_key: Some("local-fixture-key-for-a-test-only".into()),
+        ..Default::default()
+    });
+    assert!(
+        console
+            .send(Method::POST, PATH, lookup(true))
+            .await
+            .0
+            .is_client_error()
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    let (status, body) = console.send(Method::POST, PATH, lookup(false)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview = data::<LocalReviewPage>(body);
+    assert_eq!(preview.source, Some(LookupSource::Tmdb));
+    assert_eq!(preview.suggestions.len(), 2);
+    assert!(!preview.applied);
+    assert_eq!(*calls.lock().unwrap(), ["/tv/91", "/tv/91/season/2"]);
+    let published = || {
+        sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM catalog_entries WHERE library_id=$1 AND kind='tv.episode' AND available"
+    ).bind(library)
+    };
+    assert_eq!(published().fetch_one(&pool).await?, 0);
+    let hits: Vec<_> = targets
+        .iter()
+        .filter(|v| preview.suggestions.iter().any(|hit| hit.id == v.id))
+        .cloned()
+        .collect();
+    let apply = request(ReviewLocal::Revise {
+        targets: hits,
+        revision: LocalRevision::Matched(preview.suggestions),
+        commit: true,
+    });
+    let (status, body) = console.send(Method::POST, PATH, apply.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(data::<LocalReviewPage>(body).applied);
+    assert_eq!(published().fetch_one(&pool).await?, 2);
+    assert!(
+        console
+            .send(Method::POST, PATH, apply)
+            .await
+            .0
+            .is_client_error()
+    );
+    scanner.full(&source).await?;
+    assert_eq!(published().fetch_one(&pool).await?, 2);
+    let (status, body) = console.send(Method::POST, PATH, json!(pending)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let waiting = data::<LocalReviewPage>(body);
+    assert_eq!(waiting.entries.len(), 1);
+    assert!(waiting.entries[0].awaiting_review);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    // A manual assignment of the last file is reviewed independently.
+    let remaining = waiting.entries[0].target.clone();
+    let confirm = |target: ReviewVersion| {
+        request(ReviewLocal::Revise {
+            targets: vec![target],
+            revision: LocalRevision::Publish,
+            commit: true,
+        })
+    };
+    let (status, body) = console
+        .send(Method::POST, PATH, confirm(remaining.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let name = || {
+        sqlx::query_scalar::<_,String>(
+        "SELECT title FROM catalog_entries WHERE library_id=$1 AND id=$2 AND available"
+    ).bind(library).bind(remaining.id)
+    };
+    let original = name().fetch_one(&pool).await?;
+    let tags = source.roots[0].join("Harbor S02E03.ferrex.json");
+    let update = |n: u16| {
+        fs::write(&tags,json!({
+        "series":"Harbor","season":2,"episode":n.to_string(),"title":format!("Revised release {n}")
+    }).to_string())
+    };
+    update(4)?;
+    assert_eq!(scanner.full(&source).await?.awaiting_review, 1);
+    assert_eq!(name().fetch_one(&pool).await?, original);
+    let inbox = || {
+        json!(ReviewLocalRequest {
+            library,
+            action: ReviewLocal::Awaiting {
+                query: String::new(),
+                after: None
+            }
+        })
+    };
+    let current = data::<LocalReviewPage>(
+        console.send(Method::POST, PATH, inbox()).await.1,
+    );
+    let changed = current.entries.first().unwrap();
+    assert_eq!(changed.target.id, remaining.id);
+    assert!(changed.current.contains("Published"));
+    update(5)?;
+    assert!(
+        console
+            .send(Method::POST, PATH, confirm(changed.target.clone()))
+            .await
+            .0
+            .is_client_error()
+    );
+    assert_eq!(scanner.full(&source).await?.awaiting_review, 1);
+    assert!(
+        console
+            .send(Method::POST, PATH, confirm(changed.target.clone()))
+            .await
+            .0
+            .is_client_error()
+    );
+    assert_eq!(name().fetch_one(&pool).await?, original);
+    let current = data::<LocalReviewPage>(
+        console.send(Method::POST, PATH, inbox()).await.1,
+    );
+    let revised = current.entries[0].target.clone();
+    assert!(revised.revision > changed.target.revision);
+    let (status, body) =
+        console.send(Method::POST, PATH, confirm(revised)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(name().fetch_one(&pool).await?, "Revised release 5");
+    assert_eq!(published().fetch_one(&pool).await?, 3);
+    assert_eq!(scanner.full(&source).await?.awaiting_review, 0);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    listening.abort();
+    Ok(())
+}

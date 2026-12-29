@@ -12,7 +12,8 @@ FROM completed c JOIN movie_references m ON m.id=c.id WHERE c.media_type=0 AND m
 UNION ALL
 SELECT s.id, true FROM series s JOIN episode_references e ON e.series_id=s.id
 JOIN season_references r ON r.id=e.season_id AND r.series_id=s.id AND r.library_id=s.library_id
-    AND r.season_number=e.season_number AND r.tmdb_series_id=e.tmdb_series_id AND e.tmdb_series_id=s.tmdb_id
+    AND r.season_number=e.season_number AND r.tmdb_series_id IS NOT DISTINCT FROM e.tmdb_series_id
+        AND (e.tmdb_series_id=s.tmdb_id OR (e.tmdb_series_id IS NULL AND s.local_watch_id>0))
 JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id AND f.media_type='episode'
 LEFT JOIN completed c ON c.id=e.id AND c.media_type=3
 WHERE s.library_id=ANY($1) AND (f.is_available AND f.tombstoned_at IS NULL OR EXISTS (

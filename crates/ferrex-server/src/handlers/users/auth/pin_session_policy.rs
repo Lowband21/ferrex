@@ -150,9 +150,15 @@ mod scan_recovery_tests {
             v1::catalog::LIBRARIES,
             v1::catalog::MANAGE,
             v1::catalog::SCAN,
+            v1::catalog::OFFLINE,
+            v1::catalog::OFFLINE_EVENT,
+            v1::catalog::PROFILE_OPEN,
+            v1::catalog::PROFILE_PERMIT,
+            v1::catalog::PROFILE_EVENT,
         ] {
             assert!(!permits(&Method::POST, path));
         }
+        assert!(!permits(&Method::GET, v1::catalog::PROFILE_FILE));
         assert!(!permits(&Method::PUT, v1::catalog::MEMBERSHIP));
     }
 

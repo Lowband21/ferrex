@@ -4,7 +4,7 @@ use super::*;
 use crate::domains::player::{messages::PlayerMessage, update::update_player};
 use ferrex_connect::local_resource::LocalResource;
 use ferrex_player_playback::contract::{
-    BackendRequest, EndReason, PlaybackSource, PlaybackState,
+    AacClock, BackendRequest, EndReason, PlaybackSource, PlaybackState,
 };
 use ferrex_presentation::catalog::{CatalogCheckpoint, CatalogProgress};
 use std::io;
@@ -55,11 +55,36 @@ pub struct Prepared {
     pub(super) plan: OpenedCatalogItem,
     pub(super) playback: CatalogPlayback,
     local: LocalResource,
+    mp4: bool,
+    converted: Option<AacClock>,
     verified: Instant,
     moved_position: Option<u64>,
 }
 
+pub(super) fn aac_clock(
+    playback: &CatalogPlayback,
+    mp4: bool,
+    notes: Option<&CatalogNotes>,
+    converted: Option<AacClock>,
+) -> Option<AacClock> {
+    if !mp4 || playback.video {
+        return None;
+    }
+    if playback.audio_kbps.is_some() {
+        return converted;
+    }
+    let media = notes?;
+    AacClock::source(
+        media.aac_frames?,
+        media.sample_rate?,
+        playback.duration_ms,
+    )
+}
+
 impl Prepared {
+    fn clock(&self, media: Option<&CatalogNotes>) -> Option<AacClock> {
+        aac_clock(&self.playback, self.mp4, media, self.converted)
+    }
     pub(super) fn fresh(&self) -> bool {
         self.verified.elapsed() < Duration::from_secs(6)
     }
@@ -83,7 +108,15 @@ pub(super) async fn prepare_destination(
         connection.warm_audio(&plan, &playback.part).await.ok()?;
     }
     let verified = Instant::now();
-    let first = connection.range(&plan, &playback.part, 0, 0).await.ok()?;
+    // Keep the ordinary authorization probe at one byte. For the
+    // server's AAC conversion, the same read also obtains its movie clock.
+    let end = if playback.audio_kbps.is_some() {
+        AacClock::PREFIX as u64 - 1
+    } else {
+        0
+    };
+    let first = connection.range(&plan, &playback.part, 0, end).await.ok()?;
+    let converted = AacClock::converted(&first.bytes);
     let length = first.length;
     let confirm = connection.clone();
     let source = plan.clone();
@@ -124,6 +157,8 @@ pub(super) async fn prepare_destination(
     };
     Some(Arc::new(Prepared {
         moved_position,
+        mp4: first.media_type == "audio/mp4",
+        converted,
         plan,
         playback,
         local,
@@ -351,6 +386,10 @@ fn start_output(
     let source = PlaybackSource::new(prepared.local.url().clone())
         .with_header("Authorization", prepared.local.authorization())
         .with_audio_only(!playback.video)
+        .with_aac_clock(
+            prepared
+                .clock(surface.detail.as_ref().and_then(|d| d.media.as_ref())),
+        )
         .with_video_interval(playback.clip_start_ms, playback.duration_ms)
         .with_dialogue(
             surface

@@ -59,6 +59,7 @@ pub mod arrange;
 pub mod bar;
 pub mod choice;
 pub mod color;
+pub mod credits;
 pub mod dialog;
 pub mod field;
 pub mod focus;

@@ -72,6 +72,56 @@ impl std::fmt::Debug for CatalogOfflineEvent {
 }
 
 impl CatalogSession {
+    fn offline_allowed(&self, call: &CatalogCall, library: LibraryId) -> bool {
+        matches!(
+            call.family,
+            Some(LibraryFamily::Music | LibraryFamily::MixedVideo)
+        ) || (call.profile_file()
+            && self.controls.as_ref().is_some_and(|c| {
+                c.profile_downloads && c.anime_profiles.contains(&library)
+            }))
+    }
+
+    /// Select the same cut as Play. Profile films and episodes require
+    /// a download-only lease instead of an online video ticket.
+    pub fn for_download(
+        &self,
+        detail: &CatalogDetail,
+    ) -> Result<CatalogCall, Refusal> {
+        let call = self.play(detail, None)?;
+        let library = detail.summary.target.reference()?.library;
+        if self.controls.as_ref().is_none_or(|c| c.offline_days == 0)
+            || !self.offline_allowed(&call, library)
+        {
+            return Err(Refusal::Unsupported);
+        }
+        if !call.profile_file() {
+            return Ok(call);
+        }
+        let Subject::Open(request, kind) = call.subject else {
+            return Err(Refusal::Invalid);
+        };
+        if !matches!(kind, ItemKind::Movie | ItemKind::Episode)
+            || !detail.choices.iter().any(|cut| {
+                cut.whole_file
+                    && cut.playable
+                    && cut.available
+                    && request
+                        .edition
+                        .is_some_and(|id| id.0.to_string() == cut.edition)
+                    && request
+                        .rendition
+                        .is_some_and(|id| id.0.to_string() == cut.rendition)
+            })
+        {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(CatalogCall {
+            subject: Subject::ProfileTransfer(request, kind),
+            ..call
+        })
+    }
+
     /// Request a device copy of one ordinary, whole, playable part.
     pub fn download(
         &self,
@@ -137,10 +187,9 @@ impl CatalogSession {
                 album: detail.album.clone(),
             })),
         )?;
-        if !matches!(
-            call.family,
-            Some(LibraryFamily::Music | LibraryFamily::MixedVideo)
-        ) {
+        if !self.offline_allowed(&call, m.target.library)
+            || call.profile_file() != opened.profile_transfer
+        {
             return Err(Refusal::Unsupported);
         }
         Ok(call)
@@ -172,10 +221,7 @@ impl CatalogSession {
             },
         };
         let call = self.call(target.library, Subject::Sync(request))?;
-        if !matches!(
-            call.family,
-            Some(LibraryFamily::Music | LibraryFamily::MixedVideo)
-        ) {
+        if !self.offline_allowed(&call, target.library) {
             return Err(Refusal::Unsupported);
         }
         Ok(call)

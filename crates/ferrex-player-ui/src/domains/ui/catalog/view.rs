@@ -193,7 +193,7 @@ fn card<'a>(
                 title.kind.as_str(),
                 "personal.video" | "music.recording"
             ) || ((s.local_video()
-                || (s.series_profile() && viewing::ready(state)))
+                || (s.video_profile() && viewing::ready(state)))
                 && matches!(title.kind.as_str(), "film.movie" | "tv.episode")))
             && playback::supported(state)
             && playback::can_start(state)
@@ -573,6 +573,22 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
         let playable = playback::supported(state)
             && playback::can_start(state)
             && detail.choices.iter().any(|c| c.playable);
+        if s.video_profile()
+            && s.controls.profile_downloads
+            && s.controls.offline_days > 0
+            && matches!(title.kind.as_str(), "film.movie" | "tv.episode")
+            && detail
+                .choices
+                .iter()
+                .find(|c| c.playable && c.available)
+                .is_some_and(|c| c.whole_file)
+        {
+            buttons.push(Control::new(
+                "download",
+                "Download",
+                Action::Download,
+            ));
+        }
         if s.is_collection() {
             let album = detail.orderings.iter().any(|k| k == "album");
             if s.controls.offline_days > 0
@@ -794,8 +810,11 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     });
                 }
                 CatalogAction::Viewing | CatalogAction::Episodes => {
-                    if s.series_profile()
-                        && title.kind == "tv.episode"
+                    if s.video_profile()
+                        && matches!(
+                            title.kind.as_str(),
+                            "tv.episode" | "film.movie"
+                        )
                         && viewing::ready(state)
                     {
                         buttons.push(
@@ -1036,7 +1055,7 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             .height(Length::Fill)
             .into();
     }
-    if (s.is_collection() || s.series_profile())
+    if (s.is_collection() || s.video_profile())
         && !state.interface_mode.is_tenfoot()
         && matches!(s.nav.visit().route, CatalogRoute::Titles { .. })
     {
@@ -1141,6 +1160,9 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             }
             if !media.aliases.is_empty() {
                 facts = facts.push(caption(media.aliases.join(" · ")));
+            }
+            if let Some(synopsis) = &media.synopsis {
+                facts = facts.push(text(synopsis).size(16));
             }
             if let Some(label) = &media.episode {
                 let season = media
@@ -1322,8 +1344,14 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             let owner =
                 s.controls.scan && s.controls.owned.contains(&page.library);
             let place = SettingsSection::PersonalVideos.label();
-            let words = if s.is_collection() || s.series_profile() {
-                if s.submitted.is_empty() {
+            let words = if s.is_collection() || s.video_profile() {
+                if s.submitted.is_empty()
+                    && s.local_video()
+                    && (owner
+                        || state.permission_checker().can_scan_libraries())
+                {
+                    "No titles in this view. After scanning, open Review in the server console to approve new releases.".to_owned()
+                } else if s.submitted.is_empty() {
                     "No titles here yet. Check the library scan or choose another view.".to_owned()
                 } else {
                     "No matches in this view.".to_owned()

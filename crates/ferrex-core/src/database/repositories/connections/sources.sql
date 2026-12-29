@@ -7,7 +7,8 @@ WITH episodes AS MATERIALIZED (
     JOIN libraries l ON l.id=s.library_id AND l.enabled AND l.library_type='tvshows'
     JOIN season_references r ON r.id=e.season_id AND r.series_id=s.id
         AND r.library_id=s.library_id AND r.season_number=e.season_number
-        AND r.tmdb_series_id=e.tmdb_series_id AND e.tmdb_series_id=s.tmdb_id
+        AND r.tmdb_series_id IS NOT DISTINCT FROM e.tmdb_series_id
+        AND (e.tmdb_series_id=s.tmdb_id OR (e.tmdb_series_id IS NULL AND s.local_watch_id>0))
     JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id
         AND f.media_type='episode'
     WHERE s.library_id=ANY($1::uuid[]) AND (f.is_available AND f.tombstoned_at IS NULL OR EXISTS (

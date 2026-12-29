@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT input_kind,evidence FROM ferrex.catalog_review_sources\n           WHERE library_id=$1 AND item_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "input_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "483bdecc1b58f2f9f08d7f109e7436f3770b8a6216c828c8d5c2c6b11d2d5f4f"
+}

@@ -41,6 +41,15 @@ pub mod v1 {
         pub const PLAYLISTS: &str = v1_path!("/catalog/playlists");
         pub const LISTENING_TRANSFER: &str =
             v1_path!("/catalog/listening-transfer");
+        pub const PROFILE_OPEN: &str =
+            v1_path!("/catalog/offline/profile/open");
+        pub const PROFILE_PERMIT: &str =
+            v1_path!("/catalog/offline/profile/permit");
+        pub const PROFILE_EVENT: &str =
+            v1_path!("/catalog/offline/profile/event");
+        pub const PROFILE_FILE: &str = v1_path!(
+            "/catalog/{library}/{item}/{edition}/{rendition}/{part}/{manifest_revision}/{asset_revision}/offline"
+        );
         pub const OFFLINE: &str = v1_path!("/catalog/offline");
         pub const OFFLINE_EVENT: &str = v1_path!("/catalog/offline/event");
         pub const ROOM: &str = v1_path!("/catalog/room");

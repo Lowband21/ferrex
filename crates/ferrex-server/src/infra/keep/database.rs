@@ -207,6 +207,7 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
     let matches = sqlx::query_as!(
         Match,
         "SELECT library_id AS library, place, verdict, subject, tmdb_id, title,
+                CASE WHEN verdict='local' THEN before END AS local_proposal,
                 year, says, file_size, file_modified, was, decided_by,
                 decided_at
          FROM ferrex.match_verdicts
@@ -218,13 +219,14 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
     decisions.local=sqlx::query_as!(LocalMatch,
         r#"SELECT r.library_id AS "library!",r.item_id AS "source!",a.root_path AS "root!",
                  a.relative_path AS "relative!",a.byte_len AS "byte_len!",a.modified_ns AS "modified_ns!",
-                 a.file_key AS "file_key?",r.input_kind AS "input_kind!",r.correction AS "correction!"
+                 a.file_key AS "file_key?",r.input_kind AS "input_kind!",r.correction AS "correction!",
+                 r.approved_evidence AS "approved_evidence?"
             FROM ferrex.catalog_review_sources r
             JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id
             JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
-           WHERE r.correction<>'{}'::jsonb
+           WHERE r.correction<>'{}'::jsonb OR r.approved_evidence IS NOT NULL
            UNION ALL
-          SELECT library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction
+          SELECT library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction,approved_evidence
             FROM ferrex.catalog_deferred_matches
            ORDER BY 1,2"#
     ).fetch_all(&mut *tx).await?;
@@ -393,7 +395,15 @@ pub(super) async fn put_back(
                 sqlx::Error::Protocol("Invalid kept media correction".into())
             })?;
         if !patch.valid(family)
-            || patch == LocalCorrection::default()
+            || (patch == LocalCorrection::default()
+                && row.approved_evidence.is_none())
+            || row.approved_evidence.as_ref().is_some_and(|hash| {
+                family != LibraryFamily::MixedVideo
+                    || hash.len() != 64
+                    || !hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            })
             || row.byte_len < 0
             || row.source.is_nil()
         {
@@ -403,15 +413,15 @@ pub(super) async fn put_back(
         }
         sqlx::query!(
             "INSERT INTO ferrex.catalog_deferred_matches
-               (library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction)
-             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+               (library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction,approved_evidence)
+             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
               WHERE NOT EXISTS (SELECT FROM ferrex.catalog_review_sources WHERE library_id=$1 AND item_id=$2)
                 AND NOT EXISTS (SELECT FROM ferrex.catalog_assets a
                     JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id
                    WHERE a.library_id=$1 AND a.root_path=$3 AND a.relative_path=$4
                      AND a.byte_len=$5 AND a.modified_ns=$6 AND a.file_key IS NOT DISTINCT FROM $7)",
             row.library,row.source,row.root,row.relative,row.byte_len,row.modified_ns,row.file_key,
-            row.input_kind,row.correction
+            row.input_kind,row.correction,row.approved_evidence
         ).execute(&mut *connection).await?;
     }
     sqlx::query!(
@@ -581,12 +591,13 @@ async fn put_match_back(
     sqlx::query!(
         "INSERT INTO ferrex.match_verdicts AS known
              (library_id, place, path, verdict, subject, tmdb_id, title, year,
-              says, file_size, file_modified, was, decided_by, decided_at)
+              says, file_size, file_modified, was, decided_by, decided_at, before)
          SELECT l.id, $2,
                 CASE WHEN starts_with($2, '/') THEN $2
                      ELSE rtrim(l.paths[1], '/') || '/' || $2 END,
                 $3, $4, $5, $6, $7, $8, $9, $10, $11,
-                (SELECT u.id FROM ferrex.users u WHERE u.id = $12), $13
+                (SELECT u.id FROM ferrex.users u WHERE u.id = $12), $13,
+                CASE WHEN $3::text='local' THEN $14::jsonb END
          FROM ferrex.libraries l
          WHERE l.id = $1
          ON CONFLICT (library_id, place) DO UPDATE
@@ -595,7 +606,7 @@ async fn put_match_back(
              year = EXCLUDED.year, says = EXCLUDED.says,
              file_size = EXCLUDED.file_size,
              file_modified = EXCLUDED.file_modified, was = EXCLUDED.was,
-             before = CASE WHEN known.decided_at = EXCLUDED.decided_at
+             before = CASE WHEN EXCLUDED.verdict='local' THEN EXCLUDED.before WHEN known.decided_at = EXCLUDED.decided_at
                       THEN known.before END,
              decided_by = EXCLUDED.decided_by,
              decided_at = EXCLUDED.decided_at",
@@ -612,6 +623,7 @@ async fn put_match_back(
         one.was,
         one.decided_by,
         one.decided_at,
+        one.local_proposal.as_ref(),
     )
     .execute(connection)
     .await?;

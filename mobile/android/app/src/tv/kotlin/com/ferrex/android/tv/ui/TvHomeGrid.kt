@@ -512,9 +512,36 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
     val screen = libraries.screen
     val detail = screen.detail
     val title = detail?.summary
+    val description = detail?.media?.synopsis
+    val pages = remember(description) { tvSynopsisPages(description.orEmpty()) }
+    var page by remember(libraries, title?.target, description) { mutableStateOf<Int?>(null) }
+    BackHandler(enabled = screen.playback == null) {
+        if (page != null) page = null else libraries.send(screen.visit, CatalogCommand.Back)
+    }
     val back = { libraries.send(screen.visit, CatalogCommand.Back) }
-    BackHandler(enabled = screen.playback == null, onBack = back)
     val focus = remember(libraries, title?.target) { TvFocusRestorer("video-detail") }
+    val reading = page
+    if (reading != null && reading in pages.indices) {
+        val last = reading == pages.lastIndex
+        val actions = buildList {
+            add(TvActionPanelAction("continue", if (last) "Back to details" else "Next page", TvActionRole.Cache) {
+                page = if (last) null else reading + 1
+            })
+            if (reading > 0) {
+                add(TvActionPanelAction("previous", "Previous page", TvActionRole.Cache) { page = reading - 1 })
+            }
+            if (!last) add(TvActionPanelAction("back", "Back to details", TvActionRole.Back) { page = null })
+        }
+        TvCompactActionPanel(
+            actions = actions,
+            title = "Synopsis · " + (reading + 1) + " of " + pages.size,
+            supportingText = pages[reading],
+            modifier = Modifier.fillMaxSize().padding(contentPadding).padding(32.dp),
+            surfaceKey = "synopsis",
+            focusRestorer = remember { TvFocusRestorer("video-synopsis") },
+        )
+        return
+    }
     val sendRoom = com.ferrex.android.ui.home.rememberRoomSender(libraries)
     val playable = title?.available == true && detail?.choices?.any { it.playable } == true
     val actions = buildList {
@@ -576,7 +603,7 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
             })
         }
         detail?.media?.viewer?.let { viewer ->
-            if (!screen.seriesOrders) {
+            if (!screen.profileVideo) {
                 add(TvActionPanelAction("favorite", if (viewer.favorite) "Remove favorite" else "Favorite",
                     TvActionRole.Cache, enabled = !screen.busy) {
                     libraries.send(screen.visit, CatalogCommand.EditViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue))
@@ -610,6 +637,9 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
                 })
             }
         }
+        if (pages.size > 1) {
+            add(TvActionPanelAction("synopsis", "Read synopsis", TvActionRole.Cache) { page = 0 })
+        }
         detail?.media?.related?.forEach { related ->
             val label = when (detail.summary.kind) {
                 "music.release" -> "Edition · "
@@ -633,6 +663,7 @@ private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: Paddi
                     detail?.publishedOn, detail?.album,
                     detail?.media?.descriptors?.takeIf { it.isNotEmpty() }?.joinToString(" · "),
                     detail?.media?.quality?.takeIf { it.isNotEmpty() },
+                    pages.singleOrNull(),
                     if (detail?.choices.isNullOrEmpty() || playable) null else "Playback unavailable",
                 ).joinToString(" · "),
             )
@@ -669,9 +700,10 @@ internal fun tvGridTopActions(
     TvButtonAction("browse-posters", "Posters", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Posters) {
         if (viewMode != BrowseViewMode.Posters) onViewModeChanged(BrowseViewMode.Posters)
     },
-    personal?.screen?.seriesProfile(personal.screen.selected?.id ?: selectedLibrary?.id)?.let { profile ->
-        val active = personal.screen.seriesOrders
-        TvButtonAction("anime-order", if (active) "Standard view" else "Anime orders", TvActionRole.Cache,
+    personal?.screen?.animeProfile(personal.screen.selected?.id ?: selectedLibrary?.id)?.let { profile ->
+        val active = personal.screen.profileVideo
+        val label = if (profile.family == "movies") "Anime films" else "Anime orders"
+        TvButtonAction("anime-order", if (active) "Standard view" else label, TvActionRole.Cache,
             enabled = !personal.screen.busy && personal.screen.playback == null) {
             if (active) personal.browser.deselect() else personal.select(profile)
         }

@@ -114,6 +114,15 @@ fn files<'a>(
     known: &'a Review,
 ) -> Element<'a, Do> {
     let review = &desk.console.review;
+    let related = review
+        .related_label()
+        .filter(|_| desk.may(&Do::PickRelated))
+        .map(|label| {
+            action(kit, label)
+                .id("review:related")
+                .width(Length::Fill)
+                .on_press(Do::PickRelated)
+        });
     let rows = known.items.iter().map(|item| file(desk, kit, item));
     let older = known.next.is_some().then(|| {
         action(kit, "Show older ones")
@@ -123,7 +132,13 @@ fn files<'a>(
             .on_press(Do::OlderReview)
     });
     let rows = scroll(kit, Column::new().extend(rows).push(older));
-    panel(Column::new().push(libraries(desk, kit)).push(rows)).into()
+    panel(
+        Column::new()
+            .push(libraries(desk, kit))
+            .push(related)
+            .push(rows),
+    )
+    .into()
 }
 
 /// Shows one library alone, if there are several.
@@ -271,7 +286,8 @@ fn compared<'a>(
         None => head,
     };
     // What is damaged or without its artwork has the right title already.
-    let asks = !matches!(case.item.group, Group::Unreadable | Group::Details)
+    let asks = case.item.local_episode_of.is_none()
+        && !matches!(case.item.group, Group::Unreadable | Group::Details)
         && desk.may(&Do::FindTitle);
     let (taken, one) = (kit.px(NAMES + TITLE), kit.px(TITLE));
     let copy = *kit;
@@ -546,6 +562,9 @@ fn together<'a>(desk: &'a Window, kit: &Kit, picked: usize) -> Element<'a, Do> {
         let poster = desk.picture(item.poster.as_deref());
         let best = match &item.best {
             Some(best) => format!("Fits best: {best}"),
+            None if item.local_version.is_some() => {
+                "Review before publishing".into()
+            }
             None if item.is_short => "Short enough for a trailer".into(),
             None => "Nothing fits well".into(),
         };
@@ -658,7 +677,13 @@ fn asides<'a>(desk: &'a Window, kit: &Kit, case: &'a Case) -> Element<'a, Do> {
     let again = again.and_then(|again| desk.offer(again, look));
     let copy =
         action(kit, "Copy the path").on_press(Do::Copy(case.file.path.clone()));
-    let all = footer(kit, again.into_iter().chain([copy]));
+    let check = case.shoko.and_then(|_| {
+        desk.offer(
+            action(kit, "Check Shoko").busy(desk.console.review.is_comparing()),
+            Do::CompareShoko,
+        )
+    });
+    let all = footer(kit, check.into_iter().chain(again).chain([copy]));
     surface(Paint::none(), all)
         .width(Length::Fill)
         .edge(Side::Top, tone::seam_strong())
@@ -771,6 +796,18 @@ fn local_review<'a>(
         .push(libraries(desk, kit))
         .push(find)
         .push(filters)
+        .push((!form.music).then(|| {
+            action(
+                kit,
+                if form.awaiting {
+                    "All releases"
+                } else {
+                    "Awaiting review"
+                },
+            )
+            .busy(form.busy())
+            .on_press(edit(Action::Awaiting))
+        }))
         .push(scroll(kit, Column::new().extend(files).push(more)))
         .spacing(kit.px(8.0));
     let mut body = Column::new().spacing(kit.px(10.0)).padding(kit.px(14.0));
@@ -797,7 +834,7 @@ fn local_review<'a>(
         body = body.push(
             row![
                 action(kit, "Back to editing").on_press(edit(Action::Cancel)),
-                action(kit, "Apply corrections")
+                action(kit, form.apply_label())
                     .lead()
                     .busy(form.busy())
                     .on_press(edit(Action::Apply)),
@@ -818,6 +855,43 @@ fn local_review<'a>(
                 body =
                     body.push(prose(kit, &row.current, Type::Small, Ink::Soft));
             }
+        }
+        if form.tmdb_enabled() && form.count() > 0 {
+            body=body.push(prose(kit,
+                "TMDB receives the title or ID you enter. Select one film or episodes of the same series.",
+                Type::Small, Ink::Dim))
+                .push(label(kit,"TMDB title or ID"))
+                .push(field::text(kit,&form.tmdb_title)
+                    .placeholder("Title (year), tv/123 or movie/123")
+                    .id("review:local:tmdb")
+                    .on_input(|v| Do::LocalReview(Action::TmdbTitle(v))))
+                .push(action(kit,form.browse_label())
+                    .disabled(!form.can_browse()).busy(form.busy())
+                    .on_press(edit(Action::BrowseTmdb)));
+            for (index, result) in form.choices.iter().enumerate() {
+                body = body.push(
+                    row![
+                        action(kit, "Use")
+                            .on_press(edit(Action::UseTmdb(index))),
+                        label(kit, result.label.clone()),
+                    ]
+                    .spacing(kit.px(8.0)),
+                );
+            }
+            body = body
+                .push(label(kit, "Episode group ID (optional)"))
+                .push(
+                    field::text(kit, &form.episode_group)
+                        .placeholder("Use regular season numbers")
+                        .id("review:local:group")
+                        .on_input(|v| Do::LocalReview(Action::EpisodeGroup(v))),
+                )
+                .push(
+                    action(kit, "Check TMDB")
+                        .disabled(form.tmdb_title.trim().is_empty())
+                        .busy(form.busy())
+                        .on_press(edit(Action::CheckTmdb)),
+                );
         }
         body = body.push(
             label(
@@ -863,7 +937,7 @@ fn local_review<'a>(
         }
         body = body.push(
             row![
-                action(kit, "Preview")
+                action(kit, form.preview_label())
                     .lead()
                     .busy(form.busy())
                     .on_press(edit(Action::Preview)),
@@ -871,6 +945,7 @@ fn local_review<'a>(
                     .disabled(!undo)
                     .on_press(edit(Action::Undo)),
                 action(kit, "Restore scanned tags")
+                    .disabled(form.publishing())
                     .on_press(edit(Action::Reset)),
             ]
             .spacing(kit.px(6.0))

@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO ferrex.movie_references AS saved (id,library_id,file_id,tmdb_id,title,theme_color,local_watch_id)\n        SELECT $1,$2,$3,NULL,$4::text,$5,ferrex.local_subject($1)\n          FROM ferrex.media_files f JOIN ferrex.libraries l ON l.id=f.library_id\n         WHERE f.id=$3 AND f.library_id=$2 AND f.media_type='movie' AND f.media_id=$1\n           AND l.enabled AND l.library_type='movies' AND l.anime_profile AND l.private_owner_id IS NULL\n           AND current_setting('ferrex.catalog_anime',true)='on'\n           AND ferrex.hold_local_verdict($2,$1,'film',$4)\n           AND NOT EXISTS (SELECT FROM ferrex.movie_references other WHERE other.file_id=$3 AND other.id<>$1)\n        ON CONFLICT (id) DO UPDATE SET title=excluded.title,updated_at=now()\n          WHERE saved.library_id=excluded.library_id AND saved.file_id=excluded.file_id\n            AND saved.tmdb_id IS NULL AND saved.local_watch_id=excluded.local_watch_id\n        RETURNING id,batch_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "batch_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Varchar"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "5595859a49e27e7cd2f99e30ec5fbe8973b89e6ce56e627e3a24d2074385a918"
+}

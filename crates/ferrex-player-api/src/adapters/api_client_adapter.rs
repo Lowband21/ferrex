@@ -1199,6 +1199,34 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
     }
 
+    async fn get_next_for_series_id(
+        &self,
+        series: Uuid,
+    ) -> RepositoryResult<Option<NextEpisode>> {
+        let path = replace_param(
+            v1::watch::SERIES_STATE,
+            "{tmdb_series_id}",
+            series.to_string(),
+        );
+        let status = self
+            .client
+            .get::<SeriesWatchStatus>(&path)
+            .await
+            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
+        if status.series_id != Some(series)
+            || status.tmdb_series_id != 0
+            || status
+                .next_episode
+                .as_ref()
+                .is_some_and(|next| next.key.tmdb_series_id != 0)
+        {
+            return Err(RepositoryError::QueryFailed(
+                "Series watch identity changed".into(),
+            ));
+        }
+        Ok(status.next_episode)
+    }
+
     async fn trailers(&self, title: Uuid) -> RepositoryResult<Vec<Trailer>> {
         let path =
             replace_param(v1::media::item::TRAILERS, "{id}", title.to_string());

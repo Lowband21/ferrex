@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO episode_references (\n                id, season_id, series_id, tmdb_series_id,\n                episode_number, season_number, file_id\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $7)\n            ON CONFLICT (series_id, season_number, episode_number) DO UPDATE SET\n                tmdb_series_id = EXCLUDED.tmdb_series_id,\n                file_id = EXCLUDED.file_id,\n                updated_at = NOW()\n            WHERE (EXCLUDED.tmdb_series_id IS NOT NULL AND episode_references.tmdb_series_id IS NOT NULL)\n               OR (episode_references.tmdb_series_id IS NULL AND EXCLUDED.tmdb_series_id IS NULL\n                   AND (episode_references.file_id=EXCLUDED.file_id OR NOT EXISTS (\n                      SELECT FROM media_files f WHERE f.id=episode_references.file_id AND f.is_available AND f.tombstoned_at IS NULL)))\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int2",
+        "Int2",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f77e52c5d169b0be86d8b37833a3c6ea0179e80e4fb7b0941a090924da43a080"
+}

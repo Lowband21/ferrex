@@ -60,7 +60,7 @@ impl<'a> fmt::Debug for TmdbMetadataRepository<'a> {
 #[derive(Debug, sqlx::FromRow)]
 pub struct MovieReferenceRow {
     pub id: Uuid,
-    pub tmdb_id: i64,
+    pub tmdb_id: Option<i64>,
     pub title: String,
     pub theme_color: Option<String>,
     pub batch_id: i64,
@@ -91,7 +91,7 @@ pub struct SeasonReferenceRow {
     pub series_id: Uuid,
     pub season_number: i16,
     pub library_id: Uuid,
-    pub tmdb_series_id: i64,
+    pub tmdb_series_id: Option<i64>,
     pub discovered_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub theme_color: Option<String>,
@@ -104,7 +104,7 @@ pub struct EpisodeReferenceRow {
     pub season_number: i16,
     pub season_id: Uuid,
     pub series_id: Uuid,
-    pub tmdb_series_id: i64,
+    pub tmdb_series_id: Option<i64>,
     pub episode_discovered_at: Option<DateTime<Utc>>,
     pub episode_created_at: Option<DateTime<Utc>>,
     pub file_id: Uuid,
@@ -223,6 +223,11 @@ impl<'a> TmdbMetadataRepository<'a> {
             ))
         })?;
 
+        if movie.tmdb_id == 0 {
+            let id = store_local_film(&mut tx, movie).await?;
+            tx.commit().await?;
+            return Ok(id);
+        }
         let change = retitled::film::prepare(&mut tx, movie).await?;
         let actual_file_id =
             store_media_file(&mut tx, &movie.file, change.is_some()).await?;
@@ -291,6 +296,24 @@ impl<'a> TmdbMetadataRepository<'a> {
         &self,
         series: &Series,
     ) -> Result<SeriesID> {
+        self.save_series(series, false).await
+    }
+
+    pub(crate) async fn publish_reviewed_series(
+        &self,
+        series: &Series,
+    ) -> Result<SeriesID> {
+        if series.tmdb_id != 0 {
+            return Err(retitled::changed());
+        }
+        self.save_series(series, true).await
+    }
+
+    async fn save_series(
+        &self,
+        series: &Series,
+        reviewed: bool,
+    ) -> Result<SeriesID> {
         let mut tx = self.pool.begin().await.map_err(|e| {
             MediaError::Internal(format!(
                 "Failed to begin transaction for series reference {}: {}",
@@ -299,7 +322,8 @@ impl<'a> TmdbMetadataRepository<'a> {
         })?;
 
         let series_id =
-            upsert_series(&mut tx, series, series.id.to_uuid()).await?;
+            write_series(&mut tx, series, series.id.to_uuid(), reviewed)
+                .await?;
 
         persist_series_metadata(
             &mut tx,
@@ -385,6 +409,7 @@ impl<'a> TmdbMetadataRepository<'a> {
         };
         if episodes.iter().any(|episode| {
             episode.library_id != first.library_id
+                || episode.tmdb_series_id != first.tmdb_series_id
                 || episode.series_id != first.series_id
                 || episode.file.path != first.file.path
         }) {
@@ -406,6 +431,33 @@ impl<'a> TmdbMetadataRepository<'a> {
         let mut tx = self.pool.begin().await?;
         let library = first.library_id.to_uuid();
         let path = first.file.path.to_string_lossy();
+        let require_episode_approval = if first.tmdb_series_id == 0 {
+            true
+        } else if local_key.is_some() {
+            sqlx::query_scalar!(r#"SELECT (anime_profile AND
+                  coalesce(current_setting('ferrex.catalog_anime',true)='on',false)) AS "review!"
+                  FROM ferrex.libraries WHERE id=$1 AND enabled FOR SHARE"#,library)
+                .fetch_optional(&mut *tx).await?.ok_or_else(retitled::changed)?
+        } else {
+            false
+        };
+        if require_episode_approval {
+            let proof = source
+                .and_then(|source| source.get("approval"))
+                .and_then(|id| id.as_str())
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(retitled::changed)?;
+            let approved=sqlx::query_scalar!(r#"SELECT true AS "ok!"
+                FROM ferrex.match_verdicts v WHERE v.library_id=$1 AND v.verdict='local'
+                  AND v.id=ferrex.place_id($1,$2) AND v.path=$2
+                  AND v.before #>> '{decision,said,local_item}'=$3::uuid::text
+                  AND v.before #>> '{decision,said,local_episode_of}'=$4::uuid::text
+                FOR SHARE"#,library,path.as_ref(),proof,first.series_id.to_uuid())
+                .fetch_optional(&mut *tx).await?;
+            if approved != Some(true) {
+                return Err(retitled::changed());
+            }
+        }
         let arrival =
             retitled::series::take_over(&mut tx, library, &path).await?;
         let actual_file_id =
@@ -414,17 +466,22 @@ impl<'a> TmdbMetadataRepository<'a> {
         // looked up.
         let is_same = sqlx::query_scalar!(
             r#"
-            SELECT COALESCE(tmdb_id, 0) = $2 AS "same!"
+            SELECT (library_id=$3 AND COALESCE(tmdb_id, 0) = $2 AND
+                ($2>0 OR (local_watch_id IS NOT NULL AND current_setting('ferrex.catalog_anime',true)='on'
+                 AND ferrex.hold_local_verdict($3,$1,'series',NULL)
+                 AND EXISTS (SELECT FROM ferrex.libraries l WHERE l.id=$3 AND l.enabled AND l.anime_profile
+                     AND l.library_type='tvshows' AND l.private_owner_id IS NULL)))) IS TRUE AS "same!"
             FROM ferrex.series
             WHERE id = $1
             FOR SHARE
             "#,
             first.series_id.to_uuid(),
             first.tmdb_series_id as i64,
+            library,
         )
         .fetch_optional(&mut *tx)
         .await?;
-        if is_same == Some(false) {
+        if is_same != Some(true) {
             return Err(retitled::changed());
         }
 
@@ -451,7 +508,7 @@ impl<'a> TmdbMetadataRepository<'a> {
                     WHERE ($6::text IS NULL OR EXISTS (SELECT 1 FROM identity))
                       AND NOT EXISTS (
                         SELECT 1 FROM episode_metadata
-                        WHERE episode_id = $2 AND (tmdb_id = 0) <> ($6::text IS NOT NULL)
+                        WHERE episode_id = $2 AND (coalesce(tmdb_id,0) = 0) <> ($6::text IS NOT NULL OR $7::boolean)
                       )
                     ON CONFLICT (file_id, episode_id) DO UPDATE SET
                         position = EXCLUDED.position, source = COALESCE(EXCLUDED.source, episode_file_memberships.source)
@@ -465,6 +522,7 @@ impl<'a> TmdbMetadataRepository<'a> {
                 index as i32,
                 source,
                 local_key,
+                episode.tmdb_series_id==0,
             )
             .fetch_one(&mut *tx)
             .await
@@ -554,24 +612,23 @@ impl<'a> TmdbMetadataRepository<'a> {
                 tmdb_series_id = EXCLUDED.tmdb_series_id,
                 file_id = EXCLUDED.file_id,
                 updated_at = NOW()
+            WHERE (EXCLUDED.tmdb_series_id IS NOT NULL AND episode_references.tmdb_series_id IS NOT NULL)
+               OR (episode_references.tmdb_series_id IS NULL AND EXCLUDED.tmdb_series_id IS NULL
+                   AND (episode_references.file_id=EXCLUDED.file_id OR NOT EXISTS (
+                      SELECT FROM media_files f WHERE f.id=episode_references.file_id AND f.is_available AND f.tombstoned_at IS NULL)))
             RETURNING id
             "#,
             episode_uuid,
             episode.season_id.to_uuid(),
             episode.series_id.to_uuid(),
-            episode.tmdb_series_id as i64,
+            (episode.tmdb_series_id>0).then_some(episode.tmdb_series_id as i64),
             episode.episode_number.value() as i32,
             episode.season_number.value() as i32,
             actual_file_id
         )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to upsert episode reference: {}",
-                e
-            ))
-        })?;
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(||MediaError::Conflict("episode_identity_conflict".into()))?;
 
         Ok(episode_id)
     }
@@ -603,7 +660,7 @@ impl<'a> TmdbMetadataRepository<'a> {
             id: MovieID(movie_id),
             library_id: media_file.library_id,
             batch_id: Some(batch_id),
-            tmdb_id: tmdb_id as u64,
+            tmdb_id: tmdb_id.unwrap_or_default() as u64,
             title: MovieTitle::new(title.clone()).map_err(|e| {
                 MediaError::Internal(format!(
                     "Invalid stored movie title '{}': {}",
@@ -669,7 +726,7 @@ impl<'a> TmdbMetadataRepository<'a> {
             library_id: LibraryId(library_id),
             season_number: SeasonNumber::new(season_number),
             series_id: SeriesID(series_id),
-            tmdb_series_id: tmdb_series_id as u64,
+            tmdb_series_id: tmdb_series_id.unwrap_or_default() as u64,
             details,
             endpoint: SeasonURL::from_string(format!("/media/{}", season_id)),
             discovered_at,
@@ -705,7 +762,7 @@ impl<'a> TmdbMetadataRepository<'a> {
             season_number: SeasonNumber::new(season_number),
             season_id: SeasonID(season_id),
             series_id: SeriesID(series_id),
-            tmdb_series_id: tmdb_series_id as u64,
+            tmdb_series_id: tmdb_series_id.unwrap_or_default() as u64,
             details,
             endpoint: EpisodeURL::from_string(format!(
                 "/stream/{}",
@@ -758,7 +815,7 @@ impl<'a> TmdbMetadataRepository<'a> {
                 id: MovieID(movie_id),
                 library_id: media_file.library_id,
                 batch_id: Some(batch_id),
-                tmdb_id: tmdb_id as u64,
+                tmdb_id: tmdb_id.unwrap_or_default() as u64,
                 title: MovieTitle::new(title.clone()).map_err(|e| {
                     MediaError::Internal(format!(
                         "Invalid stored movie title '{}': {}",
@@ -826,7 +883,7 @@ impl<'a> TmdbMetadataRepository<'a> {
                 id: MovieID(movie_id),
                 library_id: media_file.library_id,
                 batch_id: Some(batch_id),
-                tmdb_id: tmdb_id as u64,
+                tmdb_id: tmdb_id.unwrap_or_default() as u64,
                 title: MovieTitle::new(title.clone()).map_err(|e| {
                     MediaError::Internal(format!(
                         "Invalid stored movie title '{}': {}",
@@ -929,7 +986,7 @@ impl<'a> TmdbMetadataRepository<'a> {
                 library_id: LibraryId(library_id),
                 season_number: SeasonNumber::new(season_number),
                 series_id: SeriesID(series_id),
-                tmdb_series_id: tmdb_series_id as u64,
+                tmdb_series_id: tmdb_series_id.unwrap_or_default() as u64,
                 details,
                 endpoint: SeasonURL::from_string(format!(
                     "/media/{}",
@@ -984,7 +1041,7 @@ impl<'a> TmdbMetadataRepository<'a> {
                 season_number: SeasonNumber::new(season_number),
                 season_id: SeasonID(season_id),
                 series_id: SeriesID(series_id),
-                tmdb_series_id: tmdb_series_id as u64,
+                tmdb_series_id: tmdb_series_id.unwrap_or_default() as u64,
                 details,
                 endpoint: EpisodeURL::from_string(format!(
                     "/stream/{}",
@@ -1070,7 +1127,7 @@ async fn persist_movie_metadata(
         mid.to_uuid(),
         *library_id,
         batch_id,
-        tmdb_id as i64,
+        (tmdb_id>0).then_some(tmdb_id as i64),
         details.title,
         details.original_title,
         details.overview,
@@ -1185,7 +1242,7 @@ pub(crate) async fn persist_series_metadata(
             updated_at = NOW()
         "#,
         series_id,
-        tmdb_id as i64,
+        (tmdb_id>0).then_some(tmdb_id as i64),
         details.name,
         details.original_name,
         details.overview,
@@ -1277,8 +1334,8 @@ pub(crate) async fn persist_season_metadata(
             updated_at = NOW()
         "#,
         season_id,
-        details.id as i64,
-        tmdb_series_id as i64,
+        (details.id>0).then_some(details.id as i64),
+        (tmdb_series_id>0).then_some(tmdb_series_id as i64),
         details.name,
         details.overview,
         details
@@ -1445,8 +1502,8 @@ pub(crate) async fn persist_episode_metadata(
             updated_at = NOW()
         "#,
         episode_id,
-        details.id as i64,
-        series_tmdb_id as i64,
+        (details.id>0).then_some(details.id as i64),
+        (series_tmdb_id>0).then_some(series_tmdb_id as i64),
         None::<i64>,
         details.season_number as i32,
         details.episode_number as i32,
@@ -3181,6 +3238,47 @@ struct CanonicalMovieReference {
     batch_id: i64,
 }
 
+/// A path-bound film stays in its own library. Never relabel somebody
+/// else's file, a trailer, a corrected film or a provider match.
+async fn store_local_film(
+    tx: &mut Transaction<'_, Postgres>,
+    movie: &MovieReference,
+) -> Result<MovieID> {
+    if movie.file.library_id != movie.library_id
+        || movie.file.media_id != MediaID::Movie(movie.id)
+    {
+        return Err(retitled::changed());
+    }
+    let file = store_media_file(tx, &movie.file, false).await?;
+    retitled::film::chosen(tx, movie).await?;
+    let id = movie.id.to_uuid();
+    let library = movie.library_id.to_uuid();
+    let canonical=sqlx::query_as!(CanonicalMovieReferenceRow,r#"
+        INSERT INTO ferrex.movie_references AS saved (id,library_id,file_id,tmdb_id,title,theme_color,local_watch_id)
+        SELECT $1,$2,$3,NULL,$4::text,$5,ferrex.local_subject($1)
+          FROM ferrex.media_files f JOIN ferrex.libraries l ON l.id=f.library_id
+         WHERE f.id=$3 AND f.library_id=$2 AND f.media_type='movie' AND f.media_id=$1
+           AND l.enabled AND l.library_type='movies' AND l.anime_profile AND l.private_owner_id IS NULL
+           AND current_setting('ferrex.catalog_anime',true)='on'
+           AND ferrex.hold_local_verdict($2,$1,'film',$4)
+           AND NOT EXISTS (SELECT FROM ferrex.movie_references other WHERE other.file_id=$3 AND other.id<>$1)
+        ON CONFLICT (id) DO UPDATE SET title=excluded.title,updated_at=now()
+          WHERE saved.library_id=excluded.library_id AND saved.file_id=excluded.file_id
+            AND saved.tmdb_id IS NULL AND saved.local_watch_id=excluded.local_watch_id
+        RETURNING id,batch_id"#,id,library,file,movie.title.as_str(),movie.theme_color.as_deref())
+        .fetch_optional(&mut **tx).await?.ok_or_else(retitled::changed)?;
+    persist_movie_metadata(
+        tx,
+        MovieID(canonical.id),
+        0,
+        &movie.details,
+        &library,
+        canonical.batch_id,
+    )
+    .await?;
+    Ok(MovieID(canonical.id))
+}
+
 async fn upsert_tmdb_movie_reference(
     tx: &mut Transaction<'_, Postgres>,
     movie: &MovieReference,
@@ -3220,6 +3318,15 @@ pub(crate) async fn upsert_series(
     tx: &mut Transaction<'_, Postgres>,
     series: &Series,
     id: Uuid,
+) -> Result<SeriesID> {
+    write_series(tx, series, id, false).await
+}
+
+async fn write_series(
+    tx: &mut Transaction<'_, Postgres>,
+    series: &Series,
+    id: Uuid,
+    reviewed: bool,
 ) -> Result<SeriesID> {
     let tmdb_id = if series.tmdb_id == 0 {
         None
@@ -3262,25 +3369,35 @@ pub(crate) async fn upsert_series(
     } else {
         let row = sqlx::query!(
             r#"
-            INSERT INTO series (id, library_id, tmdb_id, title, theme_color, created_at)
-            VALUES ($1, $2, NULL, $3, $4, $5)
+            INSERT INTO series (id, library_id, tmdb_id, title, theme_color, created_at, local_watch_id)
+            SELECT $1, $2, NULL, $3::text, $4, $5,
+                CASE WHEN $6::boolean THEN ferrex.local_subject($1) END
+              FROM ferrex.libraries l
+             WHERE l.id=$2 AND (
+                (NOT $6 AND NOT l.anime_profile) OR
+                ($6 AND current_setting('ferrex.catalog_anime',true)='on'
+                    AND l.enabled AND l.library_type='tvshows' AND l.anime_profile
+                    AND l.private_owner_id IS NULL
+                    AND ferrex.hold_local_verdict($2,$1,'series',$3)))
             ON CONFLICT (id) DO UPDATE SET
                 title = EXCLUDED.title,
                 theme_color = EXCLUDED.theme_color,
+                local_watch_id = coalesce(series.local_watch_id, EXCLUDED.local_watch_id),
                 updated_at = NOW()
+            WHERE series.library_id=EXCLUDED.library_id AND series.tmdb_id IS NULL
+              AND series.local_watch_id IS NOT DISTINCT FROM EXCLUDED.local_watch_id
             RETURNING id
             "#,
             id,
             series.library_id.as_uuid(),
             series.title.as_str(),
             series.theme_color.as_deref(),
-            series.created_at
+            series.created_at,
+            reviewed,
         )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e: sqlx::Error| {
-            MediaError::Internal(format!("Failed to upsert local series: {}", e))
-        })?;
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(retitled::changed)?;
 
         row.id
     };
@@ -3326,7 +3443,7 @@ async fn upsert_season_reference(
         season.season_number.value() as i32,
         season.series_id.to_uuid(),
         season.library_id.as_uuid(),
-        season.tmdb_series_id as i64,
+        (season.tmdb_series_id>0).then_some(season.tmdb_series_id as i64),
         season.created_at,
         season.theme_color.clone()
     )
@@ -3672,7 +3789,7 @@ async fn load_series_details(
         episode_run_time: Vec::new(),
         original_language: None,
         metadata_coverage: Vec::new(),
-        id: row.tmdb_id as u64,
+        id: row.tmdb_id.unwrap_or_default() as u64,
         name: row.name.clone(),
         original_name: row.original_name.clone(),
         overview: row.overview.clone(),
@@ -3977,7 +4094,7 @@ async fn load_movie_details(
     let details = EnhancedMovieDetails {
         original_language: None,
         metadata_coverage: Vec::new(),
-        id: row.tmdb_id as u64,
+        id: row.tmdb_id.unwrap_or_default() as u64,
         title: row.title.clone(),
         original_title: row.original_title.clone(),
         overview: row.overview.clone(),
@@ -4134,7 +4251,7 @@ async fn load_season_details(
     let raw_season_number = row.season_number;
     let season_number = u16::try_from(raw_season_number).unwrap_or_default();
     let details = SeasonDetails {
-        id: row.tmdb_id as u64,
+        id: row.tmdb_id.unwrap_or_default() as u64,
         season_number,
         name: row
             .name
@@ -4512,7 +4629,7 @@ async fn load_episode_details(
     let details = EpisodeDetails {
         cast: Vec::new(),
         metadata_coverage: Vec::new(),
-        id: row.tmdb_id as u64,
+        id: row.tmdb_id.unwrap_or_default() as u64,
         episode_number: row.episode_number.unwrap_or_default() as u16,
         season_number: row.season_number.unwrap_or_default() as u16,
         name: row
@@ -5126,7 +5243,9 @@ pub async fn refresh_metadata_snapshot(
                 .fetch_optional(&mut *tx).await.map_err(|e|MediaError::Internal(e.to_string()))?
                 .ok_or_else(||MediaError::NotFound("Canonical movie missing".into()))?;
             (
-                row.tmdb_id,
+                row.tmdb_id.ok_or_else(|| {
+                    MediaError::NotFound("Film has no TMDB match".into())
+                })?,
                 Some(row.library_id),
                 Some(row.batch_id),
                 0,
@@ -5153,10 +5272,14 @@ pub async fn refresh_metadata_snapshot(
                 .fetch_optional(&mut *tx).await.map_err(|e|MediaError::Internal(e.to_string()))?
                 .ok_or_else(||MediaError::NotFound("Canonical episode missing".into()))?;
             (
-                row.tmdb_id,
+                row.tmdb_id.ok_or_else(|| {
+                    MediaError::NotFound("Episode has no TMDB match".into())
+                })?,
                 None,
                 None,
-                row.tmdb_series_id,
+                row.tmdb_series_id.ok_or_else(|| {
+                    MediaError::NotFound("Series has no TMDB match".into())
+                })?,
                 Some(row.season_number),
                 Some(row.episode_number),
             )

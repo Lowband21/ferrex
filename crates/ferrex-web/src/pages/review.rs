@@ -48,6 +48,10 @@ pub fn view(bench: Bench) -> Parts {
         });
     };
     let height = bench.panes.read().length(GROUPS);
+    let related = review
+        .related_label()
+        .filter(|_| desk.may(&Message::PickRelated))
+        .map(|label| action(label).on_press(Message::PickRelated).view(bench));
     let files = known.items.iter().map(|item| file(bench, item));
     let older = known.next.is_some().then(|| {
         let older = action("Show older ones").busy(review.is_waiting());
@@ -60,6 +64,7 @@ pub fn view(bench: Bench) -> Parts {
         }
         Line { seam: GROUPS, down: true }
         {libraries(bench)}
+        {related}
         div { class: "scroll", {files} {older} }
     };
     let details = review.case().map(|case| details(bench, case));
@@ -215,7 +220,8 @@ fn compared(bench: Bench, case: &Case) -> Element {
     let review = &desk.console.review;
     let titles = review.titles();
     // What is damaged or without its artwork has the right title already.
-    let asks = !matches!(case.item.group, Group::Unreadable | Group::Details)
+    let asks = case.item.local_episode_of.is_none()
+        && !matches!(case.item.group, Group::Unreadable | Group::Details)
         && desk.may(&Message::FindTitle);
     let least = NAMES + TITLE * (titles.len() + 1);
     let most = NAMES + WIDEST * (titles.len() + 1);
@@ -367,6 +373,9 @@ fn together(bench: Bench, picked: usize) -> Element {
     let rows = desk.console.review.picked().map(|item| {
         let best = match &item.best {
             Some(best) => format!("Fits best: {best}"),
+            None if item.local_version.is_some() => {
+                "Review before publishing".into()
+            }
             None if item.is_short => "Short enough for a trailer".into(),
             None => "Nothing fits well".into(),
         };
@@ -439,7 +448,15 @@ fn asides(bench: Bench, case: &Case) -> Element {
     });
     let copy = action("Copy the path");
     let copy = copy.on_press(Message::Copy(case.file.path.clone()));
-    footer(bench, again.into_iter().chain([copy]))
+    let check = case
+        .shoko
+        .filter(|_| bench.desk.read().may(&Message::CompareShoko))
+        .map(|_| {
+            action("Check Shoko")
+                .busy(bench.desk.read().console.review.is_comparing())
+                .on_press(Message::CompareShoko)
+        });
+    footer(bench, check.into_iter().chain(again).chain([copy]))
 }
 
 /// A heading with some words, and perhaps a name to take over as it is.
@@ -517,6 +534,9 @@ fn local_review(bench: Bench) -> Parts {
         {libraries(bench)}
         div { class:"filters", {find} }
         {filters}
+        if !form.music {
+            {action(if form.awaiting {"All releases"}else{"Awaiting review"}).busy(form.busy()).on_press(edit(Action::Awaiting)).view(bench)}
+        }
         div { class:"scroll groups", {files}
             if form.more() { {action("Next page").on_press(edit(Action::Next)).view(bench)} }
         }
@@ -535,7 +555,7 @@ fn local_review(bench: Bench) -> Parts {
             bench,
             [
                 action("Back to editing").on_press(edit(Action::Cancel)),
-                action("Apply corrections")
+                action(form.apply_label())
                     .lead()
                     .busy(form.busy())
                     .on_press(edit(Action::Apply)),
@@ -554,6 +574,33 @@ fn local_review(bench: Bench) -> Parts {
                 }
             }
         });
+        let tmdb = form.tmdb_enabled().then(|| {
+            let title=Field {
+                id:"local-tmdb".into(), name:"TMDB title or ID".into(), text:form.tmdb_title.clone(),
+                placeholder:"Title (year), tv/123 or movie/123".into(), ..Field::default()
+            }.view(move |v| bench.act(Message::LocalReview(Action::TmdbTitle(v))),None,None);
+            let group=Field {
+                id:"local-tmdb-group".into(), name:"Episode group ID (optional)".into(),text:form.episode_group.clone(),
+                placeholder:"Use regular season numbers".into(), ..Field::default()
+            }.view(move |v| bench.act(Message::LocalReview(Action::EpisodeGroup(v))),None,None);
+            let browse=action(form.browse_label()).off(!form.can_browse())
+                .busy(form.busy()).on_press(edit(Action::BrowseTmdb)).view(bench);
+            let choices=form.choices.iter().enumerate().map(|(index,result)|{
+                let choose=action("Use").on_press(edit(Action::UseTmdb(index))).view(bench);
+                let label=result.label.clone();
+                rsx!{ div{class:"another", {choose} span{"{label}"} } }
+            });
+            let check=action("Check TMDB").off(form.tmdb_title.trim().is_empty())
+                .busy(form.busy()).on_press(edit(Action::CheckTmdb)).view(bench);
+            rsx! {
+                p { class:"dim", "TMDB receives the title or ID you enter. Select one film or episodes of the same series." }
+                div { class:"another", span { class:"dim", "TMDB title or ID" } {title} }
+                {browse}
+                {choices}
+                div { class:"another", span { class:"dim", "Episode group ID (optional)" } {group} }
+                {check}
+            }
+        });
         let fields = form.form().map(|(key,value)| {
             let name = key.label(form.music);
             let input = Field {
@@ -565,14 +612,16 @@ fn local_review(bench: Bench) -> Parts {
         let compare = footer(
             bench,
             [
-                action("Preview")
+                action(form.preview_label())
                     .lead()
                     .busy(form.busy())
                     .on_press(edit(Action::Preview)),
                 action("Preview undo")
                     .off(!undo)
                     .on_press(edit(Action::Undo)),
-                action("Restore scanned tags").on_press(edit(Action::Reset)),
+                action("Restore scanned tags")
+                    .off(form.publishing())
+                    .on_press(edit(Action::Reset)),
             ],
         );
         let confirmation = form.retag_label().map(|name| {
@@ -598,7 +647,7 @@ fn local_review(bench: Bench) -> Parts {
                         .on_press(edit(Action::DetectScenes))],
                 )
             });
-        rsx! { {selected} {confirmation} {lookup} {scenes} p { "Blank fields keep their current values. Files stay unchanged." } {fields} {compare} }
+        rsx! { {selected} {confirmation} {tmdb} {lookup} {scenes} p { "Blank fields keep their current values. Files stay unchanged." } {fields} {compare} }
     } else {
         rsx! { p { "Select one or more files to review their tags and placement." } }
     };

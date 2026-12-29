@@ -56,6 +56,7 @@ impl Network {
             return None;
         }
         let grant = self.grant.clone();
+        let controls = self.directory.controls(&grant).ok()?;
         let libraries: Vec<_> = self
             .directory
             .libraries(&grant)
@@ -64,11 +65,13 @@ impl Network {
             .filter(|f| {
                 f.enabled
                     && !f.is_private
-                    && matches!(f.family.as_str(), "music" | "mixed_video")
+                    && (matches!(f.family.as_str(), "music" | "mixed_video")
+                        || (controls.profile_downloads
+                            && controls.anime_profiles.contains(&f.id)))
             })
             .map(|f| f.id)
             .collect();
-        let days = self.directory.controls(&grant).ok()?.offline_days;
+        let days = controls.offline_days;
         access(store, move |s| s.reconcile(&grant, &libraries, days)).await
     }
 
@@ -199,7 +202,7 @@ impl Network {
         else {
             return None;
         };
-        let open = self.directory.play(&detail, None).ok()?;
+        let open = self.directory.for_download(&detail).ok()?;
         let CatalogData::Opened(original) =
             self.connection.exchange(&open).await.ok()?.data
         else {

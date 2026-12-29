@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_review_sources SET revision=revision+1 WHERE library_id=$1 AND item_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "128d98632e77433410c95f6af35c2d60741f4ec1ead84999e70ce0d2c31969da"
+}

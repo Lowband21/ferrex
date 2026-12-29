@@ -259,6 +259,7 @@ internal fun PhoneAccountWorkspace(
                                     if (seesSecurity) item { AccountLink("Security", "Passwords, PINs and device trust") { model.open("security") } }
                                 }
                                 if (model.managesLibraries) item { AccountLink("Libraries & scans", "Manage folders and scanning") { model.open("libraries") } }
+                                item("account:metadata-credits") { com.ferrex.android.ui.components.MetadataCredits() }
                                 item { OutlinedButton(onClick = { ask("Sign out all sessions?", "This account will be signed out on all devices.") { model.signOutAll(onSignOut) } }, modifier = Modifier.fillMaxWidth()) { Text("Sign out all sessions") } }
                             }
                             model.route == "server" -> if (serverClock != null && rights != null)

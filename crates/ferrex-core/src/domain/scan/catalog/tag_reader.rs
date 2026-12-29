@@ -20,6 +20,7 @@ const MAX_FIELDS: usize = 2048;
 pub(super) struct Embedded {
     pub fields: BTreeMap<String, String>,
     pub timed: Option<Lyrics>,
+    pub simple_audio_edit: bool,
 }
 
 impl Embedded {
@@ -163,7 +164,12 @@ pub(super) async fn read(file: &mut File, len: u64) -> Embedded {
         _ if header.starts_with(b"ID3") => {
             id3::read(&mut source, &header).await
         }
-        _ if &header[4..8] == b"ftyp" => mp4::read(&mut source).await,
+        _ if &header[4..8] == b"ftyp" => {
+            let mut tags = mp4::read(&mut source).await.unwrap_or_default();
+            tags.simple_audio_edit =
+                mp4::priming_edit(&mut source).await.is_some();
+            Some(tags)
+        }
         _ if header[0] == 0xff => ape(&mut source).await,
         _ => None,
     }

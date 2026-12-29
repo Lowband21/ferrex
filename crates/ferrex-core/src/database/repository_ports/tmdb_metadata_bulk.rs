@@ -575,7 +575,7 @@ pub(crate) async fn load_movie_details_bulk(
         let details = EnhancedMovieDetails {
             original_language: None,
             metadata_coverage: Vec::new(),
-            id: row.tmdb_id as u64,
+            id: row.tmdb_id.unwrap_or_default() as u64,
             title: row.title.clone(),
             original_title: row.original_title.clone(),
             overview: row.overview.clone(),
@@ -1198,7 +1198,7 @@ pub(crate) async fn load_series_details_bulk(
             episode_run_time: Vec::new(),
             original_language: None,
             metadata_coverage: Vec::new(),
-            id: row.tmdb_id as u64,
+            id: row.tmdb_id.unwrap_or_default() as u64,
             name: row.name.clone(),
             original_name: row.original_name.clone(),
             overview: row.overview.clone(),
@@ -1415,7 +1415,7 @@ pub(crate) async fn load_season_details_bulk(
         let season_number =
             u16::try_from(raw_season_number).unwrap_or_default();
         let details = SeasonDetails {
-            id: row.tmdb_id as u64,
+            id: row.tmdb_id.unwrap_or_default() as u64,
             season_number,
             name: row
                 .name
@@ -1882,7 +1882,7 @@ pub(crate) async fn load_episode_details_bulk(
         let details = EpisodeDetails {
             cast: Vec::new(),
             metadata_coverage: Vec::new(),
-            id: row.tmdb_id as u64,
+            id: row.tmdb_id.unwrap_or_default() as u64,
             episode_number,
             season_number,
             name,

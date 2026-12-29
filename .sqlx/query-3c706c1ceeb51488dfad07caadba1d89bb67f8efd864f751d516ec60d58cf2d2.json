@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.profile_video_transfers SET permit=$2,installation=$3,issued_at=now(),\n                     offline_until=now()+($4::int * interval '24 hours')\n              WHERE id=$1 AND permit IS NULL AND expires_at>clock_timestamp()\n              RETURNING issued_at,offline_until",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "issued_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 1,
+        "name": "offline_until",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "3c706c1ceeb51488dfad07caadba1d89bb67f8efd864f751d516ec60d58cf2d2"
+}

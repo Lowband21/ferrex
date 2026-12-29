@@ -206,6 +206,7 @@ pub(crate) fn next(
 /// A series partway through its first season.
 pub(crate) fn started_series() -> SeriesWatchStatus {
     SeriesWatchStatus {
+        series_id: None,
         tmdb_series_id: SERIES,
         total_episodes: 19,
         watched: 2,
@@ -231,6 +232,7 @@ pub(crate) fn started_series() -> SeriesWatchStatus {
 
 fn series_fixtures() -> Vec<Fixture> {
     let finished = SeriesWatchStatus {
+        series_id: None,
         tmdb_series_id: SERIES,
         total_episodes: 2,
         watched: 2,

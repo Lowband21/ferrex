@@ -1010,6 +1010,23 @@ impl SeriesWatchHandle {
         .map(Self)
     }
 
+    /// Read a UUID-scoped response for one locally matched series.
+    #[uniffi::constructor]
+    pub fn decode_local(
+        series: String,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Self, ResponseError> {
+        SeriesWatch::decode_local(
+            &series,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )
+        .map(Self)
+    }
+
     /// Everything except the seasons and episodes.
     pub fn summary(&self) -> SeriesWatchSummary {
         self.0.summary()

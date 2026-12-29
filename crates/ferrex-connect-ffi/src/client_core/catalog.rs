@@ -196,6 +196,8 @@ pub struct CatalogControls {
     pub create: bool,
     pub presets: Vec<String>,
     pub offline_days: u8,
+    /// This login may request device copies of profile videos.
+    pub profile_downloads: bool,
     /// A full login may save and reopen an ordered queue.
     pub resume_queue: bool,
     pub scan: bool,
@@ -218,6 +220,7 @@ pub struct CatalogRecipient {
 pub struct ScanReport {
     pub inspected: u64,
     pub published: u64,
+    pub awaiting_review: u64,
     pub unchanged: u64,
     pub unavailable: u64,
     pub quarantined: u64,
@@ -368,6 +371,7 @@ pub struct CatalogChoice {
     pub content: String,
     pub available: bool,
     pub playable: bool,
+    pub whole_file: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -463,6 +467,7 @@ pub struct CatalogNotes {
     pub album_peak: Option<u32>,
     pub descriptors: Vec<String>,
     pub aliases: Vec<String>,
+    pub synopsis: Option<String>,
     pub series: Option<String>,
     pub episode: Option<String>,
     pub absolute: Option<String>,
@@ -475,6 +480,8 @@ pub struct CatalogNotes {
     pub lyric_tracks: Vec<LyricTrack>,
     pub markers: Vec<Marker>,
     pub related: Vec<CatalogRelated>,
+    #[uniffi(default=None)]
+    pub aac_frames: Option<u64>,
 }
 
 #[uniffi::remote(Record)]
@@ -751,6 +758,12 @@ impl CatalogSessionHandle {
         title: CatalogTitle,
     ) -> Result<ContentId, FeatureRequestError> {
         self.0.reference(&current, &title)
+    }
+    pub fn for_download(
+        &self,
+        detail: CatalogDetail,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0.for_download(&detail).map(handle)
     }
     pub fn play(
         &self,

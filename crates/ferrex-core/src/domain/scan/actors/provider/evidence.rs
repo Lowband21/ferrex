@@ -113,6 +113,12 @@ impl Reading {
 /// What a film file or the folder of a series says about itself.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Said {
+    /// The exact local file or series submitted to Review. Never a provider ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_item: Option<uuid::Uuid>,
+    /// Episode proposals apply to one file and one reviewed local series.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_episode_of: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Told<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

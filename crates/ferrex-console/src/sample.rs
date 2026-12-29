@@ -794,6 +794,8 @@ pub fn review() -> Review {
         poster: None,
         best: None,
         is_short: false,
+        local_version: None,
+        local_episode_of: None,
     };
     let counted = |(group, count)| review::Counted { group, count };
     let groups = [
@@ -885,6 +887,7 @@ pub fn cases() -> Vec<Case> {
     let can = vec![Verdict::LookAgain, Verdict::Ignore];
     vec![
         Case {
+            shoko: None,
             item: items[0].clone(),
             hint: Some("The length points to 2006".into()),
             story: "Both films fit the name equally well, so Ferrex asked \
@@ -905,6 +908,7 @@ pub fn cases() -> Vec<Case> {
             can: can.clone(),
         },
         Case {
+            shoko: None,
             item: items[2].clone(),
             hint: None,
             story: "No film at TMDB has a name like this. If it is a video of \

@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT root_path AS \"root!\",relative_path AS \"relative!\",byte_len AS \"bytes!\",\n                  modified_ns AS \"modified!\",file_key AS \"file_key?\",media_type AS \"mime!\"\n             FROM ferrex.current_profile_transfers\n            WHERE id=$1 AND account_id=$2 AND library_id=$3 AND item_id=$4 AND file_id=$5\n              AND manifest_revision=$6 AND asset_revision=$7 AND policy_revision=$8 AND corpus_revision=$9\n              AND expires_at>clock_timestamp() AND (permit IS NOT NULL)=$10\n              AND (offline_until IS NULL OR offline_until>clock_timestamp())",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "root!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "relative!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "bytes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "modified!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "file_key?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "mime!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "4243c408a880eac637c933c5bdf174954b15884e67e7d6680780e76bc4e3cbe7"
+}

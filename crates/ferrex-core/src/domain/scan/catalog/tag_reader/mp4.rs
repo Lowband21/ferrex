@@ -117,3 +117,98 @@ pub(super) async fn read(source: &mut Source<'_>) -> Option<Embedded> {
     }
     Some(tags)
 }
+
+/// A plain priming edit can use the native AAC clock in mpv. Never
+/// reinterpret a multi-track, fragmented, slowed or spliced programme.
+/// Use the existing bounded tag reader, including its remaining seek
+/// budget. If metadata is missing or malformed, leave edits to the demuxer.
+pub(super) async fn priming_edit(source: &mut Source<'_>) -> Option<()> {
+    let root = Atom {
+        key: [0; 4],
+        start: 0,
+        end: source.len,
+    };
+    let movie = find(source, root, b"moov").await?;
+    let mut track = None;
+    let mut pos = movie.start;
+    while pos < movie.end {
+        let child = next(source, pos, movie.end).await?;
+        if child.key == *b"mvex" {
+            return None;
+        }
+        if child.key == *b"trak" && track.replace(child).is_some() {
+            return None;
+        }
+        pos = child.end;
+    }
+    let track = track?;
+    let media = find(source, track, b"mdia").await?;
+    let handler = find(source, media, b"hdlr").await?;
+    if handler.end - handler.start < 12
+        || source.block(handler.start + 8, 4).await? != b"soun"
+    {
+        return None;
+    }
+    let edits = find(source, track, b"edts").await?;
+    let list = next(source, edits.start, edits.end).await?;
+    if list.key != *b"elst" || list.end != edits.end {
+        return None;
+    }
+    let bytes = list.end - list.start;
+    if !matches!(bytes, 20 | 28) {
+        return None;
+    }
+    let body = source.block(list.start, bytes as usize).await?;
+    simple_edit(&body)
+}
+
+fn simple_edit(body: &[u8]) -> Option<()> {
+    if body.get(1..8)? != [0, 0, 0, 0, 0, 0, 1]
+        || !body.ends_with(&[0, 1, 0, 0])
+    {
+        return None;
+    }
+    let (length, offset) = match (body[0], body.len()) {
+        (0, 20) => (
+            u64::from(u32::from_be_bytes(body[8..12].try_into().ok()?)),
+            i64::from(i32::from_be_bytes(body[12..16].try_into().ok()?)),
+        ),
+        (1, 28) => (
+            u64::from_be_bytes(body[8..16].try_into().ok()?),
+            i64::from_be_bytes(body[16..24].try_into().ok()?),
+        ),
+        _ => return None,
+    };
+    (length > 0 && (0..=8192).contains(&offset)).then_some(())
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_aac_edit_list_only_accepts_one_forward_priming_edit() {
+    for version in [0_u8, 1] {
+        let mut data = vec![version, 0, 0, 0, 0, 0, 0, 1];
+        if version == 0 {
+            data.extend_from_slice(&11913_u32.to_be_bytes());
+            data.extend_from_slice(&1024_i32.to_be_bytes());
+        } else {
+            data.extend_from_slice(&11913_u64.to_be_bytes());
+            data.extend_from_slice(&1024_i64.to_be_bytes());
+        }
+        data.extend_from_slice(&[0, 1, 0, 0]);
+        assert_eq!(simple_edit(&data), Some(()));
+        for i in 0..data.len() {
+            assert!(simple_edit(&data[..i]).is_none());
+        }
+        for (i, value) in [
+            (7, 2),
+            (0, 2),
+            (data.len() - 3, 2),
+            (data.len() - 1, 1),
+            (if version == 0 { 12 } else { 16 }, 255),
+        ] {
+            let mut wrong = data.clone();
+            wrong[i] = value;
+            assert!(simple_edit(&wrong).is_none());
+        }
+    }
+}

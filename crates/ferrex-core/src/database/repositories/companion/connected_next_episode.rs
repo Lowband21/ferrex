@@ -44,7 +44,8 @@ impl PostgresCompanionRepository {
             episode_number as i16,
             &ids,
             corpus.account_id(),
-            binding.media_id.as_uuid()
+            binding.media_id.as_uuid(),
+            provider == ferrex_model::channels::CanonicalProvider::Local
         )
         .fetch_optional(&mut **tx)
         .await?

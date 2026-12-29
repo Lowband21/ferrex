@@ -236,7 +236,7 @@ async fn remember(
     sqlx::query!(
         "INSERT INTO known_titles (kind, key, id)
          SELECT 'movie', concat(library_id, ':', tmdb_id), id
-         FROM movie_references WHERE library_id = $1
+         FROM movie_references WHERE library_id = $1 AND tmdb_id IS NOT NULL
          UNION ALL
          SELECT 'series', concat(library_id, ':', tmdb_id), id
          FROM series WHERE library_id = $1 AND tmdb_id IS NOT NULL

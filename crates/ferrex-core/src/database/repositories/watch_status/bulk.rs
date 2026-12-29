@@ -19,7 +19,7 @@ use uuid::Uuid;
 struct Target {
     id: Uuid,
     kind: String,
-    provider_id: i64,
+    provider_id: Option<i64>,
     season: i16,
     episode: i16,
     canonical_key: String,
@@ -106,7 +106,7 @@ async fn targets_on(
         let authorized=sqlx::query_scalar!(r#"
             SELECT er.id AS "id!" FROM episode_references er JOIN series s ON s.id=er.series_id
             JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode'
-            WHERE s.library_id=ANY($1) AND er.id=ANY($3) AND er.tmdb_series_id=s.tmdb_id
+            WHERE s.library_id=ANY($1) AND er.id=ANY($3) AND (er.tmdb_series_id=s.tmdb_id OR (s.local_watch_id IS NOT NULL AND s.tmdb_id IS NULL AND er.tmdb_series_id IS NULL))
             UNION ALL SELECT mr.id FROM movie_references mr WHERE mr.library_id=ANY($1) AND mr.id=ANY($2)
         "#,&libraries,&movies,&episodes).fetch_all(&mut **tx).await?;
         if ids.iter().any(|id| !authorized.contains(id.as_uuid())) {
@@ -259,7 +259,7 @@ impl PostgresWatchStatusRepository {
         sqlx::query!("DELETE FROM user_episode_state p USING jsonb_to_recordset($2) t(media_type smallint,provider_id bigint,season smallint,episode smallint) WHERE p.user_id=$1 AND t.media_type=3 AND p.tmdb_series_id=t.provider_id AND p.season_number=t.season AND p.episode_number=t.episode",owner,&data).execute(&mut **tx).await?;
         if request.watched {
             sqlx::query!("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) SELECT $1,id,media_type,$3 FROM jsonb_to_recordset($2) t(id uuid,media_type smallint)",owner,&data,chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
-            sqlx::query!("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) SELECT $1,provider_id,season,episode,0,0,$3,true,id FROM jsonb_to_recordset($2) t(id uuid,media_type smallint,provider_id bigint,season smallint,episode smallint) WHERE media_type=3",owner,&data,chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
+            sqlx::query!("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) SELECT $1,provider_id,season,episode,0,0,$3,true,id FROM jsonb_to_recordset($2) t(id uuid,media_type smallint,provider_id bigint,season smallint,episode smallint) WHERE media_type=3 AND provider_id IS NOT NULL",owner,&data,chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
         }
         sqlx::query!("INSERT INTO watch_ordinary_mutations(owner_id,canonical_media_key,revision,last_action_id,last_viewing_id) SELECT $1,key,1,NULL,NULL FROM jsonb_to_recordset($2) t(key text) ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET revision=watch_ordinary_mutations.revision+1,last_action_id=NULL,last_viewing_id=NULL",owner,&data).execute(&mut **tx).await?;
         sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,command_id) SELECT $1,gen_random_uuid(),key,media,CASE WHEN $3 THEN 'legacy_watched' ELSE 'legacy_unwatched' END,CASE WHEN $3 AND NOT global_watched THEN 1 ELSE 0 END,$3,$4 FROM jsonb_to_recordset($2) t(key text,media jsonb,global_watched boolean)",owner,&data,request.watched,request.command_id).execute(&mut **tx).await?;

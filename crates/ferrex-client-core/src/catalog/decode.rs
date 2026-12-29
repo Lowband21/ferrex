@@ -116,6 +116,8 @@ impl CatalogCall {
                     let mut seen = HashSet::new();
                     ensure(
                         controls.offline_days <= 30
+                            && (!controls.profile_downloads
+                                || controls.offline_days > 0)
                             && ((!controls.create
                                 && controls.presets.is_empty())
                                 || controls.scan)
@@ -587,7 +589,10 @@ impl CatalogCall {
                 )?;
                 CatalogData::Detail(detail.into())
             }
-            Subject::Open(request, kind) => {
+            Subject::Open(request, kind)
+            | Subject::ProfileTransfer(request, kind) => {
+                let transfer =
+                    matches!(self.subject, Subject::ProfileTransfer(..));
                 let plan: OpenPlan = reply.read()?;
                 let m = &plan.manifest;
                 ensure(
@@ -611,17 +616,26 @@ impl CatalogCall {
                 )?;
                 match plan.delivery {
                     Delivery::FilmTicket => ensure(
-                        kind.family().video_library().is_some()
+                        !transfer
+                            && kind.family().video_library().is_some()
                             && self.family == Some(kind.family())
                             && plan.lease.is_none()
                             && plan.position.is_none(),
                     )?,
                     Delivery::CatalogResource => {
-                        ensure(
+                        ensure(if transfer {
+                            self.profile_file()
+                                && self.family == Some(kind.family())
+                                && plan.presentation == Presentation::Video
+                                && m.parts.len() == 1
+                                && m.parts[0].extent == Extent::Whole
+                                && m.edition.0 == m.target.item.0
+                                && m.rendition.0 == m.parts[0].id.0
+                        } else {
                             kind.family().video_library().is_none()
                                 || self.family
-                                    == Some(LibraryFamily::MixedVideo),
-                        )?;
+                                    == Some(LibraryFamily::MixedVideo)
+                        })?;
                         ensure(plan.lease.as_ref().is_some_and(|l| {
                             !l.id.is_nil()
                                 && l.expires_at.timestamp_millis() > now_ms
@@ -629,6 +643,7 @@ impl CatalogCall {
                     }
                 }
                 CatalogData::Opened(OpenedCatalogItem {
+                    profile_transfer: transfer,
                     audio_kbps: None,
                     authority: self.authority.clone(),
                     plan,

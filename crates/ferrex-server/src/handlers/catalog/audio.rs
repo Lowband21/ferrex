@@ -269,6 +269,10 @@ async fn transcode(
             "48000",
             "-b:a",
             &format!("{rate}k"),
+            // The edit list uses the movie clock. One tick per output
+            // frame avoids rounding the final AAC packet to milliseconds.
+            "-movie_timescale",
+            "48000",
             "-movflags",
             "+faststart",
             "-f",
@@ -364,6 +368,57 @@ mod tests {
             joined.extend(decoded.stdout);
         }
         assert_eq!(joined, &wav[44..]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and ffprobe"]
+    async fn catalog_conversion_keeps_the_exact_last_sample_in_the_edit_list() {
+        let dir = tempfile::tempdir().unwrap();
+        // Neither a multiple of 48 (one millisecond) nor of 1024 (one AAC frame).
+        let frames = 11_913u32;
+        let bytes = frames * 2;
+        let mut wav = silent_second();
+        wav[4..8].copy_from_slice(&(bytes + 36).to_le_bytes());
+        wav[24..28].copy_from_slice(&48_000u32.to_le_bytes());
+        wav[28..32].copy_from_slice(&96_000u32.to_le_bytes());
+        wav[40..44].copy_from_slice(&bytes.to_le_bytes());
+        wav.resize(44 + bytes as usize, 0);
+        let path = dir.path().join("short.wav");
+        tokio::fs::write(&path, wav).await.unwrap();
+        for rate in [128, 256] {
+            let file = tokio::fs::File::open(&path).await.unwrap();
+            let encoded =
+                encode(Path::new("ffmpeg"), dir.path(), file, None, Some(rate))
+                    .await
+                    .unwrap();
+            let probe = tokio::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=time_base,duration_ts",
+                    "-of",
+                    "json",
+                ])
+                .arg(encoded.dir.path().join("listen"))
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                probe.status.success(),
+                "{}",
+                String::from_utf8_lossy(&probe.stderr)
+            );
+            let info: serde_json::Value =
+                serde_json::from_slice(&probe.stdout).unwrap();
+            assert_eq!(info["streams"][0]["time_base"], "1/48000");
+            assert_eq!(
+                info["streams"][0]["duration_ts"], frames,
+                "{rate} kbps"
+            );
+        }
     }
 
     #[tokio::test]

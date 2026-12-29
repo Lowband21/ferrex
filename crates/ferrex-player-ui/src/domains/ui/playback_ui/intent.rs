@@ -344,7 +344,12 @@ fn next_up_task(
     match (state.domains.media.state.api_service.clone(), tmdb) {
         (Some(api), Some(tmdb_id)) => Task::perform(
             async move {
-                match api.get_series_next_episode(tmdb_id).await {
+                let next = if tmdb_id == 0 {
+                    api.get_next_for_series_id(series.0).await
+                } else {
+                    api.get_series_next_episode(tmdb_id).await
+                };
+                match next {
                     Ok(next) => EffectResult::NextUp {
                         season_number: next.as_ref().map_or(1, |next| {
                             u32::from(next.key.season_number)

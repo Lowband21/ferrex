@@ -31,7 +31,7 @@ section! {
     }
     REVIEW_SOURCES: Option<String> = "experimental.review_sources" {
         "Metadata sources for Review",
-        "Optional secret JSON profile. Enable Shoko or MusicBrainz by library ID for manual lookups in Review. A blank value disables provider requests.",
+        "Optional secret JSON profile. Enable TMDB, Shoko or MusicBrainz by library ID for manual lookups in Review. Leave blank to disable these lookups.",
         Kind::Secret { min: 16 },
         Fallback::Text(""),
         level: Level::Advanced,

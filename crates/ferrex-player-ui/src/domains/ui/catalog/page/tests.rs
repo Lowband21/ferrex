@@ -403,11 +403,20 @@ fn a_search_for_new_videos_says_only_what_happened() {
         inspected: 9,
         published,
         unchanged: 9 - published,
+        awaiting_review: 0,
         unavailable,
         quarantined,
         warnings: 0,
     };
     assert_eq!(said(&report(0, 0, 0)), "Nothing is new.");
+    assert_eq!(
+        said(&ScanReport {
+            inspected: 3,
+            awaiting_review: 3,
+            ..Default::default()
+        }),
+        "Scan finished. 3 releases await approval in Review."
+    );
     assert_eq!(
         said(&report(1, 1, 0)),
         "One video is new or changed. One is gone."

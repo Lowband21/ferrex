@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH proposed AS (\n                SELECT d.* FROM ferrex.match_decisions d\n                JOIN ferrex.libraries l ON l.id=d.library_id\n                WHERE d.id=$1 AND d.how='local' AND d.grade='unmatched' AND d.chosen IS NULL\n                  AND d.media_id IS NULL AND d.said ? 'local_item' AND d.said #>> '{title,value}' <> ''\n                  AND (extract(epoch FROM d.decided_at)*1000000)::bigint=$2\n                  AND current_setting('ferrex.catalog_anime',true)='on'\n                  AND l.enabled AND l.anime_profile AND l.private_owner_id IS NULL\n                  AND ((d.subject='film' AND l.library_type='movies') OR (d.subject='series' AND l.library_type='tvshows'))\n                  AND ferrex.content_account_can_read_library($3,l.id)\n                  AND EXISTS(SELECT FROM ferrex.review_open o WHERE o.id=d.id AND o.section='unmatched')\n                FOR UPDATE OF d\n            )\n            INSERT INTO ferrex.match_verdicts AS old\n                (library_id,place,path,verdict,title,before,decided_by)\n            SELECT d.library_id,d.path,d.path,'local',\n                   d.said #>> '{title,value}',jsonb_build_object('decision',to_jsonb(d)),$3\n              FROM proposed d\n            ON CONFLICT(library_id,place) DO UPDATE SET\n                title=excluded.title,before=excluded.before,decided_by=excluded.decided_by,decided_at=now()\n              WHERE old.verdict='local' AND old.path=excluded.path\n                AND old.before #> '{decision,said}' IS DISTINCT FROM excluded.before #> '{decision,said}'\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b356fbb6ab2f0e93cf94baf5942626f6a7e8c2bde9d97bbffec9b434588ce779"
+}

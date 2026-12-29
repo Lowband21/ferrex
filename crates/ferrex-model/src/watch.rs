@@ -77,6 +77,12 @@ pub struct SeasonWatchStatus {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SeriesWatchStatus {
+    /// Present for a request scoped to one library copy.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub series_id: Option<Uuid>,
     pub tmdb_series_id: u64,
     pub total_episodes: u32,
     pub watched: u32,

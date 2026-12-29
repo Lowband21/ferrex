@@ -13,10 +13,18 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route(&format!("{base}/subtitles"), get(fetch))
         .route(&format!("{base}/subtitles/{{subtitle}}"), get(fetch))
+        .route(
+            &format!("{}/subtitles", route::PROFILE_FILE),
+            get(profile_downloads::subtitles),
+        )
+        .route(
+            &format!("{}/subtitles/{{subtitle}}", route::PROFILE_FILE),
+            get(profile_downloads::subtitles),
+        )
 }
 
 #[derive(Deserialize)]
-struct Selection {
+pub(super) struct Selection {
     subtitle: Option<String>,
 }
 
@@ -84,6 +92,17 @@ async fn fetch(
     repo.lease_deadline(&corpus, &request, session.session_id)
         .await
         .map_err(status)?;
+    let response = render(source, selection).await?;
+    repo.lease_deadline(&corpus, &request, session.session_id)
+        .await
+        .map_err(status)?;
+    Ok(response)
+}
+
+pub(super) async fn render(
+    source: Companions,
+    selection: Selection,
+) -> Result<Response, StatusCode> {
     let tracks = source.tracks().await;
     let response = match selection.subtitle {
         Some(id) => {
@@ -98,8 +117,5 @@ async fn fetch(
         None => Json(tracks.into_iter().map(choice).collect::<Vec<_>>())
             .into_response(),
     };
-    repo.lease_deadline(&corpus, &request, session.session_id)
-        .await
-        .map_err(status)?;
     Ok(response)
 }

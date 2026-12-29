@@ -40,6 +40,7 @@ mod exchange;
 mod listens;
 pub(crate) mod management;
 mod offline;
+mod profile_downloads;
 pub(crate) mod subsonic;
 mod subtitles;
 #[cfg(target_os = "linux")]
@@ -84,6 +85,10 @@ pub fn routes(state: AppState) -> Router<AppState> {
         )
         .route(route::LISTENING_TRANSFER, post(exchange::transfer))
         .route(route::OFFLINE, post(offline::issue))
+        .route(route::PROFILE_OPEN, post(profile_downloads::open))
+        .route(route::PROFILE_PERMIT, post(profile_downloads::permit))
+        .route(route::PROFILE_EVENT, post(profile_downloads::event))
+        .route(route::PROFILE_FILE, get(profile_downloads::file))
         .route(route::OFFLINE_EVENT, post(offline::event))
         .route(route::ROOM, post(subsonic::rooms::control))
         .route(route::DISCOVERY, post(discovery))

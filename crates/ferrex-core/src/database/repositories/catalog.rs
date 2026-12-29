@@ -34,6 +34,7 @@ pub mod listens;
 mod music_index;
 mod offline;
 mod positions;
+mod profile_downloads;
 mod profiles;
 mod spoilers;
 pub use music_index::{MusicIndexQuery, MusicRow};

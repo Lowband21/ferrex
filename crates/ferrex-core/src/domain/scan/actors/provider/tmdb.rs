@@ -1,3 +1,5 @@
+mod local_video;
+
 use std::{
     collections::{HashMap, HashSet},
     convert::TryFrom,
@@ -418,26 +420,32 @@ impl TmdbMetadataActor {
             .await?;
         let mut said =
             self.said_of_series(root, hint, chosen.is_some()).await?;
-        let choice = match chosen {
-            Some(tmdb_id) => Choice::known(tmdb_id, How::Correction),
-            None => {
-                let kept =
-                    self.matches.before(library_id, root.as_str()).await?;
-                if kept.is_none() && self.anime(library_id).await? {
-                    said.anime_release(Path::new(root.as_str()), false);
-                }
-                let region = hint.region.as_deref();
-                choose(&*self.tmdb, subject, &said, kept, region).await?
-            }
+        let kept = if chosen.is_none() {
+            self.matches.before(library_id, root.as_str()).await?
+        } else {
+            None
         };
-        let mut decision =
-            Decision::new(library_id, subject, root.as_str(), said, &choice);
-        let tmdb_id = match choice.outcome {
-            Ok((tmdb_id, _)) => tmdb_id,
-            Err(refusal) => {
-                self.keep(&decision).await;
-                return Err(refusal.into());
-            }
+        let profile = self.anime(library_id).await?;
+        if profile && chosen.is_none() && kept.is_none() {
+            said.anime_release(Path::new(root.as_str()), false);
+        }
+        let (mut decision, provider) = self
+            .match_video(
+                library_id,
+                subject,
+                root.as_str(),
+                said,
+                chosen,
+                kept,
+                profile,
+                hint.region.as_deref(),
+            )
+            .await?;
+        let Some(tmdb_id) = provider else {
+            let series = Self::local_series(&decision)?;
+            self.media_refs.publish_reviewed_series(&series).await?;
+            self.keep(&decision).await;
+            return Ok(series);
         };
         let mut series_ref =
             self.build_series_reference(library_id, tmdb_id).await?;
@@ -2261,43 +2269,42 @@ impl TmdbMetadataActor {
             said => said?,
         };
         said.add_hint(numbers);
-        let choice = match chosen {
-            Some(tmdb_id) => Choice::known(tmdb_id, How::Correction),
-            None => {
-                // A file that already belongs to a movie (rewritten in place,
-                // or a replacement in the movie's folder) keeps that movie
-                // unless its own sidecar or name, or the program that brought
-                // it, says otherwise.
-                let mut known = self
-                    .known_movie_tmdb_id(library_id, command.analyzed.media_id)
-                    .await?;
-                if known.is_none() {
-                    known = self.matches.before(library_id, path_norm).await?;
-                }
-                if known.is_none() && anime_profile {
-                    said.anime_film(&path).await?;
-                }
-                choose(&*self.tmdb, subject, &said, known, None).await?
+        let mut known = None;
+        if chosen.is_none() {
+            known = self
+                .known_movie_tmdb_id(library_id, command.analyzed.media_id)
+                .await?;
+            if known.is_none() {
+                known = self.matches.before(library_id, path_norm).await?;
             }
-        };
-        let mut decision =
-            Decision::new(library_id, subject, path_norm, said, &choice);
-        let tmdb_id = match choice.outcome {
-            Ok((tmdb_id, _)) => tmdb_id,
-            Err(refusal) => {
-                self.keep(&decision).await;
-                return Err(refusal.into());
+            if known.is_none() && anime_profile {
+                said.anime_film(&path).await?;
             }
-        };
-        decision.recall(&*self.matches).await?;
-        let movie_ref = self
-            .build_movie_reference(
+        }
+        let (mut decision, provider) = self
+            .match_video(
+                library_id,
+                subject,
+                path_norm,
+                said,
+                chosen,
+                known,
+                anime_profile,
+                None,
+            )
+            .await?;
+        let movie_ref = if let Some(tmdb_id) = provider {
+            decision.recall(&*self.matches).await?;
+            self.build_movie_reference(
                 library_id,
                 path_norm,
                 metadata.as_ref(),
                 tmdb_id,
             )
-            .await?;
+            .await?
+        } else {
+            self.local_movie(&decision, metadata.as_ref()).await?
+        };
         let media_id =
             self.media_refs.store_movie_reference(&movie_ref).await?;
         let movie_id = match media_id {
@@ -2309,7 +2316,9 @@ impl TmdbMetadataActor {
                 )));
             }
         };
-        decision.settle(movie_id.to_uuid(), &(&movie_ref.details).into());
+        if provider.is_some() {
+            decision.settle(movie_id.to_uuid(), &(&movie_ref.details).into());
+        }
         self.keep(&decision).await;
         let stored_movie =
             self.media_refs.get_movie_reference(&movie_id).await?;
@@ -2345,7 +2354,7 @@ impl TmdbMetadataActor {
                 )
                 .await?;
         }
-        command.analyzed.analysis.tmdb_id_hint = Some(tmdb_id);
+        command.analyzed.analysis.tmdb_id_hint = provider;
         let AnalyzeScanHierarchy::Movie(ref mut hierarchy) =
             command.analyzed.hierarchy
         else {
@@ -2931,6 +2940,7 @@ impl TmdbMetadataActor {
                 .find_existing_series(&hierarchy)
                 .await
                 .is_some_and(|series| series.tmdb_id > 0)
+            && !self.anime(library_id).await?
         {
             return Err(MediaError::Internal(
                 "temporarily unavailable: series mapping not ready".into(),
@@ -2941,7 +2951,8 @@ impl TmdbMetadataActor {
         let root = Path::new(hierarchy.series_root_path.as_str());
         let order = match EpisodeOrder::read(root).await? {
             Some(order) => order,
-            None if matches!(info.address, EpisodeAddress::Absolute { .. })
+            None if series.tmdb_id > 0
+                && matches!(info.address, EpisodeAddress::Absolute { .. })
                 && matches!(&hierarchy.episode, EpisodeLink::Hint(_))
                 && self.anime(library_id).await? =>
             {
@@ -2951,9 +2962,47 @@ impl TmdbMetadataActor {
             }
             None => EpisodeOrder::Aired,
         };
-        let coordinates = self
-            .episode_coordinates(&series, &info, &hierarchy, &path, &order)
-            .await?;
+        let coordinates = if series.tmdb_id == 0 {
+            if series.library_id != library_id
+                || !self.anime(library_id).await?
+                || order != EpisodeOrder::Aired
+            {
+                return Err(MediaError::Conflict(
+                    "episode_identity_conflict".into(),
+                ));
+            }
+            let sidecar = match &hierarchy.episode {
+                EpisodeLink::Hint(hint) => hint.sidecar.as_ref(),
+                EpisodeLink::Resolved(_) => None,
+            };
+            local_video::coordinates(info.address, sidecar)?
+        } else {
+            self.episode_coordinates(&series, &info, &hierarchy, &path, &order)
+                .await?
+        };
+        let sidecar = match &hierarchy.episode {
+            EpisodeLink::Hint(hint) => hint.sidecar.as_ref(),
+            EpisodeLink::Resolved(_) => None,
+        };
+        // A provider show can still have a separate numbering range for
+        // locally identified specials. The show match does not cover them.
+        let local_key = sidecar.and_then(|s| s.local_key.as_deref());
+        let local_release = if series.tmdb_id == 0
+            || (local_key.is_some() && self.anime(library_id).await?)
+        {
+            Some(
+                self.review_episode(
+                    &series,
+                    &command.analyzed.path_norm,
+                    &coordinates,
+                    info.episode_title.as_deref(),
+                    local_key,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let mut episodes = Vec::with_capacity(coordinates.len());
         let mut seasons = Vec::with_capacity(coordinates.len());
         let mut member_infos = Vec::with_capacity(coordinates.len());
@@ -2985,17 +3034,15 @@ impl TmdbMetadataActor {
             member_infos.push(member_info);
         }
 
-        let sidecar = match &hierarchy.episode {
-            EpisodeLink::Hint(hint) => hint.sidecar.as_ref(),
-            EpisodeLink::Resolved(_) => None,
-        };
         let source = serde_json::json!({
             "address": info.address,
-            "order": order.name(),
+            "order": if series.tmdb_id==0 {"local".to_owned()} else {order.name()},
             "sidecar": sidecar,
         });
-        let local_key =
-            sidecar.and_then(|sidecar| sidecar.local_key.as_deref());
+        let mut source = source;
+        if let Some(decision) = local_release.as_ref() {
+            source["approval"] = serde_json::json!(decision.said.local_item);
+        }
         let ids = self
             .media_refs
             .store_episode_bundle(&episodes, Some(&source), local_key)
@@ -3005,6 +3052,10 @@ impl TmdbMetadataActor {
                 "episode bundle persistence returned incomplete membership"
                     .into(),
             ));
+        }
+        if let Some(mut release) = local_release {
+            release.media_id = ids.first().map(|id| id.to_uuid());
+            self.keep(&release).await;
         }
         let mut image_jobs = Vec::new();
         for (episode, id) in episodes.iter_mut().zip(ids) {
@@ -3449,23 +3500,36 @@ impl TmdbMetadataActor {
                 if reason.starts_with(SEASON_NOT_FOUND_PREFIX) => {}
             Err(error) => return Err(error),
         }
+        self.store_local_season(series, 0).await
+    }
+
+    async fn store_local_season(
+        &self,
+        series: &Series,
+        number: u16,
+    ) -> Result<SeasonReference> {
         let key = CatalogKey::Season {
             series: series.id,
-            number: 0,
+            number,
         };
         let mut season = SeasonReference {
             id: SeasonID(self.media_refs.id_for(key).await?),
             library_id: series.library_id,
             series_id: series.id,
             tmdb_series_id: series.tmdb_id,
-            season_number: SeasonNumber::new(0),
+            season_number: SeasonNumber::new(number),
             details: SeasonDetails {
-                name: "Specials".into(),
+                season_number: number,
+                name: if number == 0 {
+                    "Specials".into()
+                } else {
+                    format!("Season {number}")
+                },
                 ..SeasonDetails::default()
             },
             endpoint: crate::types::urls::SeasonURL::from_string(format!(
-                "/series/{}/season/0",
-                series.tmdb_id
+                "/series/{}/season/{number}",
+                series.id.to_uuid()
             )),
             discovered_at: Utc::now(),
             created_at: Utc::now(),
@@ -3495,6 +3559,9 @@ impl TmdbMetadataActor {
             return Ok(existing);
         }
 
+        if series_ref.tmdb_id == 0 {
+            return self.store_local_season(series_ref, season_number).await;
+        }
         let season_details =
             // TODO: Thread language through
             match self
@@ -3701,8 +3768,16 @@ impl TmdbMetadataActor {
             media_file.media_file_metadata = Some(meta);
         }
 
-        // let (episode_details, tmdb_episode_id) = if series_ref.tmdb_id > 0 {
-        let mut details = if expected_tmdb_id == Some(0) {
+        let mut details = if series_ref.tmdb_id == 0 {
+            EpisodeDetails {
+                season_number: info.season_number,
+                episode_number: info.episode_number,
+                name: info.episode_title.clone().unwrap_or_else(|| {
+                    format!("Episode {}", info.episode_number)
+                }),
+                ..Default::default()
+            }
+        } else if expected_tmdb_id == Some(0) {
             EpisodeDetails {
                 season_number: 0,
                 episode_number: info.episode_number,
@@ -4033,7 +4108,7 @@ fn ready_series(
         analysis: crate::domain::scan::actors::analyze::AnalysisContext {
             technical: None,
             demo_note: None,
-            tmdb_id_hint: Some(tmdb_id),
+            tmdb_id_hint: (tmdb_id > 0).then_some(tmdb_id),
             probe_error: None,
         },
         thumbnails: Vec::new(),

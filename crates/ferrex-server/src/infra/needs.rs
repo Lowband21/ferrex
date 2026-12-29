@@ -647,7 +647,7 @@ impl KeyCheck {
                 weight: Weight::Attention,
                 title: "There is no key for titles and artwork".into(),
                 detail: "New films and series get no artwork, description or \
-                         cast until you add a TMDB key. It is free."
+                         cast from TMDB until you supply a key in Metadata."
                     .into(),
                 remedy,
                 unnamed: None,

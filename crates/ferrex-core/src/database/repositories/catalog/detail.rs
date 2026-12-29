@@ -268,6 +268,7 @@ impl PostgresCatalogRepository {
             artwork.clear();
             if let Some(notes) = &mut media {
                 if let Some(anime) = &mut notes.anime {
+                    anime.synopsis = None;
                     anime.aliases.clear();
                     anime.cast.clear();
                 }

@@ -39,6 +39,17 @@ pub trait WatchStatusRepository: Send + Sync {
         ))
     }
 
+    /// Read one exact library copy by UUID, including locally matched series.
+    async fn series_watch_by_id(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _series: Uuid,
+    ) -> Result<SeriesWatchStatus> {
+        Err(crate::error::MediaError::NotFound(
+            "Series not found".into(),
+        ))
+    }
+
     async fn update_watch_progress_authorized(
         &self,
         _corpus: &crate::domain::content_access::AuthorizedCorpus,

@@ -23,8 +23,9 @@ WITH target AS MATERIALIZED (
 ), ownership AS MATERIALIZED (
     SELECT i.*, er.tmdb_series_id,er.season_number,er.episode_number,
         mr.tmdb_id AS tmdb_movie_id, es.tmdb_id AS resolved_series_id,
+        COALESCE(mr.local_watch_id,es.local_watch_id) AS local_watch_id,
         COALESCE(eps.series_id=es.id AND eps.library_id=es.library_id
-            AND eps.season_number=er.season_number AND eps.tmdb_series_id=er.tmdb_series_id,false) AS episode_identity_consistent,
+            AND eps.season_number=er.season_number AND eps.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id,false) AS episode_identity_consistent,
         COALESCE((NOT i.is_alias OR i.input_available) AND CASE i.kind
             WHEN 'movie' THEN mr.id IS NOT NULL AND mr.library_id=ANY($4::uuid[])
                 AND cf.id=mr.file_id AND cf.media_id=mr.id AND cf.media_type='movie'
@@ -74,6 +75,7 @@ SELECT i.slot AS "slot!",i.logical_id AS "logical_id!",i.kind AS "kind?",i.is_al
         THEN ARRAY(SELECT c.id FROM cleanup c WHERE c.slot=i.slot)
         ELSE NULL::uuid[] END AS "cleanup_ids?",
     i.tmdb_series_id AS "tmdb_series_id?",i.tmdb_movie_id AS "tmdb_movie_id?",
+    i.local_watch_id AS "local_watch_id?",
     i.resolved_series_id AS "resolved_series_id?",i.season_number AS "season_number?",
     i.episode_number AS "episode_number?",i.episode_identity_consistent AS "episode_identity_consistent!",
     CASE WHEN $7 AND i.owned AND i.raw_id=i.logical_id THEN

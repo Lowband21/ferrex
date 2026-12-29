@@ -7,15 +7,18 @@ WITH current_episode AS (
            coalesce(r.priority,1e12::numeric) AS priority
       FROM episode_references c
       LEFT JOIN ferrex.profile_ranks($5) r ON r.id=c.id
-     WHERE c.id=$6 AND c.tmdb_series_id=$1
+     WHERE c.id=$6 AND (($7::boolean AND c.tmdb_series_id IS NULL)
+            OR (NOT $7 AND c.tmdb_series_id=$1))
 )
 SELECT e.id AS "id!",e.season_number AS "season_number!",e.episode_number AS "episode_number!"
   FROM episode_references e
   CROSS JOIN current_episode src
-  JOIN series s ON s.id=e.series_id AND s.tmdb_id=e.tmdb_series_id
+  JOIN series s ON s.id=e.series_id AND s.tmdb_id IS NOT DISTINCT FROM e.tmdb_series_id
   JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id
   LEFT JOIN ferrex.profile_ranks($5) ranked ON src.profiled AND ranked.id=e.id
- WHERE e.tmdb_series_id=$1 AND s.library_id=ANY($4::uuid[])
+ WHERE ((NOT $7 AND e.tmdb_series_id=$1)
+        OR ($7 AND e.tmdb_series_id IS NULL AND s.local_watch_id=$1 AND e.series_id=src.series_id))
+   AND s.library_id=ANY($4::uuid[])
    AND (NOT src.profiled OR e.series_id=src.series_id)
    AND (e.season_number,e.episode_number) <> ($2::smallint,$3::smallint)
    AND (coalesce(ranked.priority,1e12::numeric),e.season_number,e.episode_number)

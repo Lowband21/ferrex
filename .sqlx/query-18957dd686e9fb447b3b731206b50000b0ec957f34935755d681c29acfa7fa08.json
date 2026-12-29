@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO series (id, library_id, tmdb_id, title, theme_color, created_at, local_watch_id)\n            SELECT $1, $2, NULL, $3::text, $4, $5,\n                CASE WHEN $6::boolean THEN ferrex.local_subject($1) END\n              FROM ferrex.libraries l\n             WHERE l.id=$2 AND (\n                (NOT $6 AND NOT l.anime_profile) OR\n                ($6 AND current_setting('ferrex.catalog_anime',true)='on'\n                    AND l.enabled AND l.library_type='tvshows' AND l.anime_profile\n                    AND l.private_owner_id IS NULL\n                    AND ferrex.hold_local_verdict($2,$1,'series',$3)))\n            ON CONFLICT (id) DO UPDATE SET\n                title = EXCLUDED.title,\n                theme_color = EXCLUDED.theme_color,\n                local_watch_id = coalesce(series.local_watch_id, EXCLUDED.local_watch_id),\n                updated_at = NOW()\n            WHERE series.library_id=EXCLUDED.library_id AND series.tmdb_id IS NULL\n              AND series.local_watch_id IS NOT DISTINCT FROM EXCLUDED.local_watch_id\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Varchar",
+        "Timestamptz",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "18957dd686e9fb447b3b731206b50000b0ec957f34935755d681c29acfa7fa08"
+}

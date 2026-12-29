@@ -82,7 +82,12 @@ fn of(bench: Bench, sections: &[&SectionView]) -> Parts {
         }
     });
     let main = rsx! {
-        div { class: "scroll", {shown} }
+        div { class: "scroll",
+            {shown}
+            if sections.iter().any(|section| section.id == "metadata") {
+                {metadata_credits()}
+            }
+        }
         {changes(bench, sections.iter().flat_map(|section| &section.settings))}
     };
     Parts::new(main).details(EXPLAINED, details(bench, sections))
@@ -328,6 +333,23 @@ fn earlier(bench: Bench, one: &SettingView) -> Element {
             h3 { "Earlier changes" }
             if let Some(words) = words { p { class: "dim", "{words}" } }
             ul { {entries} }
+        }
+    }
+}
+
+/// The credit is part of the app. A visit to Settings makes no provider
+/// request and needs no exception to the console's network policy.
+fn metadata_credits() -> Element {
+    use std::fmt::Write;
+    let mut logo = String::from("data:image/svg+xml,");
+    for b in include_bytes!("../../../../design/assets/credits/tmdb.svg") {
+        let _ = write!(&mut logo, "%{b:02X}");
+    }
+    rsx! {
+        section {
+            h3 { "Metadata credits" }
+            img { src: logo, alt: "The Movie Database", width: "124" }
+            p { "This product uses the TMDB API but is not endorsed or certified by TMDB." }
         }
     }
 }

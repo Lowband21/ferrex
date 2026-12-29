@@ -96,6 +96,9 @@ fn explained<'a>(
         rows = rows
             .push(head.note(section.help.as_str(), Ink::Dim))
             .extend(self::rows(desk, kit, section));
+        if section.id == "metadata" {
+            rows = rows.push(ferrex_player_kit::credits::metadata(kit.px(1.0)));
+        }
     }
     let list = panel(scroll(kit, rows));
     Parts::new(above(

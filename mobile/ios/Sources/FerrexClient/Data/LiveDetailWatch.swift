@@ -10,15 +10,16 @@ import FerrexPresentationFfi
 ///
 /// - A movie or an episode: its own progress (`GET api/v1/media/{id}/progress`,
 ///   `decodeMediaProgress` for the logical id), read whatever else answers.
-/// - A series, a season or an episode of a series with a TMDB id: the series'
-///   watch status (`GET api/v1/watch/series/{tmdb}`, `SeriesWatchHandle`),
+/// - A series, a season or an episode reads the series by its TMDB id or,
+///   for an approved local series, by its library copy UUID. Its
+///   watch status (`GET api/v1/watch/series/{tmdbOrLibrarySeriesID}`, `SeriesWatchHandle`),
 ///   decoded and read window by window off the main actor. Its per-episode
 ///   states and next episode are keyed by season and episode number; they are
 ///   matched to the page's own episodes by those numbers, never through the
 ///   next episode's playable file id. The progress of the page's episodes the
 ///   status reports in progress, and of a next episode that resumes, is read
 ///   too, so Play resumes where the server says.
-/// - Without the status (no TMDB id, or a status that cannot be read) an
+/// - Without a series identity, or if a status cannot be read, an
 ///   episode page reads its own progress only, as Android's episode page,
 ///   which never reads the status. A season page then reads every one of its
 ///   episodes' progress. Android's season resume differs: it reads the
@@ -26,14 +27,12 @@ import FerrexPresentationFfi
 ///   at the first one that resumes; this page reads them only without the
 ///   status, and all of them, so a ready snapshot claims nothing it did not
 ///   read. A series page has nothing else to read, so a status that cannot
-///   be read makes it unavailable; a series without a TMDB id reads nothing,
-///   as on Android.
+///   be read makes it unavailable.
 /// - Progress is read `progressChunk` items at a time (Android's season resume
 ///   reads four at a time), in episode order, bounded by the page's own
 ///   episodes; after a chunk with a failure nothing more is read. A ready
 ///   snapshot has read every item these reads choose. An episode page
-///   without the status, and a series page without a TMDB id, know no other
-///   episode's progress, as on Android.
+///   without the status knows only its own progress.
 /// - A failed read makes the snapshot unavailable with its reason; what was
 ///   read stays in it. An answer that arrives after the scope changed is dropped.
 ///
@@ -130,8 +129,8 @@ final class LiveDetailWatch: DetailWatchSource {
         var snapshot = DetailWatchSnapshot(availability: .ready, manual: false, clear: false, bulk: false)
         var keys = plan.own
         var failure: ClientCoreReadFailure?
-        if let tmdb = plan.tmdb {
-            let status = try await readSeries(tmdb, episodes: plan.episodes, data)
+        if plan.tmdb != nil || plan.localSeries != nil {
+            let status = try await readSeries(plan.tmdb ?? 0, localSeries: plan.localSeries, episodes: plan.episodes, data)
             guard Self.current(data, interval, identity) else { return Self.stale }
             switch status {
             case .success(let read):
@@ -221,7 +220,7 @@ final class LiveDetailWatch: DetailWatchSource {
 
     /// The series' watch status for the page's `episodes`; the decode runs off
     /// the main actor and only what the page uses comes back.
-    private func readSeries(_ tmdb: UInt64, episodes: [DetailEpisode], _ data: LiveClientData) async throws
+    private func readSeries(_ tmdb: UInt64, localSeries: UUID?, episodes: [DetailEpisode], _ data: LiveClientData) async throws
         -> Result<SeriesStatusRead, ClientCoreReadFailure> {
         var keys: [EpisodeNumber: MediaKey] = [:]
         for episode in episodes {
@@ -229,14 +228,15 @@ final class LiveDetailWatch: DetailWatchSource {
             let number = EpisodeNumber(season: episode.seasonNumber, episode: episode.episodeNumber)
             if keys[number] == nil { keys[number] = key }
         }
-        let request = NativeRequest(.get, path: Self.seriesPath(tmdb), accept: .json, evidence: [.reachability, .accessRefusal])
+        let path = localSeries.map { "api/v1/watch/series/" + $0.uuidString.lowercased() } ?? Self.seriesPath(tmdb)
+        let request = NativeRequest(.get, path: path, accept: .json, evidence: [.reachability, .accessRefusal])
         switch try await ClientCoreReads.exchange(data.send, request) {
         case .failure(let failure):
             return .failure(failure)
         case .success(let answer):
             let numbered = keys
             return await Task.detached(priority: .userInitiated) {
-                SeriesStatusReading.read(answer, tmdb: tmdb, keys: numbered)
+                SeriesStatusReading.read(answer, tmdb: tmdb, localSeries: localSeries, keys: numbered)
             }.value
         }
     }
@@ -249,6 +249,7 @@ private struct WatchReadPlan {
     var media: NativeWatchMedia?
     /// The series' TMDB id, when the page reads its status.
     var tmdb: UInt64?
+    var localSeries: UUID?
     /// The page's episodes, which the status is matched to.
     var episodes: [DetailEpisode] = []
     /// A status that cannot be read leaves nothing to read (a series page).
@@ -257,6 +258,9 @@ private struct WatchReadPlan {
     var withoutStatus: [MediaKey] = []
 
     init(_ record: DetailRecord) {
+        func copyID(_ owner: DetailSeries?) -> UUID? {
+            owner.flatMap { UUID(uuidString: $0.id) }
+        }
         func tmdbID(_ owner: DetailSeries?) -> UInt64? {
             guard let tmdb = owner?.tmdbID, tmdb > 0 else { return nil }
             return UInt64(tmdb)
@@ -269,14 +273,17 @@ private struct WatchReadPlan {
             own = DetailKey.canonical(episode.id).map { [$0] } ?? []
             media = UUID(uuidString: episode.id).map { NativeWatchMedia(logical: $0, kind: .episode) }
             tmdb = tmdbID(owner)
+            if tmdb == nil { localSeries = copyID(owner) }
             episodes = siblings + [episode]
         case .season(_, let owner, let list):
             tmdb = tmdbID(owner)
+            if tmdb == nil { localSeries = copyID(owner) }
             episodes = list
             withoutStatus = list.sorted { ($0.seasonNumber, $0.episodeNumber) < ($1.seasonNumber, $1.episodeNumber) }
                 .compactMap { DetailKey.canonical($0.id) }
         case .series(let owner, _, let list):
             tmdb = tmdbID(owner)
+            if tmdb == nil { localSeries = copyID(owner) }
             if case .available(let available) = list { episodes = available }
             needsStatus = true
         case .missing:
@@ -301,11 +308,15 @@ private struct SeriesStatusRead {
 /// The series watch status's decode, off the main actor: the handle stays
 /// here and only the page's counts, states and keys leave.
 private enum SeriesStatusReading {
-    static func read(_ answer: ClientCoreAnswer, tmdb: UInt64, keys: [EpisodeNumber: MediaKey])
+    static func read(_ answer: ClientCoreAnswer, tmdb: UInt64, localSeries: UUID?, keys: [EpisodeNumber: MediaKey])
         -> Result<SeriesStatusRead, ClientCoreReadFailure> {
         let handle: SeriesWatchHandle
         switch ClientCoreReads.decoding({
-            try SeriesWatchHandle.decode(requestedTmdbSeriesId: tmdb, status: answer.status,
+            if let localSeries {
+                return try SeriesWatchHandle.decodeLocal(series: localSeries.uuidString, status: answer.status,
+                                                         retryAfter: answer.retryAfter, body: answer.body)
+            }
+            return try SeriesWatchHandle.decode(requestedTmdbSeriesId: tmdb, status: answer.status,
                                          retryAfter: answer.retryAfter, body: answer.body)
         }) {
         case .failure(let failure): return .failure(failure)

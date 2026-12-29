@@ -6,15 +6,15 @@ sidebar:
   label: Libraries and matching
 ---
 
-Open the [console](/operator/console/) with an account that can manage libraries. On a new server, go to **Metadata** and add your [TMDB API key](https://www.themoviedb.org/settings/api) for titles, artwork and cast. If the key is rejected, correct it before trying the scan again.
+Open the [console](/operator/console/) with an account that can manage libraries. For online film and series matches, go to **Metadata** and add your [TMDB API key](https://www.themoviedb.org/settings/api) for titles, artwork and cast. If the key is rejected, correct it before trying the scan again.
 
 Choosing a portrait searches the library’s credits. When a viewer opens [About](/start/connections/#read-about-someone), a server with a TMDB key can ask for missing details using the person’s TMDB ID and the configured language. The lookup sends no account name, viewing history or list of films. The library credits remain available if TMDB is offline.
 
-For an audio collection or anime, see [Music and Anime libraries](/operator/music-and-anime/). Both are optional. Music can include videos, and Anime accepts films and episodes together. You can also keep an existing film or series library and turn on anime matching there.
+For an audio collection or anime, see [Music and Anime libraries](/operator/music-and-anime/). Both are optional. Music can include videos, and Anime accepts films and episodes together. You can also keep an existing film or series library and turn on anime matching there. A [local-only match](/operator/music-and-anime/#approve-a-local-title) needs approval in **Review** before it becomes available.
 
 ## Organize your folders
 
-Keep films and series in separate folders. Names that include the year help distinguish remakes. For episodes, include the season and episode number in the filename.
+For ordinary Films and Series libraries, keep films and series in separate folders. Names that include the year help distinguish remakes. For episodes, include the season and episode number in the filename.
 
 ```text
 /media/
@@ -69,6 +69,8 @@ A deleted or newly excluded title can remain visible for a while. Ferrex waits f
 Select the library and choose **Change**. Use the **×** beside a folder to leave it out. Its titles disappear after the same grace period and come back as they were if you add it again. The files stay on disk.
 
 Titles stay longer while another folder of the library is empty or cannot be read, because its disk may be off. **Overview** names that folder.
+
+The two moves below describe provider-matched Films and Series. For **local** anime titles, the approval belongs to that library and source. Moving to another disk or library can require a new decision and a separate watch history. **Music** can [recognize a verified recording](/operator/music-and-anime/#edit-tags-without-losing-listening-history) within a library. Before moving Music or Anime, [back up the database and server folder](/operator/backups/). Check playlists, **Review** and playback on the new path before retiring the original.
 
 - **To another disk:** Mount it and copy the files first. Leave the old folder out and add the new one before choosing **Save**. Titles remain available and keep their history and matches.
 - **To another library of the same type:** Leave the folder out and save. Then add it to the other library. Its titles bring along their watch history, places in collections and your decisions.

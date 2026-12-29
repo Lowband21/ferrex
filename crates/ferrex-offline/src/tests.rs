@@ -198,6 +198,8 @@ fn catalog_offline_retries_exactly_once_and_does_not_overwrite_after_a_conflict(
             revision: None,
         })
         .unwrap();
+    let page = shelf.page(None, 0, 10).unwrap();
+    assert!(page.rows[0].local_position_only);
     let second = shelf.pending().unwrap().unwrap();
     assert!(
         !second.write_position && second.finished && second.played_ms == 49_000
@@ -209,6 +211,18 @@ fn catalog_offline_retries_exactly_once_and_does_not_overwrite_after_a_conflict(
         })
         .unwrap();
     assert!(shelf.pending().unwrap().is_none());
+    drop(shelf);
+    let mut shelf = start(dir.path(), &secret);
+    assert!(shelf.page(None, 0, 10).unwrap().rows[0].local_position_only);
+    let mut fresh = copy(32);
+    fresh.permit = id(33);
+    fresh.playback.resume_ms = Some(24_000);
+    fresh.playback.revision = 7;
+    let renewed = shelf.begin(fresh, None).unwrap();
+    assert_eq!(renewed.received, 32);
+    assert_eq!(renewed.resume_ms, Some(24_000));
+    assert!(!renewed.local_position_only);
+    assert!(!shelf.page(None, 0, 10).unwrap().rows[0].local_position_only);
     shelf.index.last_use = wall().unwrap() + 30_000;
     assert_eq!(shelf.open_item(&key), Err(Error::Clock));
 }
@@ -422,4 +436,58 @@ fn catalog_offline_missing_cut_does_not_block_other_listens() {
     assert_eq!(shelf.pending().unwrap(), Some(next));
     shelf.reconcile(&grant(), &[], 1).unwrap();
     assert!(shelf.pending().unwrap().is_none());
+}
+
+#[test]
+fn catalog_offline_budget_keeps_partial_copies_and_the_selected_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let open = |ceiling| {
+        let mut store = Shelf::open(
+            root.path(),
+            secret.to_vec(),
+            id(4),
+            id(1),
+            id(2),
+            ceiling,
+        )
+        .unwrap();
+        store.reconcile(&grant(), &[id(3)], 1).unwrap();
+        store
+    };
+    let mut store = open(256 * GIB);
+    let initial = store.page(None, 0, 10).unwrap();
+    assert_eq!((initial.limit_bytes, initial.reserved_bytes), (16 * GIB, 0));
+    assert_eq!(initial.limits_gib, LIMITS_GIB);
+    assert_eq!(store.set_limit(0), Err(Error::Quota));
+    assert_eq!(store.set_limit(17), Err(Error::Quota));
+    // Only metadata is reserved. No multi-gigabyte media need be written.
+    let large = copy(18 * GIB);
+    assert_eq!(store.begin(large.clone(), None), Err(Error::Quota));
+    store.set_limit(32).unwrap();
+    let pin = store.begin(large, None).unwrap();
+    assert_eq!(pin.received, 0);
+    let page = store.page(None, 0, 10).unwrap();
+    assert!(page.reserved_bytes > 18 * GIB);
+    assert_eq!(page.limits_gib, [32, 64, 128, 256]);
+    assert_eq!(store.set_limit(16), Err(Error::Quota));
+    drop(store);
+    let mut store = open(64 * GIB);
+    let restored = store.page(None, 0, 10).unwrap();
+    assert_eq!(restored.limit_bytes, 32 * GIB);
+    assert_eq!(restored.limits_gib, [32, 64]);
+    assert_eq!(restored.rows, [pin.clone()]);
+    assert_eq!(store.set_limit(128), Err(Error::Quota));
+    store.remove(&pin.key).unwrap();
+    store.set_limit(2).unwrap();
+    let empty = store.page(None, 0, 10).unwrap();
+    assert_eq!((empty.limit_bytes, empty.reserved_bytes), (2 * GIB, 0));
+    for (enabled, days) in [(&[id(3)][..], 0), (&[id(9)][..], 1), (&[][..], 7)]
+    {
+        store.reconcile(&grant(), enabled, days).unwrap();
+        assert!(store.page(None, 0, 10).unwrap().limits_gib.is_empty());
+        assert_eq!(store.set_limit(8), Err(Error::Quota));
+    }
+    store.erase().unwrap();
+    assert_eq!(store.set_limit(8), Err(Error::Denied));
 }

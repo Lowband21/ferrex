@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT least(a.expires_at,t.expires_at,coalesce(t.offline_until,t.expires_at)) AS \"deadline!\"\n                FROM ferrex.current_profile_transfers t\n                JOIN ferrex.auth_sessions a ON a.user_id=t.account_id AND NOT a.revoked\n                JOIN ferrex.account_content_policies c ON c.account_id=a.user_id AND c.revision=t.policy_revision\n                JOIN ferrex.content_access_server v ON v.corpus_revision=t.corpus_revision\n               WHERE t.id=$1 AND a.id=$2 AND t.account_id=$3 AND v.server_id=$4\n                 AND t.library_id=$5 AND t.item_id=$6 AND t.file_id=$7\n                 AND t.manifest_revision=$8 AND t.asset_revision=$9\n                 AND t.policy_revision=$10 AND t.corpus_revision=$11\n                 AND least(a.expires_at,t.expires_at,coalesce(t.offline_until,t.expires_at))>clock_timestamp()\n                 AND ferrex.content_account_can_read_library(t.account_id,t.library_id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "deadline!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dc745f1b3f2c970f03b0d92896225e49ddb6c81a7586b9a6084be6eb1dcc25c3"
+}

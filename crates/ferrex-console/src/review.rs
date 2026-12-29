@@ -14,6 +14,9 @@ use uuid::Uuid;
 pub const REVIEW: &str = "/api/v1/admin/review";
 /// Everything about one of them, as a [`Case`].
 pub const CASE: &str = "/api/v1/admin/review/{id}";
+/// POST the observed revision to compare this release with local Shoko.
+/// The updated case contains evidence only. No decision is recorded.
+pub const SHOKO: &str = "/api/v1/admin/review/{id}/shoko";
 /// Titles that fit some words, a year, or a link or number of TMDB, IMDb or
 /// TVDB, as a list of [`Candidate`]s. `?for=` has the words.
 pub const SEARCH: &str = "/api/v1/admin/review/{id}/search";
@@ -91,6 +94,12 @@ pub struct Item {
     /// Whether it is so short that it can be a trailer.
     #[serde(default)]
     pub is_short: bool,
+    /// Only new local proposals have a version for batch approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_version: Option<i64>,
+    /// The series of an unpublished episode. Titles alone are ambiguous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_episode_of: Option<Uuid>,
 }
 
 /// Everything about one of them.
@@ -102,6 +111,9 @@ pub struct Case {
     pub hint: Option<String>,
     /// What happened, in one or two sentences.
     pub story: String,
+    /// Comparing this file with Shoko requires an explicit request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shoko: Option<i64>,
     /// What the file says about itself.
     pub file: File,
     /// Titles that it could be, the best one first.
@@ -214,6 +226,10 @@ pub enum Verdict {
     },
     /// Each of them is the title that fits it best.
     ChooseBest,
+    /// Publish a single local proposal, in the version the reviewer saw.
+    PublishLocal {
+        versions: std::collections::BTreeMap<String, i64>,
+    },
     /// The title that it has is right.
     Confirm,
     /// Nobody needs to hear of it again.
@@ -559,6 +575,10 @@ impl Verdict {
             Self::Choose { .. } | Self::Unknown => return None,
             Self::ChooseBest => "Use the best fits",
             Self::Confirm => "It is right",
+            Self::PublishLocal { versions } if versions.len() > 1 => {
+                "Publish selected local titles"
+            }
+            Self::PublishLocal { .. } => "Publish local title",
             Self::Ignore => "Ignore",
             Self::Trailer => "Keep as trailer",
             Self::Undo => "Take back",
@@ -578,6 +598,9 @@ impl Verdict {
                 format!("{all}: corrected")
             }
             Self::Confirm => format!("{all}: confirmed"),
+            Self::PublishLocal { .. } => {
+                format!("Approved {all} for the next scan")
+            }
             Self::Ignore => format!("{all}: ignored"),
             Self::Trailer if more == 0 => format!("{all}: kept as a trailer"),
             Self::Trailer => format!("{all}: kept as trailers"),
@@ -692,12 +715,22 @@ impl ReviewDesk {
                 let best = self.picked().all(|item| item.best.is_some());
                 let right = self.group == Group::Doubtful;
                 let short = self.picked().all(|item| item.is_short);
+                let local = self
+                    .picked()
+                    .map(|item| Some((item.id.clone(), item.local_version?)))
+                    .collect::<Option<std::collections::BTreeMap<_, _>>>()
+                    .filter(|versions| {
+                        self.group == Group::Unmatched
+                            && versions.len() == self.picked.len()
+                    })
+                    .map(|versions| Verdict::PublishLocal { versions });
                 [
                     Some(Verdict::LookAgain),
                     Some(Verdict::Ignore),
                     right.then_some(Verdict::Confirm),
                     best.then_some(Verdict::ChooseBest),
                     short.then_some(Verdict::Trailer),
+                    local,
                 ]
                 .into_iter()
                 .flatten()
@@ -719,7 +752,11 @@ impl ReviewDesk {
             let leads = |one: &Verdict| {
                 let best =
                     [Verdict::ChooseBest, Verdict::Confirm, Verdict::Trailer];
-                best.contains(one) || *one == Verdict::Undo
+                best.contains(one)
+                    || matches!(
+                        one,
+                        Verdict::Undo | Verdict::PublishLocal { .. }
+                    )
             };
             let most = can.pop().filter(leads)?;
             return Some((most.word()?.to_owned(), most));
@@ -735,7 +772,7 @@ impl ReviewDesk {
         let is_right = self.is_as_it_is();
         let mut can = can.into_iter().rev();
         let first = can.find(|one| match one {
-            Verdict::Trailer => true,
+            Verdict::Trailer | Verdict::PublishLocal { .. } => true,
             Verdict::Confirm => is_right,
             _ => false,
         })?;
@@ -921,6 +958,54 @@ impl ReviewDesk {
         self.look()
     }
 
+    // Expand only a single release, within its own library and series.
+    // No hidden pages, title comparisons or previously chosen files.
+    fn related_local(&self) -> Option<(bool, Vec<String>)> {
+        if self.group != Group::Unmatched
+            || self.picked.len() != 1
+            || self.is_waiting()
+            || self.is_deciding()
+        {
+            return None;
+        }
+        let one = self.picked().next()?;
+        one.local_version?;
+        let same = self.known()?.items.iter().filter(|row| {
+            row.group == Group::Unmatched
+                && row.local_version.is_some()
+                && row.library == one.library
+                && row.local_episode_of == one.local_episode_of
+        });
+        let ids: Vec<_> = std::iter::once(one.id.clone())
+            .chain(
+                same.filter(|row| row.id != one.id)
+                    .map(|row| row.id.clone()),
+            )
+            .take(100)
+            .collect();
+        (ids.len() > 1).then_some((one.local_episode_of.is_some(), ids))
+    }
+
+    /// Expanding a selection just opens the ordinary batch comparison.
+    pub fn related_label(&self) -> Option<String> {
+        let (episodes, ids) = self.related_local()?;
+        let what = if episodes {
+            "episodes from this series"
+        } else {
+            "local titles here"
+        };
+        Some(format!("Select {} {what}", ids.len()))
+    }
+
+    /// Never sends an approval, even when all the releases can be published.
+    pub fn pick_related(&mut self) -> Vec<Request> {
+        if let Some((_, ids)) = self.related_local() {
+            self.pick_nothing();
+            self.picked = ids;
+        }
+        vec![]
+    }
+
     fn pick_nothing(&mut self) {
         self.picked.clear();
         self.case = None;
@@ -940,6 +1025,32 @@ impl ReviewDesk {
         let path = CASE.replace("{id}", &crate::escape(only));
         self.waits.case = true;
         vec![self.get(About::Case, path)]
+    }
+
+    /// Ask only about the current release. A new selection invalidates the reply.
+    pub fn compare_shoko(&mut self) -> Vec<Request> {
+        if self.waits.case || self.is_deciding() {
+            return Vec::new();
+        }
+        let Some(case) = self.case() else {
+            return Vec::new();
+        };
+        let Some(version) = case.shoko else {
+            return Vec::new();
+        };
+        let path = SHOKO.replace("{id}", &crate::escape(&case.item.id));
+        self.waits.case = true;
+        self.trouble = None;
+        vec![Request {
+            method: Method::Post,
+            body: Some(version.to_string()),
+            ..self.get(About::Case, path)
+        }]
+    }
+
+    /// Whether a file comparison has yet to return.
+    pub fn is_comparing(&self) -> bool {
+        self.waits.case && self.case().is_some()
     }
 
     /// Chooses a title to see what that would change.
@@ -992,6 +1103,11 @@ impl ReviewDesk {
 
     /// Decides about everything that is picked.
     pub fn decide(&mut self, verdict: Verdict) -> Vec<Request> {
+        if matches!(&verdict, Verdict::PublishLocal { .. })
+            && !self.can().contains(&verdict)
+        {
+            return Vec::new();
+        }
         if self.picked.is_empty() || self.is_deciding() {
             return Vec::new();
         }
@@ -1289,6 +1405,8 @@ mod tests {
             poster: None,
             best: None,
             is_short: false,
+            local_version: None,
+            local_episode_of: None,
         }
     }
 
@@ -1320,6 +1438,7 @@ mod tests {
         Case {
             item: item(id, "The Fall"),
             hint: None,
+            shoko: None,
             story: "Both films fit equally well.".into(),
             file: File {
                 title: Some("The Fall".into()),
@@ -1362,6 +1481,24 @@ mod tests {
     ) -> (Vec<Request>, Option<Told>) {
         let (number, about) = number(request);
         desk.hear(number, about, Ok(heard))
+    }
+
+    #[test]
+    fn catalog_review_compares_the_selected_local_proposal_once() {
+        let mut desk = ReviewDesk::default();
+        let open = desk.pick("a".into());
+        let mut a = case("a");
+        a.shoko = Some(47);
+        answer(&mut desk, &open[0], Heard::Case(Box::new(a.clone())));
+        let check = desk.compare_shoko();
+        assert_eq!(check[0].path, SHOKO.replace("{id}", "a"));
+        assert_eq!(check[0].body.as_deref(), Some("47"));
+        assert!(desk.is_comparing() && desk.compare_shoko().is_empty());
+        let other = desk.pick("b".into());
+        answer(&mut desk, &other[0], Heard::Case(Box::new(case("b"))));
+        answer(&mut desk, &check[0], Heard::Case(Box::new(a)));
+        assert_eq!(desk.case().unwrap().item.id, "b");
+        assert!(desk.compare_shoko().is_empty());
     }
 
     #[test]
@@ -1544,6 +1681,76 @@ mod tests {
         let list = desk.list(None);
         answer(&mut desk, &list, Heard::List(page(1, None)));
         assert_eq!(ids(desk.known().unwrap()), "1 2 3");
+    }
+
+    #[test]
+    fn catalog_local_video_selecting_a_series_respects_library_versions_and_visible_rows()
+     {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        let snow = Some(Uuid::from_u128(1));
+        let tide = Some(Uuid::from_u128(2));
+        let rows = [
+            ("a", 1, snow),
+            ("b", 1, snow),
+            ("c", 1, tide),
+            ("d", 1, None),
+            ("e", 2, snow),
+            ("f", 1, snow),
+            ("g", 1, None),
+        ]
+        .map(|(id, library, series)| Item {
+            library: Uuid::from_u128(library),
+            local_version: (id != "f").then_some(12),
+            local_episode_of: series,
+            ..item(id, "Harbor")
+        });
+        answer(&mut desk, &list, Heard::List(review(rows.to_vec())));
+        assert!(desk.related_label().unwrap().contains("2 episodes"));
+        assert!(desk.pick_related().is_empty());
+        assert_eq!(desk.picked, ["a", "b"]);
+        assert!(desk.related_label().is_none());
+        assert!(!desk.is_deciding());
+        assert!(matches!(
+            desk.lead(),
+            Some((_, Verdict::PublishLocal { .. }))
+        ));
+        desk.pick("f".into());
+        assert!(desk.related_label().is_none());
+        desk.pick("d".into());
+        assert!(desk.related_label().unwrap().contains("2 local titles"));
+        assert!(desk.pick_related().is_empty());
+        assert_eq!(desk.picked, ["d", "g"]);
+    }
+
+    #[test]
+    fn catalog_local_video_batch_requires_a_version_for_every_selected_release()
+    {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        let all = ["a", "b", "c"]
+            .map(|id| Item {
+                group: Group::Unmatched,
+                local_version: (id != "c").then_some(if id == "a" {
+                    1
+                } else {
+                    2
+                }),
+                ..item(id, id)
+            })
+            .to_vec();
+        let page = review(all);
+        answer(&mut desk, &list, Heard::List(page));
+        desk.also("b".into());
+        let (_, action) = desk.lead().unwrap();
+        let Verdict::PublishLocal { versions } = &action else {
+            panic!("missing approval")
+        };
+        assert_eq!(versions.get("a"), Some(&1));
+        assert_eq!(versions.get("b"), Some(&2));
+        desk.also("c".into());
+        assert!(!desk.can().contains(&action));
+        assert!(desk.decide(action).is_empty());
     }
 
     #[test]

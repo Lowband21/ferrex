@@ -56,7 +56,7 @@ enum NativeViewingPolicy {
         "collections", "collections/:id", "collections/:id/items", "collections/authoring-capabilities",
         "collections/:id/authoring-members", "collections/:id/authoring", "shelves/placements",
         "watch/state", "watch/continue", "watch/series/:number", "watch/series/:number/season/:number",
-        "watch/series/:number/next", "media/:id/progress", "media/:id/is-completed",
+        "watch/series/:number/next", "watch/series/:id", "media/:id/progress", "media/:id/is-completed",
         "images/iid/:token", "images/blob/:token", "images/events", "stream/:id/ticket",
     ]
     private static let watched = [

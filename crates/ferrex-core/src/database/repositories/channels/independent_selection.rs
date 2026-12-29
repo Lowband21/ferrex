@@ -87,13 +87,20 @@ pub(super) fn normalize(
     Ok(IndependentSeriesSelectionV1::Only { windows: result })
 }
 fn key_on(value: &str) -> Result<CanonicalSeriesKey> {
-    let id = value
-        .strip_prefix("v1:tmdb:series:")
-        .and_then(|id| id.parse::<u64>().ok())
-        .ok_or_else(|| conflict("channel_selection_identity_unavailable"))?;
+    let (provider, tail) =
+        if let Some(tail) = value.strip_prefix("v1:tmdb:series:") {
+            (CanonicalProvider::Tmdb, tail)
+        } else if let Some(tail) = value.strip_prefix("v1:local:series:") {
+            (CanonicalProvider::Local, tail)
+        } else {
+            return Err(conflict("channel_selection_identity_unavailable"));
+        };
+    let series_id = tail
+        .parse()
+        .map_err(|_| conflict("channel_selection_identity_unavailable"))?;
     let key = CanonicalSeriesKey {
-        provider: CanonicalProvider::Tmdb,
-        series_id: id,
+        provider,
+        series_id,
     };
     if !key.is_valid() {
         return Err(conflict("channel_selection_identity_unavailable"));
@@ -156,12 +163,13 @@ async fn requested_key_on(
     };
     let libraries: Vec<_> =
         corpus.library_ids().iter().map(|id| id.0).collect();
-    let provider:Option<i64>=sqlx::query_scalar!(r#"SELECT tmdb_id AS "tmdb_id!" FROM series WHERE id=$1 AND library_id=ANY($2) AND tmdb_id>0"#,
-        id.0, &libraries).fetch_optional(&mut **tx).await?;
-    let provider = provider.ok_or_else(not_found)?;
+    let (provider,series_id) = sqlx::query!("SELECT tmdb_id,local_watch_id FROM series WHERE id=$1 AND library_id=ANY($2)",
+        id.0, &libraries).fetch_optional(&mut **tx).await?
+        .and_then(|row| CanonicalProvider::resolve(row.tmdb_id,row.local_watch_id))
+        .ok_or_else(not_found)?;
     let key = CanonicalSeriesKey {
-        provider: CanonicalProvider::Tmdb,
-        series_id: personal::u64_from(provider)?,
+        provider,
+        series_id,
     };
     if !key.is_valid() {
         return Err(not_found());
@@ -325,8 +333,8 @@ async fn qualified_rows_on(
         corpus.library_ids().iter().map(|id| id.0).collect();
     let mut items = Vec::new();
     for (text, selector) in selectors {
-        let locator:Option<(Uuid,String)>=sqlx::query!(r#"SELECT s.id,COALESCE(sm.name,s.title) AS "title!" FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id WHERE s.tmdb_id=$1 AND s.library_id=ANY($2) ORDER BY s.id LIMIT 1"#,
-            i64::try_from(selector.key.series_id).map_err(|_|not_found())?, &libraries).fetch_optional(&mut **tx).await?
+        let locator:Option<(Uuid,String)>=sqlx::query!(r#"SELECT s.id,COALESCE(sm.name,s.title) AS "title!" FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id WHERE ((NOT $3::boolean AND s.tmdb_id=$1) OR ($3 AND s.tmdb_id IS NULL AND s.local_watch_id=$1)) AND s.library_id=ANY($2) ORDER BY s.id LIMIT 1"#,
+            i64::try_from(selector.key.series_id).map_err(|_|not_found())?, &libraries, selector.key.provider == CanonicalProvider::Local).fetch_optional(&mut **tx).await?
             .map(|r| (r.id, r.title));
         let editable = locator.is_some() && members.contains(text);
         let (series_id, title) = locator.map_or((None, None), |(id, title)| {

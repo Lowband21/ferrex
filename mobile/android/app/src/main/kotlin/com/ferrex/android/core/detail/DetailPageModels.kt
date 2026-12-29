@@ -474,7 +474,7 @@ object DetailPageMapper {
         networkActionMessage: String? = null,
         prefetchPolicy: DetailImagePrefetchPolicy = DetailImagePrefetchPolicy(),
     ): DetailPageModel {
-        val seriesStatus = watchState.seriesStatus(series?.tmdbId)
+        val seriesStatus = watchState.seriesStatus(series?.tmdbId, series?.id)
         val seasonStatus = seriesStatus?.seasons?.get(season.seasonNumber)
         val pageKey = "season:${season.id}"
         val images = seasonHeroImages(series, season)
@@ -733,8 +733,8 @@ object DetailPageMapper {
         failedWrite = false,
     )
 
-    /** Series and season watch facts from the aggregate status, when the series has a TMDB id. */
-    private fun aggregateWatch(tmdbId: Long?, watched: Boolean?, pending: Boolean, count: Int? = null, completed: Int = 0, inProgress: Int = 0): WatchFacts? = tmdbId?.let {
+    /** Series and season facts from the provider or library copy watch status. */
+    private fun aggregateWatch(tmdbId: Long?, watched: Boolean?, pending: Boolean, count: Int? = null, completed: Int = 0, inProgress: Int = 0): WatchFacts? = if (tmdbId == null && watched == null) null else run {
         WatchFacts(
             knowledge = if (count != null) WatchKnowledge.Partial(completed.toUInt(),count.toUInt(),inProgress.toUInt()) else watched?.let { WatchKnowledge.Known(it, false) } ?: WatchKnowledge.Unavailable,
             pending = pending,
@@ -779,8 +779,8 @@ object DetailPageMapper {
     ): Plan {
         val detail = result.detail
         val series = detail.series
-        val seriesStatus = watchState.seriesStatus(series.tmdbId)
-        val nextEpisode = seriesStatus?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }
+        val seriesStatus = watchState.seriesStatus(series.tmdbId, series.id)
+        val nextEpisode = seriesStatus?.nextEpisode ?: series.tmdbId?.takeIf { it > 0 }?.let { watchState.nextEpisodes[it] }
         val nextContract = DetailRouteContracts.seriesNext(detail, nextEpisode, result.route, seriesStatus)
         val startOver = DetailRouteContracts.seriesStartOver(detail, result.route)
         // The server's next-up says whether it resumes; the label needs the local position.
@@ -826,7 +826,7 @@ object DetailPageMapper {
         networkActionMessage: String?,
         rails: List<DetailRail>,
     ): Plan {
-        val seriesStatus = watchState.seriesStatus(series?.tmdbId)
+        val seriesStatus = watchState.seriesStatus(series?.tmdbId, series?.id)
         val seasonStatus = seriesStatus?.seasons?.get(season.seasonNumber)
         val read = DetailRouteContracts.seasonResumeRead(route, episodes, watchState)
         val first = episodes.firstOrNull { it.playbackTargetId != null }
@@ -869,7 +869,7 @@ object DetailPageMapper {
     private fun episodeSeriesStatus(result: DetailLoadResult.Episode, watchState: WatchRepositoryState): WatchSeriesStatus? =
         watchState.series.values.firstOrNull { status ->
             status.tmdbSeriesId == result.detail.tmdbSeriesId
-        } ?: result.parentSeries?.tmdbId?.let(watchState::seriesStatus)
+        } ?: result.parentSeries?.let { watchState.seriesStatus(it.tmdbId, it.id) }
 
     /** Episode watched flag: direct progress wins, then the series aggregate's episode state. */
     private fun episodeWatched(progress: WatchMediaProgress?, episodeStatus: WatchEpisodeStatus?): Boolean? =
@@ -954,9 +954,9 @@ object DetailPageMapper {
     private fun seriesSelection(result: DetailLoadResult.Series, watchState: WatchRepositoryState): SeriesSelection {
         val detail = result.detail
         val series = detail.series
-        val status = watchState.seriesStatus(series.tmdbId)
+        val status = watchState.seriesStatus(series.tmdbId, series.id)
         val nextContract = DetailRouteContracts.seriesNext(detail,
-            status?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }, result.route, status)
+            status?.nextEpisode ?: series.tmdbId?.takeIf { it > 0 }?.let { watchState.nextEpisodes[it] }, result.route, status)
         val next = detail.episodes.firstOrNull { it.id == nextContract?.logicalMediaId }
         val season = detail.seasons.firstOrNull { it.id == result.route.selectedSeasonId }
             ?: detail.seasons.firstOrNull { it.seasonNumber == next?.seasonNumber }
@@ -983,7 +983,7 @@ object DetailPageMapper {
     ): DetailPageModel {
         val detail = result.detail
         val series = detail.series
-        val seriesStatus = watchState.seriesStatus(series.tmdbId)
+        val seriesStatus = watchState.seriesStatus(series.tmdbId, series.id)
         val hero = heroFor("series:${series.id}", series.title, series.images, imageResolutions)
         val selection = seriesSelection(result, watchState)
         val selectedSeason = selection.season
@@ -1749,7 +1749,7 @@ object DetailPageMapper {
         movie.status?.let { add(DetailFactItem("Status", it)) }
         movie.releaseDate?.let { add(DetailFactItem("Release date", it)) }
         movie.fileName?.let { add(DetailFactItem("Target file", it, DetailTone.Muted)) }
-        movie.tmdbId?.let { add(DetailFactItem("TMDB", it.toString(), DetailTone.Muted)) }
+        movie.tmdbId?.takeIf { it > 0 }?.let { add(DetailFactItem("TMDB", it.toString(), DetailTone.Muted)) }
     }
 
     private fun counted(count: Int, noun: String): String = if (count == 1) "1 $noun" else "$count ${noun}s"
@@ -1768,7 +1768,7 @@ object DetailPageMapper {
         series.firstAirDate?.let { add(DetailFactItem("First air date", it)) }
         series.lastAirDate?.let { add(DetailFactItem("Last air date", it)) }
         add(DetailFactItem("Production", if (series.inProduction) "In production" else "Ended", DetailTone.Muted))
-        series.tmdbId?.let { add(DetailFactItem("TMDB", it.toString(), DetailTone.Muted)) }
+        series.tmdbId?.takeIf { it > 0 }?.let { add(DetailFactItem("TMDB", it.toString(), DetailTone.Muted)) }
     }
 
     private fun seasonMetadata(season: SeasonDetail, status: WatchSeasonStatus?): List<DetailMetadataItem> = buildList {
@@ -1800,7 +1800,7 @@ object DetailPageMapper {
         add(DetailFactItem("Episode key", episode.episodeKey))
         episode.airDate?.let { add(DetailFactItem("Air date", it)) }
         episode.fileName?.let { add(DetailFactItem("Target file", it, DetailTone.Muted)) }
-        episode.tmdbSeriesId?.let { add(DetailFactItem("TMDB series", it.toString(), DetailTone.Muted)) }
+        episode.tmdbSeriesId?.takeIf { it > 0 }?.let { add(DetailFactItem("TMDB series", it.toString(), DetailTone.Muted)) }
     }
 
     /**
@@ -1848,16 +1848,8 @@ object DetailPageMapper {
         status: WatchSeriesStatus?,
         lastError: String? = null,
     ): DetailWatchState = when {
-        series.tmdbId == null -> DetailWatchState(
-            scopeKey = series.id,
-            label = "Series watch state",
-            state = DetailWatchStateKind.Unavailable,
-            progress = 0f,
-            pendingMutation = false,
-            message = "Series watch state requires a TMDB series id.",
-        )
         status == null -> DetailWatchState(
-            scopeKey = series.tmdbId.toString(),
+            scopeKey = series.tmdbId?.takeIf { it > 0 }?.toString() ?: series.id,
             label = "Series watch state",
             state = DetailWatchStateKind.Unknown,
             progress = 0f,
@@ -1868,7 +1860,7 @@ object DetailPageMapper {
             ),
         )
         status.isCompleted -> DetailWatchState(
-            scopeKey = series.tmdbId.toString(),
+            scopeKey = series.tmdbId?.takeIf { it > 0 }?.toString() ?: series.id,
             label = "Series watch state",
             state = DetailWatchStateKind.Watched,
             progress = 1f,
@@ -1876,7 +1868,7 @@ object DetailPageMapper {
             message = "${status.watched} of ${status.totalEpisodes} watched.",
         )
         status.inProgress > 0 || status.watched > 0 -> DetailWatchState(
-            scopeKey = series.tmdbId.toString(),
+            scopeKey = series.tmdbId?.takeIf { it > 0 }?.toString() ?: series.id,
             label = "Series watch state",
             state = DetailWatchStateKind.InProgress,
             progress = status.progressRatio,
@@ -1884,7 +1876,7 @@ object DetailPageMapper {
             message = "${status.watched} of ${status.totalEpisodes} watched; ${status.inProgress} in progress.",
         )
         else -> DetailWatchState(
-            scopeKey = series.tmdbId.toString(),
+            scopeKey = series.tmdbId?.takeIf { it > 0 }?.toString() ?: series.id,
             label = "Series watch state",
             state = DetailWatchStateKind.Unwatched,
             progress = 0f,

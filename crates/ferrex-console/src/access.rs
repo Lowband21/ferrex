@@ -185,7 +185,7 @@ const TABLE: &[Row] = &[
     ),
     (
         Post,
-        &[review::DECIDE, review::local::PATH],
+        &[review::DECIDE, review::local::PATH, review::SHOKO],
         &["libraries:update"],
     ),
     (Get, &[admin::dev::RESET_CHECK], &["server:reset_database"]),
@@ -439,7 +439,9 @@ impl Desk {
             // Several are picked, and other titles searched for, to decide.
             Message::LocalReview(_)
             | Message::Also(_)
+            | Message::PickRelated
             | Message::TypeTitle(_)
+            | Message::CompareShoko
             | Message::FindTitle
             | Message::Decide(_) => (Post, review::DECIDE),
             Message::ChangesOf(_)
@@ -851,8 +853,10 @@ mod tests {
             Message::ChooseTitle(652_004),
             Message::TypeTitle(words()),
             Message::FindTitle,
+            Message::CompareShoko,
             Message::Decide(Verdict::Ignore),
             Message::Also("himmel".into()),
+            Message::PickRelated,
             Message::ChangesOf(Some("anna".into())),
             Message::ChangesOn(Area::Accounts),
             Message::OlderChanges,

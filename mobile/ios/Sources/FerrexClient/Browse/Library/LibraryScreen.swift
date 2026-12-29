@@ -152,8 +152,10 @@ struct LibraryHeader: View {
                         else { model.setLayout(layout) }
                     }
                 }
-                if let browser, let profile = browser.seriesProfile(folder?.id ?? model.selectedLibrary?.id.value) {
-                    BrowseIconButton(symbol: "list.number", label: folder == nil ? "Anime orders" : "Standard view",
+                if let browser, let profile = browser.animeProfile(folder?.id ?? model.selectedLibrary?.id.value) {
+                    let films = profile.family == "movies"
+                    let label = films ? "Anime films" : "Anime orders"
+                    BrowseIconButton(symbol: films ? "film" : "list.number", label: folder == nil ? label : "Standard view",
                                      selected: folder != nil, enabled: !browser.screen.busy && browser.screen.playback == nil) {
                         if folder != nil { browser.deselect() }
                         else { Task { await browser.select(profile) } }

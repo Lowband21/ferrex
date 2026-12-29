@@ -429,7 +429,7 @@ fn form<'a>(
         turned(
             kit,
             "Anime matching",
-            "Read release names and absolute episode numbers on new scans. Keep existing matches and watch history.",
+            "Read release names and absolute episode numbers. Approve local-only matches in Review. Existing matches and watch history stay in place.",
             on,
             turn(Edit::Anime),
         )

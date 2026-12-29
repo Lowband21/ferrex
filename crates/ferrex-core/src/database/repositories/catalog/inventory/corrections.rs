@@ -139,6 +139,9 @@ pub(super) fn project(
         {
             return Err(invalid());
         }
+        if a.synopsis.is_none() {
+            a.synopsis.clone_from(&patch.synopsis);
+        }
         if let Some(alias) = &patch.alias
             && !a.aliases.iter().any(|s| s == alias.trim())
         {
@@ -315,6 +318,9 @@ fn summary(kind: ItemKind, fields: &LocalFields, preferred: bool) -> String {
         if !a.aliases.is_empty() {
             parts.push(a.aliases.join(", "));
         }
+        if let Some(synopsis) = &a.synopsis {
+            parts.push(synopsis.clone());
+        }
     }
     if preferred {
         parts.push("Preferred cover".into());
@@ -372,7 +378,18 @@ impl PostgresCatalogRepository {
         let mut selected = std::collections::BTreeMap::new();
         let mut change = None;
         let mut apply = false;
+        let pending_only =
+            matches!(&request.action, ReviewLocal::Awaiting { .. });
         let (filter, after, edited) = match &request.action {
+            ReviewLocal::Awaiting { query, after } => {
+                if family != LibraryFamily::MixedVideo
+                    || query.len() > 256
+                    || query.chars().any(char::is_control)
+                {
+                    return Err(invalid());
+                }
+                (query.trim(), *after, false)
+            }
             ReviewLocal::Find {
                 query,
                 after,
@@ -426,7 +443,10 @@ impl PostgresCatalogRepository {
                 }
                 if matches!(
                     revision,
-                    LocalRevision::Lookup | LocalRevision::DetectScenes
+                    LocalRevision::Lookup
+                        | LocalRevision::BrowseTmdb { .. }
+                        | LocalRevision::CheckTmdb { .. }
+                        | LocalRevision::DetectScenes
                 ) {
                     return Err(invalid());
                 }
@@ -452,26 +472,33 @@ impl PostgresCatalogRepository {
         };
         let ids: Vec<_> = selected.keys().copied().collect();
         let rows = sqlx::query!(
-            r#"SELECT r.item_id,r.revision,r.input_kind,r.evidence,r.correction,r.previous,
-                     a.relative_path,a.duration_ms,i.title_pinned,
-                     r.pending_audio->>'label' AS "incoming?",r.retain_audio,
-                     EXISTS(SELECT FROM ferrex.catalog_artwork c WHERE c.library_id=r.library_id
-                         AND c.item_id=r.item_id AND c.slot='cover') AS "has_cover!"
-                 FROM ferrex.catalog_review_sources r
-                 JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id
-                 JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
-                 JOIN ferrex.catalog_items i ON i.library_id=r.library_id AND i.id=r.item_id
+            r#"SELECT r.item_id AS "item_id!",r.revision AS "revision!",r.input_kind AS "input_kind!",
+                     r.evidence AS "evidence!",r.correction AS "correction!",r.previous,
+                     a.relative_path,a.duration_ms,r.title_pinned AS "title_pinned!",
+                     r.pending_audio->>'label' AS "incoming?",r.retain_audio AS "retain_audio!",
+                     r.has_cover AS "has_cover!",r.pending AS "pending!",r.published AS "published?",r.published_kind AS "published_kind?"
+                 FROM ferrex.catalog_review_queue r
+                 JOIN ferrex.catalog_assets a ON a.library_id=r.library_id AND a.id=r.asset_id
                  LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=r.library_id AND n.item_id=r.item_id
                 WHERE r.library_id=$1 AND ($2::uuid IS NULL OR r.item_id>$2)
                   AND (cardinality($3::uuid[])=0 OR r.item_id=ANY($3))
-                  AND (NOT $4 OR r.correction<>'{}'::jsonb)
-                  AND ($5::text='' OR strpos(lower(i.title),lower($5))>0
+                  AND (NOT $4 OR r.correction<>'{}'::jsonb) AND (NOT $7 OR r.pending)
+                  AND ($5::text='' OR strpos(lower(r.title),lower($5))>0
+                        OR (r.pending AND strpos(lower(r.evidence->'notes'->'anime'->>'series'),lower($5))>0)
                         OR (r.pending_audio IS NOT NULL AND
                              (strpos(lower(r.pending_audio->>'label'),lower($5))>0 OR lower($5)='changed file'))
                         OR strpos(lower(n.search_text),lower($5))>0 OR strpos(lower(a.relative_path),lower($5))>0)
                 ORDER BY r.item_id LIMIT $6"#,
-            request.library,after,&ids,edited,filter,REVIEW_LIMIT as i64+1
+            request.library,after,&ids,edited,filter,REVIEW_LIMIT as i64+1,pending_only
         ).fetch_all(&mut *tx).await?;
+        if apply
+            && rows.iter().any(|row| row.pending)
+            && rows.iter().any(|row| !row.pending)
+        {
+            // Editing a previously published title must not sweep new files
+            // into the library with the same command.
+            return Err(conflict());
+        }
         if change.is_some() && rows.len() != selected.len() {
             return Err(conflict());
         }
@@ -507,11 +534,44 @@ impl PostgresCatalogRepository {
                 ),
                 proposed: None,
                 corrected: old != LocalCorrection::default(),
+                awaiting_review: row.pending,
                 undo: row.previous.is_some(),
                 has_cover: row.has_cover,
                 retain_audio: row.incoming.as_ref().map(|_| row.retain_audio),
             };
+            if let (Some(value), Some(code)) =
+                (row.published, row.published_kind)
+            {
+                let mut prior: LocalFields = serde_json::from_value(value)?;
+                let prior_kind = project(
+                    ItemKind::from_code(&code).ok_or_else(invalid)?,
+                    &mut prior,
+                    &old,
+                )?;
+                entry.current = format!(
+                    "Published · {} · New match awaiting review",
+                    summary(
+                        prior_kind,
+                        &prior,
+                        old.prefer_cover.unwrap_or_default()
+                    )
+                );
+            } else if row.pending {
+                entry.current = format!("Awaiting review · {}", entry.current);
+            }
             if let Some(revision) = change {
+                if (row.pending
+                    && (!matches!(
+                        revision,
+                        LocalRevision::Publish
+                            | LocalRevision::Change(_)
+                            | LocalRevision::Matched(_)
+                    ) || family != LibraryFamily::MixedVideo))
+                    || (!row.pending
+                        && matches!(revision, LocalRevision::Publish))
+                {
+                    return Err(conflict());
+                }
                 if selected.get(&row.item_id) != Some(&row.revision) {
                     return Err(conflict());
                 }
@@ -543,6 +603,8 @@ impl PostgresCatalogRepository {
                 let patch = match revision {
                     LocalRevision::Retag { .. }
                     | LocalRevision::Lookup
+                    | LocalRevision::CheckTmdb { .. }
+                    | LocalRevision::BrowseTmdb { .. }
                     | LocalRevision::DetectScenes => {
                         return Err(invalid());
                     }
@@ -589,6 +651,7 @@ impl PostgresCatalogRepository {
                         row.previous.ok_or_else(conflict)?,
                     )?,
                     LocalRevision::Reset => LocalCorrection::default(),
+                    LocalRevision::Publish => old.clone(),
                 };
                 if patch.scenes != old.scenes
                     && patch.scenes.as_ref().is_some_and(|v| {
@@ -616,13 +679,22 @@ impl PostgresCatalogRepository {
                     patch.prefer_cover.unwrap_or_default(),
                 );
                 if !apply {
-                    entry.proposed = Some(proposed);
-                } else if old != patch {
+                    entry.proposed = Some(if row.pending {
+                        format!("Publish · {proposed}")
+                    } else {
+                        proposed
+                    });
+                } else if row.pending || old != patch {
+                    if row.pending {
+                        Self::publish_proposal(&mut tx, target, row.revision)
+                            .await?;
+                        entry.awaiting_review = false;
+                    }
                     let correction = patch_value(&patch)?;
                     let preferred = patch.prefer_cover == Some(true);
                     let updated = sqlx::query_scalar!(
                         "UPDATE ferrex.catalog_review_sources SET
-                            previous=correction,correction=$4,revision=revision+1,
+                            previous=CASE WHEN correction<>$4 THEN correction ELSE previous END,correction=$4,revision=revision+1,
                             preferred_at=CASE WHEN $5 THEN coalesce(preferred_at,now()) ELSE NULL END
                           WHERE library_id=$1 AND item_id=$2 AND revision=$3 RETURNING revision",
                         request.library,row.item_id,row.revision,correction,preferred
@@ -652,7 +724,7 @@ impl PostgresCatalogRepository {
                     entry.target.revision = updated;
                     entry.current = proposed;
                     entry.corrected = patch != LocalCorrection::default();
-                    entry.undo = true;
+                    entry.undo |= patch != old;
                 }
             }
             entries.push(entry);
@@ -681,6 +753,8 @@ impl PostgresCatalogRepository {
             applied: apply,
             source: None,
             suggestions: Vec::new(),
+            choices: Vec::new(),
+            tmdb_issue: None,
         })
     }
 }
@@ -694,7 +768,11 @@ pub struct ReviewInput {
     pub relative: String,
     pub bytes: u64,
     pub music: Option<MusicTags>,
+    /// Single-episode candidates without existing scene edits.
     pub anime: Option<AnimeTags>,
+    /// Projected release details for catalog checks, including films.
+    /// Combined files require an explicit mapping instead.
+    pub release: Option<AnimeTags>,
     pub duration_ms: u64,
     pub modified_ns: i64,
     pub file_key: Option<String>,
@@ -721,15 +799,14 @@ impl PostgresCatalogRepository {
         }
         let ids = targets.iter().map(|t| t.id).collect::<Vec<_>>();
         let rows=sqlx::query!(
-            "SELECT r.item_id,r.revision,r.evidence,r.correction,r.input_kind,a.root_path,a.relative_path,
-                    a.byte_len,a.duration_ms,a.modified_ns,a.file_key,i.title_pinned
-               FROM ferrex.catalog_review_sources r
-               JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id
-               JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id AND a.available
-               JOIN ferrex.catalog_items i ON i.library_id=r.library_id AND i.id=r.item_id
+             r#"SELECT r.item_id AS "item_id!",r.revision AS "revision!",r.evidence AS "evidence!",
+                       r.correction AS "correction!",r.input_kind AS "input_kind!",a.root_path,a.relative_path,
+                       a.byte_len,a.duration_ms,a.modified_ns,a.file_key,r.title_pinned AS "title_pinned!"
+               FROM ferrex.catalog_review_queue r
+               JOIN ferrex.catalog_assets a ON a.library_id=r.library_id AND a.id=r.asset_id AND a.available
                JOIN ferrex.libraries l ON l.id=r.library_id AND l.enabled AND l.private_owner_id IS NULL
               WHERE r.library_id=$1 AND r.item_id=ANY($2)
-              ORDER BY r.item_id", library, &ids
+              ORDER BY r.item_id"#, library, &ids
         ).fetch_all(&mut *tx).await?;
         if rows.len() != targets.len() {
             return Err(conflict());
@@ -748,19 +825,25 @@ impl PostgresCatalogRepository {
                 ItemKind::from_code(&row.input_kind).ok_or_else(invalid)?;
             let edits: LocalCorrection =
                 serde_json::from_value(row.correction)?;
-            let anime = if family == LibraryFamily::MixedVideo
-                && edits.scenes.is_none()
+            let release = if family == LibraryFamily::MixedVideo
                 && values.episodes.is_empty()
-                && project(kind, &mut values, &edits)? == ItemKind::Episode
             {
-                values
-                    .notes
-                    .as_ref()
-                    .filter(|n| n.markers.is_empty())
-                    .and_then(|n| n.anime.clone())
+                project(kind, &mut values, &edits)?;
+                values.notes.as_ref().and_then(|notes| notes.anime.clone())
             } else {
                 None
             };
+            let anime = release
+                .as_ref()
+                .filter(|anime| {
+                    anime.episode.is_some()
+                        && edits.scenes.is_none()
+                        && values
+                            .notes
+                            .as_ref()
+                            .is_some_and(|notes| notes.markers.is_empty())
+                })
+                .cloned();
             result.push(ReviewInput {
                 target,
                 family,
@@ -769,6 +852,7 @@ impl PostgresCatalogRepository {
                 bytes: row.byte_len as u64,
                 music: values.notes.and_then(|n| n.music),
                 anime,
+                release,
                 duration_ms: row
                     .duration_ms
                     .and_then(|n| n.try_into().ok())

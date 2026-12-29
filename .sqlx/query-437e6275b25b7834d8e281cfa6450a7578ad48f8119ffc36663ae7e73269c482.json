@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\" FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation CROSS JOIN (SELECT $15::uuid id) watch_owner LEFT JOIN LATERAL (\n    SELECT CASE WHEN ctx.global_watch_ready THEN coalesce(g.watched,false)\n                ELSE direct.completed_at IS NOT NULL OR facts.completed_count=cardinality(e.watch_ids) END completed,\n           CASE WHEN ctx.global_watch_ready THEN facts.ordinary_partial\n                ELSE direct.completed_at IS NULL AND facts.completed_count<cardinality(e.watch_ids) AND (facts.started OR facts.completed_count>0) END in_progress,\n           CASE WHEN ctx.global_watch_ready THEN NOT coalesce(g.any_watched,false) AND NOT facts.ordinary_partial\n                ELSE direct.completed_at IS NULL AND cardinality(e.watch_ids)>0 AND NOT facts.started AND facts.completed_count=0 END unwatched,\n           CASE WHEN ctx.global_watch_ready THEN g.last_completed_at ELSE GREATEST(direct.completed_at,facts.last_watched) END last_watched\n    FROM (SELECT count(c.media_uuid) completed_count,coalesce(bool_or(p.position>0),false) started,\n                 (coalesce(bool_or(p.position>0 AND c.media_uuid IS NULL),false) OR (e.kind='series' AND count(c.media_uuid)>0 AND count(c.media_uuid)<cardinality(e.watch_ids))) ordinary_partial,\n                 max(GREATEST(c.completed_at,p.last_watched)) last_watched\n          FROM unnest(e.watch_ids) wid\n          LEFT JOIN user_completed_media c ON c.user_id=watch_owner.id AND c.media_uuid=wid AND c.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END\n          LEFT JOIN user_watch_progress p ON p.user_id=watch_owner.id AND p.media_uuid=wid AND p.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END\n          WHERE true) facts\n    LEFT JOIN user_completed_media direct ON direct.user_id=watch_owner.id AND direct.media_uuid=e.media_id AND direct.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END\n    JOIN catalog_index_watch_sequence ctx ON ctx.account_id=watch_owner.id\n    LEFT JOIN LATERAL (\n        SELECT bool_and(coalesce(state.is_watched,false)) watched,bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at\n        FROM (SELECT DISTINCT CASE\n          WHEN e.kind='movie' THEN ferrex.film_watch_key(mr.tmdb_id,mr.local_watch_id)\n          WHEN e.kind='series' AND er.season_number>=0 AND er.episode_number>=0\n            THEN ferrex.episode_watch_key(er.tmdb_series_id,ws.local_watch_id,er.season_number,er.episode_number)\n          END canonical_key\n          FROM unnest(e.watch_ids) wid\n          LEFT JOIN movie_references mr ON e.kind='movie' AND mr.id=wid AND mr.library_id=e.library_id\n          LEFT JOIN episode_references er ON e.kind='series' AND er.id=wid AND er.series_id=e.media_id\n          LEFT JOIN series ws ON ws.id=er.series_id AND ws.library_id=e.library_id\n        ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=watch_owner.id AND state.canonical_media_key=keys.canonical_key\n        WHERE ctx.global_watch_ready AND true\n    ) g ON true\n) w ON true\n CROSS JOIN LATERAL (\n    SELECT upper(btrim(coalesce(e.content_rating, ''), E' \\t\\n\\r\\013\\014') COLLATE \"C\") AS label\n) rating\nCROSS JOIN LATERAL (\n    SELECT CASE\n        WHEN rating.label IN ('', 'NR', 'NOT RATED', 'UNRATED') THEN 'UNRATED'\n        WHEN rating.label = ANY($14::text[]) THEN rating.label\n        ELSE 'OTHER'\n    END AS label\n) parental\n WHERE e.library_id=ANY($1) AND e.kind=$2 AND (cardinality($13::text[])=0 OR parental.label=ANY($13)) AND ($3::text[] IS NULL OR e.genres && $3) AND ($4::int4 IS NULL OR e.release_year BETWEEN $4 AND $5) AND ($6::real IS NULL OR e.rating::real BETWEEN $6 AND $7) AND ($8::int4 IS NULL OR e.resolution BETWEEN $8 AND $9) AND ($10::text IS NULL OR ($11::bool AND lower(e.title COLLATE \"C\") LIKE $10 ESCAPE E'\\\\') OR ($12::bool AND lower(e.overview COLLATE \"C\") LIKE $10 ESCAPE E'\\\\')) AND CASE $16::text WHEN 'recent' THEN w.last_watched/1000>=extract(epoch FROM now())::bigint-$17::bigint WHEN 'completed' THEN w.completed WHEN 'in_progress' THEN w.in_progress WHEN 'unwatched' THEN w.unwatched END",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Text",
+        "TextArray",
+        "Int4",
+        "Int4",
+        "Float4",
+        "Float4",
+        "Int4",
+        "Int4",
+        "Text",
+        "Bool",
+        "Bool",
+        "TextArray",
+        "TextArray",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "437e6275b25b7834d8e281cfa6450a7578ad48f8119ffc36663ae7e73269c482"
+}

@@ -76,14 +76,12 @@ WITH permitted AS (
     SELECT er.series_id,er.id episode_id,s.library_id,er.file_id,
            er.discovered_at,ues.position,ues.duration,ues.last_watched,
            ues.is_completed
-    FROM user_resume_episodes ues
-    JOIN episode_references er ON er.tmdb_series_id=ues.tmdb_series_id
-      AND er.season_number=ues.season_number
-      AND er.episode_number=ues.episode_number
+    FROM ferrex.episode_resume_history ues
+    JOIN episode_references er ON er.id=ues.episode_id
     JOIN series s ON s.id=er.series_id
     JOIN season_references sr ON sr.id=er.season_id
       AND sr.series_id=s.id AND sr.library_id=s.library_id
-      AND sr.season_number=er.season_number AND sr.tmdb_series_id=er.tmdb_series_id
+      AND sr.season_number=er.season_number AND sr.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id
     JOIN permitted p ON p.kind='series' AND p.media_id=s.id
       AND p.library_id=s.library_id
     WHERE ues.user_id=$1
@@ -113,21 +111,20 @@ WITH permitted AS (
 ), next_ranked AS (
     SELECT er.series_id,s.library_id,er.id episode_id,
       row_number() OVER (PARTITION BY er.series_id,s.library_id
-        ORDER BY er.season_number,er.episode_number,er.discovered_at,er.id) ranking
+        ORDER BY ranked.priority NULLS LAST,er.season_number,er.episode_number,er.discovered_at,er.id) ranking
     FROM series_activity a
     JOIN series s ON s.id=a.series_id AND s.library_id=a.library_id
     JOIN episode_references er ON er.series_id=s.id
     JOIN season_references sr ON sr.id=er.season_id
       AND sr.series_id=s.id AND sr.library_id=s.library_id
-      AND sr.season_number=er.season_number AND sr.tmdb_series_id=er.tmdb_series_id
+      AND sr.season_number=er.season_number AND sr.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id
     JOIN media_files f ON f.id=er.file_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id))
       AND f.library_id=s.library_id AND f.media_type='episode'
       AND f.is_available AND f.tombstoned_at IS NULL
-    LEFT JOIN user_resume_episodes ues ON ues.user_id=$1
-      AND ues.tmdb_series_id=er.tmdb_series_id
-      AND ues.season_number=er.season_number
-      AND ues.episode_number=er.episode_number
+    LEFT JOIN ferrex.episode_resume_history ues ON ues.user_id=$1 AND ues.episode_id=er.id
+    LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id
     WHERE a.has_completed AND ues.is_completed IS DISTINCT FROM true
+      AND coalesce(ranked.included,true)
 ), continue_items AS (
     SELECT 'movie'::text kind,media_id,library_id,media_id target_id,
       true resume,position,duration,last_watched
@@ -228,13 +225,14 @@ CASE WHEN $15::text='resolution' AND $16::bool THEN CASE WHEN e.kind='movie' AND
     LEFT JOIN LATERAL (
         SELECT bool_and(coalesce(state.is_watched,false)) watched,bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at
         FROM (SELECT DISTINCT CASE
-          WHEN e.kind='movie' AND mr.tmdb_id>0 THEN 'v1:tmdb:movie:'||mr.tmdb_id
-          WHEN e.kind='series' AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
-            THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number
+          WHEN e.kind='movie' THEN ferrex.film_watch_key(mr.tmdb_id,mr.local_watch_id)
+          WHEN e.kind='series' AND er.season_number>=0 AND er.episode_number>=0
+            THEN ferrex.episode_watch_key(er.tmdb_series_id,ws.local_watch_id,er.season_number,er.episode_number)
           END canonical_key
           FROM unnest(e.watch_ids) wid
           LEFT JOIN movie_references mr ON e.kind='movie' AND mr.id=wid AND mr.library_id=e.library_id
           LEFT JOIN episode_references er ON e.kind='series' AND er.id=wid AND er.series_id=e.media_id
+          LEFT JOIN series ws ON ws.id=er.series_id AND ws.library_id=e.library_id
         ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=watch_owner.id AND state.canonical_media_key=keys.canonical_key
         WHERE ctx.global_watch_ready AND true
     ) g ON true

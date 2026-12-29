@@ -48,7 +48,7 @@ pub(crate) async fn prepare(
         LEFT JOIN ferrex.movie_references film
           ON film.id = file.media_id AND film.library_id = file.library_id
         WHERE file.file_path = $2
-          AND CASE WHEN file.library_id = $1 THEN film.tmdb_id <> $3
+          AND CASE WHEN file.library_id = $1 THEN film.id IS NOT NULL AND film.tmdb_id IS DISTINCT FROM $3
               ELSE ferrex.place_in(file.library_id, $2) = $2 END
         "#,
         library,
@@ -77,8 +77,9 @@ pub(crate) async fn prepare(
     .fetch_optional(&mut **tx)
     .await?;
     let old = match film {
-        Some(now) if now == tmdb_id && is_here => return Ok(None),
-        Some(now) => Was {
+        Some(Some(now)) if now == tmdb_id && is_here => return Ok(None),
+        Some(None) => return Err(changed()),
+        Some(Some(now)) => Was {
             id: old,
             tmdb_id: now.unsigned_abs(),
         },

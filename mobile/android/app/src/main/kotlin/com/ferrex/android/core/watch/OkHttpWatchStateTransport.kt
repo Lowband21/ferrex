@@ -38,7 +38,13 @@ class OkHttpWatchStateTransport(
     }
 
     override suspend fun fetchSeriesWatchStatus(tmdbSeriesId: Long): ApiResult<WatchSeriesStatus> =
-        when (val result = get<SeriesWatchStatusApi>(Routes.seriesState(tmdbSeriesId))) {
+        readSeries(Routes.seriesState(tmdbSeriesId))
+
+    override suspend fun fetchLocalSeriesWatchStatus(seriesId: String): ApiResult<WatchSeriesStatus> =
+        readSeries("/api/v1/watch/series/" + java.util.UUID.fromString(seriesId).toString())
+
+    private suspend fun readSeries(path: String): ApiResult<WatchSeriesStatus> =
+        when (val result = get<SeriesWatchStatusApi>(path)) {
             is ApiResult.Success -> ApiResult.Success(result.data.toDomain())
             is ApiResult.HttpError -> result
             is ApiResult.ServerError -> result
@@ -221,6 +227,7 @@ private data class InProgressApi(
 @Serializable
 private data class SeriesWatchStatusApi(
     @SerialName("tmdb_series_id") val tmdbSeriesId: Long,
+    @SerialName("series_id") val localSeriesId: String? = null,
     @SerialName("total_episodes") val totalEpisodes: Int = 0,
     val watched: Int = 0,
     @SerialName("in_progress") val inProgress: Int = 0,
@@ -229,6 +236,7 @@ private data class SeriesWatchStatusApi(
 ) {
     fun toDomain(): WatchSeriesStatus = WatchSeriesStatus(
         tmdbSeriesId = tmdbSeriesId,
+        localSeriesId = localSeriesId,
         totalEpisodes = totalEpisodes,
         watched = watched,
         inProgress = inProgress,

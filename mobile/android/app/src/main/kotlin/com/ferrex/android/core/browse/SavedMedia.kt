@@ -19,6 +19,8 @@ internal data class DeviceCopies(
     val lists: List<CatalogLocalList> = emptyList(), val selected: String? = null,
     val page: Int = 0, val more: Boolean = false, val transferring: Boolean = false,
     val notice: String? = null, val percent: Int? = null,
+    val limitGib: Int = 16, val reservedMib: ULong = 0uL,
+    val limitsGib: List<UShort> = emptyList(),
 ) {
     override fun toString() = "DeviceCopies"
 }
@@ -68,7 +70,7 @@ internal object SavedMedia {
             }
             val root = context.noBackupFilesDir.absolutePath
             val fresh = CatalogStorageHandle(root, record.secret, record.device, record.server, account,
-                16uL * 1024uL * 1024uL * 1024uL)
+                256uL * 1024uL * 1024uL * 1024uL)
             synchronized(issuing) {
                 if (stamp != epoch) {
                     runCatching { fresh.erase() }
@@ -93,12 +95,29 @@ internal object SavedMedia {
         val result = storage.page(list, offset.toUInt(), 51u)
         if (result.rows.isEmpty() && offset > 0) return publish(storage, 0, result.selected)
         update(storage) { it.copy(entries = result.rows.take(50), lists = result.lists,
-            selected = result.selected, page = offset / 50, more = result.rows.size > 50) }
+            selected = result.selected, page = offset / 50, more = result.rows.size > 50,
+            limitGib = (result.limitBytes shr 30).toInt(), limitsGib = result.limitsGib,
+            reservedMib = (result.reservedBytes + 1_048_575uL) shr 20) }
     }
 
     fun page(number: Int, list: String? = state.value.selected) {
         val store = handle ?: return
         worker.launch { runCatching { publish(store, number, list) } }
+    }
+
+    fun changeLimit(copies: DeviceCopies, gib: UShort) {
+        val store = handle ?: return
+        if (copies.account != state.value.account || copies.generation != state.value.generation) return
+        worker.launch {
+            if (!owns(store) || state.value.transferring || gib !in state.value.limitsGib) return@launch
+            try {
+                store.setLimit(gib)
+                publish(store)
+                update(store) { it.copy(notice = "Download limit set to " + gib + " GiB.") }
+            } catch (_: Exception) {
+                update(store) { it.copy(notice = "Could not change the download limit. Check the space reserved for saved items.") }
+            }
+        }
     }
 
     fun removeList(id: String) {
@@ -122,10 +141,12 @@ internal object SavedMedia {
         val grant = network.grant
         val directory = network.send(CatalogRequestHandle.directory(grant)).value as CatalogValue.Directory
         val session = directory.session
+        val controls = session.controls(grant)
         val enabled = session.libraries(grant).filter {
-            it.enabled && !it.isPrivate && (it.family == "music" || it.family == "mixed_video")
+            it.enabled && !it.isPrivate && (it.family == "music" || it.family == "mixed_video" ||
+                (controls.profileDownloads && it.id in controls.animeProfiles))
         }
-        store.reconcile(grant, enabled.map { it.id }, session.controls(grant).offlineDays)
+        store.reconcile(grant, enabled.map { it.id }, controls.offlineDays)
         if (!owns(store) || !network.current()) throw CatalogFailure(403)
         return session
     }
@@ -230,7 +251,7 @@ internal object SavedMedia {
                         }
                     }
                 } catch (_: CancellationException) { notice = "Download paused. Resume from Downloads." }
-                catch (_: Exception) { notice = "Download interrupted. Check access and space, then try again." }
+                catch (_: Exception) { notice = "Download interrupted. Check access, free space and the download limit." }
                 finally {
                     runCatching { publish(store) }
                     update(store) { it.copy(transferring = false, notice = notice, percent = null) }
@@ -244,7 +265,7 @@ internal object SavedMedia {
         currentCoroutineContext().ensureActive()
         val grant = network.grant
         val detail = (network.send(session.detail(title.target)).value as CatalogValue.Detail).detail
-        val initial = (network.send(session.play(detail, null)).value as CatalogValue.Opened).plan
+        val initial = (network.send(session.forDownload(detail)).value as CatalogValue.Opened).plan
         val plan = if (kbps != null && title.kind == "music.recording" && detail.media?.video == false)
             initial.listeningAt(grant, kbps) else initial
         val play = plan.playback(grant)

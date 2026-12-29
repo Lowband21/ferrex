@@ -22,6 +22,10 @@ pub struct CatalogLocalList {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct CatalogLocalPage {
+    /// Full reservations include incomplete transfers, artwork and subtitles.
+    pub reserved_bytes: u64,
+    pub limit_bytes: u64,
+    pub limits_gib: Vec<u16>,
     pub lists: Vec<CatalogLocalList>,
     pub selected: Option<String>,
     pub rows: Vec<CatalogDownloadEntry>,
@@ -196,11 +200,17 @@ impl Shelf {
             .take(limit.min(100) as usize)
             .map(|v| {
                 let mut row = v.clone();
+                let pin = self.index.items.get(&v.key).ok_or(Error::Invalid)?;
+                row.local_position_only = !pin.write_position;
                 row.received = self.disk.received(&v.key, v.byte_len)?;
                 Ok(row)
             })
             .collect::<Result<_>>()?;
+        let reserved_bytes = self.reserved(None);
         Ok(CatalogLocalPage {
+            reserved_bytes,
+            limit_bytes: self.budget(),
+            limits_gib: self.limits(reserved_bytes),
             lists,
             selected,
             rows,

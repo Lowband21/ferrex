@@ -73,6 +73,8 @@ pub enum How {
     /// By a number from the program that put it there, in the name or in a
     /// file beside it.
     Id,
+    /// A published local title without a remote provider identity.
+    Local,
     /// The file had it already.
     Kept,
     TitleAndYear,
@@ -160,7 +162,7 @@ impl Choice {
         Self::of(Ok((tmdb_id, how)), Vec::new())
     }
 
-    fn refused(refusal: Refusal) -> Self {
+    pub(super) fn refused(refusal: Refusal) -> Self {
         Self::of(Err(refusal), Vec::new())
     }
 

@@ -303,6 +303,7 @@ internal fun TvAccountServerScreen(
                         TvFocusableButton(label = if (selected) "$label · Selected" else label, onClick = onSelect,
                             enabled = enabled, selected = selected, modifier = Modifier.fillMaxWidth(), presentation = TvControlPresentation.Compact)
                     }
+                com.ferrex.android.ui.components.MetadataCredits()
                 TvActionPanel(
                     supportingText = if (requiresPinSetup) "Connection: $connectionLabel · Password sign-in is active. PIN sign-in is not set up for this TV." else "Connection: $connectionLabel",
                     actions = listOfNotNull(

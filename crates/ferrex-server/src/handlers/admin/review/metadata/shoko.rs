@@ -73,24 +73,49 @@ impl Profile {
         item: &ReviewInput,
         cache: &mut HashMap<String, Value>,
     ) -> Option<LocalCorrection> {
+        let release = item.release.as_ref()?;
+        let mut candidate = self
+            .lookup_release(
+                client,
+                library,
+                &item.root,
+                &item.relative,
+                item.bytes,
+                cache,
+            )
+            .await?;
+        // A match can supply missing IDs. Never overwrite a known cut,
+        // another provider's identity or an operator's grouping key.
+        if !preserves_identity(release, &mut candidate) {
+            return None;
+        }
+        Some(candidate)
+    }
+
+    pub(super) async fn lookup_release(
+        &self,
+        client: &Client,
+        library: Uuid,
+        root: &str,
+        relative: &str,
+        bytes: u64,
+        cache: &mut HashMap<String, Value>,
+    ) -> Option<LocalCorrection> {
         if !self.enabled(library)
-            || item.relative.len() > 2048
-            || item.relative.contains('\\')
-            || item
-                .relative
-                .split('/')
-                .any(|p| matches!(p, "." | ".." | ""))
+            || relative.len() > 2048
+            || relative.contains('\\')
+            || relative.split('/').any(|p| matches!(p, "." | ".." | ""))
         {
             return None;
         }
-        let root = self.roots.get(&library)?.get(&item.root)?;
+        let root = self.roots.get(&library)?.get(root)?;
         let search = self.get(client, "File/PathEndsWith")?.query(&[
-            ("path", item.relative.as_str()),
+            ("path", relative),
             ("include", "XRefs"),
             ("limit", "20"),
         ]);
         let reply = json(search, 1024 * 1024).await?;
-        let reference = resolve(&reply, *root, &item.relative, item.bytes)?;
+        let reference = resolve(&reply, *root, relative, bytes)?;
         let series = self
             .evidence(client, &format!("Series/{}", reference.series), cache)
             .await?;
@@ -110,6 +135,30 @@ struct Reference {
 
 fn id(v: &Value) -> Option<u32> {
     u32::try_from(v.as_u64()?).ok().filter(|n| *n > 0)
+}
+
+fn preserves_identity(
+    release: &ferrex_core::api::types::catalog::AnimeTags,
+    candidate: &mut LocalCorrection,
+) -> bool {
+    if let Some(previous) = &release.series_key {
+        // tvshow.nfo names the entity implicitly.
+        let equivalent = candidate
+            .series_key
+            .as_deref()
+            .and_then(|v| v.strip_prefix("anidb:anime:"))
+            .is_some_and(|number| {
+                previous.strip_prefix("anidb:") == Some(number)
+            });
+        if !equivalent && candidate.series_key.as_ref() != Some(previous) {
+            return false;
+        }
+        candidate.series_key = Some(previous.clone());
+    }
+    release
+        .episode_key
+        .as_ref()
+        .is_none_or(|old| candidate.episode_key.as_ref() == Some(old))
 }
 
 fn resolve(
@@ -148,6 +197,16 @@ fn resolve(
     let [episode] = series["EpisodeIDs"].as_array()?.as_slice() else {
         return None;
     };
+    // A single cross-reference may be just one part of an episode.
+    // Check both the computed interval and the unrounded percentage.
+    let coverage = &episode["Percentage"];
+    if coverage["Start"].as_u64() != Some(0)
+        || coverage["End"].as_u64() != Some(100)
+        || coverage["Size"].as_u64() != Some(100)
+        || coverage["Group"].as_u64() != Some(1)
+    {
+        return None;
+    }
     if episode["FileSize"]
         .as_u64()
         .is_some_and(|n| n != 0 && n != bytes)
@@ -229,11 +288,23 @@ mod tests {
      {
         let mut row = json!({
             "Size":480,"Locations":[{"ManagedFolderID":3,"RelativePath":"/Series/01.mkv"}],
-            "SeriesIDs":[{"SeriesID":{"ID":2,"AniDB":4},"EpisodeIDs":[{"ID":9,"AniDB":8}]}]
+            "SeriesIDs":[{"SeriesID":{"ID":2,"AniDB":4},"EpisodeIDs":[{"ID":9,"AniDB":8,
+                "FileSize":480,"Percentage":{"Start":0,"End":100,"Size":100,"Group":1}}]}]
         });
         let matches = |v: &Value| resolve(v, 3, "Series/01.mkv", 480);
         let hit = matches(&json!([row])).unwrap();
         assert!(matches(&json!([row, row])).is_none());
+        for coverage in [
+            Value::Null,
+            json!({"Start":0,"End":50,"Size":50,"Group":2}),
+            json!({"Start":50,"End":100,"Size":50,"Group":2}),
+            json!({"Start":0,"End":100,"Size":95,"Group":1}),
+            json!({"Start":0,"End":100,"Size":100,"Group":2}),
+        ] {
+            let mut split = row.clone();
+            split["SeriesIDs"][0]["EpisodeIDs"][0]["Percentage"] = coverage;
+            assert!(matches(&json!([split])).is_none());
+        }
         assert!(resolve(&json!([row]), 3, "01.mkv", 480).is_none());
         assert!(resolve(&json!([row]), 1, "Series/01.mkv", 480).is_none());
         assert!(resolve(&json!([row]), 3, "Series/01.mkv", 481).is_none());
@@ -248,6 +319,21 @@ mod tests {
             "AniDB":{"ID":8,"AnimeID":4,"Type":"Special","EpisodeNumber":1}});
         let result = correction(&hit, &series, &ep).unwrap();
         assert_eq!(result.alias.as_deref(), Some("航海"));
+        use ferrex_core::api::types::catalog::AnimeTags;
+        let mut known = AnimeTags {
+            series_key: Some("anidb:4".into()),
+            ..Default::default()
+        };
+        let mut checked = result.clone();
+        assert!(preserves_identity(&known, &mut checked));
+        assert_eq!(known.series_key, checked.series_key);
+        known.episode_key = Some("manual:9".into());
+        assert!(!preserves_identity(&known, &mut result.clone()));
+        known.episode_key = None;
+        for key in ["tmdb:4", "anidb:5", "anidb:anime:77"] {
+            known.series_key = Some(key.into());
+            assert!(!preserves_identity(&known, &mut result.clone()));
+        }
         assert_eq!((result.volume, result.optional), (Some(0), Some(true)));
         ep["AniDB"]["AnimeID"] = json!(31);
         assert!(correction(&hit, &series, &ep).is_none());

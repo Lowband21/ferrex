@@ -11,9 +11,8 @@ WITH history AS MATERIALIZED (
                AND w.position/nullif(w.duration,0) >= $4::real
                AND w.duration-w.position >= $5::real
                AND w.position/nullif(w.duration,0) < $6::real AS resumable
-    FROM user_resume_episodes w
-    JOIN episode_references e ON e.tmdb_series_id=w.tmdb_series_id
-      AND e.season_number=w.season_number AND e.episode_number=w.episode_number
+    FROM ferrex.episode_resume_history w
+    JOIN episode_references e ON e.id=w.episode_id
     JOIN series s ON s.id=e.series_id
     WHERE w.user_id=$1 AND s.library_id=ANY($2::uuid[])
 ), activity AS (
@@ -37,7 +36,8 @@ WITH history AS MATERIALIZED (
            coalesce(r.episode_number,n.episode_number) AS episode_number,
            rank() OVER (PARTITION BY a.library_id ORDER BY a.last_watched DESC) AS ranking
     FROM activity a
-    LEFT JOIN resume r USING (library_id,series_id,tmdb_series_id)
+    LEFT JOIN resume r ON r.library_id=a.library_id AND r.series_id=a.series_id
+       AND r.tmdb_series_id IS NOT DISTINCT FROM a.tmdb_series_id
     LEFT JOIN LATERAL (
         SELECT e.id,e.season_number,e.episode_number
         FROM episode_references e
@@ -47,17 +47,16 @@ WITH history AS MATERIALIZED (
               WHERE m.file_id=f.id AND m.episode_id=e.id))
         LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=e.id
         WHERE r.id IS NULL AND a.completed AND e.series_id=a.series_id
-          AND e.tmdb_series_id=a.tmdb_series_id AND coalesce(ranked.included,e.season_number>0)
-          AND NOT EXISTS (SELECT 1 FROM user_resume_episodes w WHERE w.user_id=$1
-              AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number
-              AND w.episode_number=e.episode_number AND w.is_completed)
+          AND e.tmdb_series_id IS NOT DISTINCT FROM a.tmdb_series_id AND coalesce(ranked.included,e.season_number>0)
+          AND NOT EXISTS (SELECT 1 FROM ferrex.episode_resume_history w WHERE w.user_id=$1
+              AND w.episode_id=e.id AND w.is_completed)
         ORDER BY ranked.priority NULLS LAST,e.season_number,e.episode_number,e.discovered_at,e.id
         LIMIT 1
     ) n ON true
     WHERE r.id IS NOT NULL OR n.id IS NOT NULL
 )
 SELECT t.series_id AS "series_id!", t.library_id AS "library_id!",
-       t.tmdb_series_id AS "tmdb_series_id!", t.episode_id AS "episode_id!",
+       t.episode_id AS "episode_id!",
        t.is_resume AS "is_resume!", t.position AS "position!", t.duration AS "duration!",
        t.season_number AS "season_number!", t.episode_number AS "episode_number!",
        t.last_watched AS "last_watched!", coalesce(m.name,s.title) AS "title!",

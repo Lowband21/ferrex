@@ -239,7 +239,7 @@ Where titles, artwork and details come from.
 
 ### `metadata.tmdb_key`
 
-**TMDB key.** Ferrex asks The Movie Database for titles, artwork and cast. The key is free: create an account at themoviedb.org and copy the API key from its settings.
+**TMDB key.** Ferrex asks The Movie Database for titles, artwork and cast. Get a key in your account settings at themoviedb.org. TMDB allows free noncommercial use with attribution. Ask TMDB about a license for commercial use.
 
 A secret. Variable: `FERREX__METADATA__TMDB_KEY` or `TMDB_API_KEY`.
 
@@ -853,7 +853,7 @@ A secret. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__LISTENBRAINZ`
 
 ### `experimental.review_sources`
 
-**Metadata sources for Review.** Optional secret JSON profile. Enable Shoko or MusicBrainz by library ID for manual lookups in Review. A blank value disables provider requests.
+**Metadata sources for Review.** Optional secret JSON profile. Enable TMDB, Shoko or MusicBrainz by library ID for manual lookups in Review. Leave blank to disable these lookups.
 
 A secret. Counts after a restart. Variable: `FERREX__EXPERIMENTAL__REVIEW_SOURCES`.
 

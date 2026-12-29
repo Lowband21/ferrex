@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
 struct AuthorizedEpisodeStatusRow {
+    tmdb_series_id: Option<i64>,
     included: bool,
     id: Uuid,
     season_number: i16,
@@ -103,10 +104,6 @@ impl PostgresWatchStatusRepository {
         Self::watch_policy().is_resume_eligible(position, duration)
     }
 
-    fn format_episode_label(key: &EpisodeKey) -> String {
-        format!("S{:02}E{:02}", key.season_number, key.episode_number)
-    }
-
     fn format_remaining_label(seconds: f32) -> Option<String> {
         if seconds <= 0.0 {
             return None;
@@ -143,234 +140,81 @@ impl PostgresWatchStatusRepository {
         }
     }
 
-    async fn load_movie_continue_watching_metadata(
+    async fn continue_for(
         &self,
-        media_id: Uuid,
-    ) -> Result<Option<(Uuid, String, Option<Uuid>)>> {
-        let row = sqlx::query!(
-            r#"
-            SELECT
-                mr.id AS "logical_media_id!",
-                mr.title AS "title!",
-                mm.primary_poster_image_id AS "poster_iid?"
-            FROM movie_references mr
-            LEFT JOIN movie_metadata mm
-                ON mm.movie_id = mr.id
-            WHERE mr.id = $1
-
-            UNION ALL
-
-            SELECT
-                mr.id AS "logical_media_id!",
-                mr.title AS "title!",
-                mm.primary_poster_image_id AS "poster_iid?"
-            FROM media_files mf
-            JOIN movie_references mr
-                ON mr.id = mf.media_id
-            LEFT JOIN movie_metadata mm
-                ON mm.movie_id = mr.id
-            WHERE mf.id = $1 AND mf.media_type = 'movie'
-            LIMIT 1
-            "#,
-            media_id
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to load movie continue-watching metadata: {}",
-                e
-            ))
-        })?;
-
-        Ok(row.map(|row| (row.logical_media_id, row.title, row.poster_iid)))
-    }
-
-    async fn build_series_continue_watching_item(
-        &self,
-        user_id: Uuid,
-        tmdb_series_id: u64,
-        last_watched: i64,
-    ) -> Result<Option<ContinueWatchingItem>> {
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        limit: usize,
+    ) -> Result<Vec<ContinueWatchingItem>> {
+        self.ensure_current_corpus(corpus).await?;
         let policy = Self::watch_policy();
-        if let Some(row) = sqlx::query!(
-            r#"
-            SELECT
-                er.id AS "media_id!",
-                er.series_id AS "card_media_id!",
-                ues.season_number AS "season_number!",
-                ues.episode_number AS "episode_number!",
-                ues.position AS "position!",
-                ues.duration AS "duration!",
-                COALESCE(sm.name, s.title) AS "title!",
-                sm.primary_poster_image_id AS "poster_iid?"
-            FROM user_resume_episodes ues
-            JOIN episode_references er
-                ON er.tmdb_series_id = ues.tmdb_series_id
-               AND er.season_number = ues.season_number
-               AND er.episode_number = ues.episode_number
-            JOIN series s
-                ON s.id = er.series_id
-            LEFT JOIN series_metadata sm
-                ON sm.series_id = er.series_id
-            WHERE ues.user_id = $1
-              AND ues.tmdb_series_id = $2
-              AND ues.position >= $3
-              AND ues.duration > 0
-              AND (ues.position / ues.duration) >= $4
-              AND (ues.duration - ues.position) >= $5
-              AND ues.is_completed = false
-              AND (ues.position / ues.duration) < $6
-            ORDER BY ues.last_watched DESC, er.discovered_at ASC, er.id ASC
-            LIMIT 1
-            "#,
-            user_id,
-            tmdb_series_id as i64,
-            policy.resume_min_position_seconds,
-            policy.resume_min_progress_ratio,
-            policy.resume_min_remaining_seconds,
-            policy.completion_threshold
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to resolve series resume target: {}",
-                e
-            ))
-        })? {
-            let media_id = row.media_id;
-            let card_media_id = row.card_media_id;
-            let season_number = row.season_number as u16;
-            let episode_number = row.episode_number as u16;
+        // Resume is a direct-play projection. A channel can still update
+        // library progress and watched counts for the very same title.
+        let ids: Vec<Uuid> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        let rows = sqlx::query!(
+            r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?",
+                      w.position, w.duration, w.last_watched
+               FROM user_resume_movies w
+               JOIN movie_references mr ON (mr.id=w.media_uuid OR mr.id=(
+                   SELECT f.media_id FROM media_files f WHERE f.id=w.media_uuid))
+               JOIN media_files cf ON cf.id=mr.file_id AND cf.library_id=mr.library_id
+                   AND cf.is_available AND cf.tombstoned_at IS NULL
+               LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
+                   AND mm.batch_id=mr.batch_id
+               WHERE w.user_id=$1 AND mr.library_id=ANY($2)
+               ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids
+        ).fetch_all(self.pool()).await?;
+        let mut items = Vec::new();
+        for row in rows {
             let position = row.position;
             let duration = row.duration;
-            let title = row.title;
-            let poster_iid = row.poster_iid;
-            let key = EpisodeKey {
-                tmdb_series_id,
-                season_number,
-                episode_number,
-            };
-            let label = Self::format_episode_label(&key);
-            let subtitle = Self::format_remaining_label(duration - position)
-                .map(|remaining| format!("Resume {label} • {remaining} left"))
-                .or_else(|| Some(format!("Resume {label}")));
-
-            return Ok(Some(ContinueWatchingItem {
+            if !policy.is_resume_eligible(position, duration) {
+                continue;
+            }
+            let media_id = row.id;
+            items.push(ContinueWatchingItem {
                 media_id,
-                media_type: VideoMediaType::Series,
-                card_media_id,
-                action_target: Self::episode_action(media_id),
+                media_type: VideoMediaType::Movie,
+                card_media_id: media_id,
+                action_target: Self::movie_action(media_id),
                 action_hint: ContinueWatchingActionHint::Resume,
                 position,
                 duration,
-                last_watched,
-                title,
-                subtitle,
-                poster_iid,
-            }));
+                last_watched: row.last_watched,
+                title: row.title,
+                subtitle: Self::format_remaining_label(duration - position)
+                    .map(|r| format!("Resume • {r} left")),
+                poster_iid: row.poster_iid,
+            });
         }
-
-        let has_completed = sqlx::query_scalar!(
-            r#"
-            SELECT EXISTS(
-                SELECT 1
-                FROM user_resume_episodes
-                WHERE user_id = $1
-                  AND tmdb_series_id = $2
-                  AND is_completed = true
-            ) AS "has_completed!"
-            "#,
-            user_id,
-            tmdb_series_id as i64
-        )
-        .fetch_one(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to inspect completed series history: {}",
-                e
-            ))
-        })?;
-
-        if !has_completed {
-            return Ok(None);
+        for row in self
+            .series_for_libraries(corpus.account_id(), &ids, limit, &policy)
+            .await?
+        {
+            let Some(media_id) = row.action_episode_id else {
+                continue;
+            };
+            items.push(ContinueWatchingItem {
+                media_id,
+                media_type: VideoMediaType::Series,
+                card_media_id: row.series_id,
+                action_target: Self::episode_action(media_id),
+                action_hint: row.action_hint,
+                position: row.position,
+                duration: row.duration,
+                last_watched: row.last_watched,
+                title: row.title.unwrap_or_default(),
+                subtitle: row.subtitle,
+                poster_iid: row.poster_iid,
+            });
         }
-
-        let next_row = sqlx::query!(
-            r#"
-            SELECT
-                er.id AS "media_id!",
-                er.series_id AS "card_media_id!",
-                er.season_number AS "season_number!",
-                er.episode_number AS "episode_number!",
-                COALESCE(sm.name, s.title) AS "title!",
-                sm.primary_poster_image_id AS "poster_iid?"
-            FROM episode_references er
-            JOIN series s
-                ON s.id = er.series_id
-            LEFT JOIN series_metadata sm
-                ON sm.series_id = er.series_id
-            LEFT JOIN user_resume_episodes ues
-                ON ues.user_id = $1
-               AND ues.tmdb_series_id = er.tmdb_series_id
-               AND ues.season_number = er.season_number
-               AND ues.episode_number = er.episode_number
-            LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id
-            WHERE er.tmdb_series_id = $2
-              AND coalesce(ranked.included,er.season_number > 0)
-              AND (ues.is_completed IS NULL OR ues.is_completed = false)
-            ORDER BY ranked.priority NULLS LAST, er.season_number ASC,
-                     er.episode_number ASC,
-                     er.discovered_at ASC,
-                     er.id ASC
-            LIMIT 1
-            "#,
-            user_id,
-            tmdb_series_id as i64
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to resolve series next-episode target: {}",
-                e
-            ))
-        })?;
-
-        let Some(row) = next_row else {
-            return Ok(None);
-        };
-
-        let media_id = row.media_id;
-        let card_media_id = row.card_media_id;
-        let season_number = row.season_number as u16;
-        let episode_number = row.episode_number as u16;
-        let title = row.title;
-        let poster_iid = row.poster_iid;
-        let key = EpisodeKey {
-            tmdb_series_id,
-            season_number,
-            episode_number,
-        };
-
-        Ok(Some(ContinueWatchingItem {
-            media_id,
-            media_type: VideoMediaType::Series,
-            card_media_id,
-            action_target: Self::episode_action(media_id),
-            action_hint: ContinueWatchingActionHint::NextEpisode,
-            position: 0.0,
-            duration: 0.0,
-            last_watched,
-            title,
-            subtitle: Some(format!(
-                "Next up: {}",
-                Self::format_episode_label(&key)
-            )),
-            poster_iid,
-        }))
+        items.sort_by(|a, b| {
+            b.last_watched
+                .cmp(&a.last_watched)
+                .then_with(|| a.card_media_id.cmp(&b.card_media_id))
+        });
+        items.truncate(limit);
+        Ok(items)
     }
 
     fn sort_series_continue_watching_items(
@@ -410,11 +254,8 @@ impl PostgresWatchStatusRepository {
         .await?;
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {
-            let label = Self::format_episode_label(&EpisodeKey {
-                tmdb_series_id: row.tmdb_series_id as u64,
-                season_number: row.season_number as u16,
-                episode_number: row.episode_number as u16,
-            });
+            let label =
+                format!("S{:02}E{:02}", row.season_number, row.episode_number);
             let (action_hint, subtitle) = if row.is_resume {
                 let subtitle =
                     Self::format_remaining_label(row.duration - row.position)
@@ -508,75 +349,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         limit: usize,
     ) -> Result<Vec<ContinueWatchingItem>> {
         self.ensure_current_corpus(corpus).await?;
-        let policy = Self::watch_policy();
-        // Resume is a direct-play projection. A channel can still update
-        // library progress and watched counts for the very same title.
-        let ids: Vec<Uuid> =
-            corpus.library_ids().iter().map(|id| id.0).collect();
-        let rows = sqlx::query!(
-            r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?",
-                      w.position, w.duration, w.last_watched
-               FROM user_resume_movies w
-               JOIN movie_references mr ON (mr.id=w.media_uuid OR mr.id=(
-                   SELECT f.media_id FROM media_files f WHERE f.id=w.media_uuid))
-               JOIN media_files cf ON cf.id=mr.file_id AND cf.library_id=mr.library_id
-                   AND cf.is_available AND cf.tombstoned_at IS NULL
-               LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
-                   AND mm.batch_id=mr.batch_id
-               WHERE w.user_id=$1 AND mr.library_id=ANY($2)
-               ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids
-        ).fetch_all(self.pool()).await?;
-        let mut items = Vec::new();
-        for row in rows {
-            let position = row.position;
-            let duration = row.duration;
-            if !policy.is_resume_eligible(position, duration) {
-                continue;
-            }
-            let media_id = row.id;
-            items.push(ContinueWatchingItem {
-                media_id,
-                media_type: VideoMediaType::Movie,
-                card_media_id: media_id,
-                action_target: Self::movie_action(media_id),
-                action_hint: ContinueWatchingActionHint::Resume,
-                position,
-                duration,
-                last_watched: row.last_watched,
-                title: row.title,
-                subtitle: Self::format_remaining_label(duration - position)
-                    .map(|r| format!("Resume • {r} left")),
-                poster_iid: row.poster_iid,
-            });
-        }
-        for row in self
-            .series_for_libraries(corpus.account_id(), &ids, limit, &policy)
-            .await?
-        {
-            let Some(media_id) = row.action_episode_id else {
-                continue;
-            };
-            items.push(ContinueWatchingItem {
-                media_id,
-                media_type: VideoMediaType::Series,
-                card_media_id: row.series_id,
-                action_target: Self::episode_action(media_id),
-                action_hint: row.action_hint,
-                position: row.position,
-                duration: row.duration,
-                last_watched: row.last_watched,
-                title: row.title.unwrap_or_default(),
-                subtitle: row.subtitle,
-                poster_iid: row.poster_iid,
-            });
-        }
-        items.sort_by(|a, b| {
-            b.last_watched
-                .cmp(&a.last_watched)
-                .then_with(|| a.card_media_id.cmp(&b.card_media_id))
-        });
-        items.truncate(limit.min(100));
-        Ok(items)
+        self.continue_for(corpus, limit.min(100)).await
     }
 
     async fn get_series_watch_status_authorized(
@@ -584,109 +357,20 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         corpus: &crate::domain::content_access::AuthorizedCorpus,
         tmdb_series_id: u64,
     ) -> Result<SeriesWatchStatus> {
-        use crate::domain::watch::{
-            EpisodeStatus, NextEpisode, NextReason, SeasonKey,
-        };
-        self.ensure_current_corpus(corpus).await?;
-        let ids: Vec<Uuid> =
-            corpus.library_ids().iter().map(|id| id.0).collect();
-        // Only available episode references participate in counts and next-up;
-        // hidden copies of the same TMDB identity cannot expand this catalog.
-        let rows = sqlx::query_file_as!(
-            AuthorizedEpisodeStatusRow,
-            "src/database/repositories/watch_status/available_episodes.sql",
-            corpus.account_id(),
-            tmdb_series_id as i64,
-            &ids
-        )
-        .fetch_all(self.pool())
-        .await?;
-        if rows.is_empty() {
-            return Err(MediaError::NotFound("Series not found".into()));
-        }
-        let mut result = SeriesWatchStatus {
-            tmdb_series_id,
-            total_episodes: 0,
-            watched: 0,
-            in_progress: 0,
-            seasons: HashMap::new(),
-            next_episode: None,
-        };
-        for row in rows {
-            let season_number = row.season_number as u16;
-            let episode_number = row.episode_number as u16;
-            let position: f32 = row.position;
-            let duration: f32 = row.duration;
-            let completed: bool = row.is_completed;
-            let progress = if duration > 0.0 {
-                (position / duration).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let status = if completed {
-                EpisodeStatus::Completed
-            } else if Self::is_resume_eligible(position, duration) {
-                EpisodeStatus::InProgress { progress }
-            } else {
-                EpisodeStatus::Unwatched
-            };
-            let season =
-                result.seasons.entry(season_number).or_insert_with(|| {
-                    SeasonWatchStatus {
-                        key: SeasonKey {
-                            tmdb_series_id,
-                            season_number,
-                        },
-                        total: 0,
-                        watched: 0,
-                        in_progress: 0,
-                        is_completed: false,
-                        episodes: HashMap::new(),
-                    }
-                });
-            season.total += 1;
-            if row.included {
-                result.total_episodes += 1;
-            }
-            if completed {
-                season.watched += 1;
-                if row.included {
-                    result.watched += 1;
-                }
-            } else if matches!(status, EpisodeStatus::InProgress { .. }) {
-                season.in_progress += 1;
-                if row.included {
-                    result.in_progress += 1;
-                }
-            }
-            season.episodes.insert(episode_number, status);
-            season.is_completed = season.total == season.watched;
-            if !completed && row.included {
-                let reason =
-                    if matches!(status, EpisodeStatus::InProgress { .. }) {
-                        NextReason::ResumeInProgress
-                    } else {
-                        NextReason::FirstUnwatched
-                    };
-                let replace =
-                    result.next_episode.as_ref().is_none_or(|current| {
-                        current.reason == NextReason::FirstUnwatched
-                            && reason == NextReason::ResumeInProgress
-                    });
-                if replace {
-                    result.next_episode = Some(NextEpisode {
-                        key: EpisodeKey {
-                            tmdb_series_id,
-                            season_number,
-                            episode_number,
-                        },
-                        playable_media_id: Some(row.id),
-                        reason,
-                    });
-                }
-            }
-        }
-        Ok(result)
+        let id = i64::try_from(tmdb_series_id)
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| MediaError::NotFound("Series not found".into()))?;
+        self.authorized_series_status(corpus, Some(id), None).await
+    }
+
+    async fn series_watch_by_id(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        series: Uuid,
+    ) -> Result<SeriesWatchStatus> {
+        self.authorized_series_status(corpus, None, Some(series))
+            .await
     }
 
     async fn update_watch_progress_authorized(
@@ -791,105 +475,16 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         user_id: Uuid,
         limit: usize,
     ) -> Result<Vec<ContinueWatchingItem>> {
-        let movie_rows = sqlx::query!(
-            r#"
-            SELECT
-                media_uuid AS "media_uuid!",
-                position AS "position!",
-                duration AS "duration!",
-                last_watched AS "last_watched!"
-            FROM user_resume_movies
-            WHERE user_id = $1 AND media_type = $2
-            ORDER BY last_watched DESC
-            "#,
-            user_id,
-            VideoMediaType::Movie as i16
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to get movie continue watching rows: {}",
-                e
-            ))
-        })?;
-
-        let mut items = Vec::new();
-        for row in movie_rows {
-            let media_id = row.media_uuid;
-            let position = row.position;
-            let duration = row.duration;
-            let last_watched = row.last_watched;
-
-            if !Self::is_resume_eligible(position, duration) {
-                continue;
-            }
-
-            let Some((logical_media_id, title, poster_iid)) =
-                self.load_movie_continue_watching_metadata(media_id).await?
-            else {
-                continue;
-            };
-
-            let subtitle = Self::format_remaining_label(duration - position)
-                .map(|remaining| format!("Resume • {remaining} left"));
-
-            items.push(ContinueWatchingItem {
-                media_id: logical_media_id,
-                media_type: VideoMediaType::Movie,
-                card_media_id: logical_media_id,
-                action_target: Self::movie_action(logical_media_id),
-                action_hint: ContinueWatchingActionHint::Resume,
-                position,
-                duration,
-                last_watched,
-                title,
-                subtitle,
-                poster_iid,
-            });
-        }
-
-        let series_rows = sqlx::query!(
-            r#"
-            SELECT
-                tmdb_series_id AS "tmdb_series_id!",
-                MAX(last_watched) AS "last_watched!"
-            FROM user_resume_episodes
-            WHERE user_id = $1
-            GROUP BY tmdb_series_id
-            ORDER BY MAX(last_watched) DESC
-            "#,
-            user_id
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to get series continue watching rows: {}",
-                e
-            ))
-        })?;
-
-        for row in series_rows {
-            let tmdb_series_id = row.tmdb_series_id as u64;
-            let last_watched = row.last_watched;
-
-            if let Some(item) = self
-                .build_series_continue_watching_item(
-                    user_id,
-                    tmdb_series_id,
-                    last_watched,
-                )
-                .await?
-            {
-                items.push(item);
-            }
-        }
-
-        items.sort_by(|a, b| b.last_watched.cmp(&a.last_watched));
-        items.truncate(limit);
-
-        Ok(items)
+        use crate::database::repository_ports::content_access::ContentAccessRepository;
+        // Compatibility callers pass an account instead of a corpus. Resolve
+        // it here, then use the same UUID-based projections as Home.
+        let corpus =
+            super::content_access::PostgresContentAccessRepository::new(
+                self.pool.clone(),
+            )
+            .resolve_corpus(user_id)
+            .await?;
+        self.continue_for(&corpus, limit).await
     }
 
     async fn get_library_series_continue_watching(
@@ -1132,16 +727,14 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         last_media_uuid: Option<Uuid>,
     ) -> Result<()> {
         let episode_key = if matches!(media_type, VideoMediaType::Episode) {
-            Some(
-                self.resolve_episode_key_for_media_id(media_id)
-                    .await?
-                    .ok_or_else(|| {
-                        MediaError::Internal(format!(
-                            "Failed to resolve episode identity for {}",
-                            media_id
-                        ))
-                    })?,
-            )
+            let key = self.resolve_episode_key_for_media_id(media_id).await?;
+            if key.is_none() && !sqlx::query_scalar!(r#"SELECT EXISTS (
+                SELECT FROM episode_references e JOIN series s ON s.id=e.series_id
+                WHERE e.id=$1 AND e.tmdb_series_id IS NULL AND s.local_watch_id IS NOT NULL
+            ) AS "local!""#,media_id).fetch_one(self.pool()).await? {
+                return Err(MediaError::NotFound("Episode not found".into()));
+            }
+            key
         } else {
             None
         };
@@ -1811,6 +1404,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         };
 
         Ok(SeriesWatchStatus {
+            series_id: None,
             tmdb_series_id,
             total_episodes: total,
             watched,
@@ -2084,6 +1678,122 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
 }
 
 impl PostgresWatchStatusRepository {
+    async fn authorized_series_status(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        provider_id: Option<i64>,
+        exact_series: Option<Uuid>,
+    ) -> Result<SeriesWatchStatus> {
+        use crate::domain::watch::{
+            EpisodeStatus, NextEpisode, NextReason, SeasonKey,
+        };
+        self.ensure_current_corpus(corpus).await?;
+        let ids: Vec<Uuid> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        // Only available episode references participate in counts and next-up;
+        // hidden copies of the same TMDB identity cannot expand this catalog.
+        let rows = sqlx::query_file_as!(
+            AuthorizedEpisodeStatusRow,
+            "src/database/repositories/watch_status/available_episodes.sql",
+            corpus.account_id(),
+            provider_id,
+            &ids,
+            exact_series
+        )
+        .fetch_all(self.pool())
+        .await?;
+        if rows.is_empty() {
+            return Err(MediaError::NotFound("Series not found".into()));
+        }
+        // The response retains the legacy wire convention. The URL and
+        // playable_media_id, never zero, identify the local series and target.
+        let tmdb_series_id = rows[0].tmdb_series_id.unwrap_or_default() as u64;
+        let mut result = SeriesWatchStatus {
+            series_id: exact_series,
+            tmdb_series_id,
+            total_episodes: 0,
+            watched: 0,
+            in_progress: 0,
+            seasons: HashMap::new(),
+            next_episode: None,
+        };
+        for row in rows {
+            let season_number = row.season_number as u16;
+            let episode_number = row.episode_number as u16;
+            let position: f32 = row.position;
+            let duration: f32 = row.duration;
+            let completed: bool = row.is_completed;
+            let progress = if duration > 0.0 {
+                (position / duration).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let status = if completed {
+                EpisodeStatus::Completed
+            } else if Self::is_resume_eligible(position, duration) {
+                EpisodeStatus::InProgress { progress }
+            } else {
+                EpisodeStatus::Unwatched
+            };
+            let season =
+                result.seasons.entry(season_number).or_insert_with(|| {
+                    SeasonWatchStatus {
+                        key: SeasonKey {
+                            tmdb_series_id,
+                            season_number,
+                        },
+                        total: 0,
+                        watched: 0,
+                        in_progress: 0,
+                        is_completed: false,
+                        episodes: HashMap::new(),
+                    }
+                });
+            season.total += 1;
+            if row.included {
+                result.total_episodes += 1;
+            }
+            if completed {
+                season.watched += 1;
+                if row.included {
+                    result.watched += 1;
+                }
+            } else if matches!(status, EpisodeStatus::InProgress { .. }) {
+                season.in_progress += 1;
+                if row.included {
+                    result.in_progress += 1;
+                }
+            }
+            season.episodes.insert(episode_number, status);
+            season.is_completed = season.total == season.watched;
+            if !completed && row.included {
+                let reason =
+                    if matches!(status, EpisodeStatus::InProgress { .. }) {
+                        NextReason::ResumeInProgress
+                    } else {
+                        NextReason::FirstUnwatched
+                    };
+                let replace =
+                    result.next_episode.as_ref().is_none_or(|current| {
+                        current.reason == NextReason::FirstUnwatched
+                            && reason == NextReason::ResumeInProgress
+                    });
+                if replace {
+                    result.next_episode = Some(NextEpisode {
+                        key: EpisodeKey {
+                            tmdb_series_id,
+                            season_number,
+                            episode_number,
+                        },
+                        playable_media_id: Some(row.id),
+                        reason,
+                    });
+                }
+            }
+        }
+        Ok(result)
+    }
+
     async fn resolve_episode_key_for_media_id(
         &self,
         media_id: Uuid,
@@ -2095,7 +1805,7 @@ impl PostgresWatchStatusRepository {
                 season_number AS "season_number!",
                 episode_number AS "episode_number!"
             FROM episode_references
-            WHERE id = $1
+            WHERE id = $1 AND tmdb_series_id IS NOT NULL
             "#,
             media_id
         )

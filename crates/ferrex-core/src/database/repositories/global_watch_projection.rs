@@ -71,18 +71,18 @@ pub(super) async fn read_on(
         let rows = sqlx::query_as!(Row, r#"
             WITH targets AS (
                 SELECT mr.id,'movie'::text kind,
-                  CASE WHEN mr.tmdb_id>0 THEN 'v1:tmdb:movie:'||mr.tmdb_id END canonical_key
+                  ferrex.film_watch_key(mr.tmdb_id,mr.local_watch_id) canonical_key
                 FROM movie_references mr JOIN media_files f ON f.id=mr.file_id AND f.library_id=mr.library_id
                 WHERE mr.id=ANY($1) AND mr.library_id=ANY($4) AND f.is_available AND f.tombstoned_at IS NULL
                 UNION ALL
-                SELECT s.id,'series',CASE WHEN er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
-                  THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number END
+                SELECT s.id,'series',CASE WHEN er.season_number>=0 AND er.episode_number>=0
+                  THEN ferrex.episode_watch_key(er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number) END
                 FROM series s JOIN episode_references er ON er.series_id=s.id
                 JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id
                 WHERE s.id=ANY($2) AND s.library_id=ANY($4) AND f.is_available AND f.tombstoned_at IS NULL
                 UNION ALL
-                SELECT er.id,'episode',CASE WHEN er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
-                  THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number END
+                SELECT er.id,'episode',CASE WHEN er.season_number>=0 AND er.episode_number>=0
+                  THEN ferrex.episode_watch_key(er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number) END
                 FROM episode_references er JOIN series s ON s.id=er.series_id
                 JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id
                 WHERE er.id=ANY($3) AND s.library_id=ANY($4) AND f.is_available AND f.tombstoned_at IS NULL

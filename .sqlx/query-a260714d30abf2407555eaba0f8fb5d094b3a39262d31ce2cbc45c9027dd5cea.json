@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT a.id AS \"id!\" FROM ferrex.catalog_assets a\n              JOIN ferrex.catalog_anime_proposals p ON p.library_id=a.library_id AND p.asset_id=a.id\n              LEFT JOIN ferrex.catalog_review_sources r ON p.replacing AND r.library_id=p.library_id AND r.item_id=p.item_id\n             WHERE p.library_id=$1 AND p.item_id=$2 AND a.available\n               AND (CASE WHEN p.replacing THEN r.revision ELSE p.revision END)=$3\n             FOR UPDATE OF a",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a260714d30abf2407555eaba0f8fb5d094b3a39262d31ce2cbc45c9027dd5cea"
+}

@@ -339,12 +339,14 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
                 val action = catalogAction(title.kind, title.available, true, true)
                 val playable = detail.choices.any { it.playable } &&
                     (screen.shelves.isNotEmpty() || action in setOf(CatalogAction.AUDIO, CatalogAction.VIDEO) ||
-                        (screen.seriesOrders && action == CatalogAction.VIEWING))
+                        (screen.profileVideo && action == CatalogAction.VIEWING))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (screen.shelves.isNotEmpty()) PlaylistButton(libraries)
                     if ((screen.controls?.offlineDays?.toInt() ?: 0) > 0 &&
-                        screen.selected?.family in setOf("music", "mixed_video") &&
-                        (playable || "album" in detail.orderings)) {
+                        (screen.selected?.family in setOf("music", "mixed_video") ||
+                            (screen.controls?.profileDownloads == true && title.target.library in screen.controls?.animeProfiles.orEmpty() &&
+                                detail.choices.firstOrNull { it.available && it.playable }?.wholeFile == true)) &&
+                        (detail.choices.any { it.available && it.playable } || "album" in detail.orderings)) {
                         DownloadButton(libraries, title, "album" in detail.orderings)
                     }
                     val output by MusicOutput.session.collectAsState()
@@ -407,7 +409,7 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
             }
             detail.media?.viewer?.let { viewer ->
                 item {
-                    if (!screen.seriesOrders) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!screen.profileVideo) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         FilterChip(enabled = ready, selected = viewer.favorite, onClick = {
                             send(CatalogCommand.EditViewer(!viewer.favorite, viewer.rating, viewer.lyricOffsetMs, viewer.dialogue))
                         }, label = { Text(if (viewer.favorite) "Favorited" else "Favorite") })
@@ -445,6 +447,7 @@ internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = 
                         info.track?.let { "Track $it" }, info.quality.takeIf { it.isNotEmpty() },
                     ) + info.descriptors + info.genres + info.aliases
                     if (labels.isNotEmpty()) Text(labels.joinToString(" · "))
+                    info.synopsis?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
                     if (info.languages.isNotEmpty()) Text("Audio · " + info.languages.joinToString())
                     if (info.subtitles.isNotEmpty()) Text("Subtitles · " + info.subtitles.joinToString())
                 }
@@ -539,7 +542,7 @@ internal fun CatalogBrowseControls(libraries: PersonalLibraries) {
     if (route is CatalogRoute.Children) {
         BackHandler { send(CatalogCommand.Back) }
         TextButton(onClick = { send(CatalogCommand.Back) }) { Text("‹ Back · " + schemeLabel(route.scheme)) }
-    } else if (route is CatalogRoute.Titles && (screen.seriesOrders || screen.shelves.isNotEmpty())) {
+    } else if (route is CatalogRoute.Titles && (screen.profileVideo || screen.shelves.isNotEmpty())) {
         var query by remember(libraries, route.library, screen.search) { mutableStateOf(screen.search) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             OutlinedTextField(value = query, onValueChange = { if (it.toByteArray().size <= 256) query = it },
@@ -548,7 +551,7 @@ internal fun CatalogBrowseControls(libraries: PersonalLibraries) {
                 Text("Search")
             }
         }
-        if (screen.seriesOrders) return
+        if (screen.profileVideo) return
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (screen.controls?.resumeQueue == true) {

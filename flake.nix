@@ -311,6 +311,8 @@
                 map (name: "${sourceRoot}/design/${name}") [
                   "tokens.json"
                   "tokens/shipped.json"
+                  "assets/credits/tmdb.svg"
+                  "assets/credits/tmdb.png"
                   "fixtures/channel-acceptance-001.json"
                   "fixtures/collection-continuation-catalog-001.json"
                   "fixtures/pair-agency-001.json"

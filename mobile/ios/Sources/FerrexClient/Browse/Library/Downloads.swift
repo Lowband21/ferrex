@@ -65,7 +65,17 @@ private struct DownloadsPage: View {
         } else {
             NavigationStack {
                 FerrexList {
-                    Text("16 GiB limit · Signing out removes these copies.").font(.footnote)
+                    Text("Signing out removes these copies.").font(.footnote)
+                    if !device.limitsGib.isEmpty {
+                        Menu {
+                            ForEach(device.limitsGib, id: \.self) { gib in
+                                Button("\(gib) GiB") { device.changeLimit(gib) }
+                            }
+                        } label: {
+                            Label("Download limit \(device.limitGib) GiB · \(device.reservedMib) MiB reserved", systemImage: "internaldrive")
+                        }
+                        .disabled(device.transferring || device.player != nil)
+                    }
                     if let notice = device.notice { Text(notice) }
                     if let percent = device.percent {
                         ProgressView(value: Double(percent), total: 100)
@@ -105,6 +115,9 @@ private struct DownloadsPage: View {
             Text(entry.title.title).font(.headline)
             if let artist = entry.artist { Text(artist).font(.subheadline) }
             if let album = entry.album { Text(album).font(.caption) }
+            if entry.localPositionOnly {
+                Text("Position saved on this device only. Renew to resume syncing.").font(.caption)
+            }
             if complete {
                 Text(expiry > now ? "Until " + expiry.formatted(date: .abbreviated, time: .shortened) : "Expired")
                     .font(.caption)

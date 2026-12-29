@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.profile_video_transfers WHERE account_id=$1\n                        AND expires_at<now() AND (offline_until IS NULL OR offline_until<now()-interval '30 days')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "93a07c6b0a16494fee5ade137abc03322321e99fcdeed66ed2453bfd4e68c938"
+}

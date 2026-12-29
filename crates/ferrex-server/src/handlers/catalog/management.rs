@@ -129,9 +129,12 @@ pub(super) async fn controls(
     } else {
         Vec::new()
     };
+    let offline_days = offline::days(state, session, permissions);
     Ok(LibraryControls {
         anime_profiles: Vec::new(),
-        offline_days: offline::days(state, session, permissions),
+        offline_days,
+        profile_downloads: offline_days > 0
+            && catalog_features(state.config()).anime,
         resume_queue: catalog_features(state.config()).music
             || catalog_features(state.config()).anime,
         create,

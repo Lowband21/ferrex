@@ -35,7 +35,7 @@ use ferrex_core::{
             actors::{
                 folder::without_ending,
                 provider::{
-                    choice::Catalog,
+                    choice::{Catalog, How},
                     decision::{Candidate, Decision},
                     evidence::{Fit, Said, Subject},
                 },
@@ -182,11 +182,30 @@ impl Desk {
             self.reviews.waiting(reader, section, after, limit).await?;
         let next = next_page(&mut all, |one| (one.since, one.id))?;
         let ids: Vec<_> = all.iter().map(|one| one.id).collect();
-        let decisions = self.decisions(&ids).await?;
-        let posters = self.posters(decisions.values()).await?;
+        let decisions: HashMap<_, _> = self
+            .decisions
+            .of(&ids)
+            .await?
+            .into_iter()
+            .map(|one| (one.id, one))
+            .collect();
+        let posters = self
+            .posters(decisions.values().map(|one| &one.decision))
+            .await?;
         let items = all.into_iter().map(|one| {
-            let decision = decisions.get(&one.id);
-            item(&one, decision, &posters)
+            let kept = decisions.get(&one.id);
+            let mut row = item(&one, kept.map(|k| &k.decision), &posters);
+            if one.local_review
+                && one.section == Section::Unmatched
+                && let Some(kept) = kept
+                && kept.decision.how == How::Local
+                && kept.decision.media_id.is_none()
+                && kept.decision.said.local_item.is_some()
+            {
+                row.local_version = Some(kept.decided_at.timestamp_micros());
+                row.local_episode_of = kept.decision.said.local_episode_of;
+            }
+            row
         });
         Ok((items.collect(), next))
     }
@@ -255,6 +274,9 @@ fn item(
         .and_then(|decision| posters.get(&decision.media_id?).cloned())
         .or_else(|| art::address(art::POSTER, best?.poster_path.as_ref()?));
     let why = match (decision, waiting.problem) {
+        (Some(decision), _) if decision.how == How::Local => {
+            format!("Local · {}", file_name(&waiting.path))
+        }
         (Some(decision), _) => words::why(decision),
         (None, Some(problem)) => problem.brief().into(),
         (None, None) => ProblemCode::InternalError.brief().into(),
@@ -268,6 +290,9 @@ fn item(
         poster,
         best: decision.and_then(words::best_name),
         is_short: decision.is_some_and(words::may_be_trailer),
+        local_version: None,
+        local_episode_of: decision
+            .and_then(|value| value.said.local_episode_of),
     }
 }
 
@@ -289,6 +314,7 @@ fn decided_item(
         None => "Ignored",
     };
     let why = match said.verdict {
+        match_verdicts::Verdict::Local => format!("Local title approved{by}"),
         match_verdicts::Verdict::Choose => format!("{title}, chosen{by}"),
         match_verdicts::Verdict::Confirm => format!("{title}, confirmed{by}"),
         match_verdicts::Verdict::Ignore => format!("{ignored}{by}"),
@@ -310,6 +336,9 @@ fn decided_item(
         poster,
         best: None,
         is_short: false,
+        local_version: None,
+        local_episode_of: decision
+            .and_then(|value| value.said.local_episode_of),
     }
 }
 
@@ -338,7 +367,7 @@ pub async fn case(
     state: &AppState,
     account: Uuid,
     id: &str,
-) -> anyhow::Result<Option<Case>> {
+) -> anyhow::Result<Option<(Case, Option<Comparison>)>> {
     let desk = Desk::of(state);
     let Some(place) = desk.place(account, id).await? else {
         return Ok(None);
@@ -346,6 +375,17 @@ pub async fn case(
     let waiting = desk.reviews.waits(place.id).await?;
     let verdict = desk.verdicts.about(&place).await?;
     let decision = desk.decisions.get(place.id).await?;
+    let proposal = decision
+        .as_ref()
+        .filter(|one| {
+            one.decision.how == How::Local
+                && one.decision.media_id.is_none()
+                && one.decision.said.local_item.is_some()
+        })
+        .map(|one| Verdict::PublishLocal {
+            versions: [(one.id.to_string(), one.decided_at.timestamp_micros())]
+                .into(),
+        });
     let decision = decision.map(|kept| kept.decision);
     let posters = desk.posters(decision.iter()).await?;
     let program = desk.brought_by(&place).await?;
@@ -358,6 +398,12 @@ pub async fn case(
                 can.push(Verdict::Confirm);
             }
             let item = item(waiting, decision.as_ref(), &posters);
+            if waiting.local_review
+                && waiting.section == Section::Unmatched
+                && let Some(action) = proposal
+            {
+                can.push(action);
+            }
             if item.is_short {
                 can.push(Verdict::Trailer);
             }
@@ -366,6 +412,19 @@ pub async fn case(
                 Section::Unmatched | Section::Doubtful
             );
             let story = match (&decision, waiting.problem) {
+                (Some(decision), _) if decision.how==How::Local && !waiting.local_review => {
+                    "Local publication is off for this library. Check its anime matching setting and the server's Anime switch.".into()
+                }
+                (Some(decision), _) if decision.how==How::Local && is_about_title => {
+                    let title=decision.said.title().unwrap_or_default();
+                    let subject=if decision.said.local_episode_of.is_some() {"episode"}
+                        else if decision.subject==Subject::Film {"film"}else{"series"};
+                    if decision.said.local_episode_of.is_some() {
+                        format!("Check “{title}” against the file below. Approval covers this release. To correct its numbering, edit the release sidecar and rescan before approving.")
+                    } else {
+                        format!("Review the {subject} title “{title}” and the location below. Approving publishes it in this library without a TMDB link. You can also choose an online match.")
+                    }
+                }
                 (Some(decision), _) if is_about_title => {
                     words::story(decision, program)
                 }
@@ -423,15 +482,39 @@ pub async fn case(
         title
     });
     let candidates = candidates.collect();
-    Ok(Some(Case {
-        hint: decision.as_ref().and_then(words::hint),
-        file: desk.file(&place, &said, program).await?,
-        item,
-        story,
-        candidates,
-        now,
-        can,
-    }))
+    let file = desk.file(&place, &said, program).await?;
+    let eligible =
+        place.subject == Some(Subject::Film) || said.local_episode_of.is_some();
+    let compare = can.iter().find_map(|action| match action {
+        Verdict::PublishLocal { versions } if eligible => Some(Comparison {
+            library: place.library_id.to_uuid(),
+            path: place.path.clone(),
+            film: said.local_episode_of.is_none(),
+            version: *versions.get(&item.id)?,
+        }),
+        _ => None,
+    });
+    Ok(Some((
+        Case {
+            shoko: None,
+            hint: decision.as_ref().and_then(words::hint),
+            file,
+            item,
+            story,
+            candidates,
+            now,
+            can,
+        },
+        compare,
+    )))
+}
+
+/// A reference to a pending release. It is never accepted from a client.
+pub struct Comparison {
+    pub library: Uuid,
+    pub path: String,
+    pub film: bool,
+    pub version: i64,
 }
 
 impl Desk {
@@ -537,6 +620,9 @@ pub async fn search(
     };
     let decision = desk.decisions.get(place.id).await?;
     let said = decision.map(|kept| kept.decision.said).unwrap_or_default();
+    if said.local_episode_of.is_some() {
+        return Ok(Some(Vec::new()));
+    }
     let household = desk.decisions.household(place.library_id).await?;
     let catalog = &**state.metadata_provider();
     let titles =
@@ -565,6 +651,12 @@ pub async fn effect(
         return Ok(None);
     }
     let decision = desk.decisions.get(place.id).await?;
+    if decision
+        .as_ref()
+        .is_some_and(|entry| entry.decision.said.local_episode_of.is_some())
+    {
+        return Ok(None);
+    }
     let known = decision.map(|kept| kept.decision.candidates);
     let known = known.unwrap_or_default();
     let title = known.iter().find(|one| one.tmdb_id == tmdb_id);
@@ -670,6 +762,7 @@ impl Desk {
             Verdict::Ignore
             | Verdict::Trailer
             | Verdict::LookAgain
+            | Verdict::PublishLocal { .. }
             | Verdict::Unknown => Vec::new(),
             Verdict::Undo
                 if ["ignored", "trailer"]
@@ -714,6 +807,7 @@ impl Desk {
             None => self.listed(place).await?,
         };
         let state = match verdict {
+            Some(match_verdicts::Verdict::Local) => "approved_local",
             Some(match_verdicts::Verdict::Ignore) => "ignored",
             Some(match_verdicts::Verdict::Trailer) => "trailer",
             Some(_) => "chosen",
@@ -764,6 +858,16 @@ impl Desk {
             name = format!("the links in {name}");
         }
         Ok(match verdict {
+            Verdict::PublishLocal { versions } => {
+                let version = versions
+                    .get(&place.id.to_string())
+                    .ok_or(Refusal::LocalChanged)?;
+                corrections.publish_local(turn, *version, by).await?;
+                (
+                    "library.publish_local_title",
+                    format!("Approved local title for {name}"),
+                )
+            }
             Verdict::Choose { tmdb } => {
                 let title = corrections.choose(turn, *tmdb, by).await?;
                 (CHOOSE, format!("Chose {} for {name}", titled(&title)))
@@ -797,6 +901,9 @@ impl Desk {
                 let title = said.title.map(|(_, title)| titled(&title));
                 let title = title.unwrap_or_default();
                 let what = match said.verdict {
+                    match_verdicts::Verdict::Local => {
+                        format!("Withdrew local approval for {name}")
+                    }
                     match_verdicts::Verdict::Ignore => {
                         format!("Stopped ignoring {name}")
                     }

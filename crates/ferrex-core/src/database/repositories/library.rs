@@ -47,6 +47,31 @@ impl PostgresLibraryRepository {
         self
     }
 
+    /// The initial scan must see the same matching policy as every rescan.
+    async fn save_anime(
+        tx: &mut sqlx::PgConnection,
+        id: LibraryId,
+        seen: bool,
+        wanted: bool,
+    ) -> Result<()> {
+        let saved = sqlx::query!(
+            "UPDATE libraries SET anime_profile = $2
+                 WHERE id = $1 AND anime_profile = $3
+                    AND library_type IN ('movies', 'tvshows')",
+            id.as_uuid(),
+            wanted,
+            seen,
+        )
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() != 1 {
+            return Err(MediaError::Conflict(
+                "Anime matching changed. Look at the library again before saving".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Only called for an enabled operator console.
     pub async fn anime_libraries(&self, reader: Uuid) -> Result<Vec<Uuid>> {
         Ok(sqlx::query_scalar!(
@@ -230,12 +255,17 @@ impl LibraryRepository for PostgresLibraryRepository {
             }
             MediaError::Internal(format!("Failed to create library: {}", e))
         })?;
+        let mut next = settings(&library);
+        if let Some((_, wanted)) = self.anime {
+            Self::save_anime(&mut tx, library.id, false, wanted).await?;
+            next["anime_profile"] = json!(wanted);
+        }
         let change = Change::new(
             "library.create",
             Target::library(library.id, &library.name),
             format!("Added the library {}", library.name),
         )
-        .after(settings(&library));
+        .after(next);
         self.author.record(&mut *tx, change).await?;
         match_verdicts::come_along(&mut tx, library.id.to_uuid()).await?;
         tx.commit().await?;
@@ -479,21 +509,7 @@ impl LibraryRepository for PostgresLibraryRepository {
         })?;
         let (mut previous, mut next) = (settings(&before), settings(&library));
         if let Some((seen, wanted)) = self.anime {
-            let saved = sqlx::query!(
-                "UPDATE libraries SET anime_profile = $2
-                 WHERE id = $1 AND anime_profile = $3
-                    AND library_type IN ('movies', 'tvshows')",
-                id.as_uuid(),
-                wanted,
-                seen,
-            )
-            .execute(&mut *tx)
-            .await?;
-            if saved.rows_affected() != 1 {
-                return Err(MediaError::Conflict(
-                    "Anime matching changed. Look at the library again before saving".into(),
-                ));
-            }
+            Self::save_anime(&mut tx, id, seen, wanted).await?;
             previous["anime_profile"] = json!(seen);
             next["anime_profile"] = json!(wanted);
         }
