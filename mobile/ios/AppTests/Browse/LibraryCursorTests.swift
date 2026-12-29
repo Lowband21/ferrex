@@ -41,6 +41,29 @@ final class LibraryCursorTests: XCTestCase {
     }
 
     @MainActor
+    func testGrabbingInsideTheGridKeepsTheGroupAndCanStillReachEitherEnd() {
+        let bounds = CGRect(x: 360 - LibraryGripArea.width, y: 0, width: LibraryGripArea.width, height: 640)
+        let first = LibraryGripArea(center: 14)
+        let middle = LibraryGripArea(center: 320)
+        let last = LibraryGripArea(center: 626)
+        // Start 45 points in from the edge. Swipe anywhere else on that
+        // same column to keep scrolling the cards normally.
+        XCTAssertTrue(first.path(in: bounds).contains(CGPoint(x: 315, y: 52)))
+        XCTAssertTrue(middle.path(in: bounds).contains(CGPoint(x: 315, y: 294)))
+        XCTAssertTrue(last.path(in: bounds).contains(CGPoint(x: 315, y: 588)))
+        XCTAssertFalse(middle.path(in: bounds).contains(CGPoint(x: 315, y: 255)))
+        XCTAssertTrue(middle.path(in: bounds).contains(CGPoint(x: 352, y: 255)))
+
+        XCTAssertEqual(first.fraction(from: 52, to: 52, height: 640), 0)
+        XCTAssertEqual(last.fraction(from: 588, to: 588, height: 640), 1)
+        XCTAssertEqual(middle.fraction(from: 346, to: 346, height: 640), 0.5)
+        XCTAssertEqual(middle.fraction(from: 346, to: 639, height: 640), 1, accuracy: 0.0001)
+        XCTAssertEqual(middle.fraction(from: 294, to: 1, height: 640), 0, accuracy: 0.0001)
+        // Tapping the lane away from the grip still jumps directly.
+        XCTAssertEqual(first.fraction(from: 320, to: 320, height: 640), 0.5)
+    }
+
+    @MainActor
     func testLastGripReachesTheBottomBesideBackToTop() throws {
         let groups = try XCTUnwrap(LibraryGroupIndex(requestID: "edge", field: .title,
                                                      starts: [(0, "A"), (2, "L"), (3, "Q")], cards: BrowseFixture.movieCards))
@@ -52,11 +75,12 @@ final class LibraryCursorTests: XCTestCase {
             renderer.scale = 1
             return try XCTUnwrap(renderer.cgImage)
         }
-        let grip = LibraryGripArea(center: 600).path(in: CGRect(x: 334, y: 0, width: 26, height: 640))
+        let grip = LibraryGripArea(center: 626).path(in: CGRect(x: 312, y: 0, width: 48, height: 640))
         XCTAssertTrue(grip.contains(CGPoint(x: 352, y: 636)))
-        XCTAssertFalse(grip.contains(CGPoint(x: 340, y: 600)))
+        XCTAssertTrue(grip.contains(CGPoint(x: 315, y: 600)))
+        XCTAssertFalse(grip.contains(CGPoint(x: 310, y: 600)))
         let thumb = CGRect(x: 344, y: 612, width: 16, height: 28)
-        let shortcut = CGRect(x: 296, y: 576, width: 48, height: 48)
+        let shortcut = CGRect(x: 264, y: 576, width: 48, height: 48)
         let start = try render()
         cursor.follow(2, moving: true)
         let scrolled = try render()

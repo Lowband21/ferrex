@@ -322,7 +322,8 @@ struct LibraryGrid: View {
     var body: some View {
         let hasGroups = groupIndex != nil
         ScrollViewReader { proxy in
-            PageScrollView(proxy, willReturnToTop: cursor.resumeScrolling) {
+            PageScrollView(proxy, shortcutRightInset: hasGroups ? LibraryGripArea.width : 16,
+                           willReturnToTop: cursor.resumeScrolling) {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                     ForEach(cards) { card in
                         cell(card)

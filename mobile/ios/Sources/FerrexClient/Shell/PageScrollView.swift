@@ -20,10 +20,13 @@ struct PageScrollView<Content: View>: View {
     private let reader: ScrollViewProxy?
     private let content: Content
     private let willReturnToTop: (() -> Void)?
+    private let shortcutRightInset: CGFloat
     @State private var depth = PageDepth.nearTop
     @Namespace private var start
 
-    init(_ reader: ScrollViewProxy? = nil, willReturnToTop: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    init(_ reader: ScrollViewProxy? = nil, shortcutRightInset: CGFloat = 16,
+         willReturnToTop: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.shortcutRightInset = shortcutRightInset
         self.willReturnToTop = willReturnToTop
         self.reader = reader
         self.content = content()
@@ -43,7 +46,7 @@ struct PageScrollView<Content: View>: View {
                     return PageDepth(offset: viewport.minY, height: viewport.height)
                 } action: { depth = $0 }
         }
-        .modifier(BackToTop(depth: depth) { animated in
+        .modifier(BackToTop(depth: depth, rightInset: shortcutRightInset) { animated in
             willReturnToTop?()
             withAnimation(animated ? .easeOut(duration: 0.28) : nil) {
                 proxy.scrollTo(start, anchor: .top)
@@ -54,6 +57,7 @@ struct PageScrollView<Content: View>: View {
 
 struct BackToTop: ViewModifier {
     let depth: PageDepth
+    var rightInset: CGFloat = 16
     let scroll: (_ animated: Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var direction
@@ -81,7 +85,8 @@ struct BackToTop: ViewModifier {
         .buttonStyle(FerrexPressableButtonStyle())
         .accessibilityLabel("Back to top")
         .accessibilityIdentifier("back-to-top")
-        .padding(16)
+        .padding(.vertical, 16)
+        .padding(direction == .rightToLeft ? .leading : .trailing, rightInset)
         .opacity(shown ? 1 : 0)
         .allowsHitTesting(shown)
         .accessibilityHidden(!shown)

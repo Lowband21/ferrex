@@ -41,12 +41,14 @@ final class PageScrollTests: XCTestCase {
             Text("Title \(index)").frame(maxWidth: .infinity, minHeight: 64)
         }
         try await exercise(PageScrollView { LazyVStack { rows } })
+        try await exercise(PageScrollView(shortcutRightInset: LibraryGripArea.width) { LazyVStack { rows } },
+                           rightInset: LibraryGripArea.width)
         try await exercise(List { rows }.listBackToTop())
         try await exercise(Form { rows }.listBackToTop())
     }
 
     @MainActor
-    private func exercise(_ content: some View) async throws {
+    private func exercise(_ content: some View, rightInset: CGFloat = 16) async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         // Match the shell's fixed destination bar and the lineup action bar.
@@ -85,7 +87,7 @@ final class PageScrollTests: XCTestCase {
                     data: buffer.baseAddress, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                 ))
-                context.translateBy(x: 56 - view.bounds.maxX, y: 56 + bar - view.bounds.maxY)
+                context.translateBy(x: rightInset + 40 - view.bounds.maxX, y: 56 + bar - view.bounds.maxY)
                 view.layer.render(in: context)
             }
             var teal = 0

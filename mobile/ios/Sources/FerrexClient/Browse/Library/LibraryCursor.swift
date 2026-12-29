@@ -182,18 +182,37 @@ private let libraryShortcutClearance: CGFloat = 72
 
 /// Away from the grip the rail only owns the grid's trailing inset.
 struct LibraryGripArea: Shape {
+    static let width: CGFloat = 48
+    static let margin: CGFloat = 14
     let center: CGFloat
 
+    // Shift the entire target into view at either end. The shortcut
+    // leaves the last 48 points clear even when it is visible.
+    private func contact(height: CGFloat) -> ClosedRange<CGFloat> {
+        let length = min(56, height)
+        let top = min(max(0, center - length / 2), height - length)
+        return top...(top + length)
+    }
+
     func path(in rect: CGRect) -> Path {
+        let band = contact(height: rect.height)
         var path = Path()
         path.addRect(CGRect(x: rect.maxX - 16, y: rect.minY, width: 16, height: rect.height))
-        let contact = CGRect(x: rect.minX, y: center - 22, width: rect.width, height: 44)
-        let aboveShortcut = CGRect(x: rect.minX, y: rect.minY, width: rect.width,
-                                   height: max(0, rect.height - libraryShortcutClearance))
-        if contact.intersects(aboveShortcut) {
-            path.addRect(contact.intersection(aboveShortcut))
-        }
+        path.addRect(CGRect(x: rect.minX, y: rect.minY + band.lowerBound,
+                            width: rect.width - 16, height: band.upperBound - band.lowerBound))
         return path
+    }
+
+    /// A gutter tap seeks directly. A grab keeps the finger's original
+    /// offset unless it would prevent reaching the first or last stop.
+    func fraction(from press: CGFloat, to y: CGFloat, height: CGFloat) -> CGFloat {
+        let travel = max(1, height - 2 * Self.margin)
+        let start = contact(height: height).contains(press) ? center : press
+        let delta = y - press
+        let room = delta < 0 ? press : height - press
+        let distance = delta < 0 ? start - Self.margin : Self.margin + travel - start
+        let position = start + delta * max(1, distance / max(1, room - 1))
+        return min(1, max(0, (position - Self.margin) / travel))
     }
 }
 
@@ -201,13 +220,14 @@ struct LibraryCursorRail: View {
     let index: LibraryGroupIndex
     let cursor: LibraryCursor
     let jump: (Int) -> Void
-    @GestureState private var dragFraction: CGFloat? = nil
+    @GestureState private var held = false
+    @State private var drag: (origin: LibraryGripArea, fraction: CGFloat)?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ScaledMetric private var textScale: CGFloat = 1
 
     private var ordinal: Int { min(cursor.active, index.groups.count - 1) }
     private var active: LibraryGroupIndex.Group { index.groups[ordinal] }
-    private var fraction: CGFloat { dragFraction ?? CGFloat(cursor.stop) / CGFloat(max(1, index.stops - 1)) }
+    private var fraction: CGFloat { drag?.fraction ?? CGFloat(cursor.stop) / CGFloat(max(1, index.stops - 1)) }
     private var adjustment: Int { index.groups.count == 1 ? max(index.stops / 20, 1) : 1 }
     private var spokenValue: String {
         let group = "\(active.label), \(active.countLabel)"
@@ -218,8 +238,9 @@ struct LibraryCursorRail: View {
     var body: some View {
         GeometryReader { box in
             let height = box.size.height
-            let track = max(1, height - 28)
-            let y = 14 + track * fraction
+            let track = max(1, height - 2 * LibraryGripArea.margin)
+            let y = LibraryGripArea.margin + track * fraction
+            let area = LibraryGripArea(center: y)
             ZStack(alignment: .topTrailing) {
                 // Only the wing marks should show beside the nearby labels.
                 if cursor.expanded {
@@ -231,20 +252,21 @@ struct LibraryCursorRail: View {
                     .allowsHitTesting(cursor.expanded)
                     .accessibilityHidden(!cursor.expanded)
                 grip(y: y)
-                    .frame(width: 26, height: height)
-                    .contentShape(LibraryGripArea(center: y))
+                    .frame(width: LibraryGripArea.width, height: height)
+                    .contentShape(area)
                     .gesture(DragGesture(minimumDistance: 0)
-                        .updating($dragFraction) { value, fraction, _ in
-                            fraction = min(1, max(0, (value.location.y - 14) / track))
-                        }
+                        .updating($held) { _, held, _ in held = true }
                         .onChanged { value in
-                            let target = index.destination((value.location.y - 14) / track)
+                            let origin = drag?.origin ?? area
+                            let fraction = origin.fraction(from: value.startLocation.y, to: value.location.y, height: height)
+                            drag = (origin, fraction)
+                            let target = index.destination(fraction)
                             if !cursor.dragging || target != cursor.stop { jump(target) }
                             cursor.dragging = true
-                        }.onEnded { _ in cursor.endDrag() })
+                        }.onEnded { _ in endDrag() })
                     // GestureState resets even if the OS cancels a drag.
-                    .onChange(of: dragFraction != nil) { _, held in
-                        if !held && cursor.dragging { cursor.endDrag() }
+                    .onChange(of: held) { _, held in
+                        if !held && drag != nil { endDrag() }
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Jump by \(index.field.label)")
@@ -274,9 +296,14 @@ struct LibraryCursorRail: View {
             cursor.collapse()
         }
         .onDisappear {
-            cursor.endDrag()
+            endDrag()
             cursor.collapse()
         }
+    }
+
+    private func endDrag() {
+        drag = nil
+        cursor.endDrag()
     }
 
     private func ruler(track: CGFloat, y: CGFloat) -> some View {
