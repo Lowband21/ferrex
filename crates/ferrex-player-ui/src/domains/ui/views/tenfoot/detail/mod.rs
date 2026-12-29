@@ -432,10 +432,11 @@ fn perform(
     send(message)
 }
 
-/// Give an explicit selection or a returning film its own place in
-/// the same controller that moves between Play, episodes and people.
+/// Use the same controller for the film we reveal and the person we
+/// return to when the drawer closes.
 pub(crate) fn focus_credit(
     state: &mut State,
+    kind: SectionKind,
     index: usize,
 ) -> Task<DomainMessage> {
     if !presentation_active(state)
@@ -446,9 +447,7 @@ pub(crate) fn focus_credit(
     }
     let page = Page::read(state);
     let focus = CouchFocus {
-        row: CouchRow::Section {
-            kind: SectionKind::Recommendations,
-        },
+        row: CouchRow::Section { kind },
         index: index as u32,
     };
     step(state, &page, CouchEvent::Focus { focus }).task

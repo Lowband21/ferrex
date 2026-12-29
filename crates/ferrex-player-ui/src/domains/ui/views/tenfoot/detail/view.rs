@@ -768,9 +768,14 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
     );
     let mut content = Column::new().spacing(m.px(8.0));
     if let Some(title) = &rail.title {
-        let mut heading = row![heading(title.clone(), m).width(Length::Fill)]
-            .align_y(Alignment::Center)
-            .width(m.width);
+        let caption = heading(title.clone(), m);
+        let title: Element<'a, UiMessage> =
+            if matches!(rail.cards, Cards::People(_)) {
+                credits::glass::heading(caption, m.unit)
+            } else {
+                caption.width(Length::Fill).into()
+            };
+        let mut heading = row![title].align_y(Alignment::Center).width(m.width);
         if let Some(index) = focused.filter(|_| total > visible) {
             heading = heading.push(
                 label(format!("{} of {total}", index + 1), m.px(10.0))
@@ -922,7 +927,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
         content.push(strip)
     };
     let body = if matches!(rail.cards, Cards::Films(_)) {
-        credits::stage::band(content.into(), m.unit, m.px(10.))
+        credits::glass::band(content.into(), m.unit, m.px(10.))
     } else {
         content.into()
     };
@@ -1198,8 +1203,15 @@ fn person<'a>(
     } else {
         image
     };
+    let radius = if initials {
+        size.0 / 2.
+    } else {
+        corner(size.into())
+    };
+    let focus = focused.then(|| draw.ring(true));
+    let edge = credits::glass::rim(size, radius, selected, m.unit, focus);
     let card = column![
-        picture(draw, image.artwork(false), None, selected, focused, size),
+        stack![image.artwork(false), edge],
         Space::new().height(m.px(2.0)),
         words(
             draw,
@@ -1207,9 +1219,16 @@ fn person<'a>(
             12.0,
             2,
             if selected { signal() } else { word::text() },
-            Treatment::Title
+            Treatment::PersonName
         ),
-        words(draw, &card.role, 10.0, 2, word::soft(), Treatment::Synopsis),
+        words(
+            draw,
+            &card.role,
+            10.0,
+            2,
+            word::soft(),
+            Treatment::PersonRole
+        ),
     ]
     .spacing(m.px(2.0))
     .align_x(Alignment::Center)

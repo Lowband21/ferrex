@@ -37,6 +37,9 @@ pub(crate) enum Treatment {
     /// prefer.
     Title,
     Synopsis,
+    // Keep the portrait's two captions on the same axis as its image.
+    PersonName,
+    PersonRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,9 +248,13 @@ impl Shaped {
     fn update(&mut self, label: &BoundedText<'_>, width: f32) -> bool {
         // One extra line detects overflow without laying out an entire synopsis.
         let (weight, leading) = match label.treatment {
-            Treatment::Label => (iced::font::Weight::Normal, 1.2),
+            Treatment::Label | Treatment::PersonRole => {
+                (iced::font::Weight::Normal, 1.2)
+            }
             Treatment::Heading => (iced::font::Weight::Semibold, 1.2),
-            Treatment::Title => (iced::font::Weight::Medium, 1.2),
+            Treatment::Title | Treatment::PersonName => {
+                (iced::font::Weight::Medium, 1.2)
+            }
             Treatment::Synopsis => (iced::font::Weight::Normal, 1.36),
         };
         let line = label.size * leading;
@@ -260,7 +267,12 @@ impl Shaped {
                 weight,
                 ..Font::with_name("Inter")
             },
-            align_x: Default::default(),
+            align_x: match label.treatment {
+                Treatment::PersonName | Treatment::PersonRole => {
+                    iced::widget::text::Alignment::Center
+                }
+                _ => Default::default(),
+            },
             align_y: iced::alignment::Vertical::Top,
             shaping: Shaping::Advanced,
             wrapping: Wrapping::WordOrGlyph,

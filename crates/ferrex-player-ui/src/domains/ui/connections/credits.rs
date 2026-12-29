@@ -5,9 +5,11 @@ use crate::domains::ui::views::{
     detail::desktop_detail_scrollable_id, tenfoot::detail as couch,
 };
 use ferrex_core::player_prelude::{Media, MediaOps};
+use ferrex_presentation::detail_page::SectionKind;
 
 pub(crate) mod art;
 pub(crate) mod drawer;
+pub(crate) mod glass;
 mod people;
 mod picks;
 pub(crate) mod stage;
@@ -461,9 +463,14 @@ impl Visit {
         self.started = true;
         // Pointer selection leaves the clicked portrait under the cursor.
         // Enter and the TV remote take focus to the first available film.
-        self.follow =
-            !desktop || matches!(action, Action::Person(_) | Action::Retry);
-        let anchor = if self.follow {
+        // Closing should never follow the director's suggestion as it
+        // reappears above Cast, even if it arrives after another move.
+        self.follow = match action {
+            Action::Clear => false,
+            Action::Pointer(_) => !desktop,
+            _ => true,
+        };
+        let anchor = if !desktop || self.follow {
             self.minimum_scroll = 0.;
             Task::none()
         } else {
@@ -744,7 +751,11 @@ fn reveal(
     };
     if state.interface_mode.is_tenfoot() {
         let target = row.tv_index(index);
-        return couch::focus_credit(state, target);
+        return couch::focus_credit(
+            state,
+            SectionKind::Recommendations,
+            target,
+        );
     }
     let ticket = row.ticket;
     Task::batch([
@@ -803,6 +814,7 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     };
     let mut task = Task::none();
     let mut focus = None;
+    let mut portrait = None;
     let mut explore = None;
     let mut about = false;
     let mut open = None;
@@ -916,6 +928,11 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 | Action::Retry
                     if !suggestion =>
                 {
+                    if state.interface_mode.is_tenfoot()
+                        && matches!(action, Action::Clear)
+                    {
+                        portrait = row.position();
+                    }
                     task = visit.select(state, action);
                 }
                 _ if visit.opening.is_some() => {}
@@ -1012,8 +1029,10 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     if let Some(event) = explore {
         return super::update(state, event);
     }
-    if let Some((suggestion, index, position)) = focus {
-        task = Task::batch([task, reveal(state, suggestion, index, position)])
+    if let Some((kind, index)) = portrait {
+        task = Task::batch([task, couch::focus_credit(state, kind, index)]);
+    } else if let Some((suggestion, index, position)) = focus {
+        task = Task::batch([task, reveal(state, suggestion, index, position)]);
     }
     result(task)
 }

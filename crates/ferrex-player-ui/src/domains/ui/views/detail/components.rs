@@ -1,6 +1,7 @@
 use crate::{
     common::ui_utils::icon_text_with_size,
     domains::ui::{
+        connections::credits::glass,
         messages::UiMessage,
         theme,
         views::components::primitives::{
@@ -1548,13 +1549,23 @@ fn view_stage_surface_shell_with_height(
     matched_panel_height: Option<f32>,
 ) -> Element<'static, UiMessage> {
     let tokens = detail_foreground_surface_tokens(plan, surface, tone);
+    let label = text(title.to_string())
+        .size(sizes.font.subtitle)
+        .color(word::text());
+    let title: Element<'static, UiMessage> =
+        if surface == DetailForegroundSurface::CastBand {
+            glass::heading(
+                label.font(ferrex_player_kit::Kit::font(
+                    iced::font::Weight::Semibold,
+                )),
+                plan.scale,
+            )
+        } else {
+            label.into()
+        };
     let content = Column::new()
         .spacing(sizes.spacing.sm)
-        .push(
-            text(title.to_string())
-                .size(sizes.font.subtitle)
-                .color(word::text()),
-        )
+        .push(title)
         .push(body);
 
     if plan.composition != DetailComposition::TenFoot
@@ -3166,49 +3177,26 @@ fn media_rail_card_content(
             .align_bottom(Length::Fill)
         ]
         .into()
-    } else if desktop
-        && (item.selected
-            || rail.card_variant == DetailRailCardVariant::Profile)
-    {
-        // Keep the same image widget when selection changes, including
-        // the portrait's in-flight texture and its hover target.
-        let color = if item.selected {
-            theme::design_accent()
-        } else {
-            Color::TRANSPARENT
-        };
-        let mut cover = iced::widget::stack![
+    } else if desktop && rail.card_variant == DetailRailCardVariant::Profile {
+        // Keep the original image widget and its in-flight texture when
+        // the selection changes. Only the overlay needs to respond.
+        iced::widget::stack![
             image,
-            artwork_edge(metrics, sizes.scale(2.), color)
-        ];
-        if item.selected && rail.card_variant == DetailRailCardVariant::Profile
-        {
-            // Point to the newly opened films even if the bottom of the
-            // window cuts through the portrait row.
-            let s = plan.scale;
-            let dot = container(
-                icon_text_with_size(Icon::ChevronDown, 16. * s)
-                    .color(tone::canvas()),
+            glass::rim(
+                (metrics.art_width, metrics.art_height),
+                rail_art_corner(metrics),
+                item.selected,
+                plan.scale,
+                None
             )
-            .center_x(24. * s)
-            .center_y(24. * s)
-            .style(move |_| container::Style {
-                background: Some(color.into()),
-                border: Border {
-                    color: tone::canvas(),
-                    width: 2. * s,
-                    radius: (12. * s).into(),
-                },
-                ..Default::default()
-            });
-            cover = cover.push(
-                container(dot)
-                    .align_right(metrics.art_width)
-                    .align_bottom(metrics.art_height)
-                    .padding(3. * s),
-            );
-        }
-        cover.into()
+        ]
+        .into()
+    } else if desktop && item.selected {
+        iced::widget::stack![
+            image,
+            artwork_edge(metrics, sizes.scale(2.), theme::design_accent())
+        ]
+        .into()
     } else {
         image
     };
@@ -3230,7 +3218,7 @@ fn media_rail_card_content(
         })
         .push(image);
 
-    if !desktop && matches!(rail.card_variant, DetailRailCardVariant::Profile) {
+    if rail.card_variant == DetailRailCardVariant::Profile {
         content = content.align_x(Alignment::Center);
     }
 
@@ -3260,27 +3248,45 @@ fn media_rail_card_content(
         content = content
             .push(container(captions).id(caption_id).width(Length::Fill));
     } else if desktop {
-        use crate::domains::ui::views::library_surface::card_text::bounded_text;
+        use crate::domains::ui::views::library_surface::card_text::{
+            Treatment, styled,
+        };
         let scale = plan.scale;
         let ink = if portrait && item.selected {
             theme::design_accent()
         } else {
             word::text()
         };
-        let name = bounded_text(None, item.title.clone(), 15. * scale, 2, ink);
-        // In a strip of episodes or seasons, keep metadata and progress on
-        // shared baselines even if only one title needs the second line.
+        let name = styled(
+            None,
+            item.title.clone(),
+            15. * scale,
+            2,
+            ink,
+            if portrait {
+                Treatment::PersonName
+            } else {
+                Treatment::Label
+            },
+        );
+        // Reserve the second title line on media cards. A portrait uses
+        // the extra room for its connector after the actual name and role.
         let title = if portrait {
             name
         } else {
             container(name).height(36. * scale).into()
         };
-        let detail = bounded_text(
+        let detail = styled(
             None,
             meta.unwrap_or_default(),
             13. * scale,
             1,
             word::soft(),
+            if portrait {
+                Treatment::PersonRole
+            } else {
+                Treatment::Label
+            },
         );
         content = content.push(
             column![title, detail]
@@ -3333,7 +3339,7 @@ fn media_rail_card_content(
             }
             tile = tile.push(stage::stem(
                 plan.scale,
-                metrics.art_width,
+                metrics.card_width,
                 Length::Fill,
             ));
         }
@@ -3400,7 +3406,8 @@ fn view_media_rail_item(
                     background: None,
                     ..Default::default()
                 }),
-                artwork_edge(metrics, sizes.scale(1.5), ink),
+                container(artwork_edge(metrics, sizes.scale(1.5), ink))
+                    .center_x(metrics.card_width),
             )
         } else {
             target.style(detail_rail_card_button_style(true)).into()
@@ -4521,7 +4528,15 @@ mod tests {
     fn selected_portrait_reaches_the_edge_of_the_film_band() {
         use crate::domains::ui::connections::credits::SELECTED_PERSON;
         let plan = layout_plan();
-        for name in ["K.", "A name that fills the space for a second line"] {
+        for (name, image_id) in [
+            ("K.", None),
+            ("A name that fills the space for a second line", None),
+            ("K.", Some(uuid::Uuid::from_u128(42))),
+            (
+                "A name that fills the space for a second line",
+                Some(uuid::Uuid::from_u128(42)),
+            ),
+        ] {
             let rail = DetailCastSection {
                 title: "Cast".into(),
                 carousel_key: None,
@@ -4531,7 +4546,7 @@ mod tests {
                     role: Some("Actor".into()),
                     artwork: DetailArtwork::Profile {
                         media_uuid: uuid::Uuid::from_u128(1),
-                        image_id: None,
+                        image_id,
                         alt: name.into(),
                     },
                     on_press: None,

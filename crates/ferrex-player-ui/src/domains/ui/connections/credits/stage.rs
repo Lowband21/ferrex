@@ -71,6 +71,8 @@ pub(crate) fn stem<'a>(
                 background: Some(art::signal().into()),
                 border: iced::Border {
                     radius: (3. * s).into(),
+                    width: s,
+                    color: Color::WHITE.scale_alpha(0.72),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -80,27 +82,6 @@ pub(crate) fn stem<'a>(
         .width(width)
         .height(height)
         .into()
-}
-
-pub(crate) fn band<'a>(
-    body: Element<'a, UiMessage>,
-    s: f32,
-    inset: f32,
-) -> Element<'a, UiMessage> {
-    let seam = || line(Length::Fill, s.max(1.), word::soft().scale_alpha(0.34));
-    let inner = container(body)
-        .width(Length::Fill)
-        .padding([14. * s, inset])
-        .style(|_| {
-            let gradient = iced::gradient::Linear::new(iced::Radians::PI / 2.)
-                .add_stop(0., tone::raised())
-                .add_stop(1., tone::canvas().scale_alpha(0.71));
-            container::Style {
-                background: Some(iced::Background::Gradient(gradient.into())),
-                ..Default::default()
-            }
-        });
-    column![seam(), inner, seam()].width(Length::Fill).into()
 }
 
 fn art_aspect(film: &Film) -> f32 {
@@ -345,7 +326,7 @@ pub(crate) fn rail(
                 .into()
         }
     };
-    let band = container(band(body, s, inset))
+    let band = container(glass::band(body, s, inset))
         .id(credit.bounds())
         .width(Length::Fill)
         .into();

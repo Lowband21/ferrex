@@ -247,7 +247,9 @@ impl Widget<UiMessage, iced::Theme, iced::Renderer> for Drawer<'_> {
             draw(renderer);
             // Keep both rules visible, even as the bottom one moves.
             let height = self.scale.max(1.);
-            for y in [bounds.y, bounds.y + bounds.height - height] {
+            for (y, top) in
+                [(bounds.y, true), (bounds.y + bounds.height - height, false)]
+            {
                 renderer.fill_quad(
                     renderer::Quad {
                         bounds: Rectangle {
@@ -257,7 +259,7 @@ impl Widget<UiMessage, iced::Theme, iced::Renderer> for Drawer<'_> {
                         },
                         ..Default::default()
                     },
-                    ferrex_player_kit::word::soft().scale_alpha(0.34),
+                    super::glass::edge(top),
                 );
             }
         });

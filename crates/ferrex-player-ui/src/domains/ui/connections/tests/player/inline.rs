@@ -407,7 +407,45 @@ async fn a_remote_can_turn_a_film_or_return_to_the_chosen_cast_member() {
     drop(update(&mut state, reset));
     assert_eq!(row(&state).person(), None);
     assert_eq!(row(&state).title, "Wes Anderson");
+    at(&state, SectionKind::Cast, 2);
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn closing_a_portrait_keeps_the_remote_in_cast_as_the_suggestion_returns()
+{
+    for move_left in [false, true] {
+        let (mut state, server) = fixture_transport(
+            |_| {},
+            vec![
+                route(automatic(), titles(false)),
+                route(person(), titles(true)),
+                route(automatic(), titles(false)),
+            ],
+        )
+        .await;
+        setup(&mut state, InterfaceMode::TenFoot, Size::new(1280., 720.));
+        let start = read(&mut state).await;
+        drop(update(&mut state, start));
+        down(&mut state);
+        down(&mut state);
+        right(&mut state);
+        right(&mut state);
+        let selected = output(remote(&mut state, Input::Activate).task).await;
+        drop(update(&mut state, selected));
+        at(&state, SectionKind::Recommendations, 0);
+        drop(remote(&mut state, Input::Move(SpatialDirection::Up)));
+        at(&state, SectionKind::Cast, 2);
+        let restored = output(remote(&mut state, Input::Activate).task).await;
+        at(&state, SectionKind::Cast, 2);
+        if move_left {
+            drop(remote(&mut state, Input::Move(SpatialDirection::Left)));
+        }
+        drop(update(&mut state, restored));
+        assert_eq!(row(&state).title, "Wes Anderson");
+        at(&state, SectionKind::Cast, if move_left { 1 } else { 2 });
+        server.join().unwrap();
+    }
 }
 
 #[tokio::test]
