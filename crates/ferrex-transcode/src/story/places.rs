@@ -12,7 +12,7 @@ use crate::{
 };
 use bytes::Bytes;
 use ferrex_model::playback::facts::Transfer;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::{sync::Semaphore, time::timeout};
 
 #[cfg(test)]
@@ -22,6 +22,8 @@ const CHAPTER_LIMIT: usize = 2048;
 const CHAPTER_BYTES: usize = 64 << 10;
 const PROBE_TIME: Duration = Duration::from_secs(3);
 const FRAME_TIME: Duration = Duration::from_secs(6);
+const INDEX_TIME: Duration = Duration::from_millis(1400);
+const SEEK_PADDING_MS: u64 = 300;
 /// Upper bound for one JPEG, including its headers.
 pub const MAX_STILL_BYTES: usize = 512 << 10;
 
@@ -194,6 +196,26 @@ pub async fn indexed_still(
     position_ms: u64,
     index: &PictureIndex,
 ) -> Result<Bytes, Error> {
+    read_picture(routes, source, position_ms, index)
+        .await
+        .map(|(_, bytes)| bytes)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PictureRead {
+    Indexed(i64),
+    Keyframes(i64),
+    Exact,
+}
+
+// Keep the successful method observable in tests without relying on
+// wall-clock thresholds or recording any viewer's requests.
+async fn read_picture(
+    routes: &Routes,
+    source: &Source,
+    position_ms: u64,
+    index: &PictureIndex,
+) -> Result<(PictureRead, Bytes), Error> {
     if position_ms >= MAX_SOURCE_MS {
         return Err(Error::Invalid);
     }
@@ -224,11 +246,22 @@ pub async fn indexed_still(
         let recipe = Route::Software.recipe(&features, video, &target);
         let labels = colours::complete(video);
         let after = media.origin + (position_ms * 1000) as i64 + 1;
-        let decode = |key: Option<i64>| {
+        let decode = |method: PictureRead| {
             let from = position_ms.saturating_sub(250);
-            let (seek, first, count, select) = match key {
-                Some(first) => (position_ms, first, 1, ""),
-                None => (
+            let (seek, first, count, select) = match method {
+                // FFmpeg may back up for reordered frames before seeking.
+                // Aim just inside the group to land on its first picture,
+                // instead of decoding the whole previous group. Only the
+                // input seek moves. The filter still checks the original
+                // timestamp, even when this seek crosses the next cut.
+                PictureRead::Indexed(first) => (
+                    (position_ms + SEEK_PADDING_MS).min(media.duration_ms - 1),
+                    first,
+                    1,
+                    "",
+                ),
+                PictureRead::Keyframes(first) => (position_ms, first, 1, ""),
+                PictureRead::Exact => (
                     from,
                     media.origin + (from * 1000) as i64,
                     32,
@@ -250,7 +283,7 @@ pub async fn indexed_still(
                 .args(["-max_alloc", &MAX_ALLOCATION.to_string()])
                 .args(["-max_pixels", &MAX_PIXELS.to_string()])
                 .args(["-protocol_whitelist", "file", "-f", media.format]);
-            if key.is_some() {
+            if matches!(method, PictureRead::Keyframes(_)) {
                 command.args(["-skip_frame", "nokey"]);
             }
             if seek > 0 {
@@ -272,26 +305,39 @@ pub async fn indexed_still(
         // path must actually produce a frame in the indexed time window.
         // Retain the same permit, deadline and file checks on a miss.
         if let Some(first) = index.key_at(&media, position_ms) {
-            let quick = Tools::output(
-                decode(Some(first)),
-                MAX_STILL_BYTES,
-                Duration::from_millis(1400),
-            )
-            .await;
-            source.check().await?;
-            if let Ok(frame) = quick
-                && jpeg(&frame)
+            // Normal decoding also works at HEVC sequence boundaries
+            // that keyframe-only decoding can skip. If the next keyframe
+            // was unusually close, try from the original seek instead.
+            let began = Instant::now();
+            for method in
+                [PictureRead::Indexed(first), PictureRead::Keyframes(first)]
             {
-                return Ok(Bytes::from(frame));
+                let remaining = INDEX_TIME.saturating_sub(began.elapsed());
+                if remaining.is_zero() {
+                    break;
+                }
+                let quick =
+                    Tools::output(decode(method), MAX_STILL_BYTES, remaining)
+                        .await;
+                source.check().await?;
+                if let Ok(frame) = quick
+                    && jpeg(&frame)
+                {
+                    return Ok((method, Bytes::from(frame)));
+                }
             }
         }
-        let frame =
-            Tools::output(decode(None), MAX_STILL_BYTES, FRAME_TIME).await?;
+        let frame = Tools::output(
+            decode(PictureRead::Exact),
+            MAX_STILL_BYTES,
+            FRAME_TIME,
+        )
+        .await?;
         source.check().await?;
         if !jpeg(&frame) {
             return Err(Error::Failed);
         }
-        Ok(Bytes::from(frame))
+        Ok((PictureRead::Exact, Bytes::from(frame)))
     };
     timeout(FRAME_TIME, work)
         .await

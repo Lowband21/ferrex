@@ -159,7 +159,9 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
     assert!(rgb[0] <= 40 && rgb[1] <= 40 && rgb[2] >= 200, "{rgb:?}");
     // A wrong index must never leak blue from the very next millisecond.
     let wrong = table(&[998], 0.0);
-    let before = indexed_still(&routes, &source, 999, &wrong).await.unwrap();
+    let (method, before) =
+        read_picture(&routes, &source, 999, &wrong).await.unwrap();
+    assert_eq!(method, PictureRead::Exact);
     let rgb = pixel(&routes, &path, before).await;
     assert!(rgb[0] >= 200 && rgb[1] <= 40 && rgb[2] <= 40, "{rgb:?}");
     std::fs::write(&path, b"other cut").unwrap();
@@ -167,6 +169,71 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
         indexed_still(&routes, &source, at, &index).await,
         Err(Error::Changed)
     );
+    assert_eq!(routes.conversions(), 0);
+
+    // One keyframe every two frames. The first seek can cross several
+    // keyframes and the cut to blue. Keep the indexed red picture at
+    // 880 ms even if we have to seek again.
+    let path = dir.path().join("frequent.mkv");
+    let source = movie(&routes, &path, "2").await;
+    let index = table(&[880], 0.0);
+    let at = index.choose(0, 880, 1_000);
+    assert_eq!(at, 881);
+    let (method, frame) =
+        read_picture(&routes, &source, at, &index).await.unwrap();
+    assert_ne!(method, PictureRead::Exact);
+    let rgb = pixel(&routes, &path, frame).await;
+    assert!(rgb[0] >= 200 && rgb[1] <= 40 && rgb[2] <= 40, "{rgb:?}");
+    assert_eq!(routes.conversions(), 0);
+}
+
+// The start of a repeated HEVC sequence can be in the container index
+// but missing from FFmpeg's keyframe-only output. Exercise both muxers
+// and distinguish a direct hit from an expensive, visually identical
+// fallback. Use a short clip so this runs in the regular suite.
+#[tokio::test]
+async fn indexed_hevc_enters_a_new_sequence_without_full_preroll() {
+    let routes = routes();
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("part.mkv");
+    let mut encode = routes.tools().ffmpeg();
+    encode
+        .args(["-v", "error", "-xerror", "-nostdin", "-n"])
+        .args(["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001"])
+        .args(["-frames:v", "96", "-c:v", "libx265", "-preset", "ultrafast"])
+        .args(["-pix_fmt", "yuv420p10le", "-x265-params"])
+        .arg("pools=2:frame-threads=2:keyint=48:min-keyint=48:scenecut=0:log-level=error")
+        .arg(local_file(&part));
+    Tools::output(encode, 4096, Duration::from_secs(30))
+        .await
+        .unwrap();
+    for name in ["joined.mkv", "joined.mp4"] {
+        let path = dir.path().join(name);
+        let mut join = routes.tools().ffmpeg();
+        join.args(["-v", "error", "-xerror", "-nostdin", "-n"])
+            .args(["-stream_loop", "2", "-i"])
+            .arg(local_file(&part))
+            .args(["-map", "0:v", "-c", "copy"])
+            .arg(local_file(&path));
+        Tools::output(join, 4096, Duration::from_secs(30))
+            .await
+            .unwrap();
+        let data = inspect(routes.tools(), &path, Effort::Quick).await.unwrap();
+        let index = PictureIndex::new(data.keyframes, data.facts.start);
+        let source = Source::new(path, data.stamp).with_facts(data.facts);
+        for preferred in [2_000, 4_000, 8_000] {
+            let at =
+                index.choose(preferred - 1_000, preferred, preferred + 900);
+            assert!(at.abs_diff(preferred) < 25, "{name} at {at}");
+            let (method, frame) =
+                read_picture(&routes, &source, at, &index).await.unwrap();
+            assert!(
+                matches!(method, PictureRead::Indexed(_)),
+                "{name} at {at}: {method:?}"
+            );
+            assert!(jpeg(&frame));
+        }
+    }
     assert_eq!(routes.conversions(), 0);
 }
 
@@ -194,7 +261,6 @@ async fn a_rotated_film_fits_the_same_viewport_and_conversion_limit() {
 #[tokio::test]
 #[ignore = "generates 1080p H.264 and 4K 10-bit HEVC with long GOPs"]
 async fn indexed_preview_latency() {
-    use std::time::Instant;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     for (name, size, codec) in [
@@ -233,11 +299,11 @@ async fn indexed_preview_latency() {
             let frame = still(&routes, &source, 9_840).await.unwrap();
             let exact = before.elapsed();
             let begin = Instant::now();
-            let fast =
-                indexed_still(&routes, &source, at, &index).await.unwrap();
+            let (method, fast) =
+                read_picture(&routes, &source, at, &index).await.unwrap();
             let indexed = begin.elapsed();
             eprintln!(
-                "{name} pass={pass} exact={exact:?} indexed={indexed:?} at={at} bytes={}/{}",
+                "{name} pass={pass} exact={exact:?} indexed={indexed:?} at={at} method={method:?} bytes={}/{}",
                 frame.len(),
                 fast.len()
             );
