@@ -1,6 +1,7 @@
-import SwiftUI
 import FerrexConnectFfi
+import FerrexDesign
 import FerrexFoundation
+import SwiftUI
 
 struct DownloadsButton: View {
     let device: DeviceDownloads
@@ -63,7 +64,7 @@ private struct DownloadsPage: View {
             .interactiveDismissDisabled()
         } else {
             NavigationStack {
-                List {
+                FerrexList {
                     Text("16 GiB limit · Signing out removes these copies.").font(.footnote)
                     if let notice = device.notice { Text(notice) }
                     if let percent = device.percent {

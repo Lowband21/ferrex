@@ -68,7 +68,7 @@ impl MpvPlaybackAdapter {
             || self.snapshot.state != PlaybackState::Playing
             || self.snapshot.first_playing_position.is_none()
             || self.snapshot.video.is_some()
-            || source.spectrum
+            || source.spectrum.is_some()
             || !source.audio_only()
             || !source.is_direct_bridge()
         {

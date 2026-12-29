@@ -240,7 +240,7 @@ struct PersonalLibraryContent: View {
                     ForEach(browser.shelves, id: \.self) { name in
                         Button(name == "top" ? "Most played" : name.capitalized) { browse(name, screen) }
                             .buttonStyle(.bordered)
-                            .tint(screen.shelf == name ? Color.accentColor : Color.secondary)
+                            .tint(screen.shelf == name ? BrowsePalette.accent : BrowsePalette.muted)
                     }
                 }.padding(.horizontal)
             }.padding(.vertical, 8)
@@ -259,7 +259,7 @@ struct PersonalLibraryContent: View {
                                 browse(screen.shelf, screen)
                             }
                             .buttonStyle(.bordered)
-                            .tint(terms[i] == screen.search ? Color.accentColor : Color.secondary)
+                            .tint(terms[i] == screen.search ? BrowsePalette.accent : BrowsePalette.muted)
                         }
                     }.padding(.horizontal)
                 }.disabled(screen.busy)
@@ -738,7 +738,7 @@ private struct LibraryPlaylists: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            FerrexList {
                 if let notice { Text(notice).foregroundStyle(.secondary) }
                 if let list { contents(list) } else { creation }
                 if let next {

@@ -231,7 +231,7 @@ struct CatalogPlayerScreen: View {
         .disabled(!player.ready || player.leaving)
         .sheet(isPresented: $showQueue) {
             NavigationStack {
-                List {
+                FerrexList {
                     Button(order.shuffled ? "Restore order" : "Shuffle") { send(.shuffle) }
                     Button(order.repeat == .off ? "Repeat off" : order.repeat == .all ? "Repeat all" : "Repeat one") {
                         send(.repeatMode)
@@ -261,7 +261,7 @@ struct CatalogPlayerScreen: View {
         guard let active, !active.word.isEmpty else { return Text(line.text) }
         var content = AttributedString(active.prior)
         var word = AttributedString(active.word)
-        word.foregroundColor = Color.accentColor
+        word.foregroundColor = Color.ferrex(.accent)
         content.append(word)
         content.append(AttributedString(active.rest))
         return Text(content)

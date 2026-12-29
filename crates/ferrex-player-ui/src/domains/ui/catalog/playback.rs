@@ -343,7 +343,14 @@ fn start_output(
                 })
                 .cloned(),
         )
-        .with_listening(surface.sequence.gain, surface.sequence.spectrum)
+        .with_listening(
+            surface.sequence.gain,
+            surface.sequence.spectrum.then(|| {
+                let [red, green, blue, _] =
+                    crate::domains::ui::theme::design_accent().into_rgba8();
+                [red, green, blue]
+            }),
+        )
         .with_title(label.to_owned());
     let player = &mut state.domains.player.state;
     player.reset();

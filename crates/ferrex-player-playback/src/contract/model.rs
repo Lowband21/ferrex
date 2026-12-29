@@ -183,7 +183,8 @@ pub struct PlaybackSource {
     audio_only: bool,
     pub(crate) video_interval: Option<(u64, u64)>,
     pub(crate) music_gain: MusicGain,
-    pub(crate) spectrum: bool,
+    /// The color of the bars, as red, green and blue.
+    pub(crate) spectrum: Option<[u8; 3]>,
     start_paused: bool,
     headers: Vec<PlaybackHttpHeader>,
     cookies: Vec<PlaybackCookie>,
@@ -210,7 +211,7 @@ impl PlaybackSource {
             audio_only: false,
             video_interval: None,
             music_gain: MusicGain::Off,
-            spectrum: false,
+            spectrum: None,
             start_paused: false,
             headers: Vec::new(),
             cookies: Vec::new(),
@@ -285,8 +286,13 @@ impl PlaybackSource {
     }
 
     /// Use decoded samples from the first audio stream for an optional
-    /// spectrum. Video editions keep their original picture and levels.
-    pub fn with_listening(mut self, gain: MusicGain, spectrum: bool) -> Self {
+    /// spectrum in the given color. Video editions keep their original
+    /// picture and levels.
+    pub fn with_listening(
+        mut self,
+        gain: MusicGain,
+        spectrum: Option<[u8; 3]>,
+    ) -> Self {
         self.music_gain = gain;
         self.spectrum = spectrum;
         self

@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import FerrexDesign
 import FerrexPresentationFfi
 import MediaToolbox
 import SwiftUI
@@ -124,7 +125,7 @@ struct PlayingSpectrum: View {
                         let height = size.height * (0.015 + CGFloat(min(1, max(0, value))) * 0.96)
                         let rect = CGRect(x: (CGFloat(index) + 0.12) * step, y: size.height - height,
                                           width: step * 0.76, height: height)
-                        context.fill(Path(roundedRect: rect, cornerRadius: step * 0.24), with: .color(.accentColor))
+                        context.fill(Path(roundedRect: rect, cornerRadius: step * 0.24), with: .color(Color.ferrex(.accent)))
                     }
                 }.accessibilityLabel("Audio spectrum")
             }

@@ -3258,10 +3258,14 @@ fn build_load_command_with_preferences(
         use crate::contract::MusicGain;
         // A single decoder clock drives both outputs. The visual branch
         // never feeds the audio sink and receives no user-supplied filter.
-        if source.spectrum {
-            let graph = "[aid1]asplit=2[ao][samples];[samples]showfreqs=s=1280x540:r=30:mode=bar:ascale=cbrt:fscale=log:win_size=4096:averaging=3:colors=0x40D6C0|0x619BFF,format=yuv420p[vo]";
-            options
-                .push(("lavfi-complex".into(), MpvNode::String(graph.into())));
+        if let Some([red, green, blue]) = source.spectrum {
+            // FFmpeg draws a channel without a color of its own in white.
+            let bars =
+                vec![format!("0x{red:02X}{green:02X}{blue:02X}"); 8].join("|");
+            let graph = format!(
+                "[aid1]asplit=2[ao][samples];[samples]showfreqs=s=1280x540:r=30:mode=bar:ascale=cbrt:fscale=log:win_size=4096:averaging=3:colors={bars},format=yuv420p[vo]"
+            );
+            options.push(("lavfi-complex".into(), MpvNode::String(graph)));
         } else {
             options.push(("vid".into(), MpvNode::String("no".into())));
             options
@@ -4641,10 +4645,10 @@ mod tests {
         assert_eq!(map_str(opts, "vid"), Some("no"));
         assert_eq!(map_str(opts, "audio-display"), Some("no"));
         assert_eq!(map_str(opts, "lavfi-complex"), None);
-        let visual = source
-            .clone()
-            .with_audio_only(true)
-            .with_listening(crate::contract::MusicGain::Album, true);
+        let visual = source.clone().with_audio_only(true).with_listening(
+            crate::contract::MusicGain::Album,
+            Some([0xE5, 0x5D, 0x0A]),
+        );
         let MpvNode::Array(graph) =
             build_load_command(&visual, Duration::ZERO).unwrap()
         else {
@@ -4656,6 +4660,7 @@ mod tests {
         let filter = map_str(graph, "lavfi-complex").unwrap();
         assert!(filter.starts_with("[aid1]asplit=2[ao][samples]"));
         assert!(filter.contains("showfreqs=") && filter.ends_with("[vo]"));
+        assert!(filter.contains(":colors=0xE55D0A|0xE55D0A|"));
         assert_eq!(map_str(options, "lavfi-complex"), None);
         let headers = map_str(options, "http-header-fields").unwrap();
         assert!(headers.contains("Authorization: Bearer header-secret"));

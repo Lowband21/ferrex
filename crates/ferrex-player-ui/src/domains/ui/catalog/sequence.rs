@@ -567,7 +567,7 @@ pub(crate) fn overlay<'a>(
                     > = vec![
                         iced::widget::span(now.prior.clone()),
                         iced::widget::span(now.word.clone())
-                            .color(iced::Color::from_rgb8(94, 220, 190)),
+                            .color(crate::domains::ui::theme::design_accent()),
                         iced::widget::span(now.rest.clone()),
                     ];
                     iced::widget::rich_text(spans).size(23).into()
