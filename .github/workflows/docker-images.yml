@@ -1,7 +1,8 @@
 name: Docker Images
 
 # The nightly and the weekly release start this for the commit they publish.
-# `latest` is the newest weekly release.
+# `latest` is the newest weekly release, and `nightly` the newest nightly. Each
+# version also has a tag that stays: `0.304.0` or `nightly-0.304.0`.
 on:
   workflow_dispatch:
     inputs:
@@ -39,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
-          if [[ "$CHANNEL" == release ]]; then tags=("$VERSION" latest); else tags=(nightly); fi
+          if [[ "$CHANNEL" == release ]]; then tags=("$VERSION" latest); else tags=(nightly "nightly-$VERSION"); fi
           for image in server:ferrex-server ferrexctl:ferrexctl; do
             printf -v names "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${image#*:}:%s," "${tags[@]}"
             echo "${image%%:*}=${names%,}" >> "$GITHUB_OUTPUT"

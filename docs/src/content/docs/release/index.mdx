@@ -16,7 +16,8 @@ Every change that lands on main has a version of its own, such as `0.304.0`. The
 
 | Release | Contents | Server image |
 | --- | --- | --- |
-| `nightly` | The version that passed the last daily checks. Its files are replaced each day. | `ghcr.io/lowband21/ferrex-server:nightly` |
+| `nightly` | The version that passed the last daily checks. | `ghcr.io/lowband21/ferrex-server:nightly` |
+| `nightly-0.304.0` | An earlier nightly. Each one moves to a tag of its own when the next comes out, and stays available. | `ghcr.io/lowband21/ferrex-server:nightly-0.304.0` |
 | `v0.304.0` | One of the nightlies, unchanged, about once a week. | `ghcr.io/lowband21/ferrex-server:0.304.0` and `latest` |
 
 A player is only built again when something it is made of has changed. Its file can therefore have a lower version than the release. The release notes list the version of each file, and `SHA256SUMS` its checksum.

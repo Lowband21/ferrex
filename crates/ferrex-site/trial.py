@@ -92,12 +92,18 @@ def check_release_choice(browser):
         // Include the actual fetch options. An unsupported redirect mode
         // makes the whole guide silently fall back, even with a valid release.
         window.fetch = async (url, options) => {
-            if (url !== "https://api.github.com/repos/Lowband21/ferrex/releases?per_page=12"
-                    || options.redirect !== "manual") throw new TypeError("Unexpected release request");
-            return new Response(JSON.stringify([daily]));
+            const name = url.replace("https://api.github.com/repos/Lowband21/ferrex/releases/", "");
+            if (!(name in answers) || options.redirect !== "manual") throw new TypeError("Unexpected release request");
+            return new Response(JSON.stringify(answers[name] ?? {}), { status: answers[name] ? 200 : answers.missing });
         };
+        let answers = { latest: null, "tags/nightly": daily, missing: 404 };
         const live = await publishedBuilds();
-        window.fetch = async () => new Response(JSON.stringify([daily]), {
+        answers = { latest: next, "tags/nightly": daily };
+        const both = await publishedBuilds();
+        // A refused request says nothing about the weekly release: offer no nightly in its place.
+        answers = { latest: null, "tags/nightly": daily, missing: 403 };
+        const refused = await publishedBuilds();
+        window.fetch = async () => new Response(JSON.stringify(daily), {
             status: 302, headers: { Location: "https://example.org/elsewhere" },
         });
         const redirected = await publishedBuilds();
@@ -107,15 +113,16 @@ def check_release_choice(browser):
             [daily], [first], [daily, next, first], [wrong, daily],
             [{ ...first, draft: true }, { ...next, assets: next.assets.slice(0, 1) }],
             [row("v0.1.2-alpha"), { ...daily, prerelease: false }],
+            [{ ...row("nightly-2.3.0"), prerelease: true }],
         ].map(chooseBuilds);
-        return [...rows, live, redirected, offline].map(({ selected, alternative }) =>
+        return [...rows, live, both, refused, redirected, offline].map(({ selected, alternative }) =>
             [selected?.tag ?? null, Boolean(alternative)]
         );
     }""")
     assert choices == [
         ["nightly", False], ["v2.3.0", False], ["v2.4.0", True],
-        ["nightly", False], [None, False], [None, False],
-        ["nightly", False], [None, False], [None, False],
+        ["nightly", False], [None, False], [None, False], [None, False],
+        ["nightly", False], ["v2.4.0", True], [None, False], [None, False], [None, False],
     ], choices
     page.close()
 

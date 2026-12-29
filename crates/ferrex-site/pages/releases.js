@@ -28,16 +28,24 @@ function chooseBuilds(rows) {
 async function publishedBuilds() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1500);
-  try {
-    const result = await fetch("https://api.github.com/repos/" + repo + "/releases?per_page=12", {
+  const read = async name => {
+    const result = await fetch("https://api.github.com/repos/" + repo + "/releases/" + name, {
       headers: { "User-Agent": "ferrexmedia.org", Accept: "application/vnd.github+json" },
       // Older Workers runtimes only accept manual or follow. A redirect
       // leaves the static guides in place without contacting a second host.
       redirect: "manual",
       signal: controller.signal,
-      cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 300, "400-599": 60 } },
+      cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 300, "400-403": 60, "404": 300, "405-599": 60 } },
     });
-    if (result.ok) return chooseBuilds(await result.json());
+    if (result.ok) return [await result.json()];
+    if (result.status === 404) return [];
+    // Without an answer about one, the other could be offered in its place.
+    throw new Error("No answer from GitHub");
+  };
+  try {
+    // Every nightly stays in the list of releases, and a weekly one can be far
+    // down in it. Ask for the two by name.
+    return chooseBuilds((await Promise.all([read("latest"), read("tags/nightly")])).flat());
   } catch {
     // The links in the static export still work.
   } finally {
@@ -79,7 +87,7 @@ async function setupGuide(request, env) {
           day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
         });
         node.setInnerContent(daily
-          ? "Published " + date + ". Player versions can vary. The next nightly replaces these files."
+          ? "Published " + date + ". Player versions can vary. Earlier nightlies stay on GitHub."
           : "These files stay available when the next release arrives. Player versions can vary.");
       } else if (role === "notes") {
         node.setAttribute("href", releases + "/tag/" + selected.tag);
