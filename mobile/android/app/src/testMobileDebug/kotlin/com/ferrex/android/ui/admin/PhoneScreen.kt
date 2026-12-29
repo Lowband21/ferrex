@@ -10,7 +10,6 @@ import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.BroadcastFrameClock
@@ -53,7 +52,10 @@ import com.ferrex.android.ui.Covers
 import com.ferrex.android.ui.OpenPage
 import com.ferrex.android.ui.artwork.ArtworkUi
 import com.ferrex.android.ui.artwork.LocalArtworkUi
+import com.ferrex.android.ui.composeOwners
+import com.ferrex.android.ui.forceLayoutTree
 import com.ferrex.android.ui.home.AuthenticatedPhoneShell
+import com.ferrex.android.ui.preorder
 import com.ferrex.android.ui.theme.FerrexTheme
 import java.io.File
 import java.time.Duration
@@ -124,9 +126,6 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
     /** A question lies in a window of its own. */
     private fun question(): View? = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView
 
-    private fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
-        (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
-
     override fun settle() = repeat(6) {
         Snapshot.sendApplyNotifications()
         effects.scheduler.runCurrent()
@@ -134,7 +133,7 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
         effects.scheduler.runCurrent()
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
         for (view in listOfNotNull(root, question())) {
-            views(view).forEach { it.forceLayout() }
+            view.forceLayoutTree()
             // Android tries 320dp for a question first, and that is enough. It is never higher than the device.
             val (wide, high, mode) = if (view === root) Triple(width, height, View.MeasureSpec.EXACTLY)
                 else Triple((320 * metrics.density).toInt(), metrics.heightPixels, View.MeasureSpec.AT_MOST)
@@ -154,17 +153,14 @@ internal class PhoneScreen(server: SampleServer, start: PhoneShellDestination = 
         }
     }
 
-    private fun owners(): List<SemanticsOwner> = listOfNotNull(root, question()).flatMap(::views).mapNotNull { view ->
-        view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }?.invoke(view) as? SemanticsOwner
-    }
-    private fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
-    private fun nodes() = owners().flatMap { tree(it.rootSemanticsNode) }
+    private fun owners(): List<SemanticsOwner> = listOfNotNull(root, question()).flatMap { it.composeOwners() }
+    private fun nodes() = owners().flatMap { it.rootSemanticsNode.preorder() }
 
     /** The closed drawer waits outside of the window. */
     private fun SemanticsNode.isInView() = boundsInRoot.let { it.height > 0 && it.right > 0 && it.left < width }
 
     /** Texts that have less room than they need. */
-    fun cut(): List<String> = owners().flatMap { tree(it.unmergedRootSemanticsNode) }.filter { it.isInView() }.mapNotNull { node ->
+    fun cut(): List<String> = owners().flatMap { it.unmergedRootSemanticsNode.preorder() }.filter { it.isInView() }.mapNotNull { node ->
         val layouts = mutableListOf<TextLayoutResult>()
         node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
         layouts.firstOrNull { it.didOverflowHeight }?.layoutInput?.text?.text

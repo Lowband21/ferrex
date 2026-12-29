@@ -6,7 +6,6 @@ import android.graphics.Canvas
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -26,11 +25,15 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.*
+import androidx.core.view.allViews
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.artwork.*
 import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.ui.artwork.ArtworkHost
+import com.ferrex.android.ui.composeOwners
+import com.ferrex.android.ui.forceLayoutTree
+import com.ferrex.android.ui.preorder
 import org.robolectric.shadows.ShadowDialog
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
@@ -267,8 +270,6 @@ class TvChannelManagementTest {
                 override fun load() = stored
                 override fun save(draft: ArtworkDraft?) { stored = draft }
             }, current = { visible })
-        fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
-            (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
         // Robolectric has no continuous vsync. Drive placement, drawing and
         // recomposition even when no screenshot is requested (see TvRowViewportTest).
         val screen = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
@@ -289,7 +290,7 @@ class TvChannelManagementTest {
                     focusedWindow = front
                 }
                 for (panel in listOfNotNull(root, dialog()?.window?.decorView)) {
-                    views(panel).forEach { it.forceLayout() }
+                    panel.forceLayoutTree()
                     panel.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
                     panel.layout(0, 0, 960, 540)
@@ -308,14 +309,8 @@ class TvChannelManagementTest {
             target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
             settle()
         }
-        fun controls(): List<SemanticsNode> {
-            fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
-            val owner = views(dialog()?.window?.decorView ?: root).firstNotNullOf { view ->
-                view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
-                    ?.invoke(view) as? SemanticsOwner
-            }
-            return tree(owner.rootSemanticsNode)
-        }
+        fun controls(): List<SemanticsNode> =
+            (dialog()?.window?.decorView ?: root).composeOwners().first().rootSemanticsNode.preorder()
         fun SemanticsNode.labels(): List<String> = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
             config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
         fun assertFocused(label: String) {
@@ -756,7 +751,7 @@ class TvChannelManagementTest {
         } finally {
             artwork.close()
             screen.recycle()
-            views(root).filterIsInstance<ComposeView>().forEach { it.disposeComposition() }
+            root.allViews.filterIsInstance<ComposeView>().toList().forEach { it.disposeComposition() }
             recomposer.cancel()
             runner.cancel()
             dispatcher.scheduler.runCurrent()

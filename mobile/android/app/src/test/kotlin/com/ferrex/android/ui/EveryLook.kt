@@ -120,12 +120,20 @@ private fun strays(page: Bitmap, inks: List<Int>): String? {
         val white = maxOf(0f, (green + blue) / 2)
         return abs(green - white) <= 2 && abs(blue - white) <= 2 && Color.red(color) >= much * Color.red(ink) + white - 4
     }
-    val pixels = page.pixels()
-    val strange = pixels.distinct().filter { color ->
-        (abs(Color.green(color) - Color.blue(color)) > 4 || Color.green(color) > Color.red(color) + 4) &&
-            inks.none { ink -> (0..100).any { mixed(color, ink, it / 100f) } }
-    }.toSet()
+    // Test every pixel, but box only possible strays. The much costlier
+    // blend check still runs just once per distinct candidate color.
+    val strange = mutableSetOf<Int>()
+    val width = page.width
+    page.forEachRow { pixels, start ->
+        for (index in start until start + width) {
+            val color = pixels[index]
+            val green = (color ushr 8) and 255
+            if (abs(green - (color and 255)) > 4 || green > ((color ushr 16) and 255) + 4) strange += color
+        }
+    }
+    strange.removeAll { color -> inks.any { ink -> (0..100).any { mixed(color, ink, it / 100f) } } }
     if (strange.isEmpty()) return null
+    val pixels = page.pixels()
     val found = pixels.indices.filter { pixels[it] in strange }
     return found.groupBy { pixels[it] }.entries.sortedByDescending { it.value.size }.take(8)
         .joinToString("; ") { (color, places) -> "%06X ".format(color and 0xFFFFFF) + area(places, page.width) }
@@ -136,23 +144,35 @@ private const val PINK = 0xFFFF00FF.toInt()
 
 /** What is wrong with a page on a picture that is all [PINK]. One of its sides has to be free, and it has no plain parts. */
 private fun covered(page: Bitmap): String? {
-    val pixels = page.pixels()
-    fun free(x: Int): Int {
-        var longest = 0
-        var here = 0
-        for (y in 0 until page.height) {
-            here = if (pixels[y * page.width + x] == PINK) here + 1 else 0
-            longest = maxOf(longest, here)
-        }
-        return longest
-    }
-    val free = maxOf(free(0), free(page.width - 1))
+    val width = page.width
     val canvas = LookColors.Shipped[ColorToken.BrowseCanvas].toArgb()
+    var left = 0
+    var right = 0
+    var free = 0
+    var count = 0
+    page.forEachRow { pixels, start ->
+        left = if (pixels[start] == PINK) left + 1 else 0
+        right = if (pixels[start + width - 1] == PINK) right + 1 else 0
+        free = maxOf(free, left, right)
+        for (index in start until start + width) if (pixels[index] == canvas) count++
+    }
+    if (free < page.height * 3 / 4) return "it is seen along $free of ${page.height} pixels of a side"
+    if (count <= width * page.height / 40) return null
+    val pixels = page.pixels()
     val plain = pixels.indices.filter { pixels[it] == canvas }
-    return when {
-        free < page.height * 3 / 4 -> "it is seen along $free of ${page.height} pixels of a side"
-        plain.size > pixels.size / 40 -> "the canvas is on ${area(plain, page.width)}"
-        else -> null
+    return "the canvas is on ${area(plain, page.width)}"
+}
+
+/** Reuse a strip for the full scan. Only a failure needs all pixel locations at once. */
+private inline fun Bitmap.forEachRow(visit: (IntArray, Int) -> Unit) {
+    val width = this.width
+    val height = this.height
+    val rowsPerStrip = minOf(32, height)
+    val strip = IntArray(width * rowsPerStrip)
+    for (top in 0 until height step rowsPerStrip) {
+        val rows = minOf(rowsPerStrip, height - top)
+        getPixels(strip, 0, width, 0, top, width, rows)
+        for (row in 0 until rows) visit(strip, row * width)
     }
 }
 

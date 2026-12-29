@@ -5,7 +5,6 @@ package com.ferrex.android.ui.home
 import android.app.Application
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
@@ -34,6 +33,8 @@ import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.ui.admin.PhoneAccountWorkspace
+import com.ferrex.android.ui.composeOwners
+import com.ferrex.android.ui.forceLayoutTree
 import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.collections.CollectionCredentials
 import com.ferrex.android.core.collections.OkHttpCollectionOccurrenceResolver
@@ -42,6 +43,7 @@ import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.playback.CatalogDataSource
 import com.ferrex.android.ui.player.CatalogPlayer
+import com.ferrex.android.ui.preorder
 import com.ferrex.android.navigation.RouteRestoreBinding
 import com.ferrex.android.navigation.RouteRestoreIdentity
 import com.ferrex.android.ui.theme.FerrexTheme
@@ -151,9 +153,6 @@ class CatalogFlowTest {
             activity.visible()
             settle()
         }
-        private fun views(v: View): List<View> = listOf(v) + if (v is ViewGroup)
-            (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList()
-
         private fun settle() {
             val root = activity.get().window.decorView
             // Use the activity's viewport for every frame. Switching between
@@ -176,7 +175,7 @@ class CatalogFlowTest {
                     frames.sendFrame(++tick * 20_000_000L)
                     // BoxWithConstraints and nested lazy layouts subcompose on
                     // measure. Give route replacements a complete frame.
-                    views(root).forEach { it.forceLayout() }
+                    root.forceLayoutTree()
                     root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
                     root.layout(0, 0, width, height)
@@ -196,12 +195,7 @@ class CatalogFlowTest {
         }
         private fun nodes(): List<SemanticsNode> {
             settle()
-            fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-            val owner = views(activity.get().window.decorView).firstNotNullOf { view ->
-                view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
-                    ?.invoke(view) as? SemanticsOwner
-            }
-            return tree(owner.rootSemanticsNode)
+            return activity.get().window.decorView.composeOwners().first().rootSemanticsNode.preorder()
         }
         fun tap(text: String) {
             // A completed scan inserts the result before the buttons.

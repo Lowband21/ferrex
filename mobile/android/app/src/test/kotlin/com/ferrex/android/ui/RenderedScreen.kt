@@ -6,7 +6,6 @@ import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.BroadcastFrameClock
@@ -16,9 +15,9 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.core.view.allViews
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +74,8 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     /** Draw a particular point in an animation using the same layout and frame clock. */
     fun advanceFrames(count: Int) {
+        val looper = Shadows.shadowOf(Looper.getMainLooper())
+        val duration = Duration.ofMillis(FRAME_MILLIS)
         repeat(count) {
             Snapshot.sendApplyNotifications()
             // Animations follow the frame clock; delays follow the test scheduler. Both advance a frame.
@@ -82,7 +83,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
             dispatcher.scheduler.runCurrent()
             clock.sendFrame(++frame * FRAME_MILLIS * 1_000_000L)
             dispatcher.scheduler.runCurrent()
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(FRAME_MILLIS))
+            looper.idleFor(duration)
             val front = dialog()?.window?.decorView ?: root
             if (front !== focusedWindow) {
                 focusedWindow.dispatchWindowFocusChanged(false)
@@ -90,7 +91,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
                 focusedWindow = front
             }
             for (panel in listOf(root) + dialogs.mapNotNull { it.window?.decorView }) {
-                views(panel).forEach { it.forceLayout() }
+                panel.forceLayoutTree()
                 // The page fills the screen; a dialog takes what it needs of it.
                 val mode = if (panel === root) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
                 panel.measure(View.MeasureSpec.makeMeasureSpec(width, mode), View.MeasureSpec.makeMeasureSpec(height, mode))
@@ -138,7 +139,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
     private var downTime = 0L
 
     @androidx.annotation.RequiresApi(29)
-    fun gestureExclusions() = views(root).flatMap { it.systemGestureExclusionRects }
+    fun gestureExclusions() = root.allViews.flatMap { it.systemGestureExclusionRects }.toList()
 
     /** One physical pointer stream through the actual window and scroll containers. */
     fun touch(action: Int, x: Float, y: Float) {
@@ -195,14 +196,8 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
         return nodes(panel)
     }
 
-    private fun nodes(panel: View): List<SemanticsNode> {
-        fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
-        val owner = views(panel).firstNotNullOf { view ->
-            view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
-                ?.invoke(view) as? SemanticsOwner
-        }
-        return tree(owner.rootSemanticsNode)
-    }
+    private fun nodes(panel: View): List<SemanticsNode> =
+        panel.composeOwners().first().rootSemanticsNode.preorder()
 
     /** What the focused control says to a screen reader, or null when nothing holds focus. */
     fun focused(): String? = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.Focused) == true }?.label()
@@ -237,9 +232,6 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
     companion object {
         private const val FRAMES = 26
         private const val FRAME_MILLIS = 16L
-
-        private fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
-            (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
 
         fun SemanticsNode.label(): String = (config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
             config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }).joinToString(" | ")
