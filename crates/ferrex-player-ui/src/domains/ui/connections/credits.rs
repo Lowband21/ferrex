@@ -24,6 +24,7 @@ pub struct Event {
 enum Action {
     Begin,
     Person(people::Portrait),
+    Pointer(people::Portrait),
     About,
     Clear,
     Retry,
@@ -35,6 +36,7 @@ enum Action {
     Explore(usize),
     Tick(Instant),
     Scrolled(f32),
+    BandHeight(f32),
     Revealed(bool, RevealMeasurement),
     PortraitVisible(RevealMeasurement),
 }
@@ -51,7 +53,14 @@ struct Bookmark {
     depth: u32,
     origin: MediaID,
     portrait: Option<people::Portrait>,
-    reveal: Option<(MediaID, iced::Vector)>,
+    had_suggestion: bool,
+    reveal: Option<ReturnTo>,
+}
+
+struct ReturnTo {
+    film: MediaID,
+    position: iced::Vector,
+    suggestion: bool,
 }
 
 impl Bookmark {
@@ -67,8 +76,13 @@ impl Bookmark {
 struct Visit {
     bookmark: Bookmark,
     row: Row,
+    // On desktop the suggestion by Play stays interactive while a person's
+    // films are open below. TV has a single focus-driven row.
+    suggestion: Option<Row>,
     started: bool,
     follow: bool,
+    // Preserve the clicked position if an expanded row shrinks near the end of the page.
+    minimum_scroll: f32,
     opening: Option<Uuid>,
 }
 
@@ -95,6 +109,15 @@ enum Phase {
     Ready,
 }
 
+/// Two independent positions in the desktop page. Only the selected
+/// person's row ever belongs to a portrait.
+#[derive(Clone, Debug)]
+pub(crate) struct Desktop {
+    pub(crate) title: Option<Box<Row>>,
+    pub(crate) person: Option<Box<Row>>,
+    pub(crate) minimum_scroll: f32,
+}
+
 /// Shared by the ordinary page and the focus-driven couch page.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
@@ -110,6 +133,7 @@ pub(crate) struct Row {
     pub(super) profile: Option<ConnectionProfile>,
     pub(crate) team: Vec<ConnectionFact>,
     phase: Phase,
+    band_height: f32,
     horizontal: f32,
     hovered: Option<usize>,
     pending: Option<usize>,
@@ -121,7 +145,7 @@ pub(crate) struct Row {
 impl Row {
     fn new(
         state: &State,
-        bookmark: &Bookmark,
+        portrait: Option<people::Portrait>,
         people: std::sync::Arc<[people::Person]>,
         work: std::sync::Arc<str>,
     ) -> Self {
@@ -134,12 +158,13 @@ impl Row {
             reduce_motion: state.domains.settings.display.reduce_poster_motion,
             lead: "More credits for",
             title: String::new(),
-            portrait: bookmark.portrait,
+            portrait,
             work,
             profile: None,
             team: vec![],
             phase: Phase::Loading,
             films: vec![],
+            band_height: 0.,
             horizontal: 0.,
             hovered: None,
             pending: None,
@@ -294,6 +319,40 @@ impl Row {
             },
         )
     }
+    fn accept(
+        &mut self,
+        state: &State,
+        origin: MediaID,
+        data: Option<Box<ConnectionResponse>>,
+    ) {
+        let query = ConnectionRequest::new(
+            self.person()
+                .map_or(ConnectionNode::Work(origin), ConnectionNode::Person),
+        );
+        self.phase = match data.filter(|d| {
+            admitted(state, d) && profile::matches(&query, d.profile.as_ref())
+        }) {
+            Some(mut d) => {
+                self.profile = d.profile.take();
+                if self.fill(&d, origin) {
+                    Phase::Ready
+                } else {
+                    Phase::Empty
+                }
+            }
+            None => Phase::Failed,
+        };
+    }
+
+    fn reset_interaction(&mut self) {
+        // A click already in flight belongs to the previous selection.
+        self.ticket = Uuid::new_v4();
+        self.close();
+        self.hovered = None;
+        self.pending = None;
+        self.failed = None;
+    }
+
     fn scroll(&self) -> Id {
         Id::from(format!("credit-rail-{}", self.ticket))
     }
@@ -311,9 +370,133 @@ impl Row {
     }
 }
 
-pub(crate) fn row(state: &State) -> Option<&Row> {
+fn current(state: &State) -> Option<&Visit> {
     let visit = state.domains.ui.state.connections.credits.active.as_ref()?;
-    visit.bookmark.current(state).then_some(&visit.row)
+    visit.bookmark.current(state).then_some(visit)
+}
+
+pub(crate) fn row(state: &State) -> Option<&Row> {
+    Some(&current(state)?.row)
+}
+
+impl Visit {
+    fn visible_suggestion(&self, state: &State) -> Option<&Row> {
+        self.suggestion
+            .as_ref()
+            .filter(|r| !state.interface_mode.is_tenfoot() && r.visible())
+    }
+
+    fn anchor(
+        &mut self,
+        state: &mut State,
+        next: Option<people::Portrait>,
+    ) -> Task<DomainMessage> {
+        use iced::widget::{operation::scroll_to, scrollable::AbsoluteOffset};
+        let backdrop = &mut state.domains.ui.state.background_shader_state;
+        let y = backdrop.scroll_offset;
+        // Expanding a lower group also removes the old person's films
+        // above the pointer. Compensate for their measured height once.
+        let removed = self
+            .row
+            .portrait
+            .zip(next)
+            .filter(|(old, next)| old.above(*next))
+            .map_or(0., |_| self.row.band_height);
+        self.minimum_scroll = (y - removed).max(0.);
+        if self.minimum_scroll == y {
+            return Task::none();
+        }
+        backdrop.set_vertical_scroll_px(self.minimum_scroll);
+        scroll_to(
+            desktop_detail_scrollable_id(),
+            AbsoluteOffset {
+                x: 0.,
+                y: self.minimum_scroll,
+            },
+        )
+    }
+
+    fn select(
+        &mut self,
+        state: &mut State,
+        action: Action,
+    ) -> Task<DomainMessage> {
+        let desktop = !state.interface_mode.is_tenfoot();
+        let wanted = match action {
+            Action::Person(at) | Action::Pointer(at) => {
+                if self.row.portrait_name(at).is_none() {
+                    return Task::none();
+                }
+                Some(at)
+            }
+            Action::Clear => None,
+            Action::Retry => self.row.portrait,
+            _ => return Task::none(),
+        };
+        self.opening = None;
+        self.started = true;
+        // Pointer selection leaves the clicked portrait under the cursor.
+        // Enter and the TV remote take focus to the first available film.
+        self.follow =
+            !desktop || matches!(action, Action::Person(_) | Action::Retry);
+        let anchor = if self.follow {
+            self.minimum_scroll = 0.;
+            Task::none()
+        } else {
+            self.anchor(state, wanted)
+        };
+        self.bookmark.portrait = wanted;
+        self.bookmark.reveal = None;
+
+        // Switching before a return read finishes retires that request.
+        // A late title result would insert a new row above the pointer.
+        if self.suggestion.as_ref().is_some_and(|r| !r.visible()) {
+            self.suggestion = None;
+        } else if let Some(suggestion) = &mut self.suggestion {
+            suggestion.reset_interaction();
+        }
+        if wanted.is_none()
+            && desktop
+            && let Some(title) = self.suggestion.take()
+        {
+            self.row = title;
+            return anchor;
+        }
+        let next = Row::new(
+            state,
+            wanted,
+            self.row.people.clone(),
+            self.row.work.clone(),
+        );
+        let mut previous = std::mem::replace(&mut self.row, next);
+        if desktop && wanted.is_none() {
+            // The viewer picked someone before a suggestion appeared. A
+            // fresh read on Clear would insert a new row above the click.
+            // Restore the empty slot for the rest of this visit.
+            self.row.phase = Phase::Empty;
+            return anchor;
+        }
+        if desktop
+            && previous.person().is_none()
+            && previous.visible()
+            && wanted.is_some()
+        {
+            previous.reset_interaction();
+            self.suggestion = Some(previous);
+        }
+        Task::batch([anchor, self.row.read(state, self.bookmark.origin)])
+    }
+}
+
+/// The native button emits pointer actions. Its keyboard wrapper keeps the
+/// original command so Enter can reveal the films even below the fold.
+pub(crate) fn pointer_action(mut message: UiMessage) -> UiMessage {
+    if let UiMessage::Connections(Message::Credit(event)) = &mut message
+        && let Action::Person(at) = event.action
+    {
+        event.action = Action::Pointer(at);
+    }
+    message
 }
 
 /// Give the visible face the first Back, including a header click or a
@@ -328,7 +511,11 @@ pub(crate) fn back_to_cover(state: &State) -> Option<Message> {
     {
         return None;
     }
-    row(state)?.menu_input(None)
+    let visit = current(state)?;
+    visit
+        .row
+        .menu_input(None)
+        .or_else(|| visit.visible_suggestion(state)?.menu_input(None))
 }
 
 pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
@@ -375,7 +562,10 @@ impl Shelf {
             if self.returns.len() >= MAX_RETURNS {
                 self.returns.remove(0);
             }
-            self.returns.push(old.bookmark);
+            let mut bookmark = old.bookmark;
+            bookmark.had_suggestion =
+                old.suggestion.is_some_and(|r| r.visible());
+            self.returns.push(bookmark);
         }
         let Some(ConnectionNode::Work(origin)) = origin else {
             return Task::none();
@@ -399,16 +589,25 @@ impl Shelf {
                 depth,
                 origin,
                 portrait: None,
+                had_suggestion: false,
                 reveal: None,
             });
-        let row = Row::new(state, &bookmark, people, work.into());
+        let row = Row::new(state, bookmark.portrait, people, work.into());
         if row.portrait != bookmark.portrait {
             bookmark.portrait = None;
             bookmark.reveal = None;
         }
         let follow = bookmark.reveal.is_some();
         let started = bookmark.portrait.is_some() || follow;
-        let task = if started {
+        // Re-read both sources on Back. Only their identities and scroll
+        // offsets survive navigation. Either response can finish first.
+        let suggestion = (bookmark.had_suggestion
+            && bookmark.portrait.is_some()
+            && !state.interface_mode.is_tenfoot())
+        .then(|| Row::new(state, None, row.people.clone(), row.work.clone()));
+        let task = if let Some(title) = &suggestion {
+            Task::batch([row.read(state, origin), title.read(state, origin)])
+        } else if started {
             row.read(state, origin)
         } else {
             let event = row.command(Action::Begin);
@@ -420,8 +619,10 @@ impl Shelf {
         self.active = Some(Visit {
             bookmark,
             row,
+            suggestion,
             started,
             follow,
+            minimum_scroll: 0.,
             opening: None,
         });
         task
@@ -446,9 +647,10 @@ pub(super) fn handles(state: &State, event: &Message) -> bool {
     let visit = state.domains.ui.state.connections.credits.active.as_ref();
     match event {
         Message::Credit(_) => true,
-        Message::Loaded(ticket, _, false) => {
-            visit.is_some_and(|v| v.row.ticket == *ticket)
-        }
+        Message::Loaded(ticket, _, false) => visit.is_some_and(|v| {
+            v.row.ticket == *ticket
+                || v.suggestion.as_ref().is_some_and(|s| s.ticket == *ticket)
+        }),
         Message::Details(ticket, _) => {
             visit.is_some_and(|v| v.opening == Some(*ticket))
         }
@@ -468,13 +670,23 @@ pub(crate) fn moved(state: &mut State) {
 
 fn reveal(
     state: &mut State,
+    suggestion: bool,
     index: usize,
     preferred: Option<iced::Vector>,
 ) -> Task<DomainMessage> {
     if state.domains.ui.state.connections.active() {
         return Task::none();
     }
-    let Some(row) = row(state).filter(|r| r.visible()) else {
+    let Some(row) = current(state)
+        .and_then(|visit| {
+            if suggestion {
+                visit.visible_suggestion(state)
+            } else {
+                Some(&visit.row)
+            }
+        })
+        .filter(|r| r.visible())
+    else {
         return Task::none();
     };
     if state.interface_mode.is_tenfoot() {
@@ -523,7 +735,19 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
         return idle();
     };
     let mark = &mut visit.bookmark;
-    let row = &mut visit.row;
+    let suggestion =
+        visit.suggestion.as_ref().is_some_and(|title| match &event {
+            Message::Credit(Event { ticket, .. })
+            | Message::Loaded(ticket, _, false) => *ticket == title.ticket,
+            Message::Details(ticket, _) => {
+                visit.opening == Some(*ticket) && title.pending.is_some()
+            }
+            _ => false,
+        });
+    let (row, other) = match &mut visit.suggestion {
+        Some(title) if suggestion => (title, Some(&mut visit.row)),
+        otherwise => (&mut visit.row, otherwise.as_mut()),
+    };
     let mut task = Task::none();
     let mut focus = None;
     let mut explore = None;
@@ -535,35 +759,32 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 && visit.started
                 && row.phase == Phase::Loading =>
         {
-            let source = row.person().map_or(
-                ConnectionNode::Work(mark.origin),
-                ConnectionNode::Person,
-            );
-            let query = ConnectionRequest::new(source);
-            row.phase = match data.filter(|d| {
-                admitted(state, d)
-                    && profile::matches(&query, d.profile.as_ref())
-            }) {
-                Some(mut d) => {
-                    row.profile = d.profile.take();
-                    if row.fill(&d, mark.origin) {
-                        Phase::Ready
-                    } else {
-                        Phase::Empty
+            row.accept(state, mark.origin, data);
+            // The saved page offset is meaningful only once the upper
+            // suggestion and the selected person have both been laid out.
+            if other.is_none_or(|r| r.phase != Phase::Loading) {
+                let target = mark.reveal.take();
+                if visit.follow {
+                    let saved_title =
+                        visit.visible_suggestion(state).filter(|_| {
+                            target.as_ref().is_some_and(|t| t.suggestion)
+                        });
+                    let title = saved_title.is_some();
+                    let destination = saved_title.unwrap_or(&visit.row);
+                    if destination.visible() {
+                        let found = target.and_then(|t| {
+                            destination
+                                .films
+                                .iter()
+                                .position(|f| f.link.media_id == t.film)
+                                .map(|index| (index, Some(t.position)))
+                        });
+                        let (index, position) = found.unwrap_or((0, None));
+                        focus = Some((title, index, position));
+                        task = destination
+                            .measure_portrait(state, visit.bookmark.origin);
                     }
                 }
-                None => Phase::Failed,
-            };
-            let target = mark.reveal.take();
-            if row.visible() && visit.follow {
-                let found = target.and_then(|(id, position)| {
-                    row.films
-                        .iter()
-                        .position(|f| f.link.media_id == id)
-                        .map(|index| (index, Some(position)))
-                });
-                focus = Some(found.unwrap_or((0, None)));
-                task = row.measure_portrait(state, mark.origin);
             }
         }
         Message::Credit(Event { ticket, action }) if ticket == row.ticket => {
@@ -577,7 +798,11 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 {
                     task = row.tick(state, start)
                 }
-                _ if panel => {}
+                Action::BandHeight(h) if h.is_finite() && h > 0. => {
+                    row.band_height = h
+                }
+                _ if panel
+                    || (suggestion && state.interface_mode.is_tenfoot()) => {}
                 Action::Hover(i, true) if i < row.films.len() => {
                     row.hovered = Some(i)
                 }
@@ -608,24 +833,13 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                         measurement.apply(state, desktop_detail_scrollable_id())
                     };
                 }
-                Action::Person(at) if row.portrait_name(at).is_none() => {}
-                Action::Person(..) | Action::Clear | Action::Retry => {
-                    match action {
-                        Action::Person(at) => mark.portrait = Some(at),
-                        Action::Clear => mark.portrait = None,
-                        _ => {}
-                    }
-                    visit.opening = None;
-                    visit.started = true;
-                    visit.follow = true;
-                    mark.reveal = None;
-                    *row = Row::new(
-                        state,
-                        mark,
-                        row.people.clone(),
-                        row.work.clone(),
-                    );
-                    task = row.read(state, mark.origin);
+                Action::Person(_)
+                | Action::Pointer(_)
+                | Action::Clear
+                | Action::Retry
+                    if !suggestion =>
+                {
+                    task = visit.select(state, action);
                 }
                 _ if visit.opening.is_some() => {}
                 Action::About if row.offset() > 0 => {
@@ -635,9 +849,12 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 Action::Focus(i) if i < row.films.len() => {
                     row.close();
                     visit.follow = true;
-                    focus = Some((i, None));
+                    focus = Some((suggestion, i, None));
                 }
                 Action::Turn(i) if i < row.films.len() => {
+                    if let Some(other) = other {
+                        other.close();
+                    }
                     let opening = row.selected(i).is_none();
                     row.turned = opening.then_some((i, Side::Details));
                     let start = Instant::now();
@@ -648,6 +865,9 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                     row.turned = Some((i, side))
                 }
                 Action::Open(i) if i < row.films.len() => {
+                    if let Some(other) = other {
+                        other.close();
+                    }
                     row.close();
                     row.failed = None;
                     let ticket = Uuid::new_v4();
@@ -692,10 +912,11 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                         .state
                         .background_shader_state
                         .scroll_offset;
-                    mark.reveal = Some((
-                        expected.media_id,
-                        iced::Vector::new(row.horizontal, y),
-                    ));
+                    mark.reveal = Some(ReturnTo {
+                        film: expected.media_id,
+                        position: iced::Vector::new(row.horizontal, y),
+                        suggestion,
+                    });
                     open = Some(route);
                 } else {
                     row.failed = Some(i)
@@ -714,8 +935,8 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     if let Some(event) = explore {
         return super::update(state, event);
     }
-    if let Some((index, position)) = focus {
-        task = Task::batch([task, reveal(state, index, position)])
+    if let Some((suggestion, index, position)) = focus {
+        task = Task::batch([task, reveal(state, suggestion, index, position)])
     }
     result(task)
 }

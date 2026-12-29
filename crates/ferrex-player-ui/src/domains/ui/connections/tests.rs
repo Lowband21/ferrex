@@ -73,6 +73,15 @@ fn route(
     expected: ConnectionRequest,
     answer: ConnectionResponse,
 ) -> ResponseRoute {
+    route_with(move |request| {
+        assert_eq!(request, &expected);
+        answer
+    })
+}
+
+fn route_with(
+    reply: impl FnOnce(&ConnectionRequest) -> ConnectionResponse + Send + 'static,
+) -> ResponseRoute {
     Box::new(move |raw| {
         assert!(
             raw.starts_with(b"POST /api/v1/discovery/connections HTTP/1.1")
@@ -80,9 +89,9 @@ fn route(
         let start = raw.windows(4).position(|b| b == b"\r\n\r\n").unwrap() + 4;
         let mut wire =
             serde_json::from_slice::<ConnectionRequest>(&raw[start..]).unwrap();
-        let mut answer = answer;
-        answer.authority = wire.expected.take().unwrap();
-        assert_eq!(wire, expected);
+        let expected = wire.expected.take().unwrap();
+        let mut answer = reply(&wire);
+        answer.authority = expected;
         for group in &mut answer.groups {
             if let Some(change) = group.interest.as_mut() {
                 change.expected = answer.authority.clone();

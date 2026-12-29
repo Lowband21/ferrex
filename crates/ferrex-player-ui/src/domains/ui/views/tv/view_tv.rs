@@ -692,7 +692,7 @@ fn view_adaptive_tv_detail(
     let sizes = &state.domains.ui.state.size_provider;
     model.show_watch_menu(state.domains.ui.state.navigation.watch_menu());
     if let Some(row) = crate::domains::ui::connections::credits::row(state) {
-        row.attach(&mut model);
+        row.attach(state, &mut model);
     }
     let plan = detail_layout_for_model(&model, state);
     let registered_rails = registered_detail_rail_adapters(

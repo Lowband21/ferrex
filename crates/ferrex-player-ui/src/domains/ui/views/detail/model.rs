@@ -26,7 +26,8 @@ pub struct DetailPageModel {
     pub actions: Vec<DetailAction>,
     pub action_context: Option<DetailActionContext>,
     pub sections: Vec<DetailSection>,
-    pub(crate) credits: Option<crate::domains::ui::connections::credits::Row>,
+    pub(crate) credits:
+        Option<crate::domains::ui::connections::credits::Desktop>,
     pub backdrop_controls: Vec<DetailBackdropControl>,
     pub empty_state: Option<DetailEmptyState>,
     pub season_selector: Option<DetailSeasonSelector>,

@@ -1,5 +1,7 @@
 //! Drive the same title through the watch bar, a cast portrait, the
 //! poster menu and Back. The transport checks each request in sequence.
+mod desktop;
+
 use super::*;
 use crate::domains::ui::views::tenfoot::detail::{
     TenFootDetailMessage as Input, update_tenfoot_detail,
@@ -455,7 +457,21 @@ async fn from_a_cast_portrait_to_a_neighboring_cover_by_keyboard() {
         }
         panic!("Missing focus transfer")
     }
-    fn enter(stage: &mut Stage, state: &State, id: Id, key: Named) -> Message {
+    fn enter(
+        stage: &mut Stage,
+        state: &mut State,
+        id: Id,
+        key: Named,
+    ) -> Message {
+        // Let the new row report its layout before delivering the next key.
+        for e in stage.wait(root(state), 16) {
+            if let DomainMessage::Ui(UiMessage::Connections(m)) = e {
+                assert!(
+                    iced_runtime::task::into_stream(update(state, m).task)
+                        .is_none()
+                );
+            }
+        }
         stage.operate(
             root(state),
             input_focus::ensure(id, input_focus::Placement::Preserve),
@@ -486,14 +502,14 @@ async fn from_a_cast_portrait_to_a_neighboring_cover_by_keyboard() {
     let mut stage = Stage::new(size.width, size.height);
     let cast = Id::from("rail-cast-cast:2:13");
     assert!(stage.find(root(&state), cast.clone()).is_some());
-    let portrait = enter(&mut stage, &state, cast, Named::Enter);
+    let portrait = enter(&mut stage, &mut state, cast, Named::Enter);
     let selected = output(update(&mut state, portrait).task).await;
     let first = focused(update(&mut state, selected).task).await;
     assert_eq!(first, row(&state).target(0));
-    let right = enter(&mut stage, &state, first, Named::ArrowRight);
+    let right = enter(&mut stage, &mut state, first, Named::ArrowRight);
     let second = focused(update(&mut state, right).task).await;
     assert_eq!(second, row(&state).target(1));
-    let turn = enter(&mut stage, &state, second, Named::ContextMenu);
+    let turn = enter(&mut stage, &mut state, second, Named::ContextMenu);
     drop(update(&mut state, turn));
     assert_eq!(row(&state).selected(1), Some(credits::Side::Details));
     assert!(row(&state).selected(0).is_none());
@@ -683,8 +699,14 @@ async fn layout(
         );
         *cache = ui.into_cache();
         for e in events {
-            if let DomainMessage::Ui(UiMessage::TenFootDetail(m)) = e {
-                stack.push(remote(state, m).task);
+            match e {
+                DomainMessage::Ui(UiMessage::TenFootDetail(m)) => {
+                    stack.push(remote(state, m).task)
+                }
+                DomainMessage::Ui(UiMessage::Connections(m)) => {
+                    stack.push(update(state, m).task)
+                }
+                _ => {}
             }
         }
         while let Some(task) = stack.pop() {
@@ -735,6 +757,19 @@ async fn layout(
     }
 }
 
+/// The desktop restores two independent reads. Accept either arrival order,
+/// but never substitute the selected person's films for the title suggestion.
+fn restored_credit() -> ResponseRoute {
+    route_with(|request| {
+        if request == &automatic() {
+            titles(false)
+        } else {
+            assert_eq!(request, &person());
+            portrait_reply(false)
+        }
+    })
+}
+
 #[tokio::test]
 #[ignore = "production title pages and focus, with software Vulkan"]
 async fn credit_in_the_full_title_page() {
@@ -770,8 +805,8 @@ async fn credit_in_the_full_title_page() {
                     ConnectionRequest::new(ConnectionNode::Work(id(FOX))),
                     hotel,
                 ),
-                route(person(), portrait_reply(false)),
-                route(automatic(), titles(false)),
+                restored_credit(),
+                restored_credit(),
             ],
         )
         .await;
@@ -950,10 +985,8 @@ async fn credit_in_the_full_title_page() {
             UiMessage::Shell(UiShellMessage::NavigateBack),
         );
         assert_eq!(state.domains.ui.state.navigation.caller(), parent);
-        let restored = output(back.task).await;
-        let task = update(&mut state, restored).task;
         cache = Cache::default();
-        layout(&mut state, &mut renderer, &mut cache, task).await;
+        layout(&mut state, &mut renderer, &mut cache, back.task).await;
         assert_eq!(row(&state).person(), Some(PERSON));
         assert!(row(&state).selected(0).is_none());
         if !mode.is_tenfoot() {
@@ -972,8 +1005,7 @@ async fn credit_in_the_full_title_page() {
         }
         shoot(&state, &mut renderer, &mut cache, "back");
         let clear = row(&state).press(2);
-        let reset = output(update(&mut state, clear).task).await;
-        let task = update(&mut state, reset).task;
+        let task = update(&mut state, clear).task;
         layout(&mut state, &mut renderer, &mut cache, task).await;
         assert_eq!(row(&state).title, "Wes Anderson");
         shoot(&state, &mut renderer, &mut cache, "clear");

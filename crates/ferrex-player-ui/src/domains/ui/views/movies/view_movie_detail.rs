@@ -237,7 +237,7 @@ fn build_movie_detail_model(
     }
 
     if let Some(row) = credits {
-        row.attach(&mut model);
+        row.attach(state, &mut model);
     }
     model
 }

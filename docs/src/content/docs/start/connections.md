@@ -35,7 +35,9 @@ Open **Details**. Near **Play**, below the synopsis and any episode controls, yo
 
 Choose a portrait in **Cast**, **Guest cast** or **Crew** to see that person’s other work. A ring marks your choice. Follow the line below their name to the films. If someone appears in two roles, the films appear under the portrait you chose. A job beside a film tells you what the person did on that film.
 
-Choose a poster to open its **Details**. **Back** returns to the selected person and film if you still have access. On TV, **Up** takes you from a film to the portraits and **Down** returns to the films. Choose the same portrait again or use **Clear selection** to restore the opening suggestion.
+On desktop, clicking a portrait keeps the page in place. Scroll down to see the films if they’re below the window. With a keyboard, focus the portrait and press **Enter** to move straight to the films. The suggestion near **Play** stays available.
+
+Choose a poster to open its **Details**. **Back** returns to the selected person and film if you still have access. On TV, **Up** takes you from a film to the portraits and **Down** returns to the films. Choose the same portrait again or use **Clear selection** to close that person’s credits.
 
 ### Read about someone
 

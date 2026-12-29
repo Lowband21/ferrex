@@ -1,5 +1,5 @@
-//! A suggestion sits near Play until a person is chosen. Their portrait,
-//! name, profile and films then share a single section.
+//! The title suggestion stays by Play. A separate film strip opens
+//! beneath the selected portrait without changing the row above it.
 use super::*;
 use crate::{
     domains::ui::{
@@ -31,6 +31,11 @@ fn label(
 ) -> iced::widget::Text<'static> {
     text(copy.into())
         .size(size)
+        // Use whole logical pixels like the scroller. Replacing a row of
+        // credits must not leave the next portrait on a half-pixel boundary.
+        .line_height(iced::advanced::text::LineHeight::Absolute(iced::Pixels(
+            (size * 1.3).round(),
+        )))
         .font(Kit::font(weight))
         .color(ink)
         .shaping(text::Shaping::Advanced)
@@ -98,6 +103,47 @@ pub(crate) fn band<'a>(
     column![seam(), inner, seam()].width(Length::Fill).into()
 }
 
+fn art_aspect(film: &Film) -> f32 {
+    if matches!(film.link.media_id, MediaID::Episode(_)) {
+        16. / 9.
+    } else {
+        2. / 3.
+    }
+}
+
+// Every complete prefix gives one possible height for the strip. Choose
+// the one nearest the usual size, accounting for wide episode stills.
+// Prefer to fit all the titles if it only takes a small reduction.
+fn strip_height(films: &[Film], inside: f32, gap: f32, s: f32) -> f32 {
+    let normal = if films.iter().all(|f| art_aspect(f) > 1.) {
+        180.
+    } else {
+        213.
+    } * s;
+    let widest = films.iter().map(art_aspect).fold(0., f32::max);
+    let limit = inside / widest;
+    let mut height = normal.min(limit);
+    let mut distance = f32::MAX;
+    let mut units = 0.;
+    for (i, film) in films.iter().enumerate() {
+        units += art_aspect(film);
+        let room = inside - i as f32 * gap;
+        let fit = room / units;
+        if i + 1 == films.len() && fit >= normal * 0.9 {
+            return normal.min(fit).floor();
+        }
+        let change = (room - normal * units).abs();
+        if fit <= limit
+            && (0.84 * normal..=1.2 * normal).contains(&fit)
+            && change < distance
+        {
+            height = fit;
+            distance = change;
+        }
+    }
+    height.floor().max(1.)
+}
+
 pub(crate) fn rail(
     credit: &Row,
     plan: &DetailLayoutPlan,
@@ -146,7 +192,9 @@ pub(crate) fn rail(
             word::soft(),
         ));
     }
-    if let Some(status) = credit.status() {
+    if credit.films.is_empty()
+        && let Some(status) = credit.status()
+    {
         evidence =
             evidence.push(label(status, 14. * s, Weight::Normal, word::soft()));
     }
@@ -174,6 +222,14 @@ pub(crate) fn rail(
         }
         for i in credit.films.len()..credit.len() {
             let msg = UiMessage::from(credit.press(i));
+            let click = if credit.retry() && i == 0 {
+                credit
+                    .portrait
+                    .map(|p| credit.command(Action::Pointer(p)).into())
+                    .unwrap_or_else(|| msg.clone())
+            } else {
+                msg.clone()
+            };
             let action = button(label(
                 credit.action_label(i),
                 14. * s,
@@ -182,7 +238,7 @@ pub(crate) fn rail(
             ))
             .style(button::text)
             .padding([10. * s, 4. * s])
-            .on_press(msg.clone());
+            .on_press(click);
             actions = actions.push(keyboard_action_with_id(
                 action,
                 msg,
@@ -202,74 +258,65 @@ pub(crate) fn rail(
         evidence.into()
     };
 
-    let single = credit.films.len() == 1;
-    let pair = credit.person().is_some() && credit.films.len() == 2;
-    let body: Element<'static, UiMessage> = if credit.films.is_empty() {
+    let count = credit.films.len();
+    let has_stills = credit
+        .films
+        .iter()
+        .any(|f| matches!(f.link.media_id, MediaID::Episode(_)));
+    let pair = credit.person().is_some() && count == 2 && !has_stills;
+    let body: Element<'static, UiMessage> = if count == 0 {
         heading
     } else if pair && available < 640. * s {
         let poster = (available * 0.32).clamp(68. * s, 108. * s);
-        let unit = |i: usize| {
-            if matches!(credit.films[i].link.media_id, MediaID::Episode(_)) {
-                (available * 0.38).min(148. * s)
-            } else if i == 0 {
-                poster
-            } else {
-                0.84 * poster
-            }
-        };
         column![
             heading,
-            film_cell(credit, 0, unit(0), available, s),
+            film_cell(credit, 0, poster, available, s),
             line(Length::Fill, 1., word::soft().scale_alpha(0.23)),
-            film_cell(credit, 1, unit(1), available, s)
+            film_cell(credit, 1, poster, available, s)
         ]
         .spacing(12. * s)
         .into()
     } else {
         let gap = 18. * s;
-        let poster = if single {
-            128. * s
+        let inside = (available - 8. * s).max(1.);
+        // A row has one artwork height. A wide episode still uses more
+        // horizontal space, so that neither image needs to be cropped.
+        let height = if count == 1 && has_stills {
+            (135. * s).min(inside * 9. / 16.)
+        } else if count == 1 {
+            192. * s
         } else if pair {
-            (available * 0.145).clamp(102. * s, 144. * s)
-        } else if credit.films.len() == 2 {
-            ((available - gap - 8. * s) / 2.).clamp(120. * s, 152. * s)
+            (available * 0.21).clamp(153. * s, 216. * s)
+        } else if count == 2 && !has_stills {
+            ((inside - gap) * 0.75).clamp(180. * s, 228. * s)
         } else {
-            142. * s
+            strip_height(&credit.films, inside, gap, s)
         };
         let mut strip = Strip::new()
             .spacing(gap)
             .padding(4. * s)
-            .align_y(Alignment::Center);
+            .align_y(Alignment::Start);
+        let mut extent = 0.;
         for (index, film) in credit.films.iter().enumerate() {
-            let still = matches!(film.link.media_id, MediaID::Episode(_));
-            let unit = if still {
-                (poster * 1.6).min(available * 0.4).min(if pair {
-                    available * 0.23
-                } else {
-                    available
-                })
-            } else if pair && index == 1 {
-                0.86 * poster
-            } else {
-                poster.min((available - 8. * s).max(1.))
-            };
-            let beside = single && available - unit >= 162. * s;
+            let unit = (height * art_aspect(film)).min(inside);
             let size = if pair {
-                (available - 2. * gap - 10. * s)
-                    * if index == 0 { 0.54 } else { 0.46 }
-            } else if beside {
-                (available - 8. * s).min(unit + 370. * s)
+                (inside - 2. * gap - s) * 0.5
+            } else if count == 1 && inside - unit >= 162. * s {
+                inside.min(unit + 370. * s)
             } else {
                 unit
             };
             if index == 1 && pair {
-                strip = strip.push(line(
-                    s,
-                    poster * 1.35,
-                    word::soft().scale_alpha(0.32),
-                ));
+                strip =
+                    strip.push(line(s, height, word::soft().scale_alpha(0.25)));
             }
+            extent += size + if index == 0 { 0. } else { gap };
             strip = strip.push(film_cell(credit, index, unit, size, s));
+        }
+        // An overlay scrollbar must never run through a job or focus ring.
+        if !pair && extent > inside {
+            strip =
+                strip.padding(iced::Padding::new(4. * s).bottom(4. * s + 12.));
         }
         let ticket = credit.ticket;
         let list = scrollable(strip)
@@ -298,10 +345,169 @@ pub(crate) fn rail(
                 .into()
         }
     };
-    container(band(body, s, inset))
+    let band = container(band(body, s, inset))
         .id(credit.bounds())
         .width(Length::Fill)
+        .into();
+    if credit.person().is_none() {
+        return band;
+    }
+    let ticket = credit.ticket;
+    crate::domains::ui::views::tenfoot::components::measure::observe_height(
+        band,
+        ticket.to_string(),
+        0.,
+        move |height| {
+            Some(
+                Message::Credit(Event {
+                    ticket,
+                    action: Action::BandHeight(height),
+                })
+                .into(),
+            )
+        },
+    )
+}
+
+fn film_face(
+    credit: &Row,
+    index: usize,
+    width: f32,
+    height: f32,
+    s: f32,
+) -> Element<'static, UiMessage> {
+    let cover = art::poster(credit, index, width, height, s, false);
+    let mut face = stack![cover];
+    if credit.selected(index).is_some() {
+        return face.into();
+    }
+
+    let pending = credit.pending == Some(index);
+    if pending || credit.failed == Some(index) {
+        // Keep feedback on the pressed film, away from its menu. Inserting a
+        // status line above the strip would move every poster under the mouse.
+        let info = if pending {
+            "Opening…"
+        } else {
+            "Couldn’t open"
+        };
+        let banner =
+            container(label(info, 13. * s, Weight::Semibold, word::text()))
+                .padding(7. * s)
+                .center_x(width)
+                .style(|_| {
+                    container::Style::default()
+                        .background(tone::panel().scale_alpha(0.94))
+                });
+        face = face.push(banner);
+    }
+    if !pending && credit.hovered == Some(index) {
+        let sign = on_picture(
+            &Kit::new(s),
+            lucide_icons::Icon::Ellipsis,
+            "Title actions",
+        );
+        let menu = button(sign)
+            .padding(0)
+            .on_press(credit.turn(index).into())
+            .style(crate::domains::ui::theme::Button::MediaCard.style());
+        face =
+            face.push(container(menu).align_right(width).align_bottom(height));
+    }
+    face.into()
+}
+
+fn film_caption(
+    credit: &Row,
+    index: usize,
+    width: f32,
+    beside: bool,
+    s: f32,
+) -> Element<'static, UiMessage> {
+    use crate::domains::ui::views::library_surface::card_text::{
+        Treatment, bounded_text, styled,
+    };
+    let film = &credit.films[index];
+    let mut copy = column![].spacing(4. * s).width(Length::Fill);
+    let paired = beside && credit.films.len() == 2;
+    if beside && !paired {
+        copy = copy.push(label(
+            &film.title,
+            21. * s,
+            Weight::Semibold,
+            word::text(),
+        ));
+    } else {
+        // In the two-film layout align the ends of the names next to the
+        // posters. In a longer strip start every name just below the art.
+        let size = if paired { 21. * s } else { 16. * s };
+        let title = styled(
+            None,
+            film.title.clone(),
+            size,
+            2,
+            word::text(),
+            Treatment::Heading,
+        );
+        let title = if paired {
+            container(title).align_bottom(51. * s)
+        } else {
+            container(title).height(40. * s)
+        };
+        copy = copy.push(title);
+    }
+    if credit.films.iter().any(|f| !f.timing.is_empty()) {
+        let timing =
+            bounded_text(None, film.timing.clone(), 14. * s, 1, word::soft());
+        copy = copy.push(container(timing).height(18. * s));
+    }
+    if let Some(job) = &film.job {
+        copy = copy.push(label(job, 14. * s, Weight::Medium, art::signal()));
+    } else if paired && credit.films.iter().any(|f| f.job.is_some()) {
+        copy = copy.push(Space::new().height((18.2 * s).round()));
+    }
+    if beside {
+        copy = copy.push(Space::new().height(5. * s)).push(label(
+            "Details  ›",
+            15. * s,
+            Weight::Semibold,
+            art::signal(),
+        ));
+    }
+    let caption = button(copy)
+        .on_press(credit.command(Action::Open(index)).into())
+        .style(|_, _| button::Style {
+            background: None,
+            ..Default::default()
+        })
+        .padding(0)
+        .width(Length::Fill);
+
+    // Offer full text on a constrained caption. Keep the picture clear
+    // when the pointer is over the poster or its actions.
+    let size = if beside { 21. * s } else { 16. * s };
+    if (!beside || paired)
+        && crate::common::ui_utils::label_width(
+            &film.title,
+            size,
+            Kit::font(Weight::Semibold),
+        ) > width
+    {
+        let hint = column![
+            label(&film.title, 15. * s, Weight::Semibold, word::text()),
+            label(&film.timing, 14. * s, Weight::Normal, word::soft()),
+        ]
+        .max_width(340. * s);
+        crate::domains::ui::views::components::primitives::hint_tooltip(
+            caption,
+            hint,
+            iced::widget::tooltip::Position::Top,
+            s,
+        )
         .into()
+    } else {
+        caption.into()
+    }
 }
 
 fn film_cell(
@@ -313,69 +519,17 @@ fn film_cell(
 ) -> Element<'static, UiMessage> {
     let film = &credit.films[index];
     let still = matches!(film.link.media_id, MediaID::Episode(_));
-    let height = width * if still { 9. / 16. } else { 1.5 };
+    let height = width / art_aspect(film);
     let beside = cell > width;
     let turn = UiMessage::from(credit.turn(index));
-    let open = UiMessage::from(credit.command(Action::Open(index)));
     let next = UiMessage::from(credit.press(index));
-    let cover = art::poster(credit, index, width, height, s, false);
-    let face: Element<'static, UiMessage> =
-        if credit.selected(index).is_none() && credit.hovered == Some(index) {
-            // Reveal the same three dots as Browse on entering the poster, so
-            // nobody has to hunt for the exact corner before it becomes visible.
-            let sign = on_picture(
-                &Kit::new(s),
-                lucide_icons::Icon::Ellipsis,
-                "Title actions",
-            );
-            let menu = button(sign)
-                .padding(0)
-                .on_press(turn.clone())
-                .style(crate::domains::ui::theme::Button::MediaCard.style());
-            stack![
-                cover,
-                container(menu).align_right(width).align_bottom(height)
-            ]
-            .into()
-        } else {
-            cover
-        };
-
-    let mut copy = column![label(
-        &film.title,
-        if beside { 21. * s } else { 16. * s },
-        Weight::Semibold,
-        word::text()
-    )]
-    .spacing(4. * s)
-    .width(Length::Fill);
-    if !film.timing.is_empty() {
-        copy = copy.push(label(
-            &film.timing,
-            14. * s,
-            Weight::Normal,
-            word::soft(),
-        ));
-    }
-    if let Some(job) = &film.job {
-        copy = copy.push(label(job, 14. * s, Weight::Medium, art::signal()));
-    }
-    if beside {
-        copy = copy.push(Space::new().height(5. * s)).push(label(
-            "Details  ›",
-            15. * s,
-            Weight::Semibold,
-            art::signal(),
-        ));
-    }
-    let caption = button(copy)
-        .on_press(open)
-        .style(|_, _| button::Style {
-            background: None,
-            ..Default::default()
-        })
-        .padding(0)
-        .width(Length::Fill);
+    let face = film_face(credit, index, width, height, s);
+    let text_width = if beside {
+        (cell - width - 18. * s).max(1.)
+    } else {
+        cell
+    };
+    let caption = film_caption(credit, index, text_width, beside, s);
     let content: Element<'static, UiMessage> = if beside {
         row![face, caption]
             .align_y(Alignment::Center)

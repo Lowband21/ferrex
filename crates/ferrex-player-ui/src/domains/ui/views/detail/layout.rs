@@ -1001,7 +1001,7 @@ fn rail_variant_metrics(
         .clamp(72.0 * scale, 180.0 * scale)
         .min(profile_card_width);
     let profile_art_height = profile_art_width / POSTER_ASPECT;
-    let profile = detail_rail_metrics(
+    let mut profile = detail_rail_metrics(
         DetailRailCardVariant::Profile,
         profile_art_width,
         profile_art_height,
@@ -1013,6 +1013,12 @@ fn rail_variant_metrics(
         overscan,
         visible_rows,
     );
+
+    if composition != DetailComposition::TenFoot {
+        // The line under a selected portrait occupies this space. Never
+        // change the carousel or the hit area when its selection changes.
+        profile.scroll_height += 16. * scale;
+    }
 
     DetailRailVariantMetrics {
         profile,

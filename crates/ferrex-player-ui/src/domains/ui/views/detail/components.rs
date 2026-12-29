@@ -477,13 +477,13 @@ pub fn view_detail_stage_with_registered_rails(
                     ));
                 }
             }
-            // Keep the same child for each horizontal scroller as the
-            // suggestion moves. That preserves its offset on selection.
+            // Keep the suggestion and each carousel in its own slot.
+            // Selecting a portrait adds content only below its row.
             let mut people = Column::new().width(Length::Fill);
             let mut opening = Column::new().width(Length::Fill);
-            if credit.visible() && credit.person().is_none() {
+            if let Some(title) = credit.title.as_deref() {
                 opening = opening
-                    .push(stage::rail(credit, plan, sizes))
+                    .push(stage::rail(title, plan, sizes))
                     .push(Space::new().height(plan.section_grid.gap));
             }
             people = people.push(opening);
@@ -496,17 +496,20 @@ pub fn view_detail_stage_with_registered_rails(
                         sizes,
                         registered_rails
                     )];
-                    let chosen = cast.members.iter().any(|m| m.selected);
-                    if chosen {
-                        group = group.push(stage::rail(credit, plan, sizes));
+                    let chosen = credit
+                        .person
+                        .as_deref()
+                        .filter(|_| cast.members.iter().any(|m| m.selected));
+                    if let Some(person) = chosen {
+                        group = group.push(stage::rail(person, plan, sizes));
                     }
                     if !first {
                         people = people
                             .push(Space::new().height(plan.section_grid.gap));
                     }
                     let mut pair = container(group).width(Length::Fill);
-                    if chosen {
-                        pair = pair.id(credit.pair())
+                    if let Some(person) = chosen {
+                        pair = pair.id(person.pair())
                     }
                     people = people.push(pair);
                     first = false;
@@ -553,8 +556,9 @@ pub fn view_detail_stage_with_registered_rails(
     let field: Element<'static, UiMessage> = if cinematic {
         // Even a page with very little metadata needs the full height of
         // its backdrop. A vertical scrollable gives its child no minimum.
+        let anchor = model.credits.as_ref().map_or(0., |c| c.minimum_scroll);
         let minimum =
-            (plan.available_height - 2. * plan.page_padding_y).max(0.);
+            (plan.available_height + anchor - 2. * plan.page_padding_y).max(0.);
         container(row![Space::new().width(0.).height(minimum), body])
             .max_width(plan.content_width)
             .into()
@@ -3029,12 +3033,6 @@ fn deck_metrics(
         m.card_height -= saved;
         m.scroll_height -= saved;
     }
-    if plan.composition != DetailComposition::TenFoot
-        && rail.card_variant == DetailRailCardVariant::Profile
-        && rail.items.iter().any(|item| item.selected)
-    {
-        m.scroll_height += 16. * plan.scale;
-    }
     m
 }
 
@@ -3063,6 +3061,26 @@ fn rail_art_corner(metrics: DetailRailMetrics) -> f32 {
         return metrics.art_width * 0.5;
     }
     picture::corner(Size::new(metrics.art_width, metrics.art_height))
+}
+
+fn artwork_edge(
+    metrics: DetailRailMetrics,
+    width: f32,
+    color: Color,
+) -> Element<'static, UiMessage> {
+    let corner = rail_art_corner(metrics);
+    container(Space::new())
+        .width(metrics.art_width)
+        .height(metrics.art_height)
+        .style(move |_| container::Style {
+            border: Border {
+                color,
+                width,
+                radius: corner.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn media_rail_item_meta(item: &DetailMediaRailItem) -> Option<String> {
@@ -3162,50 +3180,72 @@ fn media_rail_card_content(
         },
     );
 
-    let image: Element<'static, UiMessage> =
-        if !desktop && let Some((label, play)) = &item.on_play {
-            iced::widget::stack![
-                image,
-                container(
-                    button(text(label.clone()).size(sizes.font.small))
-                        .padding(sizes.spacing.sm)
-                        .on_press(play.clone())
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_right(Length::Fill)
-                .align_bottom(Length::Fill)
-            ]
-            .into()
-        } else if desktop && item.selected {
-            // Mark the selected artwork itself. A border around the whole
-            // card would run through the caption and progress track.
-            let width = sizes.scale(2.);
-            let corner = rail_art_corner(metrics);
-            let color = theme::design_accent();
-            iced::widget::stack![
-                image,
-                container(Space::new())
-                    .width(metrics.art_width)
-                    .height(metrics.art_height)
-                    .style(move |_| container::Style {
-                        border: Border {
-                            color,
-                            width,
-                            radius: corner.into(),
-                        },
-                        ..Default::default()
-                    })
-            ]
-            .into()
+    let image: Element<'static, UiMessage> = if !desktop
+        && let Some((label, play)) = &item.on_play
+    {
+        iced::widget::stack![
+            image,
+            container(
+                button(text(label.clone()).size(sizes.font.small))
+                    .padding(sizes.spacing.sm)
+                    .on_press(play.clone())
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill)
+        ]
+        .into()
+    } else if desktop
+        && (item.selected
+            || rail.card_variant == DetailRailCardVariant::Profile)
+    {
+        // Keep the same image widget when selection changes, including
+        // the portrait's in-flight texture and its hover target.
+        let color = if item.selected {
+            theme::design_accent()
         } else {
-            image
+            Color::TRANSPARENT
         };
+        let mut cover = iced::widget::stack![
+            image,
+            artwork_edge(metrics, sizes.scale(2.), color)
+        ];
+        if item.selected && rail.card_variant == DetailRailCardVariant::Profile
+        {
+            // Point to the newly opened films even if the bottom of the
+            // window cuts through the portrait row.
+            let s = plan.scale;
+            let dot = container(
+                icon_text_with_size(Icon::ChevronDown, 16. * s)
+                    .color(tone::canvas()),
+            )
+            .center_x(24. * s)
+            .center_y(24. * s)
+            .style(move |_| container::Style {
+                background: Some(color.into()),
+                border: Border {
+                    color: tone::canvas(),
+                    width: 2. * s,
+                    radius: (12. * s).into(),
+                },
+                ..Default::default()
+            });
+            cover = cover.push(
+                container(dot)
+                    .align_right(metrics.art_width)
+                    .align_bottom(metrics.art_height)
+                    .padding(3. * s),
+            );
+        }
+        cover.into()
+    } else {
+        image
+    };
     let title_style = plan.typography.rail_title;
     let subtitle_style = plan.typography.rail_subtitle;
-    let chosen_portrait = desktop
-        && item.selected
-        && rail.card_variant == DetailRailCardVariant::Profile;
+    let portrait =
+        desktop && rail.card_variant == DetailRailCardVariant::Profile;
     let mut content = Column::new()
         .spacing(if uses_shader_text {
             0.0
@@ -3213,7 +3253,7 @@ fn media_rail_card_content(
             sizes.spacing.xs
         })
         .width(Length::Fixed(metrics.card_width))
-        .height(if native_caption.is_some() || chosen_portrait {
+        .height(if native_caption.is_some() || portrait {
             Length::Shrink
         } else {
             Length::Fixed(metrics.card_height)
@@ -3250,13 +3290,32 @@ fn media_rail_card_content(
         content = content
             .push(container(captions).id(caption_id).width(Length::Fill));
     } else if desktop {
+        use crate::domains::ui::views::library_surface::card_text::bounded_text;
+        let scale = plan.scale;
+        let ink = if portrait && item.selected {
+            theme::design_accent()
+        } else {
+            word::text()
+        };
+        let name = bounded_text(None, item.title.clone(), 15. * scale, 2, ink);
+        // In a strip of episodes or seasons, keep metadata and progress on
+        // shared baselines even if only one title needs the second line.
+        let title = if portrait {
+            name
+        } else {
+            container(name).height(36. * scale).into()
+        };
+        let detail = bounded_text(
+            None,
+            meta.unwrap_or_default(),
+            13. * scale,
+            1,
+            word::soft(),
+        );
         content = content.push(
-            crate::domains::ui::views::library_surface::card_text::caption(
-                None,
-                item.title.clone(),
-                meta.unwrap_or_default(),
-                plan.scale,
-            ),
+            column![title, detail]
+                .spacing(2. * scale)
+                .width(Length::Fill),
         );
     } else if !uses_shader_text {
         content = content
@@ -3283,23 +3342,37 @@ fn media_rail_card_content(
                 .girth(3),
         );
     }
-    if chosen_portrait {
+    if portrait {
         // Use the remaining height after the actual caption, including
         // the space reserved for a second name line and the scrollbar.
         // The connector scrolls and clips with its portrait.
         use crate::domains::ui::connections::credits::{
             SELECTED_PERSON, stage,
         };
-        container(
-            column![
-                content,
-                stage::stem(plan.scale, metrics.art_width, Length::Fill)
-            ]
+        let mut tile = column![content]
             .spacing(sizes.spacing.xs)
-            .height(metrics.scroll_height),
-        )
-        .id(SELECTED_PERSON)
-        .into()
+            .height(metrics.scroll_height);
+        if item.selected {
+            // A horizontal scrollbar is drawn over the bottom of its row.
+            // Keep the dot clear of it, including at larger text sizes.
+            let span = metrics.stride * rail.items.len() as f32 - metrics.gap;
+            if metrics.scrollbar_policy != DetailRailScrollbarPolicy::Hidden
+                && span > plan.content_width
+            {
+                tile = tile.padding(iced::Padding::new(0.).bottom(14.));
+            }
+            tile = tile.push(stage::stem(
+                plan.scale,
+                metrics.art_width,
+                Length::Fill,
+            ));
+        }
+        let tile = container(tile);
+        if item.selected {
+            tile.id(SELECTED_PERSON).into()
+        } else {
+            tile.into()
+        }
     } else if !desktop && item.selected {
         container(content)
             .style(|_| container::Style {
@@ -3331,13 +3404,37 @@ fn view_media_rail_item(
     let card = if rail.activation_policy.allows_item_activation()
         && let Some(message) = &item.on_press
     {
-        let target = button(content)
-            .padding(0)
-            .style(detail_rail_card_button_style(desktop))
-            .on_press(message.clone());
+        let profile =
+            desktop && rail.card_variant == DetailRailCardVariant::Profile;
+        let click = if profile {
+            crate::domains::ui::connections::credits::pointer_action(
+                message.clone(),
+            )
+        } else {
+            message.clone()
+        };
+        let target = button(content).padding(0).on_press(click);
         if !desktop {
-            return target.into();
+            return target.style(detail_rail_card_button_style(false)).into();
         }
+        let target: Element<'static, UiMessage> = if profile {
+            // The whole caption stays clickable. Only the portrait responds
+            // visually, without a grey block over the empty carousel stride.
+            let ink = if item.selected {
+                Color::TRANSPARENT
+            } else {
+                word::text().scale_alpha(0.72)
+            };
+            iced::widget::hover(
+                target.style(|_, _| button::Style {
+                    background: None,
+                    ..Default::default()
+                }),
+                artwork_edge(metrics, sizes.scale(1.5), ink),
+            )
+        } else {
+            target.style(detail_rail_card_button_style(true)).into()
+        };
         media_card(
             target,
             message.clone(),
@@ -4527,6 +4624,42 @@ mod tests {
                 "{name} left a gap between the cast and the films at {card:?}",
             );
         }
+    }
+
+    #[test]
+    fn a_wrapped_episode_title_keeps_its_metadata_aligned_with_a_short_one() {
+        let DetailSection::RelationshipRail(mut rail) = rail_section(2) else {
+            unreachable!()
+        };
+        rail.items[0].title = "Pilot".into();
+        rail.items[1].title =
+            "The Extremely Unusual Case of the Missing Episode".into();
+        rail.items[0].subtitle = Some("S1 E1".into());
+        rail.items[1].subtitle = Some("S1 E2".into());
+        let rail = rail.to_media_rail();
+        let plan = layout_plan();
+        let sizes = test_sizes();
+        let metrics = deck_metrics(&rail, &plan);
+        let card = |i: usize| {
+            view_media_rail_item(
+                &rail,
+                &rail.items[i],
+                metrics,
+                &plan,
+                &sizes,
+                Priority::Visible,
+            )
+        };
+        let strip: Element<'static, UiMessage> = row![card(0), card(1)].into();
+        let mut ui = iced_test::Simulator::new(strip);
+        let first = ui.find("S1 E1").unwrap().visible_bounds().unwrap();
+        let second = ui.find("S1 E2").unwrap().visible_bounds().unwrap();
+        assert!(second.x > first.x);
+        assert_eq!(first.y, second.y);
+        assert!(
+            first.height >= 13.
+                && first.y + first.height <= metrics.card_height
+        );
     }
 
     #[test]

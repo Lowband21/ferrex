@@ -19,6 +19,17 @@ pub(super) struct Portrait {
     pub index: usize,
 }
 
+impl Portrait {
+    pub(super) fn above(self, next: Self) -> bool {
+        use SectionKind::{Cast, Crew, GuestCast};
+        // Same order as the sections in attach().
+        matches!(
+            (self.kind, next.kind),
+            (GuestCast, Cast | Crew) | (Cast, Crew)
+        )
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Person {
     index: usize,
@@ -248,8 +259,29 @@ impl Row {
 
     /// Movie Details already has a registered, virtualized cast row. Keep
     /// that ordering and add separate rows for the other available roles.
-    pub(crate) fn attach(&self, model: &mut DetailPageModel) {
-        model.credits = Some(self.clone());
+    pub(crate) fn attach(&self, state: &State, model: &mut DetailPageModel) {
+        let visit = current(state);
+        let selected = self.person().is_some();
+        let title = if selected {
+            visit.and_then(|v| v.visible_suggestion(state))
+        } else {
+            self.visible().then_some(self)
+        };
+        model.credits = Some(Desktop {
+            title: title.map(|r| Box::new(r.clone())),
+            person: selected.then(|| Box::new(self.clone())),
+            // Give back any extra space at the foot as the viewer scrolls up.
+            minimum_scroll: visit.map_or(0., |v| {
+                v.minimum_scroll.min(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .background_shader_state
+                        .scroll_offset,
+                )
+            }),
+        });
         for (kind, label) in [
             (SectionKind::GuestCast, "Guest cast"),
             (SectionKind::Cast, "Cast"),
