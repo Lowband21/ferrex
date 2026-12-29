@@ -238,6 +238,67 @@ internal class PhonePosterConnectionsTest {
     }
 
     @Test
+    @Config(sdk = [35])
+    fun cursorCanBeGrabbedInsideTheGridAtTheTopMiddleAndBottom() {
+        for (mode in PhoneLibraryViewMode.entries) {
+            grid(mode, grouped = BrowseSortField.ReleaseDate, headerName = "Films").use { screen ->
+                fun node(tag: String) = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                fun year() = node("library-group-cursor").config[SemanticsProperties.StateDescription].take(4)
+                val rail = node("library-group-cursor").boundsInRoot
+                // This xxhdpi phone has three pixels per dp. Press well
+                // inside the rightmost card, clear of the system back gesture.
+                val x = screen.width - 45 * 3f
+                fun touch(action: Int, y: Float, at: Float = x) {
+                    screen.touch(action, at, y)
+                    screen.advanceFrames(4)
+                }
+                fun release(y: Float, at: Float) {
+                    touch(ACTION_UP, y, at)
+                    screen.advanceFrames(100)
+                    assertNull(screen.says("library-group-4"))
+                }
+                fun checkBackGesture(grabY: Float, freeY: Float) {
+                    val reserved = screen.gestureExclusions()
+                    assertTrue("Grip missing from $reserved", reserved.any { it.contains(x.toInt(), grabY.toInt()) })
+                    assertFalse("Back blocked outside the grip by $reserved", reserved.any {
+                        it.contains(screen.width - 4, freeY.toInt())
+                    })
+                }
+                val top = rail.top + 52 * 3
+                checkBackGesture(top, rail.center.y)
+                touch(ACTION_DOWN, top)
+                assertNotNull(screen.says("library-group-0"))
+                assertEquals("2019", year())
+                // Move left across the grid. Repositioning the grip after
+                // every frame must not disturb the held finger's offset.
+                val middle = rail.center.y + 38 * 3
+                for (step in 1..5) touch(ACTION_MOVE, top + (middle - top) * step / 5, x - step * 130)
+                assertEquals("2014", year())
+                release(middle, x - 650)
+
+                checkBackGesture(rail.center.y, top)
+                touch(ACTION_DOWN, rail.center.y + 26 * 3)
+                assertNotNull(screen.says("library-group-4"))
+                assertEquals("2014", year())
+                touch(ACTION_MOVE, rail.bottom - 1)
+                assertEquals("1979", year())
+                release(rail.bottom - 1, x)
+                val button = node("phone-back-to-top").boundsInRoot
+                assertTrue("Need room to grab the last stop beside $button", button.right < x)
+                checkBackGesture(button.center.y, rail.center.y)
+                touch(ACTION_DOWN, button.center.y)
+                assertNotNull(screen.says("library-group-8"))
+                assertEquals("1979", year())
+                touch(ACTION_MOVE, rail.top + 1)
+                assertEquals("2019", year())
+                touch(ACTION_UP, rail.top + 1)
+                assertTrue(commands.isEmpty())
+                assertFalse(selection.active)
+            }
+        }
+    }
+
+    @Test
     fun cursorSkipsATooLongGroupInANarrowHeader() {
         grid(PhoneLibraryViewMode.Wide, width = 960, grouped = BrowseSortField.Runtime,
             headerName = "Feature films and short subjects").use { screen ->

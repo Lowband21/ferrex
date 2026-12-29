@@ -129,6 +129,9 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     private var downTime = 0L
 
+    @androidx.annotation.RequiresApi(29)
+    fun gestureExclusions() = views(root).flatMap { it.systemGestureExclusionRects }
+
     /** One physical pointer stream through the actual window and scroll containers. */
     fun touch(action: Int, x: Float, y: Float) {
         val time = android.os.SystemClock.uptimeMillis()

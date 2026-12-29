@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -161,6 +162,9 @@ internal fun Modifier.librarySweep(underline: Boolean = false): Modifier {
     }
 }
 
+internal val LibraryGripWidth = 48.dp
+private val GripHeight = 56.dp
+
 private data class Position(val first: Int, val step: Int, val end: Boolean, val moving: Boolean)
 
 @Composable
@@ -269,26 +273,40 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
         } else {
             PhoneCursorThumb(cursor, y, scale, fraction, jump)
         }
-        val pointer = if (tv) Modifier else Modifier.pointerInput(cursor) {
+        val height = constraints.maxHeight
+        val gripTop = (y - GripHeight / 2).coerceIn(0.dp, (maxHeight - GripHeight).coerceAtLeast(0.dp))
+        val currentTop by rememberUpdatedState(gripTop)
+        fun touch(grip: Boolean): Modifier = Modifier.pointerInput(cursor, height) {
+            val margin = 14.dp.toPx()
+            val travel = (height - 2 * margin).coerceAtLeast(1f)
             awaitEachGesture {
                 val down = awaitFirstDown()
-                val margin = 14.dp.toPx()
-                val track = (size.height - 2 * margin).coerceAtLeast(1f)
-                fun seek(y: Float, begin: Boolean = false) {
-                    val at = ((y - margin) / track).coerceIn(0f, 1f)
+                if (cursor.dragging) return@awaitEachGesture
+                val press = down.position.y + if (grip) currentTop.roundToPx() else 0
+                val start = if (grip) margin + travel * (cursor.stop.toFloat() / maxOf(groups.lastStop, 1)) else press
+                fun seek(position: Float, begin: Boolean = false) {
+                    val at = ((position - margin) / travel).coerceIn(0f, 1f)
                     dragFraction = at
                     val target = groups.destination(at)
                     if (begin || cursor.stop != target) latestJump(target)
                 }
                 down.consume()
-                seek(down.position.y, begin = true)
+                seek(start, begin = true)
                 cursor.dragging = true
                 try {
+                    var delta = 0f
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                         change.consume()
                         if (!change.pressed) break
-                        seek(change.position.y)
+                        // Both points use the same local coordinates, even after the
+                        // grip moved under the finger between frames.
+                        delta += change.position.y - change.previousPosition.y
+                        // Preserve the grab offset. Stretch only if that offset
+                        // would put the last stop outside the viewport.
+                        val room = if (delta < 0) press else height - press
+                        val distance = if (delta < 0) start - margin else margin + travel - start
+                        seek(start + delta * maxOf(1f, distance / (room - 1f).coerceAtLeast(1f)))
                     }
                 } finally {
                     dragFraction = null
@@ -296,9 +314,8 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
                 }
             }
         }
-        // The 14dp rail and 2dp outer margin stay inside the page gutter.
-        // A swipe starting on the rightmost card still belongs to the grid.
-        Canvas(trackModifier.then(lane).then(pointer)
+        // Keep direct jumps in the gutter. Only the moving grip reaches into the grid.
+        Canvas(trackModifier.then(lane).then(if (tv) Modifier else touch(grip = false))
             .testTag("library-group-cursor").semantics {
                 contentDescription = "Jump by " + groups.field.phoneLabel()
                 stateDescription = groups.label(active) + ", " + groups.countLabel(active) +
@@ -321,6 +338,14 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
             val width = if (cursor.expanded) 6.dp else 4.dp
             if (cursor.expanded) drawLine(tint.copy(alpha = .18f), a, b, 12.dp.toPx(), cap = StrokeCap.Round)
             drawLine(if (cursor.remote) ModernBrowseTheme.Text else tint, a, b, width.toPx(), cap = StrokeCap.Round)
+        }
+        if (!tv) {
+            // The visible lane ends 2dp before the edge. Keep all 56dp
+            // inside the viewport even at the first and last groups.
+            Spacer(Modifier.offset(x = 2.dp, y = gripTop)
+                .size(LibraryGripWidth, GripHeight)
+                .systemGestureExclusion() // Back stays available everywhere else along this edge.
+                .then(touch(grip = true)))
         }
     }
 }

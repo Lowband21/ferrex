@@ -5,6 +5,7 @@ package com.ferrex.android.ui.home
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import com.ferrex.android.ui.library.LibraryCursor
+import com.ferrex.android.ui.library.LibraryGripWidth
 import com.ferrex.android.ui.library.LocalLibrarySweep
 import com.ferrex.android.ui.library.PhoneLibraryCursor
 import com.ferrex.android.ui.library.rememberLibraryCursor
@@ -233,6 +234,8 @@ internal fun LibraryDestinationContent(
                     val cursor = rememberLibraryCursor(queryOrder, activeCards.size)
                     PhonePageGrid(
                         showShortcut = seriesMetadataError == null,
+                        // This page already has 16dp of horizontal padding.
+                        shortcutRightInset = if (cursor != null) LibraryGripWidth - 16.dp else 16.dp,
                         columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.fillMaxSize(), gridModifier = Modifier.testTag(FerrexQaTags.Phone.LibraryGrid),
                         contentPadding = PaddingValues(top = if (shellPanels != null) 16.dp else 0.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {

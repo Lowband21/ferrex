@@ -85,13 +85,14 @@ internal fun PhonePageGrid(
     horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
     bottomInset: Dp = 0.dp,
     showShortcut: Boolean = true,
+    shortcutRightInset: Dp = 16.dp,
     content: LazyGridScope.() -> Unit,
 ) {
     Box(modifier, propagateMinConstraints = true) {
         val scrolls = state.canScrollForward || state.canScrollBackward || state.firstVisibleItemIndex > 0
         LazyVerticalGrid(columns, gridModifier, state, if (scrolls) contentPadding.withClearance(bottomInset) else contentPadding,
             verticalArrangement = verticalArrangement, horizontalArrangement = horizontalArrangement, content = content)
-        if (showShortcut) PhoneBackToTop(state, state::depths, bottomInset) {
+        if (showShortcut) PhoneBackToTop(state, state::depths, bottomInset, shortcutRightInset) {
             if (state.firstVisibleItemIndex > state.layoutInfo.visibleItemsInfo.size * 3) {
                 state.scrollToItem(0, state.layoutInfo.viewportSize.height)
             }
@@ -105,6 +106,7 @@ internal fun BoxScope.PhoneBackToTop(
     owner: Any,
     depths: () -> Flow<PageDepth>,
     bottomInset: Dp = 0.dp,
+    rightInset: Dp = 16.dp,
     scroll: suspend () -> Unit,
 ) = key(owner) {
     val shown by rememberBackToTopVisible(owner, depths)
@@ -117,7 +119,8 @@ internal fun BoxScope.PhoneBackToTop(
                 .testTag("phone-back-to-top")
                 .semantics { contentDescription = "Back to top" }
                 .clickable(role = Role.Button) { jobs.launch { scroll() } }
-            Box(Modifier.padding(16.dp).size(48.dp).shadow(5.dp, CircleShape)
+            Box(Modifier.absolutePadding(left = 16.dp, top = 16.dp, right = rightInset, bottom = 16.dp)
+                .size(48.dp).shadow(5.dp, CircleShape)
                 .clip(CircleShape).background(ModernBrowseTheme.Drawer)
                 .border(1.dp, ModernBrowseTheme.Teal.copy(alpha = .44f), CircleShape)
                 .then(action), contentAlignment = Alignment.Center) {
