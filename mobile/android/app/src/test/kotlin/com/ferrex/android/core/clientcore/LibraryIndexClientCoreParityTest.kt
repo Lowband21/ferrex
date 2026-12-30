@@ -18,6 +18,7 @@ import com.ferrex.android.core.browse.decodeLibraryIndexCapabilities
 import com.ferrex.android.core.browse.indexJson
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.collections.collectionCanonicalHash
+import com.ferrex.android.core.noDelayServer
 import com.ferrex.android.navigation.RouteRestoreBinding
 import com.ferrex.android.navigation.RouteRestoreIdentity
 import com.ferrex.connectivity.CatalogFilterMode
@@ -52,7 +53,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
@@ -173,7 +173,7 @@ class LibraryIndexClientCoreParityTest {
 
     /** One MockWebServer and one production transport for the class. */
     private class AndroidIndex : AutoCloseable {
-        private val server = MockWebServer()
+        private val server = noDelayServer()
         /** The path the next request asks for, and the answer to it. */
         @Volatile private var answer: Pair<String, Case>? = null
         init {

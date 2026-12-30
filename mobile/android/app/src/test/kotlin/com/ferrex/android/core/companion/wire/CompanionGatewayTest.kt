@@ -1,6 +1,7 @@
 package com.ferrex.android.core.companion.wire
 
 import com.ferrex.android.core.companion.*
+import com.ferrex.android.core.noDelayServer
 import com.ferrex.android.ui.companion.PhoneTransferResult
 import java.time.Instant
 import java.time.Duration
@@ -23,6 +24,7 @@ import org.junit.rules.TemporaryFolder
 
 class CompanionGatewayTest {
     @get:Rule val temporary = TemporaryFolder()
+    private fun startServer() = noDelayServer().apply { start() }
     private val base = Instant.parse("2026-10-14T02:00:00Z")
     private fun presence(time: String) = PresenceCapabilities(1, true, true, emptyList(), false, false, 10, 30, 300, 16, 64, 30, 256, time)
     private fun service() = ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), listOf(ActionKind.Pause, ActionKind.Seek), true, true, false, false, 64, 64, 30, 15)
@@ -35,7 +37,7 @@ class CompanionGatewayTest {
     private suspend fun eventually(predicate: () -> Boolean) = withTimeout(5000) { while (!predicate()) delay(10) }
 
     @Test fun stampedPairRetainsOriginalProjectionAcrossFreshnessOnlyCanonicalUpdates() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val canonicalSequence = AtomicLong(10)
         val monotonic = AtomicLong(1000)
@@ -84,7 +86,7 @@ class CompanionGatewayTest {
     }
 
     @Test fun displayedChannelPlayEligibilityIsPureAndUsesActualCapabilitiesAndSupportedIdleOrChannelSourceBeforeStaging() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val actual = java.util.concurrent.atomic.AtomicReference(snapshot().copy(context = null, state = RuntimeState.Idle, position = null,
             capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected))))
@@ -171,7 +173,7 @@ class CompanionGatewayTest {
     }
 
     @Test fun pairedTransferCapturesOriginalQueuesRejectsChangedSourceAndFollowsOnlyConfirmedDestinationUntilNewExplicitChoice() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sourceGeneration = AtomicLong(4); val destinationStarted = AtomicBoolean()
         val destinationReady = AtomicBoolean(true); val destinationSequence = AtomicLong(5)
@@ -326,7 +328,7 @@ class CompanionGatewayTest {
     }
 
     @Test fun initialQueueReadAndRefreshAreOrderedBeforeDisplayLookupAndSameRevisionAvailabilityCannotRegress() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val firstSeen = CountDownLatch(1); val releaseFirst = CountDownLatch(1)
         val queueReads = AtomicInteger(); val lateLabels = AtomicInteger(); val labels = AtomicInteger()
@@ -377,7 +379,7 @@ class CompanionGatewayTest {
     }
 
     @Test fun serviceUpdatesRefreshRealSnapshotWithoutUiAndNeverSelectOrResendAfterAuthorityReplacement() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sampleSequence = AtomicLong(5)
         val calls = CopyOnWriteArrayList<RecordedRequest>()
@@ -429,9 +431,10 @@ class CompanionGatewayTest {
     }
 
     @Test fun queueFactoryKeepsOldGrantWithCapturedClientDuringReplacementAndNeverReadsItWithNewCredential() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val seen = CountDownLatch(1); val release = CountDownLatch(1)
+        val releasedInTime = CompletableDeferred<Boolean>()
         val oldCurrent = AtomicBoolean(true)
         val calls = CopyOnWriteArrayList<RecordedRequest>()
         try {
@@ -446,7 +449,8 @@ class CompanionGatewayTest {
                         "/api/v1/companion/connected/grants" -> reply(connected())
                         "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot())
                         "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> {
-                            seen.countDown(); check(release.await(5, TimeUnit.SECONDS))
+                            seen.countDown()
+                            releasedInTime.complete(release.await(5, TimeUnit.SECONDS))
                             reply(QueueSnapshot(1, 0, emptyList(), emptyList(), null, false))
                         }
                         else -> MockResponse().setResponseCode(404)
@@ -464,8 +468,12 @@ class CompanionGatewayTest {
             assertTrue(seen.await(5, TimeUnit.SECONDS))
             oldCurrent.set(false)
             gateway.bind(client(93, "new", { true }))
-            assertTrue(gateway.refresh())
+            // The old queue read holds the same lock as refresh. Start the new
+            // read before releasing the old reply, then await both here.
+            val refreshed = async(start = CoroutineStart.UNDISPATCHED) { gateway.refresh() }
             release.countDown()
+            assertTrue(withTimeout(5000) { releasedInTime.await() })
+            assertTrue(withTimeout(5000) { refreshed.await() })
             eventually { gateway.controller.state.value.destinationStatus == DestinationStatus.Unavailable }
             assertEquals(key, gateway.controller.state.value.destination!!.key)
             assertNull(gateway.controller.state.value.selection)
@@ -477,7 +485,7 @@ class CompanionGatewayTest {
     }
 
     @Test fun defaultIdsAndIssueClockPassRealAdmissionAfterDelayedCapabilitiesWithDeviceClockSkew() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val now = AtomicLong(1000)
         val snapshot = snapshot().copy(position = null, capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected, ActionKind.Seek)))
@@ -566,7 +574,7 @@ class CompanionGatewayTest {
     }
 
     @Test fun coldUnknownRetainsHistoryWhileServerAloneAdmitsNewPlaybackWithoutReplayingOriginal() = runBlocking {
-        val server = MockWebServer(); server.start()
+        val server = startServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val calls = CopyOnWriteArrayList<RecordedRequest>()
         try {

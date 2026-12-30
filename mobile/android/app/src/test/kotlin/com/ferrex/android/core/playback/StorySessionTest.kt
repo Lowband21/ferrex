@@ -30,6 +30,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSpec
+import com.ferrex.android.core.noDelayServer
 import com.ferrex.android.ui.RenderedScreen
 import com.ferrex.android.ui.components.StoryCardPreference
 import com.ferrex.android.ui.player.StoryChoices
@@ -48,7 +49,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -66,7 +66,7 @@ import org.robolectric.annotation.LooperMode
 class StorySessionTest {
     private val file = "10000000-0000-4000-8000-000000000001"
     private val id = "20000000-0000-4000-8000-000000000002"
-    private val server = MockWebServer()
+    private val server = noDelayServer()
     private lateinit var connection: StoryConnection
     private var playing = true
     private var position = 30_000L

@@ -20,6 +20,7 @@ import com.ferrex.android.core.channels.*
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
 import android.app.Application
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -205,11 +206,8 @@ class PhoneRouteStateTest {
                 override val scope = rxEndpoint()
                 override fun current() = true
                 override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Received Prepared must not Begin")
-                override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
-                    val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
-                    return OrdinaryHttpResult.Success(OrdinaryViewingReceipt(request.commandId, viewingId, request.eventSequence,
-                        request.expectedViewingRevision + 1, 40, 41, false, request.terminal != OrdinaryTerminal.Heartbeat))
-                }
+                override suspend fun observe(viewingId: WireUuid, body: String) =
+                    OrdinaryHttpResult.Success(receipt(viewingId, body))
             }, OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), process, changes,
                 { true }, { _, _ -> true }, { playback, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/received-stream", 0, 60)) }, {}, {}, { rxId(120) })
             val beforeAllocation = host.nativeGeneration
@@ -263,6 +261,26 @@ class PhoneRouteStateTest {
         }
     }
 
+    private fun receipt(viewingId: WireUuid, body: String): OrdinaryViewingReceipt {
+        val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
+        return OrdinaryViewingReceipt(request.commandId, viewingId, request.eventSequence,
+            request.expectedViewingRevision + 1, 40, 41, false, request.terminal != OrdinaryTerminal.Heartbeat)
+    }
+
+    // Closing a prepared player can send a final Stop. Acknowledge that observation
+    // separately so it neither counts as another Begin nor waits for a read timeout.
+    private fun viewingDispatcher(viewingId: WireUuid, begin: () -> MockResponse) =
+        object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/api/v1/watch/viewings/${viewingId.value}/observations") {
+                    val reply = receipt(viewingId, request.body.readUtf8())
+                    return MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(reply)}}""")
+                }
+                check(request.path == "/api/v1/watch/viewings")
+                return begin()
+            }
+        }
+
     @Test fun ordinaryPlayStaysLocalAcrossRemoteChoiceAndMoveDuringBegin() = runBlocking {
         val main = UnconfinedTestDispatcher()
         Dispatchers.setMain(main)
@@ -293,14 +311,11 @@ class PhoneRouteStateTest {
                         accountId = WireUuid(content.route.identity.accountId), clientDeviceId = WireUuid(content.deviceId))
                     val issued = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(deviceId = endpoint.clientDeviceId)
                     val begins = AtomicInteger()
-                    server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-                        override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
-                            check(request.path == "/api/v1/watch/viewings")
-                            begins.incrementAndGet(); entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
-                            if (scenario == "rejected") return MockResponse().setResponseCode(409).setBody(
-                                """{"error":{"code":"watch_state_initialization_required","status":409,"delivery":"rejected"}}""")
-                            return MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(issued)}}""")
-                        }
+                    server.dispatcher = viewingDispatcher(issued.viewingId) {
+                        begins.incrementAndGet(); entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
+                        if (scenario == "rejected") MockResponse().setResponseCode(409).setBody(
+                            """{"error":{"code":"watch_state_initialization_required","status":409,"delivery":"rejected"}}""")
+                        else MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(issued)}}""")
                     }
                     val authority = CompanionAuthority(origin, endpoint.accountId.value, "login", "pub", endpoint.serverAuthSessionId.value,
                         endpoint.deviceSessionId.value, endpoint.clientDeviceId.value)
@@ -353,7 +368,8 @@ class PhoneRouteStateTest {
                         withTimeout(5000) {host.state.first {it is PlaybackPlayerState.Ready}}
                         assertEquals(1,preparations)
                     }
-                    assertEquals(1,begins.get())
+                    assertEquals(1, begins.get())
+                    assertEquals("Only Begin before closing the player", begins.get(), server.requestCount)
                 } finally {
                     release.countDown(); host.close(); process.coroutineContext[Job]?.cancelAndJoin()
                     server.shutdown(); directory.toFile().deleteRecursively()
@@ -395,13 +411,10 @@ class PhoneRouteStateTest {
                         accountId = WireUuid(content.route.identity.accountId), clientDeviceId = WireUuid(content.deviceId))
                     val a = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(deviceId = endpoint.clientDeviceId)
                     val begins = AtomicInteger()
-                    server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-                        override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
-                            check(request.path == "/api/v1/watch/viewings")
-                            begins.incrementAndGet(); beginEntered.countDown()
-                            if (replacementAt == "begin") check(releaseBegin.await(5, TimeUnit.SECONDS))
-                            return MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(a)}}""")
-                        }
+                    server.dispatcher = viewingDispatcher(a.viewingId) {
+                        begins.incrementAndGet(); beginEntered.countDown()
+                        if (replacementAt == "begin") check(releaseBegin.await(5, TimeUnit.SECONDS))
+                        MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(a)}}""")
                     }
                     val channelTransport = FakeChannelTransport().apply { binding = content }
                     channelTransport.answer = { mutation ->
@@ -442,11 +455,8 @@ class PhoneRouteStateTest {
                             override val scope = endpoint
                             override fun current() = true
                             override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Received must not Begin")
-                            override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
-                                val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
-                                return OrdinaryHttpResult.Success(OrdinaryViewingReceipt(observation.commandId, viewingId, observation.eventSequence,
-                                    observation.expectedViewingRevision + 1, 40, 41, false, observation.terminal != OrdinaryTerminal.Heartbeat))
-                            }
+                            override suspend fun observe(viewingId: WireUuid, body: String) =
+                                OrdinaryHttpResult.Success(receipt(viewingId, body))
                         }, OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), process, changes, { true }, { _, _ -> true },
                             { issued, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/received", 0, 60)) }, {}, {}, { rxId(223) })
                         val before = host.nativeGeneration
@@ -490,6 +500,7 @@ class PhoneRouteStateTest {
                         assertEquals(OrdinaryLaunchResult.Started, withTimeout(5000) { retry.await() }); assertEquals(1, begins.get())
                         withContext(main) { assertEquals(route, host.activeRoute) }
                     }
+                    assertEquals("Only Begin before closing the player", begins.get(), server.requestCount)
                 } finally {
                     releaseExit.complete(Unit); releaseBegin.countDown(); withContext(main) { host.close() }
                     process.coroutineContext[Job]?.cancelAndJoin(); server.shutdown(); directory.toFile().deleteRecursively()

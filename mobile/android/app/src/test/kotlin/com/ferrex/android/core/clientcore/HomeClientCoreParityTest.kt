@@ -21,6 +21,7 @@ import com.ferrex.android.core.home.HomeCatalogStatus as AndroidCatalogStatus
 import com.ferrex.android.core.home.HomeEnrollment as AndroidEnrollment
 import com.ferrex.android.core.home.HomeItem as AndroidItem
 import com.ferrex.android.core.home.HomeRow as AndroidRow
+import com.ferrex.android.core.noDelayServer
 import com.ferrex.android.navigation.RouteRestoreBinding
 import com.ferrex.android.navigation.RouteRestoreIdentity
 import com.ferrex.connectivity.HomeArtworkCategory
@@ -59,7 +60,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
@@ -98,7 +98,7 @@ class HomeClientCoreParityTest {
 
     /** One MockWebServer for the class; each load runs a fresh HomeController over production transport. */
     private class AndroidHome : AutoCloseable {
-        private val server = MockWebServer()
+        private val server = noDelayServer()
         private val store = Files.createTempDirectory("home-parity-")
         @Volatile private var capabilities: Case? = null
         @Volatile private var answer: (String) -> Case? = { null }
