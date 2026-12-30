@@ -50,7 +50,11 @@ pub fn handle_virtual_carousel_message(
         bump_keep_alive(state);
     }
     match msg {
-        VCM::ViewportChanged(key, viewport) => {
+        VCM::ViewportChanged {
+            key,
+            scroll_x,
+            viewport_width,
+        } => {
             #[cfg(any(
                 feature = "profile-with-puffin",
                 feature = "profile-with-tracy",
@@ -63,7 +67,7 @@ pub fn handle_virtual_carousel_message(
             if let Some(vc) =
                 state.domains.ui.state.carousel_registry.get_mut(&key)
             {
-                vc.update_scroll(viewport);
+                vc.update_scroll(scroll_x, viewport_width);
 
                 // Anchor background noise to the active carousel's horizontal scroll.
                 // This is deterministic: the same scroll_x yields the same background sampling.

@@ -3761,10 +3761,13 @@ fn registered_horizontal_scroller(
             metrics,
         )))
         .on_scroll(move |viewport| {
-            UiMessage::VirtualCarousel(VirtualCarouselMessage::ViewportChanged(
-                key_for_scroll.clone(),
-                viewport,
-            ))
+            UiMessage::VirtualCarousel(
+                VirtualCarouselMessage::ViewportChanged {
+                    key: key_for_scroll.clone(),
+                    scroll_x: viewport.absolute_offset().x,
+                    viewport_width: viewport.bounds().width,
+                },
+            )
         })
         .width(Length::Fill)
         .height(Length::Fixed(height));

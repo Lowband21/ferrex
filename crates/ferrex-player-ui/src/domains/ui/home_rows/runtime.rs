@@ -167,8 +167,8 @@ pub fn vertical(state: &State) -> Range<f32> {
 }
 
 /// Iced may send no scroll event after a resize or scale change, especially
-/// for a row that used to fit. Every desktop row runs from the heading's
-/// left inset to the window edge until its measured viewport arrives.
+/// for a row that used to fit. Measure navigation from the heading's
+/// left inset to the right edge even if a cover extends into the inset.
 pub(crate) fn rail_viewport(state: &State) -> f32 {
     let width = state.window_size.width;
     if state.interface_mode.is_tenfoot() {

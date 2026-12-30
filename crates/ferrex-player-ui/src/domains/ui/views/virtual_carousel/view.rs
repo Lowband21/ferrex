@@ -180,17 +180,33 @@ where
     let key_for_enter = key.clone();
     let key_for_exit = key;
 
-    let scroll = scrollable(row![item_row])
+    // The last step can be shorter than a stride, so even a settled
+    // row can cut through a cover. Leave the margin alone in a gap or
+    // on a card edge (Iced rounds the translation to the nearest pixel).
+    let clipped = state.scroll_x % stride.max(1.);
+    let reveal = if clipped > 0.5 && clipped < state.item_width - 0.5 {
+        clipped.min(home.page_inset)
+    } else {
+        0.
+    };
+
+    // Move that much padding inside the scrollable. Content and clip
+    // grow equally, keeping every card and both scroll stops in place.
+    let content = row![item_row].padding(iced::Padding::ZERO.left(reveal));
+    let scroll = scrollable(content)
         .id(state.scrollable_id.clone())
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new().width(0).scroller_width(0),
         ))
         .on_scroll(move |viewport| {
             UiMessage::VirtualCarousel(
-                super::messages::VirtualCarouselMessage::ViewportChanged(
-                    key_for_scroll.clone(),
-                    viewport,
-                ),
+                super::messages::VirtualCarouselMessage::ViewportChanged {
+                    key: key_for_scroll.clone(),
+                    scroll_x: viewport.absolute_offset().x,
+                    // Report the width used for navigation, independent
+                    // of how much of the leading cover is exposed.
+                    viewport_width: (viewport.bounds().width - reveal).max(1.),
+                },
             )
         })
         .width(Length::Fill)
@@ -200,7 +216,7 @@ where
     // margin to show part of the next cover.
     let scroll_padded = container(scroll)
         .width(Length::Fill)
-        .padding(iced::Padding::ZERO.left(home.page_inset));
+        .padding(iced::Padding::ZERO.left(home.page_inset - reveal));
     let header_spacing = vcl::HEADER_SCROLL_SPACING * scaled_layout.scale;
     let section =
         column![header, Space::new().height(header_spacing), scroll_padded]

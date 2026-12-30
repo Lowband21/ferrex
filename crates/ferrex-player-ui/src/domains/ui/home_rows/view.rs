@@ -1,9 +1,11 @@
-//! Desktop Home lines up the first cover with its heading. Only the controls
-//! keep a right margin. A glimpse of the next cover at the window edge shows
-//! that the row scrolls. At the final stop the last cover meets that edge.
+//! Desktop Home aligns covers with the left edge of the heading. A glimpse
+//! of the next cover at the right window edge shows that the row scrolls.
+//! At the final stop the last cover meets that edge. If the left inset
+//! would cut a cover, let that cover use as much of the margin as it needs.
 //!
-//! Keep the loading preview, `runtime::rail_viewport` and the native scrollable
-//! at the same width. It determines which images load and how far Next moves.
+//! Keep the loading preview and navigation width (`runtime::rail_viewport`)
+//! aligned with the heading. Revealing more of an already visible cover
+//! must leave image demand and the distance moved by Next unchanged.
 use super::{ChannelAction, ChannelSlot, channel_card};
 use super::{
     actions::{self, Action},

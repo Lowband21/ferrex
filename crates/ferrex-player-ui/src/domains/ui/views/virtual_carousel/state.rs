@@ -1,6 +1,6 @@
 //! VirtualCarouselState: viewport-aware horizontal windowing state
 
-use iced::widget::{Id as ScrollableId, scrollable};
+use iced::widget::Id as ScrollableId;
 use std::ops::Range;
 
 use super::types::{CarouselConfig, OverscanPolicy, WrapMode};
@@ -161,17 +161,15 @@ impl VirtualCarouselState {
                 )
     }
 
-    /// Handle scroll viewport reporting (from Iced on_scroll viewport).
-    pub fn update_scroll(&mut self, viewport: scrollable::Viewport) {
-        let new_x = viewport.absolute_offset().x;
-        let vw = viewport.bounds().width;
+    /// Apply the measured navigation width and horizontal scroll offset.
+    pub fn update_scroll(&mut self, scroll_x: f32, viewport_width: f32) {
         // Apply the reported offset against the new extent. The previous
         // viewport may have had no overflow at all.
-        if (vw - self.viewport_width).abs() > 0.5 {
-            self.viewport_width = vw;
+        if (viewport_width - self.viewport_width).abs() > 0.5 {
+            self.viewport_width = viewport_width;
             self.recompute_metrics();
         }
-        self.set_scroll_x(new_x);
+        self.set_scroll_x(scroll_x);
     }
 
     /// Calculate the prefetch window (ahead of visible window).

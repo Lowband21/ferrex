@@ -1379,8 +1379,84 @@ async fn desktop_home_reaches_the_edge_and_keeps_controls_inset() {
 }
 
 #[tokio::test]
+async fn desktop_home_only_opens_the_left_margin_for_a_cut_cover() {
+    use crate::domains::ui::{
+        messages::UiMessage, update_handlers, views::library::view_library,
+    };
+    use crate::testing::stage::Stage;
+    use iced::{Event, mouse};
+
+    let (mut state, server) = desktop_home_pair(vec![]).await;
+    server.join().unwrap();
+    mutate_projection(&mut state, |wire| {
+        six_by_forty(wire);
+        wire.rows.truncate(1);
+        wire.rows[0].items.truncate(8);
+    });
+    runtime::initialize(&mut state);
+    let mut stage = Stage::new(930., 540.);
+    drop(update_handlers::handle_window_resized(
+        &mut state, stage.size,
+    ));
+    let home = snapshot(&state).unwrap();
+    let row = &home.wire().rows[0];
+    let key = runtime::row_key(&row.row_key);
+    let slots: Vec<_> = home
+        .occurrences(row)
+        .map(|(item, _)| desktop_slot_id(&item))
+        .collect();
+    stage.point(view_library(&state), 240., 120.);
+    // A 31 px inset is wider than the 16 px gap between wide cards.
+    // Even after the window of mounted cards moves, a previous card
+    // should never peek through beside an intact leading one.
+    let mut previous = 0.;
+    for (offset, index, x, width) in [
+        (430., 1, 41., 424.),  // in the gap
+        (440., 1, 31., 424.),  // aligned
+        (450., 1, 21., 424.),  // enough room for the whole card
+        (490., 1, 0., 405.),   // part still outside the window
+        (2605., 5, 0., 50.),   // last stop
+        (2200., 5, 31., 424.), // back to alignment
+        (0., 0, 31., 424.),
+    ] {
+        let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels {
+                x: previous - offset,
+                y: 0.,
+            },
+        });
+        for message in stage.send(view_library(&state), &[wheel]) {
+            if let UiMessage::VirtualCarousel(event) = message {
+                drop(update_handlers::handle_virtual_carousel_message(
+                    &mut state, event,
+                ));
+            }
+        }
+        previous = offset;
+        let rail = state.domains.ui.state.carousel_registry.get(&key).unwrap();
+        assert_eq!(rail.scroll_x, offset);
+        assert_eq!(rail.viewport_width, 899.);
+        assert_eq!(rail.max_scroll, 2605.);
+        let bounds = stage
+            .find(view_library(&state), slots[index].clone())
+            .unwrap();
+        assert_eq!((bounds.x, bounds.width), (x, width), "offset {offset}");
+        if index > 0 {
+            assert!(
+                stage
+                    .find(view_library(&state), slots[index - 1].clone())
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn desktop_home_scroll_ends_at_the_last_cover() {
-    use crate::domains::ui::{update_handlers, views::library::view_library};
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage, messages::UiMessage, update_handlers,
+        views::library::view_library,
+    };
     use crate::testing::stage::Stage;
     use iced::advanced::widget::operation::scrollable::{
         AbsoluteOffset, scroll_to,
@@ -1392,14 +1468,19 @@ async fn desktop_home_scroll_ends_at_the_last_cover() {
     mutate_projection(&mut state, |wire| {
         six_by_forty(wire);
         wire.rows[1].items.truncate(4);
-        // Draw a real placeholder cover without waiting for a texture.
-        wire.rows[1].items[3].poster_iid = None;
+        // Draw real placeholder covers without waiting for textures.
+        for item in &mut wire.rows[1].items {
+            item.poster_iid = None;
+        }
     });
     state.domains.settings.display.grid_poster_gap = 15.;
     crate::domains::settings::update::refresh_scaled_runtime(&mut state);
     let home = snapshot(&state).unwrap();
     let row = &home.wire().rows[1];
     let key = runtime::row_key(&row.row_key);
+    let first = home.occurrences(row).next().unwrap().0;
+    let leading =
+        Id::from(format!("desktop-home-details:{}", first.presentation_id()));
     let last = home.occurrences(row).last().unwrap().0;
     let cover =
         Id::from(format!("desktop-home-details:{}", last.presentation_id()));
@@ -1445,6 +1526,16 @@ async fn desktop_home_scroll_ends_at_the_last_cover() {
             (bounds.x + bounds.width - stage.size.width).abs() <= 0.5,
             "{bounds:?}"
         );
+        // At the last stop, show as much of the first poster as the
+        // window can hold without moving any of the other three.
+        let first = stage.find(view_library(state), leading.clone()).unwrap();
+        let rail = state.domains.ui.state.carousel_registry.get(&key).unwrap();
+        let left = stage.size.width - 3. * (width + rail.item_spacing) - width;
+        assert!((first.x - left.max(0.)).abs() <= 0.5, "{first:?}");
+        assert!(
+            (first.width - (width + left.min(0.))).abs() <= 0.5,
+            "{first:?}"
+        );
         bounds
     };
     let bounds = check_end(&mut stage, &state);
@@ -1476,8 +1567,21 @@ async fn desktop_home_scroll_ends_at_the_last_cover() {
         "ring crosses the title"
     );
 
+    // The part revealed inside the usual margin is also a click target.
+    stage.point(view_library(&state), 5., bounds.y + height / 2.);
+    stage.press(view_library(&state));
+    assert!(stage.release(view_library(&state)).iter().any(|message| {
+        matches!(message, UiMessage::Library(LibraryUiMessage::HomeAction(_)))
+    }));
+
     // The same last stop needs a different pixel offset after either
     // change. The native row must agree even before a scroll callback.
+    // At 950 px the whole leading cover fits inside the window.
+    stage.size.width = 950.;
+    drop(update_handlers::handle_window_resized(
+        &mut state, stage.size,
+    ));
+    check_end(&mut stage, &state);
     stage.size.width = 900.;
     drop(update_handlers::handle_window_resized(
         &mut state, stage.size,

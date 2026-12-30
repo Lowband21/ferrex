@@ -2,8 +2,6 @@
 
 use std::time::Instant;
 
-use iced::widget::scrollable;
-
 use super::types::CarouselKey;
 
 #[derive(Debug, Clone)]
@@ -33,6 +31,10 @@ pub enum VirtualCarouselMessage {
     MotionTick(Instant),
     SetBoostActive(bool),
 
-    // Viewport / scroll reporting
-    ViewportChanged(CarouselKey, scrollable::Viewport),
+    ViewportChanged {
+        key: CarouselKey,
+        scroll_x: f32,
+        /// Width between the alignment guides used for navigation.
+        viewport_width: f32,
+    },
 }
