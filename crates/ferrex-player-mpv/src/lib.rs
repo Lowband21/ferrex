@@ -9,6 +9,7 @@
 
 /// Raw function-table compatibility checks and libmpv handle ownership.
 pub mod ffi;
+mod frame;
 mod node;
 mod owner;
 mod raw;
@@ -21,6 +22,10 @@ mod session;
 pub use ffi::{
     BINDINGS_CLIENT_API, MINIMUM_CLIENT_API, MpvClientApiVersion,
     MpvCompatibilityReport, MpvFfiError, MpvFunctionTable, MpvHandle,
+};
+pub use frame::{
+    MAX_FRAME_SOURCE_BYTES, MpvFrame, MpvFrameColor, MpvFrameReply,
+    MpvFrameRequest,
 };
 pub use node::{MpvFormat, MpvNode, MpvNodeError, MpvNodeLimits};
 pub use owner::{

@@ -13,10 +13,10 @@ use crate::contract::embedded_playback_unavailable;
 use crate::native_presentation::NativePresentation;
 use crate::{
     contract::{
-        BackendRequest, ChapterId, EditionId, FilmQuality, PlaybackCommand,
-        PlaybackError, PlaybackEventSignal, PlaybackFilePath,
-        PlaybackScreenshotMode, PlaybackSnapshot, PlaybackTarget, TrackCatalog,
-        TrackId, VideoProfileName,
+        BackendRequest, ChapterId, EditionId, EndReason, FilmQuality,
+        PlaybackCommand, PlaybackError, PlaybackEventSignal, PlaybackFilePath,
+        PlaybackScreenshotMode, PlaybackSnapshot, PlaybackState,
+        PlaybackTarget, TrackCatalog, TrackId, VideoProfileName,
     },
     diagnostics::PlaybackDiagnosticSnapshot,
     mpv_adapter::MpvPlaybackAdapter,
@@ -312,10 +312,26 @@ impl PlaybackSession {
     }
 
     pub(crate) fn park_for_story(&mut self) -> bool {
-        if self.story_parent.is_some()
-            || !self.backend.snapshot().is_paused()
-            || !self.backend.can_park_film()
-        {
+        self.backend.snapshot().is_paused() && self.park()
+    }
+
+    /// Like a story, but a cut can also begin where a file has ended.
+    #[allow(dead_code)] // The cut itself lands after this.
+    pub(crate) fn park_for_cut(&mut self) -> bool {
+        self.rests() && self.park()
+    }
+
+    /// Paused, or at the end of its file. In the second case mpv has unloaded
+    /// it: there is no picture any more, and no place to seek or play from.
+    fn rests(&self) -> bool {
+        let snapshot = self.backend.snapshot();
+        snapshot.is_paused()
+            || snapshot.state == PlaybackState::Ended
+                && snapshot.end_reason == Some(EndReason::Eof)
+    }
+
+    fn park(&mut self) -> bool {
+        if self.story_parent.is_some() || !self.backend.can_park_film() {
             return false;
         }
         #[cfg(all(feature = "ui", target_os = "windows"))]
@@ -333,13 +349,23 @@ impl PlaybackSession {
         if self.backend.presentation.is_some()
             && !self.set_native_presenter_host_visible(false)
         {
-            self.resume_from_story();
+            self.unpark();
             return false;
         }
         true
     }
 
     pub(crate) fn resume_from_story(&mut self) -> bool {
+        self.unpark() && self.backend.snapshot().is_paused()
+    }
+
+    /// The counterpart of [`Self::park_for_cut`].
+    #[allow(dead_code)] // The cut itself lands after this.
+    pub(crate) fn resume_from_cut(&mut self) -> bool {
+        self.unpark() && self.rests()
+    }
+
+    fn unpark(&mut self) -> bool {
         #[cfg(feature = "mpv-vulkan-composited")]
         if !self.backend.resume_renderer() {
             return false;
@@ -349,7 +375,7 @@ impl PlaybackSession {
             presentation.restore_story_host();
         }
         self.synchronize_snapshot();
-        self.backend.snapshot().is_paused()
+        true
     }
 
     /// Called only after the restored parent passed its generation and
@@ -429,6 +455,34 @@ impl PlaybackSession {
 
     pub fn synchronize_snapshot(&mut self) {
         self.backend.poll_events()
+    }
+
+    /// Ask for a small copy of the picture on the screen, for the cut between
+    /// two episodes. It fits within 960 × 540 and has no subtitles.
+    ///
+    /// This never waits for the decoder. False means that there is none to be
+    /// had now, or that an earlier request is still out. Ask again later. While
+    /// a film plays there is none either if making it would hold up the next
+    /// picture, as in 4K. A pause has time for it.
+    ///
+    /// After true, [`Self::take_cut_frame`] has the picture as soon as
+    /// [`Self::synchronize_snapshot`] has seen it come. If playback goes
+    /// elsewhere first, or mpv fails to make a copy, it never does, and nothing
+    /// says so. Another request can follow either way.
+    ///
+    /// There is none of a private replay.
+    pub fn request_cut_frame(&mut self, tag: u64) -> bool {
+        self.story_parent.is_none() && self.backend.request_cut_frame(tag)
+    }
+
+    /// The newest copy, once: the tag it was asked for with, its width and
+    /// height, and opaque RGBA in rows from the top. It outlasts the end of its
+    /// file, but not the start of the next.
+    pub fn take_cut_frame(&mut self) -> Option<(u64, u32, u32, Vec<u8>)> {
+        if self.story_parent.is_some() {
+            return None;
+        }
+        self.backend.take_cut_frame()
     }
 
     pub(crate) fn companion_revision(&self) -> Option<u64> {

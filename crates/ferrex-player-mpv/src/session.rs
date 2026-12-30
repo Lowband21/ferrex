@@ -14,6 +14,7 @@ use std::{
 
 use crate::{
     MpvFfiError, MpvFunctionTable, MpvHandle,
+    frame::{self, MpvFrameReply, MpvFrameRequest},
     node::{
         MpvFormat, MpvNode, MpvNodeError, MpvNodeLimits, RawNodeArena,
         copy_raw_event_value, copy_raw_node,
@@ -668,6 +669,8 @@ pub enum MpvEvent {
         /// Native error, if any.
         error: Option<MpvError>,
     },
+    /// The one answer to a captured picture.
+    Frame(MpvFrameReply),
     /// Property observation changed.
     PropertyChanged(MpvPropertyChange),
     /// Playback is starting a playlist entry.
@@ -720,6 +723,11 @@ pub struct MpvSession {
     control: MpvControlApi,
     next_userdata: u64,
     pending: HashMap<u64, PendingRequest>,
+    /// The picture that mpv is asked for, by the identity of its command.
+    frame: Option<(u64, MpvFrameRequest)>,
+    /// Commands whose replies are nobody's business.
+    quiet: HashSet<u64>,
+    config_policy: MpvConfigPolicy,
     observations: HashMap<u64, Observation>,
     hook_registrations: HashMap<u64, String>,
     outstanding_hooks: HashSet<u64>,
@@ -798,6 +806,9 @@ impl MpvSession {
             control,
             next_userdata: 1,
             pending: HashMap::new(),
+            frame: None,
+            quiet: HashSet::new(),
+            config_policy: config.config_policy,
             observations: HashMap::new(),
             hook_registrations: HashMap::new(),
             outstanding_hooks: HashSet::new(),
@@ -888,6 +899,49 @@ impl MpvSession {
             },
         );
         Ok(MpvRequestId(id))
+    }
+
+    /// Copy the picture on the screen into memory, without subtitles.
+    ///
+    /// If this is true, one [`MpvEvent::Frame`] answers it, in its place among
+    /// the other events: whatever mpv has left before it made the copy is said
+    /// first. There is only ever one at a time. Failure is an answer without a
+    /// picture, never an error.
+    ///
+    /// Until the copy is made, mpv's core does nothing else.
+    ///
+    /// There are none under [`MpvConfigPolicy::TrustedUser`]. A copy changes
+    /// settings of mpv and puts back what Ferrex starts it with, which may not
+    /// be what the user has chosen.
+    pub fn capture_frame(&mut self, request: MpvFrameRequest) -> bool {
+        if self.frame.is_some() || self.config_policy.user_config_enabled() {
+            return false;
+        }
+        // mpv runs all of these in a row, so that nothing else is converted
+        // like this.
+        let ready = COPYING
+            .iter()
+            .all(|(name, value, _)| self.set_quietly(name, value));
+        if ready && let Ok(id) = self.command_async(["screenshot-raw", "video"])
+        {
+            // The reply is too large to be read like any other.
+            self.pending.remove(&id.get());
+            self.frame = Some((id.get(), request));
+        }
+        for (name, _, value) in COPYING {
+            self.set_quietly(name, value);
+        }
+        self.frame.is_some()
+    }
+
+    /// Nobody else hears how this went.
+    fn set_quietly(&mut self, name: &str, value: &str) -> bool {
+        let Ok(id) = self.command_async(["set", name, value]) else {
+            return false;
+        };
+        self.pending.remove(&id.get());
+        self.quiet.insert(id.get());
+        true
     }
 
     /// Request cancellation of an in-flight command. Completion still arrives
@@ -1164,6 +1218,11 @@ impl MpvSession {
                 self.wakeup.take_pending();
                 break;
             }
+            if raw.event_id == EVENT_COMMAND_REPLY
+                && self.quiet.remove(&raw.reply_userdata)
+            {
+                continue;
+            }
             events.push(self.copy_event(raw));
         }
         Ok(events)
@@ -1343,6 +1402,21 @@ impl MpvSession {
             _ => unreachable!(),
         };
         let id = MpvRequestId(event.reply_userdata);
+        if let Some((_, request)) =
+            self.frame.take_if(|(asked, _)| *asked == id.get())
+        {
+            let reply = (event.error >= 0)
+                .then(|| event_data::<RawMpvEventCommand>(event).ok())
+                .flatten();
+            // SAFETY: the reply stays valid until the next event is fetched.
+            let frame = reply.and_then(|reply| unsafe {
+                frame::reduce_reply(reply, request)
+            });
+            return Ok(MpvEvent::Frame(MpvFrameReply {
+                token: request.token,
+                frame,
+            }));
+        }
         let Some(pending) = self.pending.remove(&event.reply_userdata) else {
             return Ok(MpvEvent::UnmatchedAsyncReply {
                 id,
@@ -1573,6 +1647,18 @@ fn check_native(
         Ok(())
     }
 }
+
+/// What mpv converts the copy of a picture with, and what it is set to
+/// otherwise. None of this touches the film, which goes to the renderer.
+///
+/// Its usual converter changes the colors of HDR for good. It also prepares a
+/// part of the picture for every processor, one after the other. For 4K that
+/// takes 60 ms and more, in which mpv does nothing else. This takes a third.
+const COPYING: [(&str, &str, &str); 3] = [
+    ("sws-allow-zimg", "no", "yes"),
+    ("sws-fast", "yes", "no"),
+    ("sws-scaler", "fast-bilinear", "lanczos"),
+];
 
 /// libmpv's `MPV_ERROR_OPTION_NOT_FOUND`.
 const OPTION_NOT_FOUND: i32 = -5;
@@ -1999,6 +2085,8 @@ mod tests {
         destroy_count: usize,
         terminate_count: usize,
         rejected_option: Option<(String, c_int)>,
+        /// What `screenshot-raw` returns.
+        picture: Option<MpvNode>,
     }
 
     impl Default for FakeState {
@@ -2024,6 +2112,7 @@ mod tests {
                 destroy_count: 0,
                 terminate_count: 0,
                 rejected_option: None,
+                picture: None,
             }
         }
     }
@@ -2118,8 +2207,13 @@ mod tests {
                     .into_owned(),
             );
         }
-        FAKE.with(|state| state.borrow_mut().commands.push(copied));
-        enqueue(FakeQueuedEvent::CommandReply { id, result: None });
+        let result = FAKE.with(|state| {
+            let mut state = state.borrow_mut();
+            let picture = copied == ["screenshot-raw", "video"];
+            state.commands.push(copied);
+            picture.then(|| state.picture.clone()).flatten()
+        });
+        enqueue(FakeQueuedEvent::CommandReply { id, result });
         0
     }
 
@@ -2618,6 +2712,105 @@ mod tests {
                     .collect::<Vec<_>>(),
                 property_values.iter().collect::<Vec<_>>()
             );
+        });
+    }
+
+    #[test]
+    fn a_picture_is_no_ordinary_reply() {
+        reset_fake();
+        let pixels = vec![3, 2, 1, 0, 6, 5, 4, 0];
+        FAKE.with(|state| {
+            state.borrow_mut().picture = Some(MpvNode::Map(vec![
+                ("w".into(), MpvNode::Int(2)),
+                ("h".into(), MpvNode::Int(1)),
+                ("stride".into(), MpvNode::Int(8)),
+                ("format".into(), MpvNode::String("bgr0".into())),
+                ("data".into(), MpvNode::Bytes(pixels)),
+            ]));
+        });
+        // Any other reply of this size would be an error, and end playback.
+        let limits = MpvNodeLimits {
+            max_items: 1,
+            max_bytes: 4,
+            ..MpvNodeLimits::default()
+        };
+        let mut session = MpvSession::create(
+            fake_table(),
+            MpvSessionConfig::default().with_node_limits(limits),
+        )
+        .unwrap();
+        let ask = |token| MpvFrameRequest {
+            token,
+            max_width: 960,
+            max_height: 540,
+            color: crate::MpvFrameColor::Sdr,
+        };
+        assert!(session.capture_frame(ask(7)));
+        assert!(!session.capture_frame(ask(8)), "one at a time");
+        assert_eq!(session.pending_request_count(), 0);
+        // It has its place among the events around it.
+        enqueue(FakeQueuedEvent::ClientMessage(Vec::new()));
+        let frame = crate::MpvFrame {
+            width: 2,
+            height: 1,
+            rgba: vec![1, 2, 3, 255, 4, 5, 6, 255],
+        };
+        assert_eq!(
+            session.drain_events().unwrap(),
+            [
+                MpvEvent::Frame(MpvFrameReply {
+                    token: 7,
+                    frame: Some(frame),
+                }),
+                MpvEvent::ClientMessage(Vec::new()),
+            ]
+        );
+
+        FAKE.with(|state| state.borrow_mut().picture = None);
+        assert!(session.capture_frame(ask(9)));
+        assert_eq!(
+            session.drain_events().unwrap(),
+            [MpvEvent::Frame(MpvFrameReply {
+                token: 9,
+                frame: None,
+            })]
+        );
+        enqueue(FakeQueuedEvent::Shutdown);
+        session.drain_events().unwrap();
+        assert!(!session.capture_frame(ask(10)));
+        // Nobody has heard of anything but the pictures.
+        assert!(session.quiet.is_empty());
+        let copy = [
+            vec!["set", "sws-allow-zimg", "no"],
+            vec!["set", "sws-fast", "yes"],
+            vec!["set", "sws-scaler", "fast-bilinear"],
+            vec!["screenshot-raw", "video"],
+            vec!["set", "sws-allow-zimg", "yes"],
+            vec!["set", "sws-fast", "no"],
+            vec!["set", "sws-scaler", "lanczos"],
+        ];
+        FAKE.with(|state| {
+            assert_eq!(state.borrow().commands, [copy.clone(), copy].concat());
+        });
+    }
+
+    #[test]
+    fn a_copy_leaves_the_settings_of_a_trusted_user_alone() {
+        reset_fake();
+        let config = MpvSessionConfig::native_window_with_config_policy(
+            MpvConfigPolicy::TrustedUser,
+        );
+        let mut session = MpvSession::create(fake_table(), config).unwrap();
+        assert!(!session.capture_frame(MpvFrameRequest {
+            token: 1,
+            max_width: 960,
+            max_height: 540,
+            color: crate::MpvFrameColor::Sdr,
+        }));
+        assert_eq!(session.drain_events().unwrap(), []);
+        FAKE.with(|state| {
+            let state = state.borrow();
+            assert!(state.commands.is_empty(), "{:?}", state.commands);
         });
     }
 

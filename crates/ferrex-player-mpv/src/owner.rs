@@ -9,9 +9,10 @@ use std::{
 };
 
 use crate::{
-    MpvEndFileReason, MpvEvent, MpvFormat, MpvFunctionTable, MpvHookId,
-    MpvHookRegistrationId, MpvLogLevel, MpvNode, MpvObservationId,
-    MpvRequestId, MpvSession, MpvSessionConfig, MpvSessionError,
+    MpvEndFileReason, MpvEvent, MpvFormat, MpvFrameReply, MpvFrameRequest,
+    MpvFunctionTable, MpvHookId, MpvHookRegistrationId, MpvLogLevel, MpvNode,
+    MpvObservationId, MpvRequestId, MpvSession, MpvSessionConfig,
+    MpvSessionError,
 };
 #[cfg(feature = "vulkan-render")]
 use crate::{
@@ -107,6 +108,8 @@ enum OwnerCommand {
     Command(Vec<String>, Response<MpvRequestId>),
     NodeCommand(MpvNode, Response<MpvRequestId>),
     Cancel(MpvRequestId, Response<()>),
+    /// Answered by an event alone, so that nobody waits for it.
+    CaptureFrame(MpvFrameRequest),
     SetProperty(String, MpvNode, Response<MpvRequestId>),
     GetProperty(String, MpvFormat, Response<MpvRequestId>),
     Observe(String, MpvFormat, Response<MpvObservationId>),
@@ -337,6 +340,22 @@ impl MpvWorker {
         command: MpvNode,
     ) -> Result<MpvRequestId, MpvWorkerError> {
         self.request(|response| OwnerCommand::NodeCommand(command, response))
+    }
+
+    /// Ask for a copy of the picture on the screen, and return at once.
+    ///
+    /// One [`MpvEvent::Frame`] answers it, with or without a picture. Other
+    /// requests wait for the owner to pass them on. This one does not, so it
+    /// cannot hold up whoever draws the player.
+    pub fn capture_frame(
+        &self,
+        request: MpvFrameRequest,
+    ) -> Result<(), MpvWorkerError> {
+        self.command_tx
+            .send(OwnerCommand::CaptureFrame(request))
+            .map_err(|_| MpvWorkerError::CommandChannelClosed)?;
+        self.owner_thread.unpark();
+        Ok(())
     }
 
     /// Request cancellation of an in-flight command.
@@ -699,6 +718,19 @@ fn run_owner(
                     );
                     let _ = response.send(result);
                 }
+                Ok(OwnerCommand::CaptureFrame(request)) => {
+                    if !session.capture_frame(request) {
+                        let refused = MpvEvent::Frame(MpvFrameReply {
+                            token: request.token,
+                            frame: None,
+                        });
+                        forward_event(
+                            &event_tx,
+                            event_notifier.as_ref(),
+                            refused,
+                        );
+                    }
+                }
                 Ok(command) => process_command(&mut session, command),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -788,6 +820,9 @@ fn process_command(session: &mut MpvSession, command: OwnerCommand) {
         }
         OwnerCommand::Shutdown(_) => {
             unreachable!("shutdown handled by owner loop")
+        }
+        OwnerCommand::CaptureFrame(_) => {
+            unreachable!("captures handled by owner loop")
         }
         #[cfg(feature = "vulkan-render")]
         OwnerCommand::ApplyOutputProfile(..) => {
@@ -1420,6 +1455,34 @@ mod vulkan_owner_tests {
             worker.shutdown().unwrap();
         }
         PROFILE_ENABLED.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn a_capture_that_mpv_refuses_is_answered_without_a_picture() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let mut worker = MpvWorker::spawn_inner(
+            fake_control_table(),
+            MpvSessionConfig::native_window(),
+            MpvWorkerConfig::default(),
+            None,
+        )
+        .unwrap();
+        let request = MpvFrameRequest {
+            token: 5,
+            max_width: 960,
+            max_height: 540,
+            color: crate::MpvFrameColor::Sdr,
+        };
+        worker.capture_frame(request).unwrap();
+        assert_eq!(
+            worker.recv_event_timeout(Duration::from_secs(5)),
+            Ok(MpvEvent::Frame(MpvFrameReply {
+                token: 5,
+                frame: None,
+            }))
+        );
+        worker.shutdown().unwrap();
+        assert!(worker.capture_frame(request).is_err());
     }
 
     #[test]

@@ -29,6 +29,7 @@ mod companion_controls;
 #[cfg(test)]
 pub(crate) mod companion_controls;
 mod companion_start;
+mod cut_frame;
 mod film;
 mod gapless;
 #[cfg(feature = "mpv")]
@@ -320,6 +321,7 @@ pub(crate) struct MpvPlaybackAdapter {
     snapshot: PlaybackSnapshot,
     next_sequence: EventSequence,
     pending: HashMap<MpvRequestId, PendingAction>,
+    cut: cut_frame::CutFrames,
     gapless: gapless::Handoff,
     companion_outstanding: HashSet<MpvRequestId>,
     companion_seek_requests: HashSet<MpvRequestId>,
@@ -752,6 +754,7 @@ impl MpvPlaybackAdapter {
             snapshot,
             next_sequence: EventSequence::FIRST,
             pending: HashMap::new(),
+            cut: Default::default(),
             gapless: Default::default(),
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
@@ -1416,6 +1419,11 @@ impl MpvPlaybackAdapter {
         }
         self.apply_automatic_tracks();
         #[cfg(feature = "mpv-vulkan-composited")]
+        if let Some(lease) = self.compositor_lease.as_ref() {
+            self.cut
+                .note_shown(lease.shown(), std::time::Instant::now());
+        }
+        #[cfg(feature = "mpv-vulkan-composited")]
         self.refresh_composited_output_diagnostics();
         #[cfg(feature = "mpv-vulkan-composited")]
         if let Some(failure) = self
@@ -1591,6 +1599,7 @@ impl MpvPlaybackAdapter {
         let before = self.playing.take();
         self.playing = film::Playing::new(source, start, before);
         self.mapper.reset_for_load();
+        self.cut.forget();
         // A replacement file must not expose selectable identities from the
         // previous demuxer while mpv is rebuilding its property catalogs.
         self.record(PlaybackEvent::TracksChanged(TrackCatalog::default()));
@@ -1631,6 +1640,7 @@ impl MpvPlaybackAdapter {
             mode.to_string(),
         ]);
         let id = self.track_request(request, PendingAction::Seek)?;
+        self.cut.interrupt();
         self.absolute_seeks.submitted(id);
         self.mapper.seeking = true;
         self.record(PlaybackEvent::StateChanged(PlaybackState::Seeking));
@@ -1883,6 +1893,7 @@ impl MpvPlaybackAdapter {
                     }
                 }
             }
+            MpvEvent::Frame(reply) => self.cut.answer(reply),
             MpvEvent::PropertyChanged(change) => {
                 self.handle_property_change(change);
             }
@@ -1931,6 +1942,7 @@ impl MpvPlaybackAdapter {
                 self.finish_startup_diagnostics();
             }
             other => {
+                self.cut.follow(&other);
                 if matches!(&other, MpvEvent::Seek) {
                     // Loading a saved offset can emit Seek after FileLoaded.
                     // It changes position, not the source whose load/query
@@ -2104,6 +2116,7 @@ impl MpvPlaybackAdapter {
     }
 
     fn handle_property_change(&mut self, change: MpvPropertyChange) {
+        self.cut.note_property(&change);
         match change.name.as_str() {
             "audio-device" => {
                 self.audio_device = node_string(change.value.as_ref())
@@ -2262,6 +2275,7 @@ impl MpvPlaybackAdapter {
 
     fn shutdown(&mut self) -> Result<(), PlaybackError> {
         self.playing = None;
+        self.cut.forget();
         self.automatic_release_pause = None;
         self.automatic_file_loaded = None;
         self.absolute_seeks.clear();
@@ -2740,6 +2754,7 @@ impl MpvEventMapper {
             | MpvEvent::Unknown { .. }
             | MpvEvent::Log(_)
             | MpvEvent::AsyncReply(_)
+            | MpvEvent::Frame(_)
             | MpvEvent::UnmatchedAsyncReply { .. }
             | MpvEvent::ClientMessage(_)
             | MpvEvent::QueueOverflow
