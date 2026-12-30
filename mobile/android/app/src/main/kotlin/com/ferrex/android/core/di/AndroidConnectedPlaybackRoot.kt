@@ -674,7 +674,7 @@ internal class AndroidConnectedPlaybackRoot(
                 // decision the play-intent controller resolved into the route (D2, D9, D16).
                 if (credentials == null) ApiResult.NetworkError("Viewing preparation authority changed") else
                     streams.prepare(authority.content.origin, issued.route,
-                        position ?: issued.route.initialStartPositionMs, credentials)
+                        position ?: issued.route.initialStartPositionMs, credentials, ownOrder = true)
             }, queueEof = { route -> playerQueue.ended(route) },
 
             progressCommitted = { watchChanges.notifyWatchStateChanged("ordinary viewing acknowledgement") },

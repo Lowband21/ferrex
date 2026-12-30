@@ -6,6 +6,8 @@ import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.clientcore.ClientCoreCorpus
+import com.ferrex.android.core.playback.EpisodeMarker
+import com.ferrex.android.core.playback.EpisodeSequence
 import com.ferrex.android.core.playback.FilmOpening
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.connectivity.FilmDevice
@@ -112,6 +114,55 @@ class AcknowledgedChannelStreamPreparationTest {
             current.set(false)
             film.close()
             assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS))
+        }
+    }
+
+    private val file = "a0000000-0000-0000-0000-000000000001"
+    private fun ordered(type: BrowseMediaType, occurrence: String? = null) = PlaybackRouteContract(file, CH_MEDIA, type, 0.0, false,
+        MediaRouteArgs(type, CH_MEDIA, CH_CHANNEL, BrowseSourceSurface.LibraryGrid).toRouteString(), channelOccurrence = occurrence)
+
+    @Test fun anEpisodeOfOnesOwnBringsTheWholeOrderOfItsSeries() = runBlocking {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setBody("""{"status":"success","data":{
+                    "access_token":"stream-only","expires_in":3600,"episode_sequence":{"episodes":["b","a","c"],"stop_after":["a"],
+                    "dialogue":"ja:en","markers":[{"kind":"ending","start_ms":60000,"end_ms":90000}]}}}""")
+            }
+            server.start()
+            val origin = server.url("/ferrex/").toString()
+            val streams = CapturedPlaybackStreamPreparation()
+            val credentials = ChannelStreamCredentials("captured-authority") { true }
+            suspend fun sequence(route: PlaybackRouteContract, own: Boolean) =
+                (streams.prepare(origin, route, 0, credentials, ownOrder = own) as ApiResult.Success).data.episodeSequence
+
+            assertEquals(EpisodeSequence(listOf("b", "a", "c"), listOf("a"), "ja:en", listOf(EpisodeMarker("ending", 60_000, 90_000))),
+                sequence(ordered(BrowseMediaType.Episode), own = true))
+            // A film has no order. A screen in a channel follows the channel's, and so does whoever joined one.
+            assertNull(sequence(ordered(BrowseMediaType.Movie), own = true))
+            assertNull(sequence(ordered(BrowseMediaType.Episode, occurrence = CH_VIEWING), own = true))
+            assertNull(sequence(ordered(BrowseMediaType.Episode), own = false))
+            val context = ChannelPlaybackContext.Personal(channelBinding(origin), 3, 2, personalTicket())
+            val channel = AcknowledgedChannelStreamPreparation { credentials }.prepare(context, ordered(BrowseMediaType.Episode), 0)
+            assertNull((channel as ApiResult.Success).data.episodeSequence)
+        }
+    }
+
+    /** The server lists up to 8192 episodes, and can name nearly all of them again as places to stop. */
+    @Test fun theLongestSeriesStillPlaysAndAnEndlessAnswerDoesNot() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val streams = CapturedPlaybackStreamPreparation()
+            val credentials = ChannelStreamCredentials("captured-authority") { true }
+            val episodes = List(8_192) { "00000000-0000-4000-8000-%012d".format(it) }
+            val listed = episodes.joinToString(",") { "\"$it\"" }
+            fun answer(more: String = "") = MockResponse().setBody("""{"status":"success","data":{"access_token":"stream-only",
+                "expires_in":3600,"episode_sequence":{"episodes":[$listed],"stop_after":[$listed]}$more}}""")
+            server.enqueue(answer())
+            val prepared = streams.prepare(server.url("/").toString(), ordered(BrowseMediaType.Episode), 0, credentials, ownOrder = true)
+            assertEquals(episodes, (prepared as ApiResult.Success).data.episodeSequence?.episodes)
+            server.enqueue(answer(""","padding":"${"x".repeat(1 shl 20)}"""))
+            val refused = streams.prepare(server.url("/").toString(), ordered(BrowseMediaType.Episode), 0, credentials, ownOrder = true)
+            assertTrue("$refused", refused is ApiResult.ParseError)
         }
     }
 }

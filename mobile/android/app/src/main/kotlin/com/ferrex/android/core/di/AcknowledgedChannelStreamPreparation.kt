@@ -7,7 +7,9 @@ import com.ferrex.android.core.api.ferrexTransport
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.FerrexApiClient
+import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.playback.EpisodeSequence
 import com.ferrex.android.core.playback.FilmOpening
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.PreparedPlayback
@@ -53,14 +55,20 @@ internal class AcknowledgedChannelStreamPreparation(
 internal class CapturedPlaybackStreamPreparation {
     @Serializable private data class StreamTicket(@SerialName("access_token") val token: String,
         @SerialName("expires_in") val expiresIn: Long,
-        @SerialName("playback_defaults") val playbackDefaults: com.ferrex.android.core.playback.PlaybackDefaults? = null)
+        @SerialName("playback_defaults") val playbackDefaults: com.ferrex.android.core.playback.PlaybackDefaults? = null,
+        @SerialName("episode_sequence") val episodeSequence: EpisodeSequence? = null)
     private val client = OkHttpClient.Builder().ferrexTransport().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
         // A connection kept from the last film may have died since. Everything asked here can be asked twice.
         .retryOnConnectionFailure(true)
         .callTimeout(10, TimeUnit.SECONDS).build()
 
-    suspend fun prepare(serverOrigin: String, route: PlaybackRouteContract, positionMs: Long, credentials: ChannelStreamCredentials): ApiResult<PreparedPlayback> {
+    /**
+     * [ownOrder] takes the viewer's order of the series along, and where it waits for them. A channel has a lineup of its
+     * own, and a screen in one follows that.
+     */
+    suspend fun prepare(serverOrigin: String, route: PlaybackRouteContract, positionMs: Long, credentials: ChannelStreamCredentials,
+        ownOrder: Boolean = false): ApiResult<PreparedPlayback> {
         if (positionMs < 0 || runCatching { channelUuid(route.targetMediaId) }.isFailure) return ApiResult.ParseError("Playback stream target was not admitted")
         val origin = try { ServerConfig.transportUrl(serverOrigin).toHttpUrl().also {
             require(it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null)
@@ -74,13 +82,14 @@ internal class CapturedPlaybackStreamPreparation {
             chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
                 .also { credentials.answered(it.code) }
         }.build()
-        val film = currentCoroutineContext()[FilmOpening] ?: return ticket(scoped, request, origin, route, positionMs, credentials)
+        val ordered = ownOrder && route.mediaType == BrowseMediaType.Episode && route.channelOccurrence == null
+        val film = currentCoroutineContext()[FilmOpening] ?: return ticket(scoped, request, origin, route, positionMs, credentials, ordered)
         film.calls = { scoped.newCall(it.toHttp(origin)) }
-        return film.open(positionMs) { ticket(scoped, request, origin, route, positionMs, credentials) }
+        return film.open(positionMs) { ticket(scoped, request, origin, route, positionMs, credentials, ordered) }
     }
 
     private suspend fun ticket(client: OkHttpClient, request: Request, origin: HttpUrl, route: PlaybackRouteContract,
-        positionMs: Long, credentials: ChannelStreamCredentials): ApiResult<PreparedPlayback> =
+        positionMs: Long, credentials: ChannelStreamCredentials, ordered: Boolean): ApiResult<PreparedPlayback> =
         suspendCancellableCoroutine { waiter ->
             val call = client.newCall(request)
             waiter.invokeOnCancellation { call.cancel() }
@@ -94,7 +103,7 @@ internal class CapturedPlaybackStreamPreparation {
                             val body = reply.body ?: return@use ApiResult.EmptyBody
                             val bytes = body.byteStream().use { input ->
                                 val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)
-                                while (true) { val n = input.read(buffer); if (n < 0) break; require(out.size() + n <= 131072); out.write(buffer, 0, n) }
+                                while (true) { val n = input.read(buffer); if (n < 0) break; require(out.size() + n <= MOST_TICKET_BYTES); out.write(buffer, 0, n) }
                                 out.toByteArray()
                             }
                             val envelope = FerrexApiClient.DefaultJson.decodeFromString<ApiEnvelope<StreamTicket>>(bytes.toString(Charsets.UTF_8))
@@ -104,7 +113,8 @@ internal class CapturedPlaybackStreamPreparation {
                             if (!credentials.current()) return@use ApiResult.NetworkError("Playback preparation authority changed")
                             val url = origin.newBuilder().addPathSegments("api/v1/stream").addPathSegment(route.targetMediaId)
                                 .addQueryParameter("access_token", stream.token).build().toString()
-                            ApiResult.Success(PreparedPlayback(route, url, positionMs, stream.expiresIn, playbackDefaults = stream.playbackDefaults))
+                            ApiResult.Success(PreparedPlayback(route, url, positionMs, stream.expiresIn, playbackDefaults = stream.playbackDefaults,
+                                episodeSequence = stream.episodeSequence.takeIf { ordered }))
                         } catch (_: IOException) { ApiResult.NetworkError("Playback stream authorization unavailable") }
                         catch (_: Exception) { ApiResult.ParseError("Playback stream authorization was not understood") }
                     }
@@ -112,4 +122,9 @@ internal class CapturedPlaybackStreamPreparation {
                 }
             })
         }
+
+    private companion object {
+        /** A ticket lists up to 8192 episodes, and each of them can also be one to stop after. */
+        const val MOST_TICKET_BYTES = 1 shl 20
+    }
 }

@@ -62,9 +62,10 @@ class PlaybackQueueBindingTest {
                 override fun release() {}
             }
         }, ownerScope = scope)
-        fun launch(route: PlaybackRouteContract) {
+        fun launch(route: PlaybackRouteContract, sequence: EpisodeSequence? = null) {
             val binding = BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
-                preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/stream", 0, 60)) })
+                preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/stream", 0, 60,
+                    episodeSequence = sequence)) })
             assertTrue(host.launchReceived(BoundPlaybackTarget(route, binding), 0.0, false) is PlaybackAdmission.Ready)
         }
     }
@@ -148,6 +149,35 @@ class PlaybackQueueBindingTest {
             assertTrue(queue.canSubmit(PlaybackControl.Next))
             assertTrue(queue.ended(route(1)))
             assertEquals(1, starts)
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun aStopInTheOrderOfTheSeriesWaitsForWhoeverPressesNext() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            val starts = mutableListOf<PlaybackRouteContract>()
+            val rows = (1..3).map(::row)
+            val order = EpisodeSequence(rows.map { it.key }, stopAfter = listOf(id(1)))
+            val queue = PlaybackQueueBinding(native.host, read = read@ {
+                val current = native.host.activeRoute ?: return@read null
+                val index = rows.indexOfFirst { it.key == current.logicalMediaId }
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", current.logicalMediaId, 3u,
+                    rows.getOrNull(index - 1), rows.getOrNull(index + 1), false, upNext = null, channelNextTurn = false), rows,
+                    (1..3).associate { id(it) to route(it) })
+            }, start = { target, current, complete ->
+                if (!current()) false else { starts += target; native.launch(target, order); complete(null); true }
+            })
+            native.host.queueBinding = queue
+            native.launch(route(1), order); runCurrent(); queue.refresh()
+            assertTrue(queue.ended(route(1)))
+            assertNull(native.host.activeRoute)
+            assertTrue(starts.isEmpty())
+            native.launch(route(1), order); runCurrent(); queue.refresh()
+            requireNotNull(native.host.screenPlayer).seekToNextMediaItem(); runCurrent(); queue.refresh()
+            assertEquals(route(2), native.host.activeRoute)
+            assertTrue(queue.ended(route(2))); runCurrent()
+            assertEquals(route(3), native.host.activeRoute)
         } finally { native.host.close(); Dispatchers.resetMain() }
     }
 
