@@ -22,7 +22,7 @@ const CHAPTER_LIMIT: usize = 2048;
 const CHAPTER_BYTES: usize = 64 << 10;
 const PROBE_TIME: Duration = Duration::from_secs(3);
 const FRAME_TIME: Duration = Duration::from_secs(6);
-const INDEX_TIME: Duration = Duration::from_millis(1400);
+const KEYFRAME_RETRY: Duration = Duration::from_millis(1400);
 const SEEK_PADDING_MS: u64 = 300;
 /// Upper bound for one JPEG, including its headers.
 pub const MAX_STILL_BYTES: usize = 512 << 10;
@@ -175,6 +175,18 @@ impl PictureIndex {
         (self.frames.last_before(raw) == Some(raw))
             .then_some((raw * 1000) as i64)
     }
+
+    // The index keeps at most one point per second. Two seconds between
+    // points guarantees at least a second of preroll to skip, even if
+    // intervening keyframes were dropped. For a first or closely spaced
+    // point, seeking ahead can cross a cut for little or no saving.
+    fn padding_ms(&self, first_us: i64) -> u64 {
+        let at = (first_us / 1000) as u64;
+        match self.frames.last_before(at.saturating_sub(1)) {
+            Some(previous) if at - previous >= 2_000 => SEEK_PADDING_MS,
+            _ => 0,
+        }
+    }
 }
 
 /// Exact point read when there is no inspection index.
@@ -208,6 +220,21 @@ enum PictureRead {
     Exact,
 }
 
+/// Both budgets run from the start of the first decode. A slow launch
+/// on a valid index should not force a second, more expensive launch.
+/// Keep at least half of what remains for a precise read if the index
+/// is wrong. Only try keyframe-only decoding after a quick miss.
+fn indexed_attempts(
+    first: i64,
+    left: Duration,
+) -> [(PictureRead, Duration); 2] {
+    let direct = left / 2;
+    [
+        (PictureRead::Indexed(first), direct),
+        (PictureRead::Keyframes(first), direct.min(KEYFRAME_RETRY)),
+    ]
+}
+
 // Keep the successful method observable in tests without relying on
 // wall-clock thresholds or recording any viewer's requests.
 async fn read_picture(
@@ -230,6 +257,7 @@ async fn read_picture(
         .map_err(|_| Error::Busy)?;
     let slot = routes.begin_story().ok_or(Error::Busy)?;
     let work = async {
+        let started = Instant::now();
         let media = source.resolve(routes).await?;
         if position_ms >= media.duration_ms {
             return Err(Error::Invalid);
@@ -255,7 +283,8 @@ async fn read_picture(
                 // input seek moves. The filter still checks the original
                 // timestamp, even when this seek crosses the next cut.
                 PictureRead::Indexed(first) => (
-                    (position_ms + SEEK_PADDING_MS).min(media.duration_ms - 1),
+                    (position_ms + index.padding_ms(first))
+                        .min(media.duration_ms - 1),
                     first,
                     1,
                     "",
@@ -308,11 +337,10 @@ async fn read_picture(
             // Normal decoding also works at HEVC sequence boundaries
             // that keyframe-only decoding can skip. If the next keyframe
             // was unusually close, try from the original seek instead.
+            let left = FRAME_TIME.saturating_sub(started.elapsed());
             let began = Instant::now();
-            for method in
-                [PictureRead::Indexed(first), PictureRead::Keyframes(first)]
-            {
-                let remaining = INDEX_TIME.saturating_sub(began.elapsed());
+            for (method, budget) in indexed_attempts(first, left) {
+                let remaining = budget.saturating_sub(began.elapsed());
                 if remaining.is_zero() {
                     break;
                 }

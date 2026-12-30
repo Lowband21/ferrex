@@ -68,7 +68,21 @@ async fn parent(state: &mut State, paused: bool) -> u64 {
         {
             return s.position.as_millis() as u64;
         }
-        assert!(Instant::now() < deadline, "parent did not settle");
+        assert!(
+            Instant::now() < deadline,
+            "parent did not settle for paused={paused}, observed {:?}, \
+             exchange={}, busy={}, blocked={:?}",
+            player.playback_snapshot().map(|s| (
+                s.state,
+                s.position,
+                s.last_position_sequence,
+                player.ordinary_seek_confirmed(s),
+                s.buffer.buffering,
+            )),
+            player.story.exchange,
+            player.story.busy,
+            player.story.exchange_blocked,
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -215,7 +229,10 @@ async fn play(
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut generation = None;
     let mut windows = 0;
+    let mut saw_captioned_pause = false;
     assert!(visit.active.is_some());
+    let parked = state.domains.player.state.playback_snapshot().unwrap();
+    let original = (parked.generation, parked.position);
     let returning = loop {
         // Include releasing the local reader and native worker in the
         // return measurement, starting with the tick that detects EOF.
@@ -228,31 +245,32 @@ async fn play(
         let p = &state.domains.player.state;
         if let Some(replay) = &p.story.replay {
             assert!(p.playback_snapshot().unwrap().is_paused());
-            let child = p
-                .video_opt
-                .as_ref()
-                .unwrap()
-                .story_snapshot()
-                .unwrap()
-                .generation;
+            let decoder =
+                p.video_opt.as_ref().unwrap().story_snapshot().unwrap();
+            let child = decoder.generation;
             assert_ne!(child, p.playback_generation);
-            if p.story.exchange && !replay.paused && replay.elapsed_ms > 0 {
-                assert_eq!(
-                    replay.captions,
-                    Some(true),
-                    "the exchange must not start before subtitles"
-                );
-                assert!(!p.story.busy);
-                assert!(
-                    p.video_opt
-                        .as_ref()
-                        .unwrap()
-                        .story_snapshot()
-                        .unwrap()
-                        .tracks
-                        .selected_subtitle
-                        .is_some()
-                );
+            if p.story.exchange {
+                if !saw_captioned_pause {
+                    let first = decoder.first_playing_position.as_ref();
+                    assert!(
+                        first.is_none_or(|sample| sample.position.is_zero()),
+                        "the decoder moved before the captioned start"
+                    );
+                    assert!(replay.paused);
+                    assert_eq!(replay.elapsed_ms, 0);
+                    if !p.story.busy {
+                        assert!(decoder.is_paused());
+                        assert_eq!(replay.captions, Some(true));
+                        assert!(decoder.tracks.selected_subtitle.is_some());
+                        saw_captioned_pause = true;
+                    }
+                }
+                if !replay.paused && replay.elapsed_ms > 0 {
+                    assert!(saw_captioned_pause);
+                    assert_eq!(replay.captions, Some(true));
+                    assert!(!p.story.busy);
+                    assert!(decoder.tracks.selected_subtitle.is_some());
+                }
             }
             if replay.elapsed_ms > 0 && generation != Some(child) {
                 windows += 1;
@@ -271,7 +289,26 @@ async fn play(
     };
     assert!(visit.active.is_none());
     assert!(state.domains.player.state.story.replay.is_none());
+    // Compare the decoder we got back before polling any new frames.
+    // A late first poll on a running parent includes actual playback.
+    let video = state.domains.player.state.video_opt.as_ref().unwrap();
+    assert!(video.story_snapshot().is_none());
+    let restored = video.snapshot();
+    assert_eq!((restored.generation, restored.position), original);
     (windows, returning)
+}
+
+async fn resumed_parent(state: &mut State, returning: Instant) -> (u64, u64) {
+    let restored = state.domains.player.state.playback_snapshot().unwrap();
+    let from = restored.position.as_millis() as u64;
+    let at = parent(state, false).await;
+    let elapsed = returning.elapsed().as_millis() as u64;
+    // Use the same observation tolerance as the foreground clock.
+    assert!(
+        at + 125 >= from && at <= from + elapsed + 125,
+        "resumed from {from} ms at {at} ms after {elapsed} ms"
+    );
+    (from, at)
 }
 
 async fn barrier(name: &str) {
@@ -485,7 +522,9 @@ async fn story_live_player() {
     assert!(!state.domains.player.state.story.open);
     let start_request = Instant::now();
     choose(&mut visit, &mut state, Action::Exchange).await;
-    if visit.active.is_none() {
+    // Only a pending request can still be waiting for the pause.
+    // Surface a rejected action below instead of timing out on playback.
+    if matches!(visit.requested, Some((Action::Exchange, _))) {
         parent(&mut state, true).await;
         let task = visit.advance(&mut state);
         deliver(&mut visit, &mut state, task).await;
@@ -510,8 +549,8 @@ async fn story_live_player() {
     let prepared = start_request.elapsed();
     let (windows, returned) = play(&mut visit, &mut state, false).await;
     assert_eq!(windows, 1);
-    let resumed = parent(&mut state, false).await;
-    assert!(resumed.abs_diff(last) < 600);
+    let (from, resumed) = resumed_parent(&mut state, returned).await;
+    assert!(from.abs_diff(last) < 600);
     let player = &mut state.domains.player.state;
     assert_eq!(
         player.playback_snapshot().unwrap().tracks.selected_subtitle,
@@ -638,8 +677,10 @@ async fn story_live_player() {
         assert_eq!(reel.clips, 2);
         assert_eq!(reel.moments[0].episode, Some(1));
         assert_eq!(reel.moments[1].episode, Some(2));
-        assert_eq!(play(&mut visit, &mut state, true).await.0, 1);
-        assert!(parent(&mut state, false).await.abs_diff(before) < 500);
+        let (windows, pressed) = play(&mut visit, &mut state, true).await;
+        assert_eq!(windows, 1);
+        let (from, _) = resumed_parent(&mut state, pressed).await;
+        assert_eq!(from, before);
         eprintln!(
             "Story trial selected a literal search after an ambiguous line"
         );
@@ -659,8 +700,8 @@ async fn story_live_player() {
     assert!(first_clip.duration_ms <= 5000);
     let (windows, returned) = play(&mut visit, &mut state, false).await;
     assert_eq!(windows, 1);
-    let continued = parent(&mut state, false).await;
-    assert!(continued.abs_diff(anchor) < 500);
+    let (from, continued) = resumed_parent(&mut state, returned).await;
+    assert_eq!(from, anchor);
     eprintln!(
         "Story trial prepare={elapsed:?} return_to_playing={:?} delta_ms={}",
         returned.elapsed(),

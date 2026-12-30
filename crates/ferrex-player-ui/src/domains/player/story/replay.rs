@@ -50,6 +50,30 @@ fn completed_window(
     Some(true)
 }
 
+/// None ends the private decoder. Only Some(true) may start its clock.
+fn release_exchange(
+    waiting_since: Option<Instant>,
+    replay: &mut Replay,
+) -> Option<bool> {
+    let Some(since) = waiting_since else {
+        // mpv can unload the tracks a tick before EndFile, with the
+        // previous clock still marked Playing. This is a single, muxed
+        // clip. Once released it has no second set of tracks to wait for.
+        // Turning captions off leaves the track available (Some(false)).
+        replay.captions?;
+        return Some(false);
+    };
+    if since.elapsed() > Duration::from_secs(6) {
+        return None;
+    }
+    // Loading and Seeking are not pause acknowledgements. Keep the
+    // controls at the start until the decoder confirms both conditions.
+    let release = replay.paused && replay.captions == Some(true);
+    replay.elapsed_ms = 0;
+    replay.paused = true;
+    Some(release)
+}
+
 pub(super) struct Prepared {
     point: ReturnPoint,
     kind: Kind,
@@ -462,17 +486,14 @@ impl Active {
         // A single sentence can be over before the track list arrives.
         // Start the child paused, and wait for the selected track to be
         // acknowledged on that decoder before releasing its clock.
-        if let Some(since) = self.waiting_for_captions {
-            if since.elapsed() > Duration::from_secs(6) {
-                return None;
-            }
-            if replay.captions == Some(true) && replay.paused {
-                video
-                    .apply_command(PlaybackCommand::SetPaused(false))
-                    .ok()?;
-                self.waiting_for_captions = None;
-                player.story.busy = false;
-            }
+        if matches!(self.prepared.kind, Kind::Exchange)
+            && release_exchange(self.waiting_for_captions, replay)?
+        {
+            video
+                .apply_command(PlaybackCommand::SetPaused(false))
+                .ok()?;
+            self.waiting_for_captions = None;
+            player.story.busy = false;
         }
         if let Some(flow) = &mut self.flow
             && let Some(task) = flow.advance(
@@ -511,6 +532,52 @@ impl Active {
             ),
         ]))
     }
+}
+
+#[test]
+fn story_exchange_waits_for_captions_and_returns_on_track_unload() {
+    let waiting = Some(Instant::now());
+    let mut replay = Replay {
+        clips: 1,
+        moments: vec![],
+        duration_ms: 1_780,
+        elapsed_ms: 0,
+        paused: true,
+        captions: None,
+    };
+    for (paused, captions) in [
+        (false, None),
+        (true, None),
+        (true, Some(false)),
+        (false, Some(true)),
+    ] {
+        replay.paused = paused;
+        replay.captions = captions;
+        replay.elapsed_ms = 33;
+        assert_eq!(release_exchange(waiting, &mut replay), Some(false));
+        assert!(replay.paused);
+        assert_eq!(replay.elapsed_ms, 0);
+    }
+    replay.paused = true;
+    replay.captions = Some(true);
+    assert_eq!(release_exchange(waiting, &mut replay), Some(true));
+
+    // The viewer can still pause, turn captions off, or turn them back on.
+    assert_eq!(release_exchange(None, &mut replay), Some(false));
+    replay.paused = false;
+    replay.elapsed_ms = 700;
+    replay.captions = Some(false);
+    assert_eq!(release_exchange(None, &mut replay), Some(false));
+    assert!(!replay.paused);
+    assert_eq!(replay.elapsed_ms, 700);
+    replay.captions = Some(true);
+    assert_eq!(release_exchange(None, &mut replay), Some(false));
+
+    // The real decoder dropped the track list at its last 1.700 s
+    // observation, before the terminal event for a 1.767 s file.
+    replay.elapsed_ms = 1_700;
+    replay.captions = None;
+    assert_eq!(release_exchange(None, &mut replay), None);
 }
 
 #[test]

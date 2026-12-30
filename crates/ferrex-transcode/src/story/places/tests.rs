@@ -19,6 +19,32 @@ fn table(points: &[u64], start: f64) -> PictureIndex {
 }
 
 #[test]
+fn a_slow_indexed_start_does_not_pay_for_a_second_probe() {
+    let [(_, direct), (_, retry)] = indexed_attempts(500, FRAME_TIME);
+    let elapsed = Duration::from_millis(1_600);
+    assert!(direct > elapsed);
+    assert!(retry < elapsed);
+
+    // Time used resolving the file is unavailable to either attempt.
+    for left in [0, 1, 700, 2_101, 5_995] {
+        let left = Duration::from_millis(left);
+        let [(_, direct), (_, retry)] = indexed_attempts(500, left);
+        assert!(retry <= direct);
+        assert!(direct * 2 <= left);
+    }
+}
+
+#[test]
+fn seek_ahead_only_when_there_is_a_long_group_to_skip() {
+    // The gaps use the file clock, independent of the playback origin.
+    let index = table(&[880, 960, 1_920, 3_920, 13_920], 0.8805);
+    assert_eq!(index.padding_ms(880_000), 0);
+    assert_eq!(index.padding_ms(1_920_000), 0);
+    assert_eq!(index.padding_ms(3_920_000), SEEK_PADDING_MS);
+    assert_eq!(index.padding_ms(13_920_000), SEEK_PADDING_MS);
+}
+
+#[test]
 fn indexed_pictures_stay_inside_the_moment_on_the_playback_clock() {
     let shifted = table(&[0, 3_501, 5_001, 15_001, 19_001, 52_000], 3.5009);
     assert_eq!(shifted.choose(0, 1_000, 3_000), 1_502);
@@ -66,6 +92,7 @@ fn chapters_follow_the_presentation_clock() {
 
 #[tokio::test]
 async fn admission_precedes_io() {
+    let _turn = DECODING.lock().await;
     let routes = routes();
     let source = Source::new("missing".into(), Stamp::default());
     assert_eq!(still(&routes, &source, u64::MAX).await, Err(Error::Invalid));
@@ -177,9 +204,8 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
     );
     assert_eq!(routes.conversions(), 0);
 
-    // One keyframe every two frames. The first seek can cross several
-    // keyframes and the cut to blue. Keep the indexed red picture at
-    // 880 ms even if we have to seek again.
+    // One keyframe every two frames. Seeking ahead would cross several
+    // keyframes and the cut to blue. Get red on the very first read.
     let path = dir.path().join("frequent.mkv");
     let source = movie(&routes, &path, "2").await;
     let index = table(&[880], 0.0);
@@ -187,9 +213,21 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
     assert_eq!(at, 881);
     let (method, frame) =
         read_picture(&routes, &source, at, &index).await.unwrap();
-    assert_ne!(method, PictureRead::Exact);
+    assert_eq!(method, PictureRead::Indexed(880_000));
     let rgb = pixel(&routes, &path, frame).await;
     assert!(rgb[0] >= 200 && rgb[1] <= 40 && rgb[2] <= 40, "{rgb:?}");
+
+    // Also use the container's real, thinned index just after the cut.
+    let inspected =
+        inspect(routes.tools(), &path, Effort::Quick).await.unwrap();
+    let dense = PictureIndex::new(inspected.keyframes, inspected.facts.start);
+    let at = dense.choose(0, 1_040, 2_000);
+    assert_eq!(at, 1_041);
+    let (method, frame) =
+        read_picture(&routes, &source, at, &dense).await.unwrap();
+    assert_eq!(method, PictureRead::Indexed(1_040_000));
+    let rgb = pixel(&routes, &path, frame).await;
+    assert!(rgb[0] <= 40 && rgb[1] <= 40 && rgb[2] >= 200, "{rgb:?}");
     assert_eq!(routes.conversions(), 0);
 }
 
@@ -268,6 +306,7 @@ async fn a_rotated_film_fits_the_same_viewport_and_conversion_limit() {
 #[tokio::test]
 #[ignore = "generates 1080p H.264 and 4K 10-bit HEVC with long GOPs"]
 async fn indexed_preview_latency() {
+    let _turn = DECODING.lock().await;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     for (name, size, codec) in [
