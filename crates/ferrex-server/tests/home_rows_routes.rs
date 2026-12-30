@@ -269,6 +269,81 @@ async fn parental_rating_order_and_membership_match_home_and_browse(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn library_video_order_matches_browse_and_keeps_unknowns_last(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse;
+    let (server, state, _temp, owner, auth) = app(&pool, "home_video").await?;
+    let libs = Libraries::new();
+    fixture::seed(&pool, libs, 3, 3, false).await?;
+    permit(&state, owner, libs).await?;
+    sqlx::query("UPDATE media_files SET technical_metadata=jsonb_build_object('file_size',file_size), fingerprint_mtime_ms=5000")
+        .execute(&pool).await?;
+    // The first title has no inspection. Series 2 has its highest bitrate
+    // and resolution on different episodes.
+    for (file, height, rate) in [
+        (movie_file(2), 1080, 14_000_000),
+        (movie_file(3), 2160, 8_000_000),
+        (episode_file(2, 1), 1080, 4_000_000),
+        (episode_file(2, 2), 720, 14_000_000),
+        (episode_file(3, 1), 2160, 8_000_000),
+    ] {
+        let facts = json!({"bit_rate":rate,"video":[{"index":0,"width":height*16/9,"height":height}]});
+        sqlx::query("INSERT INTO media_inspections(media_file_id,source_size,source_modified_ms,facts_version,complete,facts)
+                     SELECT id,file_size,fingerprint_mtime_ms,$2,false,$3 FROM media_files WHERE id=$1")
+            .bind(file).bind(ferrex_transcode::inspect::FACTS_VERSION).bind(facts).execute(&pool).await?;
+    }
+    fixture::refresh(&pool).await?;
+    for (lib, kind, media) in [
+        (
+            libs.movies,
+            HomeLibraryMediaKind::Movie,
+            movie as fn(u128) -> MediaID,
+        ),
+        (libs.series, HomeLibraryMediaKind::Series, series),
+    ] {
+        for (sort, order, expected) in [
+            (SortBy::Bitrate, SortOrder::Ascending, [3, 2, 1]),
+            (SortBy::Bitrate, SortOrder::Descending, [2, 3, 1]),
+            (SortBy::Resolution, SortOrder::Ascending, [2, 3, 1]),
+            (SortBy::Resolution, SortOrder::Descending, [3, 2, 1]),
+        ] {
+            let expected = expected.map(media);
+            let mut row = library(lib, kind, 3);
+            row.query = Some(query(sort, order));
+            let home = read(&server, &auth, &request(vec![row])).await;
+            assert_eq!(
+                ids(&home.windows[0]),
+                expected,
+                "{kind:?} {sort:?} {order:?}"
+            );
+
+            let response = server
+                .post(v1::libraries::ALL_INDICES)
+                .add_header("authorization", &auth)
+                .json(&json!({
+                    "schema_version": 1, "library_id": lib, "request_id": Uuid::now_v7(),
+                    "filters": {"sort": sort, "order": order}
+                }))
+                .await;
+            response.assert_status_ok();
+            let data: Value = response.json();
+            let index: AllLibraryIndicesResponse =
+                serde_json::from_value(data["data"].clone())?;
+            assert_eq!(
+                index
+                    .items
+                    .iter()
+                    .map(|item| item.media_id)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn home_rows_enforce_scope_counts_readiness_and_request_contract_after_048(
     pool: PgPool,
 ) -> Result<()> {
@@ -585,6 +660,10 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
         retained_query.search.as_ref().unwrap().fields,
         vec![SearchField::Overview]
     );
+    // These raw progress and completion rows represent a library before
+    // global watch setup. The global projection has its own test below.
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1")
+        .bind(owner).execute(&pool).await?;
     fixture::movie_progress(
         &pool,
         owner,
@@ -1806,10 +1885,37 @@ async fn wait_query(pool: &PgPool, pattern: &str, count: i64) -> Result<()> {
     }).await.map_err(|_|anyhow::anyhow!("missing barrier {pattern}, count {count}"))?
 }
 
+// A lock test needs its blocker, observer and writers at the same time.
+// SQLx shares a connection limit across test databases. Under parallel
+// load the two controls can take the last permits before any writer starts.
+async fn run_lock_test(
+    options: sqlx::postgres::PgConnectOptions,
+    case: impl AsyncFnOnce(PgPool) -> Result<()>,
+) -> Result<()> {
+    use futures_util::FutureExt;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(options)
+        .await?;
+    let result = std::panic::AssertUnwindSafe(case(pool.clone()))
+        .catch_unwind()
+        .await;
+    pool.close().await;
+    match result {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn home_episode_trigger_serializes_existing_opposite_order_watch_writers(
-    pool: PgPool,
+    _pool_options: sqlx::postgres::PgPoolOptions,
+    connect_options: sqlx::postgres::PgConnectOptions,
 ) -> Result<()> {
+    run_lock_test(connect_options, watch_writer_order).await
+}
+
+async fn watch_writer_order(pool: PgPool) -> Result<()> {
     use ferrex_core::domain::watch::{EpisodeKey, UpdateProgressRequest};
     use ferrex_model::VideoMediaType;
     let (server, state, _temp, owner, auth) =
@@ -1909,24 +2015,10 @@ async fn home_episode_trigger_serializes_existing_opposite_order_watch_writers(
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn home_rows_linearize_with_save_catalog_episode_watch_and_revocation_observed(
-    pool_options: sqlx::postgres::PgPoolOptions,
+    _pool_options: sqlx::postgres::PgPoolOptions,
     connect_options: sqlx::postgres::PgConnectOptions,
 ) -> Result<()> {
-    use futures_util::FutureExt;
-    let pool = pool_options
-        .max_connections(8)
-        .connect_with(connect_options)
-        .await?;
-    let result = std::panic::AssertUnwindSafe(home_rows_fence_case_observed(
-        pool.clone(),
-    ))
-    .catch_unwind()
-    .await;
-    pool.close().await;
-    match result {
-        Ok(result) => result,
-        Err(panic) => std::panic::resume_unwind(panic),
-    }
+    run_lock_test(connect_options, home_rows_fence_case_observed).await
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -2275,6 +2367,9 @@ async fn home_rows_fifty_thousand_counts_windows_and_set_based_continue_stay_bou
     let libs = Libraries::new();
     fixture::seed(&pool, libs, 45_000, 5_000, true).await?;
     permit(&state, owner, libs).await?;
+    // Give the resume trigger accurate media_id selectivity before the
+    // 90,000 writes. A fresh database may still have empty-table statistics.
+    sqlx::query("ANALYZE media_files").execute(&pool).await?;
     sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) SELECT $1,lpad(to_hex(n),32,'0')::uuid,0,200,1000,500000,500000 FROM generate_series(1,45000) n").bind(owner).execute(&pool).await?;
     // Every Movie also has a legacy alias; dedup must precede total/window.
     sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) SELECT $1,lpad(to_hex(100000+n),32,'0')::uuid,0,200,1000,499000,499000 FROM generate_series(1,45000) n").bind(owner).execute(&pool).await?;
