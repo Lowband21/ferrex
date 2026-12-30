@@ -7,11 +7,13 @@ struct CreditFace {
     let result: DetailCredits.Result
     let profile: MediaConnections.Profile?
     let posters: [BrowseDetailRoute: ConnectionEntry]
+    let credits: DetailCredits
 
     @MainActor
     init(_ source: DetailCreditSource, _ result: DetailCredits.Result, _ credits: DetailCredits) {
         self.source = source
         self.result = result
+        self.credits = credits
         profile = credits.profile(source)
         var links = [BrowseDetailRoute: ConnectionEntry]()
         if case .matches(let matches) = result {
@@ -185,6 +187,8 @@ struct DetailCreditRow: View {
     private var short: Bool { viewport.height < 450 && viewport.width >= 520 }
 
     private struct Heading: Hashable { let revision: UUID? }
+    private struct More: Hashable { let revision: UUID? }
+    @AccessibilityFocusState private var seeAllFocused: Bool
     private var headingID: Heading { Heading(revision: source.key.revision) }
     private var selected: Bool { source.key.person != nil }
     private var selectedPage: DetailCreditSource.Key? {
@@ -295,7 +299,8 @@ struct DetailCreditRow: View {
 
     @ViewBuilder
     private func films(_ row: DetailMatches) -> some View {
-        if row.films.count <= 2 && !type.isAccessibilitySize {
+        let posterSlots = row.all != nil || row.films.contains { $0.route.kind != .episode }
+        if row.all == nil && row.films.count <= 2 && !type.isAccessibilitySize {
             compactFilms(row)
         } else {
             ScrollViewReader { proxy in
@@ -306,13 +311,28 @@ struct DetailCreditRow: View {
                                 if short && !type.isAccessibilitySize {
                                     filmCell(film, entry: entry, sideBySide: true)
                                         .frame(width: min(350, max(260, (viewport.width - 46) / 2)))
+                                        .frame(minHeight: row.all != nil ? 138 : nil)
                                         .id(film.id)
                                 } else {
-                                    filmCell(film, entry: entry, sideBySide: false)
+                                    filmCell(film, entry: entry, sideBySide: false, posterSlot: posterSlots)
                                         .frame(width: min(208, posterWidth))
                                         .id(film.id)
                                 }
                             }
+                        }
+                        if row.all != nil {
+                            let wide = short && !type.isAccessibilitySize
+                            let width = wide ? 122 : min(208, posterWidth)
+                            BrowseSeeAll(title: "Credits for \(row.title)", tile: true) {
+                                face.credits.showAll(source)
+                            }
+                            .padding(.horizontal, 6)
+                            .frame(width: width, height: wide ? 138 : width * 1.5)
+                            .background(DetailPalette.text.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay { RoundedRectangle(cornerRadius: 6).stroke(DetailPalette.accent.opacity(0.4)).allowsHitTesting(false) }
+                            .id(More(revision: source.key.revision))
+                            .accessibilityIdentifier("credits-see-all")
+                            .accessibilityFocused($seeAllFocused)
                         }
                     }
                     .scrollTargetLayout()
@@ -349,6 +369,13 @@ struct DetailCreditRow: View {
     }
 
     private func restore(_ row: DetailMatches, horizontal: ScrollViewProxy?) {
+        if source.gridReturn != nil, row.all != nil {
+            page.scrollTo(headingID, anchor: anchor)
+            horizontal?.scrollTo(More(revision: source.key.revision), anchor: .trailing)
+            seeAllFocused = true
+            source.restored()
+            return
+        }
         guard let target = source.reveal,
               let film = row.films.first(where: { $0.id == target }) ?? row.films.first else { return }
         if horizontal == nil && (short || type > .xLarge) {
@@ -362,24 +389,29 @@ struct DetailCreditRow: View {
     }
 
     private func filmCell(_ film: DetailMatches.Film, entry: ConnectionEntry, sideBySide: Bool,
-                          secondary: Bool = false) -> some View {
+                          secondary: Bool = false, posterSlot: Bool = false) -> some View {
         let details = { @MainActor in source.open(film, using: entry) }
         let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 16))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
         let label = [film.title, film.subtitle, film.credit ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
-        let still = film.route.kind == .episode
+        let still = film.route.kind == .episode && !posterSlot
         let primaryWidth: CGFloat = short ? 92 : min(108, max(84, viewport.width * 0.26))
         let imageWidth = still ? min(144, viewport.width * 0.38) : primaryWidth - (secondary ? 24 : 0)
         return layout {
             Button(action: details) {
-                Color.clear
-                    .aspectRatio(still ? 16 / 9 : 2 / 3, contentMode: .fit)
-                    .overlay {
-                        BrowseArtwork(key: film.poster, images: images, width: sideBySide ? 120 : 180)
-                            .id(film.poster)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .contentShape(Rectangle())
+                if posterSlot && film.route.kind == .episode {
+                    CreditPosterSlot(film: film, images: images)
+                        .contentShape(Rectangle())
+                } else {
+                    Color.clear
+                        .aspectRatio(still ? 16 / 9 : 2 / 3, contentMode: .fit)
+                        .overlay {
+                            BrowseArtwork(key: film.poster, images: images, width: sideBySide ? 120 : 180)
+                                .id(film.poster)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)

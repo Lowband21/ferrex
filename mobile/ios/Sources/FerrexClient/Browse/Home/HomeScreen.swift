@@ -217,19 +217,37 @@ struct HomeRowHeading: View {
             }
             Spacer(minLength: 8)
             if let seeAll {
-                Button(action: seeAll) {
-                    Image(systemName: "chevron.right")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(BrowsePalette.accent)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("See all")
-                .accessibilityHint("Opens \(row.title)")
+                BrowseSeeAll(title: row.title, open: seeAll)
             }
         }
         .padding(.horizontal, 16)
+    }
+}
+
+/// The same Home action can occupy the last place in a film strip.
+struct BrowseSeeAll: View {
+    let title: String
+    var tile = false
+    let open: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            VStack(spacing: 4) {
+                Image(systemName: "chevron.right")
+                    .font(.body.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                if tile {
+                    Text("See all").font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(BrowsePalette.accent)
+            .frame(maxWidth: tile ? .infinity : nil, maxHeight: tile ? .infinity : nil)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("See all")
+        .accessibilityHint("Opens \(title)")
     }
 }
 

@@ -576,6 +576,135 @@ final class LiveConnectionsTests: XCTestCase {
         """
     }
 
+    private func creditBatch(_ numbers: [Int], next: String = "") -> NativeResponse {
+        let films = numbers.map { number in
+            """
+            {"title":"Film \(number)","subtitle":"Film · 2024 · 90 min","reasons":["Editor"],"actions":[],
+             "open":{"media_id":{"Movie":"\(LibraryFixtures.id(number))"},"library_id":"\(CorpusSession.movies)"}}
+            """
+        }.joined(separator: ",")
+        let actions = next.isEmpty ? "" : """
+        {"label":"More","request":{"source":{"person":15},"view":"explore","page":1,\(next)}}
+        """
+        return NativeResponse(status: 200, body: Data("""
+        {"status":"success","data":{"title":"Ari Shore","detail":"","actions":[],
+         "groups":[{"kind":"credits","title":"In your library","detail":"","items":[\(films)],"actions":[\(actions)]}],
+         "coverage":{"movies":23,"movies_with_credits":23,"episodes":0,"episodes_with_credits":0,
+         "episodes_with_guests":0,"series":0,"series_with_credits":0},"authority":\(grantJSON)}}
+        """.utf8))
+    }
+
+    @MainActor
+    func testSeeAllStartsWithTheDrawerAndReturnsToALaterTitle() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.features = fixture.data.features
+        let item = ItemKey(kind: .movie, media: LibraryFixtures.id(0x101), series: nil, library: CorpusSession.movies)
+        let crew = DetailRail(kind: .crew, title: "Crew", card: .profile, state: .available,
+                              items: [DetailRailItem(id: "editor", title: "Ari Shore", personID: 15)])
+        XCTAssertTrue(shell.open(.detail(item: item)))
+        func visit() throws -> DetailCreditSource {
+            try XCTUnwrap(DetailCreditSource(shell, store, item: item, rails: [crew]))
+        }
+        try visit().choose(15, in: .crew, portrait: "editor")
+        let credit = try visit()
+        let credits = DetailCredits()
+        let first = creditBatch(Array(0x101...0x110), next: #""filters":{"hide_watched":false}"#)
+        let second = creditBatch([0x101, 0x110, 0x111, 0x112], next: #""topic":"unrelated""#)
+        fixture.json.answer(pagePath, first, NativeResponse(status: 503, body: Data()), second)
+        await credits.read(credit)
+        guard case .matches(let row) = credits.visible(credit) else { return XCTFail("Missing credits") }
+        XCTAssertEqual(row.films.count, 8)
+        let count = fixture.json.requests.count
+        credits.showAll(credit)
+        let grid = try XCTUnwrap(credits.grid)
+        XCTAssertEqual(grid.films.count, 15)
+        XCTAssertEqual(grid.next, 1)
+        XCTAssertEqual(fixture.json.requests.count, count)
+        await grid.more()
+        XCTAssertTrue(grid.failed)
+        XCTAssertEqual(grid.films.count, 15)
+        await grid.more()
+        XCTAssertNil(grid.next)
+        XCTAssertFalse(grid.failed)
+        XCTAssertEqual(grid.films.count, 17)
+        guard case .json(let data) = fixture.json.requests.last?.body,
+              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return XCTFail("Missing continuation")
+        }
+        XCTAssertEqual((body["source"] as? [String: Int])?["person"], 15)
+        XCTAssertEqual(body["page"] as? Int, 1)
+        let last = try XCTUnwrap(grid.films.last)
+        XCTAssertEqual(last.credit, "Editor")
+        grid.open(last)
+        XCTAssertFalse(credit.current)
+        XCTAssertFalse(grid.current)
+        shell.back(.system)
+        let back = try visit()
+        XCTAssertEqual(back.section, .crew)
+        XCTAssertEqual(back.gridReturn?.route, last.route)
+        XCTAssertEqual(back.gridReturn?.page, 1)
+        fixture.json.answer(pagePath, first, second)
+        await credits.read(back)
+        let returned = try XCTUnwrap(credits.grid)
+        back.restored()
+        let route = await returned.restore()
+        XCTAssertEqual(route, last.route)
+        XCTAssertNil(try visit().gridReturn)
+        credits.dismiss(grid)
+        XCTAssertTrue(returned.current)
+        credits.dismiss(returned)
+        returned.open(last)
+        XCTAssertTrue(back.current)
+        XCTAssertNil(credits.grid)
+
+        // A slow page can't reopen the old grid or supply posters to a new visit.
+        let here = try visit()
+        credits.showAll(here)
+        let pending = try XCTUnwrap(credits.grid)
+        fixture.json.held = [pagePath]
+        fixture.json.answer(pagePath, second)
+        let loading = Task { await pending.more() }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        credits.dismiss(pending)
+        credits.showAll(here)
+        let fresh = try XCTUnwrap(credits.grid)
+        fixture.json.release()
+        let accepted = await loading.value
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(fresh.current)
+        XCTAssertEqual(fresh.films.count, 15)
+        XCTAssertEqual(fresh.next, 1)
+        fixture.data.follow(.ready(CorpusSession.identity(policy: 9)))
+        XCTAssertFalse(fresh.current)
+        let requests = fixture.json.requests.count
+        await fresh.more()
+        XCTAssertEqual(fixture.json.requests.count, requests)
+    }
+
+    @MainActor
+    func testSeeAllRequiresRealOverflowOrAContinuationForThisCredit() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let features = fixture.data.features
+        let session = try XCTUnwrap(features.session)
+        let origin = MediaConnections.Node(work: ["Movie": try XCTUnwrap(BrowseID(LibraryFixtures.id(0x101)))])
+        let eight = Array(0x101...0x109) + [0x102]
+        fixture.json.answer(pagePath, creditBatch(eight, next: #""topic":"another choice""#),
+                            creditBatch(eight, next: #""filters":{"first_role":"Director"}"#),
+                            creditBatch(eight, next: #""text":"""#), creditBatch(eight + [0x10A]))
+        for (index, expected) in [false, false, true, true].enumerated() {
+            let reply = try await features.connections(.init(source: .init(person: 15)), in: session)
+            let row = try XCTUnwrap(DetailMatches(reply, for: origin, person: 15))
+            XCTAssertEqual(row.films.count, 8)
+            XCTAssertEqual(row.all != nil, expected, "response \(index)")
+            XCTAssertNil(DetailMatches(reply, for: origin, person: nil)?.all)
+        }
+    }
+
     private func detailAnswer() -> NativeResponse {
         let original = LibraryFixtures.id(0x101)
         let match = LibraryFixtures.id(0x102)

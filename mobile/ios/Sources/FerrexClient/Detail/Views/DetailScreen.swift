@@ -183,12 +183,27 @@ struct DetailScreen: View {
                     }
                 }
                 .scrollIndicators(.hidden)
+                .sheet(item: creditListing(source)) { listing in
+                    if let store, listing.current {
+                        DetailCreditGrid(model: listing, images: store.images)
+                    }
+                }
                 .task(id: source?.titleKey) { await credits.readTitle(source) }
                 .task(id: source?.key) {
                     if source?.key.person != nil { await credits.read(source) }
                 }
             }
         }
+    }
+
+    private func creditListing(_ source: DetailCreditSource?) -> Binding<DetailCreditListing?> {
+        let listing = credits.grid
+        return Binding(get: {
+            guard let listing, listing.source.key == source?.key, listing.current else { return nil }
+            return listing
+        }, set: { next in
+            if next == nil { credits.dismiss(listing) }
+        })
     }
 
     @ViewBuilder
