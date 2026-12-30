@@ -51,11 +51,17 @@ impl PostgresCatalogRepository {
                  JOIN ferrex.catalog_viewers v ON v.account_id=$1 AND v.library_id=s.library_id AND v.item_id=s.item_id
                 WHERE m.library_id=$2 AND m.item_id=$3 AND m.notes#>>'{anime,episode_key}' IS NOT NULL"#,
             account,target.library.0,target.item.0
-        ).fetch_one(tx).await?;
+        ).fetch_one(&mut *tx).await?;
         if let Some(plays) = seen.plays {
             viewer.plays = plays as u64;
         }
         viewer.finished |= seen.finished.unwrap_or(false);
+        if let Some(shared)=sqlx::query!(r#"SELECT is_watched AS "watched!",completion_count AS "count!"
+             FROM ferrex.shared_catalog_completions WHERE account_id=$1 AND library_id=$2 AND item_id=$3"#,
+             account,target.library.0,target.item.0).fetch_optional(&mut *tx).await? {
+            viewer.finished=shared.watched;
+            viewer.plays=shared.count as u64;
+        }
         viewer.inherited_dialogue = inherited_dialogue;
         Ok(viewer)
     }
@@ -184,7 +190,7 @@ impl PostgresCatalogRepository {
         let library = b.target.library.0;
         let item = b.target.item.0;
         let accepted = sqlx::query!(
-            "SELECT i.family,l.continued_session,l.played_before_ms FROM ferrex.catalog_leases l JOIN ferrex.catalog_items i
+            "SELECT i.family,l.continued_session,l.played_before_ms,l.playlist_station FROM ferrex.catalog_leases l JOIN ferrex.catalog_items i
                ON i.library_id=l.library_id AND i.id=l.item_id
              WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.item_id=$4
                AND l.edition_id=$5 AND l.rendition_id=$6 AND l.manifest_revision=$7
@@ -243,6 +249,10 @@ impl PostgresCatalogRepository {
         } else {
             0
         };
+        // A scoped queue or a group owns its own place. Reflect a
+        // listen in Recent and play counts without making Home offer
+        // a personal Resume position that the item open cannot load.
+        let isolated = accepted.playlist_station.is_some();
         sqlx::query!(
             "WITH clock AS (
                 UPDATE ferrex.catalog_play_queues SET position_ms=$5,finished=$6,updated_at=clock_timestamp()
@@ -250,11 +260,12 @@ impl PostgresCatalogRepository {
              )
              INSERT INTO ferrex.catalog_viewers AS v
                 (account_id,library_id,item_id,plays,last_play,position_ms,finished)
-             VALUES($1,$2,$8,$4,now(),$5,$6)
+             VALUES($1,$2,$8,$4,now(),CASE WHEN NOT $9 THEN $5 END,CASE WHEN $9 THEN false ELSE $6 END)
              ON CONFLICT(account_id,library_id,item_id) DO UPDATE SET
                 plays=v.plays+excluded.plays,last_play=excluded.last_play,
-                position_ms=excluded.position_ms,finished=excluded.finished",
-            account,library,item,increment,ms,evidence.finished,evidence.lease,origin
+                position_ms=CASE WHEN $9 THEN v.position_ms ELSE excluded.position_ms END,
+                finished=CASE WHEN $9 THEN v.finished ELSE excluded.finished END",
+            account,library,item,increment,ms,evidence.finished,evidence.lease,origin,isolated
         ).execute(&mut *tx).await?;
         Ok(())
     }

@@ -31,6 +31,12 @@ impl Console {
         Self::start(pool, app.await?).await
     }
 
+    #[allow(unused)]
+    pub(super) async fn into_folder(self) -> Result<TempDir> {
+        self.state.scan_control().orchestrator().shutdown().await?;
+        Ok(self._folder)
+    }
+
     /// The same server after a restart.
     #[allow(unused)]
     pub async fn restart(self, pool: &PgPool) -> Result<Self> {
@@ -101,4 +107,51 @@ impl Console {
 /// What an answer carries.
 pub fn data<T: DeserializeOwned>(body: Value) -> T {
     serde_json::from_value(body["data"].clone()).unwrap()
+}
+
+/// The HTTP fixture runs the scanner mailbox even with no scan workers.
+/// A websocket can also be completing its disconnect when the last
+/// response arrives. Keep one independent connection to this isolated
+/// test database until PostgreSQL has observed the other clients leave.
+pub async fn finish_server(c: Console, pool: PgPool) -> Result<()> {
+    use sqlx::Connection;
+    c.state.scan_control().orchestrator().shutdown().await?;
+    drop(c);
+    let mut observer = pool.acquire().await?.detach();
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    // A dropped SQLx connection pings asynchronously before returning
+    // to the idle queue. Let those returns complete before closing the
+    // pool, including the last request from a disconnecting screen.
+    while pool.num_idle() < pool.size() as usize {
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("test pool still has checked-out connections");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    loop {
+        tokio::time::timeout_at(deadline, pool.close()).await?;
+        let clients = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+               AND pid <> pg_backend_pid() AND backend_type='client backend'",
+        ).fetch_one(&mut observer).await?;
+        if clients == 0 {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // Exclude statement text and parameters from diagnostics.
+            let remaining = sqlx::query_as::<_, (String, String, i64, i64)>(
+                "SELECT coalesce(state,'unknown'), coalesce(wait_event,'-'),
+                    (1000 * extract(epoch FROM now() - backend_start))::bigint,
+                    coalesce((1000 * extract(epoch FROM now() - state_change))::bigint,-1)
+                 FROM pg_stat_activity WHERE datname=current_database()
+                   AND pid <> pg_backend_pid() AND backend_type='client backend'",
+            ).fetch_all(&mut observer).await?;
+            let size = pool.size();
+            anyhow::bail!("test pool size {size}, remaining: {remaining:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    observer.close().await?;
+    Ok(())
 }

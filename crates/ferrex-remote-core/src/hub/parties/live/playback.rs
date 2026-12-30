@@ -270,7 +270,7 @@ impl HubCore {
             PartyRequest::Stop {
                 room: target,
                 revision,
-            } if room.shared
+            } if room.may_step(intent.controller)
                 && !pending
                 && target == id
                 && revision == room.revision =>
@@ -282,7 +282,7 @@ impl HubCore {
                 occurrence,
                 revision,
             } if target == id && room.occurrence == Some(occurrence) => {
-                if room.shared
+                if room.may_step(intent.controller)
                     && !pending
                     && room.accepts_finish(intent.controller, revision, now)
                 {
@@ -295,9 +295,53 @@ impl HubCore {
                     );
                 }
             }
+            PartyRequest::Find {
+                room: target,
+                catalog:
+                    PartyCatalog::Playlist {
+                        channel,
+                        occurrence,
+                    },
+                ..
+            } if target == id
+                && room.playlist()
+                && room.occurrence == Some(occurrence)
+                && room
+                    .live
+                    .as_ref()
+                    .is_some_and(|v| v.link.channel == channel) =>
+            {
+                return false;
+            }
+            PartyRequest::PlaylistPick {
+                room: target,
+                occurrence,
+                revision,
+                entry,
+            } if room.playlist()
+                && room.may_step(intent.controller)
+                && target == id
+                && !pending
+                && !entry.is_nil()
+                && room.occurrence == Some(occurrence)
+                && room.revision == revision
+                && room
+                    .live
+                    .as_ref()
+                    .and_then(|v| v.link.playlist)
+                    .is_some_and(|v| v.entry != entry) =>
+            {
+                self.change_channel(
+                    link,
+                    intent.id,
+                    id,
+                    ChannelCheck::Pick { occurrence, entry },
+                    now,
+                );
+            }
             PartyRequest::ChannelStep { .. }
             | PartyRequest::NextTurn { .. }
-                if room.shared && !pending =>
+                if room.may_step(intent.controller) && !pending =>
             {
                 let step = match *request {
                     PartyRequest::ChannelStep { previous: true, .. } => {
@@ -403,6 +447,7 @@ impl HubCore {
             channel: live.link.channel,
             action,
             private_run: room.private_account().map(|_| id),
+            listening: room.playlist(),
             viewers: room.viewers(),
         });
         self.parties.channels.changes.insert(
@@ -471,7 +516,26 @@ impl HubCore {
                 position_us,
             }) => (*live, media, position_us),
             Some(ChannelGrant::Empty)
-                if room.shared
+                if room.playlist()
+                    && matches!(
+                        action,
+                        ChannelCheck::Pick { .. }
+                            | ChannelCheck::Step {
+                                step: LiveNavigation::Previous,
+                                ..
+                            }
+                    ) =>
+            {
+                self.refuse_party(
+                    link,
+                    pending.request,
+                    PartyProblem::Unavailable,
+                    now,
+                );
+                return;
+            }
+            Some(ChannelGrant::Empty)
+                if (room.shared || room.playlist())
                     && matches!(
                         action,
                         ChannelCheck::Finished { .. }
@@ -493,8 +557,11 @@ impl HubCore {
         let (playing, position) = match action {
             ChannelCheck::Step { occurrence, .. }
             | ChannelCheck::Finished { occurrence }
-                if room.shared
+            | ChannelCheck::Pick { occurrence, .. }
+                if (room.shared || room.playlist())
                     && room.occurrence == Some(occurrence)
+                    && room.shared == live.shared_controls()
+                    && room.playlist() == live.link.playlist.is_some()
                     && live.presenter().is_none() =>
             {
                 (false, position_us)

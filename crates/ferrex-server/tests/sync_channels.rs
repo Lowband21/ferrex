@@ -265,6 +265,8 @@ async fn published_screen_joins_without_a_code_and_loses_access_when_removed(
             .put(&path)
             .add_header("authorization", &owner)
             .json(&SetVisibilityRequest {
+                record_listens: None,
+                music_assistant: None,
                 expected_revision,
                 visibility,
                 channel_progress,
@@ -528,6 +530,8 @@ async fn one_recipient_can_start_a_personal_channel_and_the_owner_can_follow(
             .put(&path)
             .add_header("authorization", &auth)
             .json(&SetVisibilityRequest {
+                record_listens: None,
+                music_assistant: None,
                 expected_revision,
                 visibility: SharingVisibility::Shared,
                 channel_progress,
@@ -892,3 +896,6 @@ async fn private_channel_waits_for_a_solo_player_then_recovers_and_accepts_anoth
     drop(repo);
     disconnect([tv, phone, outsider], console, pool).await
 }
+
+#[path = "fixtures/playlist_listening.rs"]
+mod playlist_listening;

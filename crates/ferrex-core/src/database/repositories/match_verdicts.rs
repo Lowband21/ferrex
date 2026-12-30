@@ -1,5 +1,7 @@
 //! What people decided about titles that Ferrex had wrong or was unsure of.
 
+pub mod attachments;
+
 use std::{
     cmp::Reverse, collections::BTreeMap, ffi::OsStr, path::Path,
     slice::from_ref,

@@ -44,7 +44,8 @@ WITH selected_series AS (
         JOIN media_files f ON f.media_id=mr.id AND f.library_id=mr.library_id AND f.media_type='movie'
 ), resolved AS (
     SELECT t.*,ARRAY(SELECT a.alias FROM aliases a WHERE a.canonical_key=t.canonical_key ORDER BY a.alias) cleanup_ids,
-           COALESCE(w.is_completed,false) OR EXISTS(SELECT 1 FROM user_completed_media c JOIN aliases a ON a.alias=c.media_uuid WHERE c.user_id=$1 AND a.canonical_key=t.canonical_key) watched,
+           COALESCE((SELECT x.is_watched FROM ferrex.shared_ordinary_completions x WHERE x.owner_id=$1 AND x.canonical_media_key=t.canonical_key),
+                     COALESCE(w.is_completed,false) OR EXISTS(SELECT 1 FROM user_completed_media c JOIN aliases a ON a.alias=c.media_uuid WHERE c.user_id=$1 AND a.canonical_key=t.canonical_key)) watched,
            EXISTS(SELECT 1 FROM user_watch_progress p JOIN aliases a ON a.alias=p.media_uuid WHERE p.user_id=$1 AND a.canonical_key=t.canonical_key)
              OR w.user_id IS NOT NULL OR COALESCE(g.is_watched,false) has_state,
            COALESCE(g.is_watched,false) global_watched

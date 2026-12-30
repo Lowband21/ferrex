@@ -336,7 +336,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 },
             );
         }
-        let completed = sqlx::query_scalar!(r#"SELECT w.media_uuid FROM user_completed_media w WHERE w.user_id = $1 AND (EXISTS (SELECT 1 FROM media_files f WHERE (f.id = w.media_uuid OR f.media_id = w.media_uuid) AND f.library_id = ANY($2)) OR EXISTS (SELECT 1 FROM series s WHERE s.id = w.media_uuid AND s.library_id = ANY($2)))"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?.into_iter().collect();
+        let completed = sqlx::query_scalar!(r#"SELECT w.media_uuid AS "media_uuid!" FROM ferrex.completed_watch_titles w WHERE w.user_id = $1 AND (EXISTS (SELECT 1 FROM media_files f WHERE (f.id = w.media_uuid OR f.media_id = w.media_uuid) AND f.library_id = ANY($2)) OR EXISTS (SELECT 1 FROM series s WHERE s.id = w.media_uuid AND s.library_id = ANY($2)))"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?.into_iter().collect();
         Ok(UserWatchState {
             in_progress,
             completed,
@@ -437,8 +437,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         // Get completed items
         let completed_rows = sqlx::query!(
             r#"
-            SELECT media_uuid
-            FROM user_completed_media
+            SELECT media_uuid AS "media_uuid!"
+            FROM ferrex.completed_watch_titles
             WHERE user_id = $1
             "#,
             user_id
@@ -562,7 +562,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 FROM series s
                 JOIN episode_references er
                     ON er.series_id = s.id
-                JOIN user_completed_media ucm
+                JOIN ferrex.completed_watch_titles ucm
                     ON ucm.media_uuid = er.id
                 WHERE ucm.user_id = $1
                   AND s.library_id = $2
@@ -700,7 +700,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let exists = sqlx::query!(
             r#"
             SELECT EXISTS(
-                SELECT 1 FROM user_completed_media
+                SELECT 1 FROM ferrex.completed_watch_titles
                 WHERE user_id = $1 AND media_uuid = $2
             ) as "exists!"
             "#,
@@ -1267,8 +1267,9 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         // Fetch user state for this series
         let state = sqlx::query!(
             r#"
-            SELECT season_number, episode_number, position, duration, is_completed, last_watched, last_media_uuid
-            FROM user_episode_state
+            SELECT season_number AS "season_number!",episode_number AS "episode_number!",position AS "position!",
+                   duration AS "duration!",is_completed AS "is_completed!",last_watched AS "last_watched!",last_media_uuid
+            FROM ferrex.visible_episode_state
             WHERE user_id = $1 AND tmdb_series_id = $2
             "#,
             user_id,
@@ -1444,8 +1445,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
 
         let state = sqlx::query!(
             r#"
-            SELECT episode_number, position, duration, is_completed
-            FROM user_episode_state
+            SELECT episode_number AS "episode_number!", position AS "position!", duration AS "duration!", is_completed AS "is_completed!"
+            FROM ferrex.visible_episode_state
             WHERE user_id = $1 AND tmdb_series_id = $2 AND season_number = $3
             "#,
             user_id,
@@ -1525,7 +1526,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 season_number AS "season_number!",
                 episode_number AS "episode_number!",
                 last_media_uuid
-            FROM user_episode_state
+            FROM ferrex.visible_episode_state
             WHERE user_id = $1
               AND tmdb_series_id = $2
               AND position >= $3
@@ -1576,7 +1577,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 er.season_number AS "season_number!",
                 er.episode_number AS "episode_number!"
             FROM episode_references er
-            LEFT JOIN user_episode_state ues
+            LEFT JOIN ferrex.visible_episode_state ues
                 ON ues.user_id = $1
                AND ues.tmdb_series_id = er.tmdb_series_id
                AND ues.season_number = er.season_number

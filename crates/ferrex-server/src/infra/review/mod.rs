@@ -141,7 +141,42 @@ pub async fn read(
     if desk.reviews.looked(reader, looked).await? {
         state.needs().over("match");
     }
+    let mut releases: Vec<_> =
+        if crate::infra::config::catalog_features(state.config()).anime
+            && !crate::infra::demo_mode::is_demo_mode(state)
+        {
+            desk.reviews
+                .anime_waiting(reader)
+                .await?
+                .into_iter()
+                .map(|r| wire::ReleaseCount {
+                    library: r.library,
+                    name: r.name,
+                    pending: r.pending,
+                    repairs: r.repairs,
+                    moves: 0,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    if crate::infra::config::catalog_features(state.config()).music
+        && !crate::infra::demo_mode::is_demo_mode(state)
+    {
+        for (library, name, moves) in
+            desk.reviews.recording_moves(reader).await?
+        {
+            releases.push(wire::ReleaseCount {
+                library,
+                name,
+                moves,
+                pending: 0,
+                repairs: 0,
+            });
+        }
+    }
     Ok(Review {
+        releases,
         groups: groups.into(),
         libraries: counts.libraries,
         items,
@@ -391,7 +426,7 @@ pub async fn case(
     let program = desk.brought_by(&place).await?;
     let program = program.as_deref();
     let mut can = Vec::new();
-    let (item, story) = match (&waiting, &verdict) {
+    let (item, mut story) = match (&waiting, &verdict) {
         (Some(waiting), _) => {
             can.extend([Verdict::LookAgain, Verdict::Ignore]);
             if waiting.section == Section::Doubtful {
@@ -449,13 +484,42 @@ pub async fn case(
         // It solved itself in the meantime.
         (None, None) => return Ok(None),
     };
-    if verdict.is_some() {
+    let approved = if waiting.is_none()
+        && verdict
+            .as_ref()
+            .is_some_and(|v| v.verdict == match_verdicts::Verdict::Local)
+    {
+        desk.verdicts.approved_title(place.id).await?
+    } else {
+        None
+    };
+    let local_title=approved.map(|v|{
+        let tmdb=v.linked.as_ref().map(|m|m.tmdb);
+        if let Some(link)=v.linked{
+            story=format!("Attached TMDB metadata for “{}” ({}). The approved title, episode order and bookmarks stay with this release.",link.names[0],link.tmdb);
+            if v.joined{
+                story.push_str(" Some watched marks are shared. Preview separation before removing this metadata.");
+            }else{
+                can.push(Verdict::Detach{item:v.item,stamp:v.stamp});
+            }
+        }else{
+            story="This title has a local approval. Search for a TMDB title to add its other names, synopsis, release date and artwork. The title and watch histories stay separate.".into();
+        }
+        wire::LocalTitle{item:v.item,stamp:v.stamp,tmdb}
+    });
+    if verdict.is_some()
+        && !local_title.as_ref().is_some_and(|v| v.tmdb.is_some())
+    {
         can.push(Verdict::Undo);
     }
 
     let now = desk.verdicts.title_now(&place).await?;
     let now = now.map(|title| title.tmdb_id);
-    let now = now.or_else(|| film_of_trailer(verdict.as_ref()?));
+    let now = local_title
+        .as_ref()
+        .and_then(|local| local.tmdb)
+        .or(now)
+        .or_else(|| film_of_trailer(verdict.as_ref()?));
     let said = decision.as_ref().map(|decision| decision.said.clone());
     let said = said.unwrap_or_default();
     let mut candidates: Vec<_> = decision
@@ -496,6 +560,7 @@ pub async fn case(
     });
     Ok(Some((
         Case {
+            local_title,
             shoko: None,
             hint: decision.as_ref().and_then(words::hint),
             file,
@@ -657,6 +722,11 @@ pub async fn effect(
     {
         return Ok(None);
     }
+    if decision.as_ref().is_some_and(|d| {
+        d.decision.said.local_item.is_some() && d.decision.media_id.is_some()
+    }) {
+        return Ok(None);
+    }
     let known = decision.map(|kept| kept.decision.candidates);
     let known = known.unwrap_or_default();
     let title = known.iter().find(|one| one.tmdb_id == tmdb_id);
@@ -763,6 +833,8 @@ impl Desk {
             | Verdict::Trailer
             | Verdict::LookAgain
             | Verdict::PublishLocal { .. }
+            | Verdict::Attach { .. }
+            | Verdict::Detach { .. }
             | Verdict::Unknown => Vec::new(),
             Verdict::Undo
                 if ["ignored", "trailer"]
@@ -823,7 +895,14 @@ impl Desk {
             }
         };
         let (tmdb, title) = title.unzip();
-        Ok(json!({ "title": title, "tmdb": tmdb, "state": state }))
+        let mut facts = json!({ "title": title, "tmdb": tmdb, "state": state });
+        if verdict == Some(match_verdicts::Verdict::Local)
+            && let Some(approved) =
+                self.verdicts.approved_title(place.id).await?
+        {
+            facts["metadata_tmdb"] = json!(approved.linked.map(|a| a.tmdb));
+        }
+        Ok(facts)
     }
 
     /// The title that something has in the library, after its number at TMDB.
@@ -866,6 +945,24 @@ impl Desk {
                 (
                     "library.publish_local_title",
                     format!("Approved local title for {name}"),
+                )
+            }
+            Verdict::Attach { tmdb, item, stamp } => {
+                corrections
+                    .local_metadata(turn, *item, *stamp, Some(*tmdb), by)
+                    .await?;
+                (
+                    "library.attach_metadata",
+                    format!("Attached TMDB {tmdb} to {name}"),
+                )
+            }
+            Verdict::Detach { item, stamp } => {
+                corrections
+                    .local_metadata(turn, *item, *stamp, None, by)
+                    .await?;
+                (
+                    "library.detach_metadata",
+                    format!("Removed attached TMDB metadata from {name}"),
                 )
             }
             Verdict::Choose { tmdb } => {

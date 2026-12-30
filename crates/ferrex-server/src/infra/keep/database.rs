@@ -90,7 +90,7 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
     let libraries = sqlx::query_as!(
         Library,
         r#"
-        SELECT id, name, library_type, anime_profile, paths, enabled, auto_scan,
+        SELECT id, name, library_type, anime_profile, anime_lookup, paths, enabled, auto_scan,
                scan_interval_minutes, watch_for_changes, analyze_on_scan,
                max_retry_attempts, movie_ref_batch_size, created_at,
                private_owner_id,
@@ -220,13 +220,13 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
         r#"SELECT r.library_id AS "library!",r.item_id AS "source!",a.root_path AS "root!",
                  a.relative_path AS "relative!",a.byte_len AS "byte_len!",a.modified_ns AS "modified_ns!",
                  a.file_key AS "file_key?",r.input_kind AS "input_kind!",r.correction AS "correction!",
-                 r.approved_evidence AS "approved_evidence?"
+                 r.approved_evidence AS "approved_evidence?",r.verified_with_id AS "verified_with_id?"
             FROM ferrex.catalog_review_sources r
             JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id
             JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
            WHERE r.correction<>'{}'::jsonb OR r.approved_evidence IS NOT NULL
            UNION ALL
-          SELECT library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction,approved_evidence
+          SELECT library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction,approved_evidence,verified_with_id
             FROM ferrex.catalog_deferred_matches
            ORDER BY 1,2"#
     ).fetch_all(&mut *tx).await?;
@@ -394,7 +394,17 @@ pub(super) async fn put_back(
             serde_json::from_value(row.correction.clone()).map_err(|_| {
                 sqlx::Error::Protocol("Invalid kept media correction".into())
             })?;
+        use ferrex_core::api::types::catalog::ReleaseMatch;
         if !patch.valid(family)
+            || (row.verified_with_id.is_some()
+                && (row.approved_evidence.is_none()
+                    || !matches!(
+                        patch.catalog_match,
+                        Some(
+                            ReleaseMatch::TmdbMovie { .. }
+                                | ReleaseMatch::TmdbEpisode { .. }
+                        )
+                    )))
             || (patch == LocalCorrection::default()
                 && row.approved_evidence.is_none())
             || row.approved_evidence.as_ref().is_some_and(|hash| {
@@ -413,15 +423,15 @@ pub(super) async fn put_back(
         }
         sqlx::query!(
             "INSERT INTO ferrex.catalog_deferred_matches
-               (library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction,approved_evidence)
-             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
+               (library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction,approved_evidence,verified_with_id)
+             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
               WHERE NOT EXISTS (SELECT FROM ferrex.catalog_review_sources WHERE library_id=$1 AND item_id=$2)
                 AND NOT EXISTS (SELECT FROM ferrex.catalog_assets a
                     JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id
                    WHERE a.library_id=$1 AND a.root_path=$3 AND a.relative_path=$4
                      AND a.byte_len=$5 AND a.modified_ns=$6 AND a.file_key IS NOT DISTINCT FROM $7)",
             row.library,row.source,row.root,row.relative,row.byte_len,row.modified_ns,row.file_key,
-            row.input_kind,row.correction,row.approved_evidence
+            row.input_kind,row.correction,row.approved_evidence,row.verified_with_id
         ).execute(&mut *connection).await?;
     }
     sqlx::query!(
@@ -535,11 +545,12 @@ async fn put_library_back(
              (id, name, library_type, paths, enabled, auto_scan,
               scan_interval_minutes, watch_for_changes, analyze_on_scan,
               max_retry_attempts, movie_ref_batch_size, created_at,
-              private_owner_id,anime_profile)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14)
+              private_owner_id,anime_profile,anime_lookup)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14,$15)
          ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name, paths = EXCLUDED.paths,
              anime_profile=EXCLUDED.anime_profile,
+             anime_lookup=EXCLUDED.anime_lookup,
              enabled = EXCLUDED.enabled, auto_scan = EXCLUDED.auto_scan,
              scan_interval_minutes = EXCLUDED.scan_interval_minutes,
              watch_for_changes = EXCLUDED.watch_for_changes,
@@ -565,6 +576,7 @@ async fn put_library_back(
         library.created_at,
         library.private_owner_id,
         library.anime_profile,
+        library.anime_lookup,
     )
     .execute(&mut *connection)
     .await?;

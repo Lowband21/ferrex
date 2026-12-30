@@ -18,6 +18,7 @@ pub enum ListInput {
     Remove(usize),
     Earlier(usize),
     Play(Option<usize>),
+    Solo,
 }
 
 #[derive(Default)]
@@ -28,6 +29,7 @@ pub(super) struct Panel {
     pub selected: Option<CatalogPlaylist>,
     pub next: Option<CatalogCall>,
     pub confirming: bool,
+    pub picked: Option<usize>,
     editing: bool,
 }
 
@@ -39,6 +41,7 @@ fn ask(
     s.lists.visible = true;
     s.notice = None;
     s.lists.confirming = false;
+    s.lists.picked = None;
     Some(s.request(call))
 }
 
@@ -75,6 +78,11 @@ pub(super) fn act(
         return Some(Task::none());
     }
     let action = match input {
+        I::Back if s.lists.picked.is_some() => {
+            s.lists.picked = None;
+            s.nav.refresh();
+            return Some(Task::none());
+        }
         I::Back if s.lists.selected.is_none() => {
             if s.occupied() {
                 return Some(Task::none());
@@ -165,13 +173,35 @@ pub(super) fn act(
             entry: entry(i)?,
             before: Some(entry(i.checked_sub(1)?)?),
         },
-        I::Play(index) => {
+        I::Play(Some(index)) if selected()?.supports_group() => {
+            let picked = s.lists.page.as_ref()?.entries.get(index)?;
+            if picked.title.available {
+                s.lists.picked = Some(index);
+                s.lists.confirming = false;
+                s.nav.refresh();
+            } else {
+                s.notice = Some("That recording is unavailable.".into());
+            }
+            return Some(Task::none());
+        }
+        I::Play(None) if selected()?.supports_group() => {
+            return Some(Task::none());
+        }
+        I::Play(_) | I::Solo => {
+            let index = match input {
+                I::Solo if selected()?.supports_group() => {
+                    Some(s.lists.picked?)
+                }
+                I::Play(index) => index,
+                _ => return Some(Task::none()),
+            };
             let first = s
                 .session()?
                 .playlists(&s.selected()?.id, A::Read { list: selected()? })
                 .ok()?;
             let start =
                 index.map(entry).unwrap_or_else(|| Some(String::new()))?;
+            s.lists.picked = None;
             return Some(play(s, first, start));
         }
     };
@@ -194,6 +224,10 @@ pub(super) fn received(
         }
         return act(s, ListInput::Index).unwrap_or_else(Task::none);
     }
+    if s.lists.selected.is_some() {
+        s.lists.selected = page.lists.first().cloned();
+    }
+    s.lists.picked = None;
     s.lists.next = next;
     s.lists.page = Some(page);
     Task::none()
@@ -205,6 +239,7 @@ fn play(
     start: String,
 ) -> Task<DomainMessage> {
     let connection = s.connection.clone();
+    let publication = s.lists.selected.clone();
     s.nav.refresh();
     s.busy = true;
     s.reviewing = false;
@@ -212,6 +247,7 @@ fn play(
     Task::perform(
         async move {
             let mut order = CatalogLineup::default();
+            order.from_playlist(publication.as_ref()?).ok()?;
             let mut cursor = Some(first);
             let mut selected = None;
             let mut count = 0;

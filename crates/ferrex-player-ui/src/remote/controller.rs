@@ -990,3 +990,23 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_device_controls(
+    state: &State,
+    here: bool,
+) -> ferrex_remote_core::devices::DeviceControls {
+    let Some((you, roster)) =
+        state.remote.you.zip(state.remote.roster.as_ref())
+    else {
+        return Default::default();
+    };
+    let Some(target) = roster
+        .devices
+        .iter()
+        .find(|d| (you == d.key) == here && you.account_id == d.key.account_id)
+    else {
+        return Default::default();
+    };
+    device_controls(you, selected_device(state), target, false)
+}

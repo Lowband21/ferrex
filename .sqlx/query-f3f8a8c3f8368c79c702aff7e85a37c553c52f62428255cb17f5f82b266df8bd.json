@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ferrex.refresh_reviewed_watch($1,ARRAY(SELECT key FROM jsonb_to_recordset($2) a(key text)))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refresh_reviewed_watch",
+        "type_info": "Void"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f3f8a8c3f8368c79c702aff7e85a37c553c52f62428255cb17f5f82b266df8bd"
+}

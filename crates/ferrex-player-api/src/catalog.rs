@@ -104,13 +104,18 @@ impl CatalogConnection {
         } else {
             Delivery::Uncertain
         };
+        let query = request
+            .query
+            .iter()
+            .map(|pair| (pair.name.as_str(), pair.value.clone()))
+            .collect::<Vec<_>>();
         let (status, headers, bytes) = self
             .client
             .native_response_with_refresh(
                 &self.lineage,
                 method,
                 &request.path,
-                &[],
+                &query,
                 request.body.as_deref(),
                 !request.read_only,
                 request.maximum_bytes as usize,

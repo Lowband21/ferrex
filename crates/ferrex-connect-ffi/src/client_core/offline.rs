@@ -7,7 +7,7 @@ use ferrex_client_core::{
 };
 use ferrex_offline::{
     CatalogDownloadEntry, CatalogLocalList, CatalogLocalOrder,
-    CatalogLocalPage, CatalogSavedSubtitle, Error, Shelf,
+    CatalogLocalPage, CatalogLocalStep, CatalogSavedSubtitle, Error, Shelf,
 };
 
 #[uniffi::remote(Record)]
@@ -25,6 +25,7 @@ pub struct CatalogSavedSubtitle {
 
 #[uniffi::remote(Record)]
 pub struct CatalogLocalList {
+    pub record_listens: bool,
     pub id: String,
     pub name: String,
     pub count: u32,
@@ -42,8 +43,15 @@ pub struct CatalogLocalPage {
 }
 
 #[uniffi::remote(Record)]
+pub struct CatalogLocalStep {
+    pub key: String,
+    pub slot: u32,
+    pub independent: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct CatalogLocalOrder {
-    pub keys: Vec<String>,
+    pub steps: Vec<CatalogLocalStep>,
     pub index: u32,
 }
 use std::{
@@ -150,8 +158,11 @@ impl CatalogStorageHandle {
         id: String,
         name: String,
         keys: Vec<String>,
+        record_listens: bool,
     ) -> Result<(), DownloadError> {
-        Ok(self.shelf()?.save_list(library, id, name, keys)?)
+        Ok(self
+            .shelf()?
+            .save_order(library, id, name, keys, record_listens)?)
     }
 
     /// Apply an offered download limit to this sign-in only.
@@ -228,9 +239,9 @@ impl CatalogStorageHandle {
 
     pub fn open_item(
         &self,
-        key: String,
+        step: CatalogLocalStep,
     ) -> Result<CatalogDownload, DownloadError> {
-        Ok(self.shelf()?.open_item(&key)?)
+        Ok(self.shelf()?.open_step(&step)?)
     }
 
     pub fn valid(&self, key: String, permit: String) -> bool {
@@ -253,15 +264,15 @@ impl CatalogStorageHandle {
 
     pub fn checkpoint(
         &self,
-        key: String,
+        step: CatalogLocalStep,
         permit: String,
         source_ms: u64,
         played_ms: u64,
         finished: bool,
         settle: bool,
     ) -> Result<(), DownloadError> {
-        Ok(self.shelf()?.checkpoint(
-            &key, &permit, source_ms, played_ms, finished, settle,
+        Ok(self.shelf()?.checkpoint_step(
+            &step, &permit, source_ms, played_ms, finished, settle,
         )?)
     }
 

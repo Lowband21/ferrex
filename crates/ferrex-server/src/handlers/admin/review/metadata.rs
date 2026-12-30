@@ -13,12 +13,15 @@ use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
+mod automatic;
 pub(super) mod comparison;
+mod images;
 mod musicbrainz;
 #[cfg(target_os = "linux")]
 mod sequences;
 mod shoko;
 mod tmdb;
+pub(crate) use automatic::anime_directory;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,7 +179,14 @@ pub(super) async fn review(
     corpus: &AuthorizedCorpus,
     mut request: ReviewLocalRequest,
 ) -> Result<LocalReviewPage> {
-    let (provider, tmdb) = Service::configured(state, request.library);
+    let (provider, _) = Service::configured(state, request.library);
+    let policy = lookup_choice(
+        state,
+        request.library,
+        repo.anime_lookup(corpus, LibraryId(request.library))
+            .await?,
+    );
+    let tmdb = policy.enabled() && state.discovery_tmdb().is_some();
     let mut matches = vec![];
     let mut choices = vec![];
     let mut issue = None;
@@ -218,9 +228,22 @@ pub(super) async fn review(
                 }
             }
             LocalRevision::CheckTmdb { query, group } => {
+                let images = if policy.artwork() {
+                    images::Pictures::new(repo)
+                } else {
+                    None
+                };
                 match tokio::time::timeout(
                     limit,
-                    tmdb::lookup(&service, &sources, query, group.as_deref()),
+                    tmdb::lookup_with_art(
+                        &service,
+                        &sources,
+                        query,
+                        group.as_deref(),
+                        images
+                            .as_ref()
+                            .map(|p| (p, LibraryId(request.library))),
+                    ),
                 )
                 .await
                 {
@@ -287,4 +310,35 @@ pub(super) async fn review(
     page.choices = choices;
     page.tmdb_issue = issue;
     Ok(page)
+}
+
+/// Preserve the older opt-in to Review until an operator chooses a
+/// library policy. No legacy setting authorizes automatic scans or images.
+pub(crate) fn lookup_choice(
+    state: &AppState,
+    library: Uuid,
+    choice: Option<AnimeLookup>,
+) -> AnimeLookup {
+    if !crate::infra::config::catalog_features(state.config()).anime
+        || crate::infra::demo_mode::is_demo_mode(state)
+    {
+        return AnimeLookup::Local;
+    }
+    choice.unwrap_or_else(|| {
+        let configured = state
+            .config()
+            .settings
+            .get(&ferrex_settings::catalog::experimental::REVIEW_SOURCES);
+        if configured
+            .as_deref()
+            .filter(|raw| raw.len() <= 64 * 1024)
+            .and_then(|raw| serde_json::from_str::<Profiles>(raw).ok())
+            .and_then(|p| p.tmdb)
+            .is_some_and(|p| p.enabled(library))
+        {
+            AnimeLookup::Review
+        } else {
+            AnimeLookup::Local
+        }
+    })
 }

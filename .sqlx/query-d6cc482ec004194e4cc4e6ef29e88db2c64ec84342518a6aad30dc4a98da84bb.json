@@ -1,0 +1,72 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT mr.id,mr.tmdb_id,mr.local_watch_id,mr.library_id,COALESCE(mm.title,mr.title) AS \"title!\",mm.runtime,wp.position,wp.duration,\n        EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c LEFT JOIN media_files af ON af.id=c.media_uuid\n            JOIN movie_references am ON am.id=COALESCE(af.media_id,c.media_uuid)\n            WHERE c.user_id=$3 AND c.media_type=0 AND (am.tmdb_id=mr.tmdb_id OR am.id=mr.id) AND am.library_id=ANY($2)) AS \"completed!\"\n        FROM movie_references mr JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id AND f.library_id=mr.library_id AND f.media_type='movie'\n        LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id\n        LEFT JOIN user_watch_progress wp ON wp.user_id=$3 AND wp.media_uuid=mr.id AND wp.media_type=0\n        WHERE mr.id=ANY($1) AND mr.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL ORDER BY mr.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "local_watch_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "runtime",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "position",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 7,
+        "name": "duration",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 8,
+        "name": "completed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      null,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "d6cc482ec004194e4cc4e6ef29e88db2c64ec84342518a6aad30dc4a98da84bb"
+}

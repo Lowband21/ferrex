@@ -30,6 +30,9 @@ const WIDEST: usize = 320;
 pub fn view(bench: Bench) -> Parts {
     let desk = bench.desk.read();
     let review = &desk.console.review;
+    if review.managing_history() {
+        return Parts::new(rsx! {div{class:"scroll",{progress_review(bench)}}});
+    }
     if review.local.visible() {
         return local_review(bench);
     }
@@ -52,6 +55,13 @@ pub fn view(bench: Bench) -> Parts {
         .related_label()
         .filter(|_| desk.may(&Message::PickRelated))
         .map(|label| action(label).on_press(Message::PickRelated).view(bench));
+    let releases=known.releases.iter().map(|r|{
+        let id=r.library;
+        let name=r.label();
+        rsx!{button{key:"{id}",r#type:"button",onclick:move |_|bench.act(Message::ReviewLibrary(Some(id))),
+            span{"{name}"}
+        }}
+    });
     let files = known.items.iter().map(|item| file(bench, item));
     let older = known.next.is_some().then(|| {
         let older = action("Show older ones").busy(review.is_waiting());
@@ -65,7 +75,7 @@ pub fn view(bench: Bench) -> Parts {
         Line { seam: GROUPS, down: true }
         {libraries(bench)}
         {related}
-        div { class: "scroll", {files} {older} }
+        div { class: "scroll", {releases} {files} {older} }
     };
     let details = review.case().map(|case| details(bench, case));
     Parts::new(middle(bench))
@@ -100,14 +110,22 @@ fn groups(bench: Bench, known: &Review) -> Element {
 /// Shows one library alone, if there are several.
 fn libraries(bench: Bench) -> Option<Element> {
     let desk = bench.desk.read();
-    let all = &desk.console.libraries.as_ref()?.all;
+    let Some(directory) = desk.console.libraries.as_ref() else {
+        return desk.console.review.local.visible().then(|| {
+            action("All libraries")
+                .on_press(Message::ReviewLibrary(None))
+                .view(bench)
+        });
+    };
+    let all = &directory.all;
     if all.len() < 2
         && !all.iter().any(|library| {
-            matches!(
-                library.kind,
-                ferrex_console::libraries::Kind::Music
-                    | ferrex_console::libraries::Kind::Anime
-            )
+            library.anime == Some(true)
+                || matches!(
+                    library.kind,
+                    ferrex_console::libraries::Kind::Music
+                        | ferrex_console::libraries::Kind::Anime
+                )
         })
     {
         return None;
@@ -115,13 +133,24 @@ fn libraries(bench: Bench) -> Option<Element> {
     let every = (String::new(), "All libraries".to_owned());
     let names = all.iter().map(|one| (one.id.to_string(), one.name.clone()));
     let of = desk.console.review.library();
+    let links = Message::ReviewProgress(
+        ferrex_console::review::progress::Action::Links,
+    );
+    let visible = all.iter().any(|l| {
+        Some(l.id) == of
+            && l.on
+            && (l.anime == Some(true)
+                || l.kind == ferrex_console::libraries::Kind::Anime)
+    });
+    let browse = (visible && desk.may(&links))
+        .then(|| action("Linked histories").on_press(links).view(bench));
     let of = of.map(|id| id.to_string()).unwrap_or_default();
     let names = std::iter::once(every).chain(names);
     let choice = choice("Library", names, &of, false, move |id| {
         let id = Uuid::parse_str(&id).ok();
         bench.act(Message::ReviewLibrary(id));
     });
-    Some(rsx! { div { class: "filters", {choice} } })
+    Some(rsx! { div { class: "filters", {choice} {browse} } })
 }
 
 /// One file or series, with a box to decide about several together.
@@ -178,7 +207,7 @@ fn middle(bench: Bench) -> Element {
                 loading("Asking the server")
             }
             None => {
-                let (title, words) = review.group().nothing();
+                let (title, words) = review.empty_message();
                 empty("list-checks", title, words)
             }
         },
@@ -221,6 +250,10 @@ fn compared(bench: Bench, case: &Case) -> Element {
     let titles = review.titles();
     // What is damaged or without its artwork has the right title already.
     let asks = case.item.local_episode_of.is_none()
+        && !case
+            .local_title
+            .as_ref()
+            .is_some_and(|local| local.tmdb.is_some())
         && !matches!(case.item.group, Group::Unreadable | Group::Details)
         && desk.may(&Message::FindTitle);
     let least = NAMES + TITLE * (titles.len() + 1);
@@ -435,6 +468,7 @@ fn explained(bench: Bench, case: &Case) -> Element {
         if let Some((words, folder)) = next {
             {part(bench, "So it matches by itself next time", &words, Some(folder))}
         }
+        {progress_review(bench)}
         {part(bench, "Where it is", "", Some(&case.file.path))}
     }
 }
@@ -484,7 +518,12 @@ fn local_review(bench: Bench) -> Parts {
         id: "review-local-query".into(),
         name: "Find local files".into(),
         text: form.query.clone(),
-        placeholder: "File, title or credit".into(),
+        placeholder: (if form.repairing {
+            "File path"
+        } else {
+            "File, title or credit"
+        })
+        .into(),
         ..Field::default()
     }
     .view(
@@ -506,13 +545,16 @@ fn local_review(bench: Bench) -> Parts {
                 "Edited only"
             })
             .on_press(edit(Action::Edited)),
+        ]
+        .into_iter()
+        .chain((!form.repairing && !form.moving).then(|| {
             action(if form.count() == form.rows().len() {
                 "Clear"
             } else {
                 "Select page"
             })
-            .on_press(edit(Action::All)),
-        ],
+            .on_press(edit(Action::All))
+        })),
     );
     let files = form.rows().iter().map(|entry| {
         let id = entry.target.id;
@@ -524,7 +566,9 @@ fn local_review(bench: Bench) -> Parts {
                 small { class:"dim",
                     if entry.retain_audio==Some(true) { "Confirmed · " }
                     if entry.retain_audio==Some(false) { "Changed file · " }
-                    if entry.corrected { "Edited · " }
+                    if let Some(reason)=form.automatic_label(entry) { "{reason} · " }
+                        else if entry.corrected { "Edited · " }
+                    if let Some((why,_))=form.hold(entry) { "{why} · " }
                     "{entry.filename}"
                 }
             }
@@ -534,15 +578,57 @@ fn local_review(bench: Bench) -> Parts {
         {libraries(bench)}
         div { class:"filters", {find} }
         {filters}
+        if form.show_moves(){
+            {action(if form.moving {"All files"}else{"Possible moves"}).busy(form.busy()).on_press(edit(Action::Moves)).view(bench)}
+        }
         if !form.music {
-            {action(if form.awaiting {"All releases"}else{"Awaiting review"}).busy(form.busy()).on_press(edit(Action::Awaiting)).view(bench)}
+            div {class:"filters",
+                    {action(if form.awaiting {"All releases"}else{"Awaiting review"}).busy(form.busy()).on_press(edit(Action::Awaiting)).view(bench)}
+                    if form.show_repairs(){
+                        {action(if form.repairing {"All releases"}else{"Needs repair"}).busy(form.busy()).on_press(edit(Action::Repairs)).view(bench)}
+                    }
+                    if form.automatic_filter(){
+                        {action(if form.automatic {"All releases"}else{"Automatic only"}).busy(form.busy()).on_press(edit(Action::Automatic)).view(bench)}
+                    }
+                }
         }
         div { class:"scroll groups", {files}
             if form.more() { {action("Next page").on_press(edit(Action::Next)).view(bench)} }
         }
     };
-    let heading = format!("{} selected", form.count());
-    let controls = if let Some(rows) = form.comparison() {
+    let heading = if form.moving {
+        "Possible recording moves".to_owned()
+    } else if form.repairing {
+        "Needs repair".to_owned()
+    } else {
+        format!("{} selected", form.count())
+    };
+    let controls = if form.moving {
+        let moves=form.move_cards().map(|card|{
+            let earlier=card.choices.into_iter().map(|(label,choose,selected)|{
+                let button=choose.map(|a|action(if selected {"Keep this history · saved"}else{"Keep this history"}).busy(form.busy()).on_press(edit(a)).view(bench));
+                rsx!{div{class:"statement",p{"Earlier · {label}"}{button}}}
+            });
+            let separate=action(if card.separated {"Import separately · saved"}else{"Import separately"})
+                .busy(form.busy()).on_press(edit(card.separate)).view(bench);
+            let withdraw=card.clear.map(|a|action("Withdraw choice").busy(form.busy()).on_press(edit(a)).view(bench));
+            let confirm=card.confirmation.map(|(question,accept)|rsx!{
+                div{class:"statement",p{"{question}"}
+                    {action("Confirm").busy(form.busy()).on_press(edit(accept)).view(bench)}
+                    {action("Cancel").on_press(edit(Action::Cancel)).view(bench)}
+                }
+            });
+            rsx!{div{class:"statement",h4{"Incoming · {card.incoming}"} p{class:"dim","{card.reason}"}
+                {earlier}{separate}{withdraw}{confirm}
+            }}
+        });
+        rsx! {p{"Each saved choice is checked again on the next full scan."}{moves}}
+    } else if form.repairing {
+        let repairs=form.repair_rows().map(|(name,why,help)|rsx!{
+            div{class:"statement",h4{"{name}"} p{"{why}"} p{class:"dim","{help}"}}
+        });
+        rsx! {p{"These files need attention before Ferrex can match them."}{repairs}}
+    } else if let Some(rows) = form.comparison() {
         let changes = rows.iter().map(|row| {
             let after = row.proposed.as_deref().unwrap_or_default();
             rsx! { div { class:"statement",
@@ -569,6 +655,8 @@ fn local_review(bench: Bench) -> Parts {
             rsx! {
                 div { class:"statement",
                     h4 { "{row.filename}" }
+                    if let Some((_,hint))=form.hold(row) { p { "{hint}" } }
+                    if let Some(reason)=form.automatic_label(row) { p { "{reason}" } }
                     p { class:"dim", "Scanned · {row.scanned}" }
                     if row.corrected { p { "Current · {row.current}" } }
                 }
@@ -655,7 +743,50 @@ fn local_review(bench: Bench) -> Parts {
         {bar("Review",&heading,vec![])}
         div { class:"scroll",
             if let Some(message) = &form.notice { p { role:"status", "{message}" } }
+            {progress_review(bench)}
             {controls}
         }
     }).list(LIST,list)
+}
+
+fn progress_review(bench: Bench) -> Element {
+    use ferrex_console::review::progress::Action;
+    let desk = bench.desk.read();
+    let send = Message::ReviewProgress;
+    if !desk.may(&send(Action::Preview)) {
+        return rsx! {};
+    }
+    let Some(dialog) = desk.console.review.progress_dialog() else {
+        return rsx! {};
+    };
+    let note = dialog.note();
+    let rows = dialog.impacts().into_iter().map(|impact| {
+        let include = impact.option.map(|(name, choice)| {
+            action(name).on_press(send(choice)).view(bench)
+        });
+        rsx! {
+            div{class:"statement",
+                h4{"{impact.name}"}
+                p{"{impact.description}"}
+                {include}
+            }
+        }
+    });
+    let buttons = dialog.actions().into_iter().map(|(name, choice)| {
+        let button = action(name);
+        let button = if choice == Action::Confirm {
+            button.lead()
+        } else {
+            button
+        };
+        button.on_press(send(choice))
+    });
+    rsx! {
+        section{class:"why",
+            h3{"Watch history"}
+            p{role:"status","{note}"}
+            {rows}
+            {footer(bench,buttons)}
+        }
+    }
 }

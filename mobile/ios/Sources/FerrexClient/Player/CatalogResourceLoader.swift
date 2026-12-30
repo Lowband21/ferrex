@@ -40,7 +40,10 @@ final class CatalogResourceLoader: NSObject, @preconcurrency AVAssetResourceLoad
 
     init(probe: CatalogChunk, requireCurrent: @escaping @MainActor () throws -> Void,
          read: @escaping @MainActor (Int64, Int64) async throws -> CatalogChunk) throws {
-        let type = UTType(mimeType: probe.type)
+        // Some systems register WAV as audio/x-wav but the same files
+        // arrive with the server's standard audio/wav type.
+        let type = ["audio/wav", "audio/x-wav"].contains(probe.type.lowercased())
+            ? UTType(filenameExtension: "wav") : UTType(mimeType: probe.type)
         guard probe.length > 0,
               type?.conforms(to: .movie) == true || type?.conforms(to: .audio) == true
                 || probe.type.hasPrefix("video/"),

@@ -448,6 +448,7 @@ pub(crate) mod tests {
             pending: HashMap::new(),
             cut: Default::default(),
             gapless: Default::default(),
+            meter: None,
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),

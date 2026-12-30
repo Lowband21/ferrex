@@ -36,7 +36,7 @@ impl PostgresCatalogRepository {
                 item_id,edition_id,rendition_id,part_id,manifest_revision,asset_revision,audio_kbps,expires_at)
              SELECT s.account_id,$1,s.library_id,s.item_id,s.edition_id,s.rendition_id,
                 p.part_id,p.manifest_revision,p.asset_revision,$2,now()+make_interval(days => $3)
-               FROM ferrex.catalog_leases s
+               FROM (SELECT * FROM ferrex.catalog_leases WHERE playlist_station IS NULL) s
                JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled
                  AND l.library_type IN ('music','mixed_video')
                JOIN ferrex.catalog_manifest_parts p
@@ -157,23 +157,29 @@ impl PostgresCatalogRepository {
         let original = Self::position_on(&mut tx, account, target, edition)
             .await?
             .map_or(0, |v| v.revision);
-        let revision = if event.write_position
-            && original == event.expected_revision
-        {
-            let command = SavePosition {
-                operation_id,
-                expected_revision: original,
-                rendition,
-                bookmark,
-            };
-            Some(
-                Self::save_on(&mut tx, corpus, &command, self.features, None)
+        let revision =
+            if event.write_position && original == event.expected_revision {
+                let command = SavePosition {
+                    operation_id,
+                    expected_revision: original,
+                    rendition,
+                    bookmark,
+                };
+                Some(
+                    Self::save_on(
+                        &mut tx,
+                        corpus,
+                        &command,
+                        self.features,
+                        None,
+                        None,
+                    )
                     .await?
                     .revision,
-            )
-        } else {
-            None
-        };
+                )
+            } else {
+                None
+            };
         sqlx::query!(
             "INSERT INTO ferrex.catalog_history(account_id,library_id,item_id,session_id,
                 first_play,last_play,finished,played_ms,counted_at,offline_event,offline_revision)

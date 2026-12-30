@@ -35,6 +35,7 @@ internal class PartyPages(offered: PartyResult?) {
     private var titles: PartyPage? = null
     private var origin: PartyPanel? = null
     private var channels = false
+    private var playlist = false
 
     fun people() { page = PartyPanel.People; focus = null }
     fun queue() { page = PartyPanel.Queue; focus = null; restoredPage = null; titles = null }
@@ -50,6 +51,7 @@ internal class PartyPages(offered: PartyResult?) {
         if (catalog !is PartyCatalog.Episodes || parent != null) titles = parent
         restoredPage = null
         channels = catalog == PartyCatalog.Channels
+        playlist = catalog is PartyCatalog.Playlist
         page = PartyPanel.Results
         focus = null
         party.find(catalog, offset)
@@ -65,7 +67,7 @@ internal class PartyPages(offered: PartyResult?) {
                 if (previous != null) {
                     titles = null
                     restoredPage = previous
-                } else if (channels) queue() else find()
+                } else if (playlist) people() else if (channels) queue() else find()
             }
             PartyPanel.Choice -> page = origin ?: return false
         }
@@ -142,18 +144,25 @@ internal fun Programme(party: WatchParty, state: PartyView, room: PartySnapshot,
             val result = pages.restoredPage ?: state.page ?: return
             val heading = when (val source = result.catalog) {
                 PartyCatalog.Channels -> "Your channels"
+                is PartyCatalog.Playlist -> "Group playlist"
                 is PartyCatalog.Titles -> "Results for “${source.query}”"
                 is PartyCatalog.Episodes -> "Choose an episode"
             }
             Text(heading, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, modifier = Modifier.semantics { heading() })
-            if (result.results.isEmpty()) Text(if (result.catalog == PartyCatalog.Channels)
-                "No saved channels are available on this account." else "No playable titles found. Try another search.", color = T.Muted)
+            if (result.results.isEmpty()) Text(when (result.catalog) {
+                PartyCatalog.Channels -> "No saved channels are available on this account."
+                is PartyCatalog.Playlist -> "No tracks are available on this page."
+                else -> "No playable titles found. Try another search."
+            }, color = T.Muted)
             result.results.forEachIndexed { index, item ->
                 val series = item.choice as? PartyChoice.Series
                 val tag = "party-result-$index"
                 val selected = pages.focus?.let { it == tag } ?: (index == 0)
-                PartyAction(item.title + if (series == null) "" else " · Episodes ›", full.then(initial(selected)).testTag(tag)) {
-                    if (series != null) pages.search(party, PartyCatalog.Episodes(series.series), parent = result)
+                val playing = (item.choice as? PartyChoice.Queued)?.entry?.let { it == programme.live?.playlist?.entry } == true
+                val suffix = if (playing) " · Now playing" else if (series == null) "" else " · Episodes ›"
+                PartyAction(item.title + suffix, full.then(initial(selected)).testTag(tag)) {
+                    if (result.catalog is PartyCatalog.Playlist) party.requestTrack(item, result)
+                    else if (series != null) pages.search(party, PartyCatalog.Episodes(series.series), parent = result)
                     else pages.select(item, tag)
                 }
             }

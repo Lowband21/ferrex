@@ -78,8 +78,18 @@ async def verify():
         lines = await client.get_lyrics_by_song_id(song.id)
         assert lines and lines[0].synced
         playlists = await client.get_playlists()
-        playlist = await client.get_playlist(playlists[0].id)
-        assert len(playlist.entry) == 2
+        # The key still sees the imported file. Only the two explicitly
+        # published lists can cross the provider boundary alongside it.
+        visible = fixture["lists"]
+        assert {p.id for p in playlists} == set(visible.values())
+        for kind, quantity in (("import", 2), ("fixed", 2001), ("smart", 503)):
+            playlist = await client.get_playlist(visible[kind])
+            order = [row.id for row in playlist.entry]
+            assert len(order) == quantity
+            if kind == "smart":
+                assert set(order) == ids
+            else:
+                assert order == [song.id] * quantity
         print("Provider resolved cover, album, artist, lyrics and repeated playlist entries")
         async with aiohttp.ClientSession(trust_env=False) as session:
             for fmt in [None, "raw"]:
@@ -179,8 +189,20 @@ async def verify_provider(fixture, origin, folder):
         image = await provider.resolve_image(next(iter(track.metadata.images)).path)
         assert image.startswith(b"\xff\xd8")
         playlists = [p async for p in provider.get_library_playlists()]
-        entries = await provider.get_playlist_tracks(playlists[0].item_id)
-        assert [s.item_id for s in entries] == [track.item_id, track.item_id]
+        visible = fixture["lists"]
+        assert {p.item_id for p in playlists} == set(visible.values())
+        for kind, count in (("import", 2), ("fixed", 2001), ("smart", 503)):
+            # This provider consumes one complete response. Check every
+            # numbered occurrence, including duplicates across chunks.
+            rows = await provider.get_playlist_tracks(visible[kind])
+            assert [row.position for row in rows] == list(range(1, count + 1))
+            assert not await provider.get_playlist_tracks(visible[kind], page=1)
+            ids = [row.item_id for row in rows]
+            if kind == "smart":
+                assert set(ids) == {s.item_id for s in songs}
+            else:
+                assert ids == [track.item_id] * count
+        print("Music Assistant read one M3U, 2001 repeated entries and 503 live rule results")
         tail = next(s for s in songs if s.name == "Tail interval")
         tail = await provider.get_track(tail.item_id)
         assert tail.duration == 2 and tail.metadata.lrc_lyrics

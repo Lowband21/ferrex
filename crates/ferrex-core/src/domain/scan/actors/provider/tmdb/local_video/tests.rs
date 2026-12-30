@@ -9,9 +9,7 @@ use crate::{
             match_decisions::MatchDecisions,
             watch_status::PostgresWatchStatusRepository,
         },
-        repository_ports::watch_status::{
-            IdentifiedWatchStatusRepository, WatchStatusRepository,
-        },
+        repository_ports::watch_status::WatchStatusRepository,
     },
     domain::{
         scan::orchestration::context::{EpisodeHint, EpisodeScanHierarchy},
@@ -497,6 +495,87 @@ async fn catalog_local_video_metadata_and_watch_round_trip(pool: PgPool) {
     let protected:Vec<(i64,bool)>=sqlx::query_as("SELECT tmdb_series_id,is_completed FROM user_episode_state WHERE user_id=$1")
         .bind(owner).fetch_all(&pool).await.unwrap();
     assert_eq!(protected, vec![(number, true)]);
+    // A matching provider number does not adopt its watch key. Local
+    // approvals survive rescans, and account access is checked on apply.
+    {
+        use crate::database::repositories::match_verdicts::attachments::Attachment;
+        use crate::domain::scan::actors::provider::evidence::{About, Title};
+        let about = About {
+            title: Title {
+                tmdb_id: film_number as u64,
+                name: "Lighthouse".into(),
+                original_name: "Beacon".into(),
+                poster_path: Some("/still.jpg".into()),
+                ..Default::default()
+            },
+            other_names: vec!["The Long Night".into()],
+            minutes: Some(90),
+            ..Default::default()
+        };
+        let link = Attachment::new(
+            film_number as u64,
+            about,
+            Some("At sea.".into()),
+            None,
+        )
+        .unwrap();
+        let approval = verdicts
+            .approved_title(candidate.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(approval.linked.is_none());
+        assert_eq!(approval.item, film.to_uuid());
+        assert!(
+            !verdicts
+                .attach(candidate.id, approval.stamp, stranger, Some(&link))
+                .await
+                .unwrap()
+        );
+        assert!(
+            verdicts
+                .attach(candidate.id, approval.stamp, owner, Some(&link))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !verdicts
+                .attach(candidate.id, approval.stamp, owner, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            producer.store_film(&library, path).await.unwrap().media_id,
+            first.media_id
+        );
+        let check = || {
+            sqlx::query_as::<_,(Option<i64>,Option<String>,bool,bool)>(
+            "SELECT m.tmdb_id,m.overview,EXISTS(SELECT FROM profile_film_aliases WHERE movie_id=$1 AND title='The Long Night'),
+                 EXISTS(SELECT FROM user_global_watch_state WHERE owner_id=$2 AND canonical_media_key=$3 AND is_watched)
+             FROM movie_metadata m WHERE movie_id=$1")
+            .bind(film.to_uuid()).bind(owner).bind(format!("v1:local:movie:{film_number}"))
+        };
+        assert_eq!(
+            check().fetch_one(&pool).await.unwrap(),
+            (None, Some("At sea.".into()), true, true)
+        );
+        let again = verdicts
+            .approved_title(candidate.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.linked, Some(link));
+        assert!(
+            verdicts
+                .attach(candidate.id, again.stamp, owner, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            check().fetch_one(&pool).await.unwrap(),
+            (None, None, false, true)
+        );
+    }
     let same: i64 = sqlx::query_scalar("SELECT ferrex.local_subject($1)")
         .bind(series)
         .fetch_one(&pool)
@@ -930,4 +1009,17 @@ async fn verify_profile_copy(
     .unwrap();
     event.operation_id = Uuid::new_v4();
     assert!(repo.profile_event(&auth, &event).await.is_err());
+}
+
+#[test]
+fn catalog_review_episode_number_and_id_must_both_agree() {
+    use super::super::episode_answer_matches;
+    let expected = (2, 1, None);
+    assert!(episode_answer_matches(expected, (2, 1, 321)));
+    assert!(!episode_answer_matches(expected, (2, 1, 0)));
+    assert!(!episode_answer_matches(expected, (3, 1, 321)));
+    assert!(!episode_answer_matches(expected, (2, 2, 321)));
+    assert!(!episode_answer_matches(expected, (2, 65537, 321)));
+    assert!(!episode_answer_matches((0, 1, Some(322)), (0, 1, 321)));
+    assert!(episode_answer_matches((0, 1, Some(322)), (0, 1, 322)));
 }

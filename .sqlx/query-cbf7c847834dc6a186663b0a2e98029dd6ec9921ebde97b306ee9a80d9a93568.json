@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH eligible AS NOT MATERIALIZED (\n                SELECT i.library_id,i.id,i.kind,i.title,i.revision\n                  FROM ferrex.catalog_items i\n                 WHERE $7::boolean AND ($8::boolean OR $5::text='') AND i.library_id=$1\n                UNION ALL\n                SELECT i.library_id,i.id,i.kind,i.title,i.revision\n                  FROM ferrex.catalog_local_matches(ARRAY[$1]::uuid[],$5) m\n                  JOIN ferrex.catalog_items i ON i.library_id=m.library_id AND i.id=m.item_id\n                 WHERE $7 AND NOT $8 AND $5<>'' AND m.library_id=$1\n            ), labels AS NOT MATERIALIZED (\n                SELECT i.library_id,i.id,i.kind,i.title,i.revision\n                  FROM eligible i\n                 WHERE NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges s\n                        WHERE s.library_id=i.library_id AND s.item_id=i.id)\n                   AND (NOT EXISTS (SELECT FROM ferrex.catalog_groups g\n                            WHERE g.library_id=i.library_id AND g.item_id=i.id)\n                        OR EXISTS (SELECT FROM ferrex.catalog_placements p\n                            WHERE p.library_id=i.library_id AND p.parent_id=i.id))\n                   AND (NOT $8 OR EXISTS (\n                         SELECT FROM ferrex.catalog_topics t\n                          WHERE t.library_id=i.library_id AND t.item_id=i.id AND t.axis=$4\n                            AND (CASE WHEN $9::boolean THEN lower(t.label)=lower($5::text)\n                                      ELSE $5='' OR strpos(lower(t.label),lower($5))>0 END)))\n                UNION ALL\n                SELECT i.library_id,i.id,i.kind,i.title,i.revision\n                  FROM ferrex.catalog_entries i\n                 WHERE NOT $7 AND i.library_id=$1\n                   AND ($5='' OR strpos(lower(i.title),lower($5))>0\n                     OR (i.kind='film.movie' AND i.id IN (\n                         SELECT a.movie_id FROM ferrex.profile_film_aliases a\n                          WHERE a.library_id=$1 AND strpos(lower(a.title),lower($5))>0))\n                     OR (i.kind='tv.series' AND i.id IN (\n                         SELECT a.series_id FROM ferrex.profile_series_aliases a\n                          WHERE a.library_id=$1 AND strpos(lower(a.title),lower($5))>0)))\n            ), results AS NOT MATERIALIZED (\n                   SELECT e.id, e.kind, e.title, e.revision,\n                        CASE WHEN $4::text IN ('recent','resume') THEN -(extract(epoch FROM v.last_play)*1000000)::bigint\n                             WHEN $4='top' THEN -v.plays\n                             WHEN $4='rated' THEN -v.rating::bigint ELSE 0 END AS priority\n                 FROM labels e\n                 LEFT JOIN ferrex.catalog_viewers v\n                       ON v.account_id=$6 AND v.library_id=e.library_id AND v.item_id=e.id\n                          AND $4 IN ('favorites','recent','unplayed','top','rated','resume')\n                WHERE e.library_id=$1\n                  AND ($4 NOT IN ('episodes','unplayed') OR $5<>'' OR NOT EXISTS (\n                      SELECT FROM ferrex.catalog_episode_cuts c WHERE c.library_id=$1 AND c.item_id=e.id\n                        AND c.primary_item<>c.item_id AND c.variants<=17))\n                  AND ($8 OR CASE $4::text\n                    WHEN 'all' THEN e.kind<>'music.folder'\n                    WHEN 'library' THEN ($5<>'' AND e.kind NOT IN ('tv.season','music.folder')) OR e.kind NOT IN ('tv.episode','tv.season','tv.franchise','music.artist','music.genre','music.folder')\n                         AND (e.kind<>'music.recording' OR NOT EXISTS (\n                              SELECT FROM ferrex.catalog_placements p\n                              WHERE p.library_id=e.library_id AND p.child_id=e.id\n                                AND p.scheme IN ('album','videos')))\n                    WHEN 'albums' THEN e.kind='music.release'\n                    WHEN 'artists' THEN e.kind='music.artist'\n                    WHEN 'genres' THEN e.kind='music.genre'\n                    WHEN 'folders' THEN e.kind='music.folder' AND ($5<>'' OR EXISTS (\n                          SELECT FROM ferrex.catalog_groups g WHERE g.library_id=e.library_id\n                             AND g.item_id=e.id AND g.folder_depth=0))\n                    WHEN 'songs' THEN e.kind='music.recording' AND NOT EXISTS (\n                         SELECT FROM ferrex.catalog_media_notes n WHERE n.library_id=e.library_id\n                             AND n.item_id=e.id AND n.notes#>>'{music,video}'='true')\n                    WHEN 'videos' THEN e.kind='music.recording' AND EXISTS (\n                         SELECT FROM ferrex.catalog_media_notes n WHERE n.library_id=e.library_id\n                             AND n.item_id=e.id AND n.notes#>>'{music,video}'='true')\n                    WHEN 'series' THEN e.kind='tv.series'\n                    WHEN 'franchises' THEN e.kind='tv.franchise'\n                    WHEN 'films' THEN e.kind='film.movie'\n                    WHEN 'episodes' THEN e.kind='tv.episode'\n                    WHEN 'favorites' THEN v.favorite\n                    WHEN 'recent' THEN v.last_play IS NOT NULL\n                    WHEN 'resume' THEN v.last_play IS NOT NULL AND NOT v.finished AND v.position_ms>0\n                    WHEN 'top' THEN v.plays>0\n                    WHEN 'rated' THEN v.rating>0\n                    WHEN 'unplayed' THEN e.kind IN ('tv.episode','film.movie','music.recording') AND NOT coalesce(\n                           (SELECT w.is_watched FROM ferrex.shared_catalog_completions w\n                               WHERE w.account_id=$6 AND w.library_id=$1 AND w.item_id=e.id),\n                           v.plays>0 OR EXISTS (SELECT FROM ferrex.catalog_episode_cuts here\n                            JOIN ferrex.catalog_episode_cuts peer ON peer.library_id=here.library_id AND peer.work=here.work\n                            JOIN ferrex.catalog_viewers seen ON seen.account_id=$6 AND seen.library_id=peer.library_id\n                              AND seen.item_id=peer.item_id AND seen.plays>0\n                            WHERE here.library_id=$1 AND here.item_id=e.id AND peer.item_id<>here.item_id),false)\n                    ELSE false\n                  END)\n            ), chosen AS MATERIALIZED (\n               (SELECT e.* FROM results e\n                 WHERE NOT ($7 AND $4='songs' AND $5='') AND ($2::uuid IS NULL OR\n                    (e.priority,lower(e.title),e.id) > (SELECT p.priority,lower(p.title),p.id FROM results p WHERE p.id=$2))\n                 ORDER BY e.priority,lower(e.title),e.id LIMIT $3)\n               UNION ALL\n               -- No viewer priority or text query. Walk the recording index\n               -- from the last visible title and stop at a single window.\n               (SELECT i.id,i.kind,i.title,i.revision,0::bigint AS priority\n                  FROM ferrex.catalog_items i\n                 WHERE $7 AND $4='songs' AND $5='' AND i.library_id=$1 AND i.kind='music.recording'\n                   AND ($2 IS NULL OR (lower(i.title),i.id) >\n                         (SELECT lower(p.title),p.id FROM results p WHERE p.id=$2))\n                   AND NOT EXISTS (SELECT FROM ferrex.catalog_media_notes n\n                        WHERE n.library_id=i.library_id AND n.item_id=i.id AND n.notes#>>'{music,video}'='true')\n                   AND NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges s\n                        WHERE s.library_id=i.library_id AND s.item_id=i.id)\n                   AND (NOT EXISTS (SELECT FROM ferrex.catalog_groups g\n                        WHERE g.library_id=i.library_id AND g.item_id=i.id)\n                        OR EXISTS (SELECT FROM ferrex.catalog_placements p\n                        WHERE p.library_id=i.library_id AND p.parent_id=i.id))\n                 ORDER BY lower(i.title),i.id LIMIT $3)\n            )\n            SELECT e.id AS \"id!\", e.kind AS \"kind!\", e.title AS \"title!\",\n                   e.revision AS \"revision!\", status.available AS \"available!\",\n                   a.revision AS \"cover_revision?\"\n              FROM chosen e\n              JOIN LATERAL (\n                   SELECT available FROM ferrex.catalog_entries r\n                    WHERE r.library_id=$1 AND r.id=e.id LIMIT 1\n              ) status ON true\n              LEFT JOIN ferrex.catalog_artwork a ON a.library_id=$1 AND a.item_id=e.id AND a.slot='cover'\n             ORDER BY e.priority,lower(e.title),e.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "cover_revision?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      true,
+      false
+    ]
+  },
+  "hash": "cbf7c847834dc6a186663b0a2e98029dd6ec9921ebde97b306ee9a80d9a93568"
+}

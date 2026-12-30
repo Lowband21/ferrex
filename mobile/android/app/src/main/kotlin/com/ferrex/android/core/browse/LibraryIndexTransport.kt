@@ -66,11 +66,17 @@ internal class OkHttpLibraryIndexTransport(
             return LibraryIndexResult.Failure("Catalog access changed")
         }
         val request = dispatch.request
-        if (!request.path.startsWith("/api/v1/catalog/") || request.query.isNotEmpty() ||
+        // Only the two playback-aware reads and writes negotiate a
+        // playlist context. Keep the rest of the catalog query-free.
+        val negotiation = request.query.singleOrNull()
+        val playlist = (request.path == "/api/v1/catalog/playlists" || request.path == "/api/v1/catalog/play-queue") &&
+            negotiation?.name == "listening" && negotiation.value == "1"
+        if (!request.path.startsWith("/api/v1/catalog/") || (request.query.isNotEmpty() && !playlist) ||
             request.method != (if (request.body == null) FeatureMethod.GET else FeatureMethod.POST)) {
             return LibraryIndexResult.Failure("Unsupported catalog request")
         }
-        return execute(binding, request.path, request.body, false, dispatch) { received ->
+        val endpoint = if (playlist) request.path + "?listening=1" else request.path
+        return execute(binding, endpoint, request.body, false, dispatch) { received ->
             if (received.code == 426 || (received.code == 404 && request.method == FeatureMethod.GET)) {
                 LibraryIndexResult.Unsupported("This server needs a compatible catalog version")
             } else if (received.code !in 200..299) {

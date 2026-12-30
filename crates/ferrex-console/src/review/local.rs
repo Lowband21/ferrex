@@ -4,7 +4,8 @@ use super::{About, Ask, Method, Request, Trouble};
 use crate::libraries::Kind;
 use ferrex_api_types::api::types::catalog::{
     LocalCorrection, LocalReviewPage, LocalRevision, LookupSource, Marker,
-    MarkerKind, ReviewLocal, ReviewLocalRequest, ReviewedLocal,
+    MarkerKind, MoveDecision, MoveReason, ReviewLocal, ReviewLocalRequest,
+    ReviewVersion, ReviewedLocal,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -122,6 +123,16 @@ pub enum Action {
     UseTmdb(usize),
     Find,
     Edited,
+    /// Show matches that the scanner verified with TMDB.
+    Automatic,
+    /// List files that cannot yet be matched.
+    Repairs,
+    /// Compare verified recordings with missing copies.
+    Moves,
+    /// Ask for confirmation without sending the decision.
+    ChooseMove(ReviewVersion, MoveDecision),
+    /// Send the pending decision for this proposal and revision.
+    AcceptMove(Uuid),
     Awaiting,
     Next,
     Select(Uuid),
@@ -135,6 +146,24 @@ pub enum Action {
     Reset,
     Apply,
     Cancel,
+}
+
+/// A possible recording transfer with a separate confirmation step.
+pub struct MoveCard<'a> {
+    /// File and release details from the current scan.
+    pub incoming: &'a str,
+    /// Why the scanner could not decide automatically.
+    pub reason: &'static str,
+    /// Earlier release, permitted selection and current decision.
+    pub choices: Vec<(&'a str, Option<Action>, bool)>,
+    /// Offer to create a new recording.
+    pub separate: Action,
+    /// Withdraw an outstanding decision before the next scan.
+    pub clear: Option<Action>,
+    /// Whether a separate import is already requested.
+    pub separated: bool,
+    /// Prompt and action for the selected decision.
+    pub confirmation: Option<(String, Action)>,
 }
 
 /// A single bounded selection, with the only committable preview.
@@ -157,6 +186,13 @@ pub struct Editor {
     pub edited: bool,
     /// Search only releases that still need a decision.
     pub awaiting: bool,
+    /// Browse published automatic TMDB matches separately.
+    pub automatic: bool,
+    /// Files that need attention on disk before they can be matched.
+    pub repairing: bool,
+    /// Whether the page lists possible recording moves.
+    pub moving: bool,
+    confirmation: Option<(ReviewVersion, MoveDecision)>,
     /// Whether the current library uses music tags.
     pub music: bool,
     /// Outcome for this selection.
@@ -176,6 +212,59 @@ impl Editor {
         self.act(Action::Find)
     }
 
+    pub(super) fn mark_progress(
+        &mut self,
+        impact: &ferrex_api_types::api::types::catalog::ProgressPreview,
+    ) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        for row in &mut page.entries {
+            if impact.rows.iter().any(|r| {
+                (r.item == row.target.id
+                    || r.additional.contains(&row.target.id))
+                    && !r.excluded
+                    && r.skipped.is_none()
+            }) {
+                row.joined=impact.change==ferrex_api_types::api::types::catalog::ProgressChange::Merge;
+            }
+        }
+    }
+
+    pub(super) fn progress_releases(
+        &self,
+    ) -> Option<(Uuid, super::progress::ProgressSource)> {
+        if self.music
+            || self.busy()
+            || self.selected.is_empty()
+            || self.preview.is_some()
+        {
+            return None;
+        }
+        if !self
+            .rows()
+            .iter()
+            .any(|r| self.picked(r.target.id) && (r.progress_match || r.joined))
+        {
+            return None;
+        }
+        let selected: Vec<_> = self
+            .rows()
+            .iter()
+            .filter(|r| {
+                self.picked(r.target.id) && (!r.awaiting_review || r.joined)
+            })
+            .map(|r| r.target.clone())
+            .collect();
+        if selected.len() != self.selected.len() {
+            return None;
+        }
+        Some((
+            self.library?,
+            super::progress::ProgressSource::Releases { selected },
+        ))
+    }
+
     /// Whether the file list is in this editor.
     pub fn visible(&self) -> bool {
         self.library.is_some()
@@ -190,8 +279,128 @@ impl Editor {
     }
     /// Current file list, including the version to preview.
     pub fn rows(&self) -> &[ReviewedLocal] {
+        if self.repairing || self.moving {
+            return &[];
+        }
         self.page.as_ref().map_or(&[], |p| p.entries.as_slice())
     }
+    /// Offer the move list while open or when proposals exist.
+    pub fn show_moves(&self) -> bool {
+        self.music
+            && (self.moving || self.page.as_ref().is_some_and(|p| p.has_moves))
+    }
+    /// Confirmed and pending decisions on the current page.
+    pub fn move_cards(&self) -> impl Iterator<Item = MoveCard<'_>> {
+        self.page.iter().filter(|_|self.music && self.moving).flat_map(|page|page.moves.iter()).map(|row|{
+            let reason=match row.preview.reason{
+                MoveReason::Release=>"The audio matches. Check the release and track before carrying over any listening history.",
+                MoveReason::Several=>"More than one file has this audio. Check both locations and the release before choosing.",
+                MoveReason::Unavailable=>"Check the previous library folder. Reconnect an empty drive and scan again if a location is unavailable.",
+                MoveReason::Incomplete=>"Ferrex could not verify a compatible timeline and metadata. Repair the source or import it separately.",
+                MoveReason::Overflow=>"More than 32 earlier recordings have this audio. Only the first 32 are shown. Restore missing files and scan again to narrow the list.",
+            };
+            let choose=|decision|Action::ChooseMove(row.target.clone(),decision);
+            let choices=row.preview.earlier.iter().map(|old|{
+                let action=MoveDecision::Retain(old.item);
+                (old.label.as_str(),old.selectable.then(||choose(action.clone())),row.decision.as_ref()==Some(&action))
+            }).collect();
+            let confirmation=self.confirmation.as_ref().filter(|(v,_)|*v==row.target).and_then(|(v,d)|{
+                let body=match d{
+                    MoveDecision::Retain(item)=>{
+                        let old=row.preview.earlier.iter().find(|o|o.item==*item && o.selectable)?;
+                        format!("Keep the favorites, listening history and playlist entries for {} with the incoming file on the next scan?",old.label)
+                    }
+                    MoveDecision::Separate=>"Import a new recording with no listening history on the next scan? Existing playlists keep pointing to the earlier recording.".into(),
+                    MoveDecision::Clear=>"Withdraw this choice before the next scan?".into(),
+                };
+                Some((body,Action::AcceptMove(v.id)))
+            });
+            MoveCard{incoming:&row.preview.incoming,reason,choices,
+                separate:choose(MoveDecision::Separate),separated:matches!(row.decision,Some(MoveDecision::Separate)),
+                clear:row.decision.is_some().then(||choose(MoveDecision::Clear)),confirmation}
+        })
+    }
+
+    /// Offer the repair list while open or when a file needs attention.
+    pub fn show_repairs(&self) -> bool {
+        !self.music
+            && (self.repairing
+                || self.page.as_ref().is_some_and(|p| p.has_repairs))
+    }
+    /// Relative filename, problem and recommended next step.
+    pub fn repair_rows(
+        &self,
+    ) -> impl Iterator<Item = (&str, &'static str, &'static str)> {
+        use ferrex_api_types::api::types::catalog::RepairReason::*;
+        self.page.iter().filter(|_|self.repairing).flat_map(|p|p.repairs.iter()).map(|row|{
+            let (reason,action)=match row.reason {
+                Probe=>("Could not read media","Check that Ferrex can read the complete file, then rescan."),
+                Metadata=>("Invalid metadata","Correct the NFO or Ferrex sidecar and rescan."),
+                Format=>("Incompatible file","Check for a playable video stream and rescan."),
+                Replacement=>("File changed","Restore the original file to retain its history. Put a different release at a new path, then rescan."),
+            };
+            (row.filename.as_str(),reason,action)
+        })
+    }
+    /// Whether the server can list automatically verified releases.
+    pub fn automatic_filter(&self) -> bool {
+        !self.music && self.page.as_ref().is_some_and(|p| p.automatic_filter)
+    }
+
+    /// Whether the scanner used an exact title or a supplied ID.
+    pub fn automatic_label(&self, row: &ReviewedLocal) -> Option<&'static str> {
+        match row.verified_with_id? {
+            true => Some("Automatic · TMDB ID"),
+            false => Some("Automatic · Exact title"),
+        }
+    }
+
+    /// A brief label for the file list and an explanation in the editor.
+    /// A diagnostic belongs to a pending scan, not a saved correction.
+    pub fn hold(
+        &self,
+        row: &ReviewedLocal,
+    ) -> Option<(&'static str, &'static str)> {
+        use ferrex_api_types::api::types::catalog::TmdbIssue::*;
+        if !row.awaiting_review {
+            return None;
+        }
+        Some(match row.lookup_issue? {
+            Query | Selection => (
+                "Check release",
+                "Check the title, year, episode numbers and any cuts. This release needs a manual match.",
+            ),
+            Title => (
+                "Check title",
+                "TMDB did not return a single exact title. Compare the year and alternate names with Find titles.",
+            ),
+            Order => (
+                "Check order",
+                "Check the series, season and episode against the release order. Use Find episode orders for a different numbering scheme.",
+            ),
+            Identity => (
+                "Check evidence",
+                "The file or its references changed or disagree with the catalog. Verify this file separately before applying changes.",
+            ),
+            NotFound => (
+                "Missing reference",
+                "TMDB could not find the ID or season. Check the title and episode order.",
+            ),
+            Credentials => (
+                "Check provider",
+                "Check the current TMDB key in Metadata, then scan again.",
+            ),
+            Throttled => (
+                "Rate limited",
+                "TMDB asked Ferrex to wait. Try a later scan or check the file locally.",
+            ),
+            Timeout | Unavailable => (
+                "Provider unavailable",
+                "Ferrex could not complete the lookup. Try a later scan or check the file locally.",
+            ),
+        })
+    }
+
     /// Selection in presentation order.
     pub fn picked(&self, id: Uuid) -> bool {
         self.selected.contains(&id)
@@ -387,6 +596,9 @@ impl Editor {
             return vec![];
         }
         self.notice = None;
+        if !matches!(action, Action::AcceptMove(_)) {
+            self.confirmation = None;
+        }
         if !matches!(action, Action::Apply) {
             self.preview = None;
         }
@@ -425,6 +637,42 @@ impl Editor {
                 }
                 return vec![];
             }
+            Action::ChooseMove(target, decision) => {
+                if self.music
+                    && self.moving
+                    && self.page.as_ref().is_some_and(|p| {
+                        p.moves.iter().any(|m| {
+                            m.target == target
+                                && match &decision {
+                                    MoveDecision::Retain(item) => {
+                                        m.preview.earlier.iter().any(|o| {
+                                            o.selectable && o.item == *item
+                                        })
+                                    }
+                                    MoveDecision::Separate => true,
+                                    MoveDecision::Clear => m.decision.is_some(),
+                                }
+                        })
+                    })
+                {
+                    self.confirmation = Some((target, decision));
+                }
+                return vec![];
+            }
+            Action::AcceptMove(id) => {
+                let Some((target, decision)) = self.confirmation.take() else {
+                    return vec![];
+                };
+                if !self.moving
+                    || target.id != id
+                    || !self.page.as_ref().is_some_and(|p| {
+                        p.moves.iter().any(|m| m.target == target)
+                    })
+                {
+                    return vec![];
+                }
+                ReviewLocal::DecideMove { target, decision }
+            }
             Action::Query(text) => {
                 self.query = text;
                 return vec![];
@@ -460,7 +708,13 @@ impl Editor {
                 }
                 request
             }
-            Action::Find | Action::Next | Action::Edited | Action::Awaiting => {
+            Action::Find
+            | Action::Next
+            | Action::Edited
+            | Action::Awaiting
+            | Action::Automatic
+            | Action::Repairs
+            | Action::Moves => {
                 let after = if matches!(action, Action::Next) {
                     let Some(next) = self.page.as_ref().and_then(|p| p.next)
                     else {
@@ -470,21 +724,66 @@ impl Editor {
                 } else {
                     None
                 };
-                if matches!(action, Action::Edited) {
+                if matches!(action, Action::Moves) {
+                    if !self.show_moves() {
+                        return vec![];
+                    }
+                    self.moving = !self.moving;
+                    self.edited = false;
+                    self.automatic = false;
+                    self.awaiting = false;
+                    self.repairing = false;
+                } else if matches!(action, Action::Repairs) {
+                    if !self.show_repairs() {
+                        return vec![];
+                    }
+                    self.repairing = !self.repairing;
+                    self.edited = false;
+                    self.automatic = false;
+                    self.awaiting = false;
+                } else if matches!(action, Action::Edited) {
+                    self.repairing = false;
+                    self.moving = false;
                     self.edited = !self.edited;
+                    self.automatic = false;
+                    self.awaiting = false;
+                } else if matches!(action, Action::Automatic) {
+                    if !self.automatic_filter() {
+                        return vec![];
+                    }
+                    self.repairing = false;
+                    self.automatic = !self.automatic;
+                    self.edited = false;
                     self.awaiting = false;
                 } else if matches!(action, Action::Awaiting) {
                     if self.music {
                         return vec![];
                     }
+                    self.repairing = false;
                     self.awaiting = !self.awaiting;
+                    self.automatic = false;
                     self.edited = false;
                 }
                 self.selected.clear();
                 self.fields.clear();
                 self.tmdb_title.clear();
                 self.episode_group.clear();
-                if self.awaiting {
+                if self.moving {
+                    ReviewLocal::Moves {
+                        query: self.query.clone(),
+                        after,
+                    }
+                } else if self.repairing {
+                    ReviewLocal::Repairs {
+                        query: self.query.clone(),
+                        after,
+                    }
+                } else if self.automatic {
+                    ReviewLocal::Automatic {
+                        query: self.query.clone(),
+                        after,
+                    }
+                } else if self.awaiting {
                     ReviewLocal::Awaiting {
                         query: self.query.clone(),
                         after,
@@ -637,7 +936,48 @@ impl Editor {
             }
         };
         match &action {
-            ReviewLocal::Find { .. } | ReviewLocal::Awaiting { .. } => {
+            ReviewLocal::Moves { .. } => {
+                if page.moves.is_empty() {
+                    self.notice = Some(
+                        "No possible recording moves for this search.".into(),
+                    );
+                }
+                self.page = Some(page);
+            }
+            ReviewLocal::DecideMove { target, decision } => {
+                let expected = (!matches!(decision, MoveDecision::Clear))
+                    .then_some(decision);
+                if page.applied
+                    && page.moves.len() == 1
+                    && let Some(row) = self.page.as_mut().and_then(|p| {
+                        p.moves.iter_mut().find(|m| m.target == *target)
+                    })
+                    && let Some(updated) = page.moves.first()
+                    && updated.target.id == target.id
+                    && updated.target.revision > target.revision
+                    && updated.preview == row.preview
+                    && updated.decision.as_ref() == expected
+                {
+                    *row = updated.clone();
+                    self.notice=Some(if expected.is_some(){"Choice saved. Run a full Music scan to recheck the recording and apply it."}
+                        else{"Choice withdrawn."}.into());
+                } else {
+                    self.notice = Some(
+                        "Reload these recordings to check the saved choice."
+                            .into(),
+                    );
+                }
+            }
+            ReviewLocal::Repairs { .. } => {
+                if page.repairs.is_empty() {
+                    self.notice =
+                        Some("No files need repair for this search.".into());
+                }
+                self.page = Some(page);
+            }
+            ReviewLocal::Find { .. }
+            | ReviewLocal::Awaiting { .. }
+            | ReviewLocal::Automatic { .. } => {
                 if page.entries.is_empty() {
                     self.notice = Some("No matching files. Check the filter and the latest scan.".into());
                 }
@@ -782,10 +1122,20 @@ impl Editor {
                     }
                     self.tmdb_title.clear();
                     self.episode_group.clear();
-                    if self.awaiting
+                    if (self.awaiting || self.automatic || self.edited)
                         && let Some(current) = &mut self.page
                     {
-                        current.entries.retain(|row| row.awaiting_review);
+                        current.entries.retain(|row| {
+                            if self.automatic {
+                                return row.verified_with_id.is_some()
+                                    && !row.awaiting_review;
+                            }
+                            if self.edited {
+                                return row.corrected
+                                    && row.verified_with_id.is_none();
+                            }
+                            row.awaiting_review
+                        });
                         self.selected.retain(|id| {
                             current
                                 .entries
@@ -809,7 +1159,6 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrex_api_types::api::types::catalog::ReviewVersion;
 
     fn example(library: Uuid, id: Uuid) -> LocalReviewPage {
         LocalReviewPage {
@@ -820,6 +1169,11 @@ mod tests {
             suggestions: vec![],
             choices: vec![],
             tmdb_issue: None,
+            automatic_filter: false,
+            has_repairs: false,
+            repairs: vec![],
+            has_moves: false,
+            moves: vec![],
             entries: vec![ReviewedLocal {
                 target: ReviewVersion { id, revision: 1 },
                 filename: "01.flac".into(),
@@ -827,12 +1181,228 @@ mod tests {
                 current: "Track 1".into(),
                 proposed: None,
                 corrected: false,
+                verified_with_id: None,
+                progress_match: false,
+                joined: false,
                 awaiting_review: false,
+                lookup_issue: None,
                 undo: false,
                 retain_audio: None,
                 has_cover: false,
             }],
         }
+    }
+
+    #[test]
+    fn catalog_audio_moves_confirm_only_a_live_choice() {
+        use ferrex_api_types::api::types::catalog::{
+            AudioMove, EarlierRecording, MovePreview,
+        };
+        let mut editor = Editor::default();
+        let library = Uuid::from_u128(4);
+        let id = Uuid::from_u128(7);
+        let item = Uuid::from_u128(9);
+        editor.open(library, Kind::Music);
+        let mut page = example(library, id);
+        page.has_moves = true;
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert!(editor.show_moves());
+        assert_eq!(editor.act(Action::Moves).len(), 1);
+        page.entries.clear();
+        let target = ReviewVersion { id, revision: 3 };
+        page.moves.push(AudioMove {
+            target: target.clone(),
+            decision: None,
+            preview: MovePreview {
+                incoming: "New".into(),
+                reason: MoveReason::Release,
+                earlier: vec![EarlierRecording {
+                    item,
+                    label: "Old".into(),
+                    selectable: true,
+                }],
+            },
+        });
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert!(editor.act(Action::AcceptMove(id)).is_empty());
+        assert!(
+            editor
+                .act(Action::ChooseMove(
+                    target.clone(),
+                    MoveDecision::Retain(library)
+                ))
+                .is_empty()
+        );
+        assert!(editor.move_cards().next().unwrap().confirmation.is_none());
+        let action = editor.move_cards().next().unwrap().choices[0]
+            .1
+            .clone()
+            .unwrap();
+        assert!(editor.act(action.clone()).is_empty());
+        let (question, confirm) =
+            editor.move_cards().next().unwrap().confirmation.unwrap();
+        assert!(question.contains("Old") && question.contains("history"));
+        editor.act(Action::Cancel);
+        assert!(editor.act(confirm.clone()).is_empty());
+        editor.act(action);
+        let send = editor.act(confirm).remove(0);
+        let wire: ReviewLocalRequest =
+            serde_json::from_str(send.body.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            wire.action,
+            ReviewLocal::DecideMove {
+                target,
+                decision: MoveDecision::Retain(item)
+            }
+        );
+        assert!(editor.act(Action::AcceptMove(id)).is_empty());
+        page.moves[0].target.revision = 4;
+        page.moves[0].decision = Some(MoveDecision::Retain(item));
+        page.applied = true;
+        editor.hear(editor.serial, Ok(page));
+        assert!(editor.move_cards().next().unwrap().choices[0].2);
+        assert!(editor.move_cards().next().unwrap().clear.is_some());
+        editor.act(Action::Edited);
+        assert!(!editor.moving);
+        assert_eq!(editor.move_cards().count(), 0);
+    }
+    #[test]
+    fn catalog_review_repairs_are_searchable_but_never_selectable() {
+        use ferrex_api_types::api::types::catalog::{
+            LocalRepair, RepairReason,
+        };
+        let mut editor = Editor::default();
+        let library = Uuid::from_u128(1);
+        let target = Uuid::from_u128(2);
+        let mut page = example(library, target);
+        editor.open(library, Kind::Anime);
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert!(editor.act(Action::Repairs).is_empty());
+        page.automatic_filter = true;
+        page.has_repairs = true;
+        editor.act(Action::Find);
+        editor.hear(editor.serial, Ok(page.clone()));
+        editor.act(Action::Select(target));
+        assert_eq!(editor.count(), 1);
+        let read = |request: Request| {
+            serde_json::from_str::<ReviewLocalRequest>(
+                request.body.as_deref().unwrap(),
+            )
+            .unwrap()
+            .action
+        };
+        assert_eq!(
+            read(editor.act(Action::Repairs).remove(0)),
+            ReviewLocal::Repairs {
+                query: String::new(),
+                after: None
+            }
+        );
+        assert!(editor.rows().is_empty());
+        page.entries.clear();
+        page.repairs.push(LocalRepair {
+            filename: "set/02.mkv".into(),
+            reason: RepairReason::Metadata,
+        });
+        page.next = Some(target);
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert!(editor.repair_rows().next().unwrap().2.contains("NFO"));
+        editor.act(Action::All);
+        editor.act(Action::Select(target));
+        assert_eq!(editor.count(), 0);
+        assert!(editor.act(Action::Preview).is_empty());
+        assert_eq!(
+            read(editor.act(Action::Next).remove(0)),
+            ReviewLocal::Repairs {
+                query: String::new(),
+                after: Some(target)
+            }
+        );
+        editor.hear(editor.serial, Ok(page.clone()));
+        editor.act(Action::Query("set".into()));
+        assert_eq!(
+            read(editor.act(Action::Find).remove(0)),
+            ReviewLocal::Repairs {
+                query: "set".into(),
+                after: None
+            }
+        );
+        editor.hear(editor.serial, Ok(page));
+        editor.act(Action::Awaiting);
+        assert!(editor.awaiting && !editor.repairing);
+    }
+
+    #[test]
+    fn catalog_review_can_audit_the_origin_of_scan_decisions() {
+        let mut editor = Editor::default();
+        let library = Uuid::from_u128(1);
+        let mut page = example(library, Uuid::from_u128(2));
+        editor.open(library, Kind::Anime);
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert!(editor.act(Action::Automatic).is_empty(), "older server");
+        editor.act(Action::Awaiting);
+        page.automatic_filter = true;
+        editor.hear(editor.serial, Ok(page.clone()));
+        editor.act(Action::Query("Harbor".into()));
+        let read = |request: Request| {
+            serde_json::from_str::<ReviewLocalRequest>(
+                request.body.as_deref().unwrap(),
+            )
+            .unwrap()
+            .action
+        };
+        assert_eq!(
+            read(editor.act(Action::Automatic).remove(0)),
+            ReviewLocal::Automatic {
+                query: "Harbor".into(),
+                after: None
+            }
+        );
+        assert!(editor.automatic && !editor.awaiting && !editor.edited);
+        let cursor = Some(page.entries[0].target.id);
+        page.next = cursor;
+        page.entries[0].verified_with_id = Some(false);
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert_eq!(
+            editor.automatic_label(&editor.rows()[0]),
+            Some("Automatic · Exact title")
+        );
+        assert_eq!(
+            read(editor.act(Action::Next).remove(0)),
+            ReviewLocal::Automatic {
+                query: "Harbor".into(),
+                after: cursor
+            }
+        );
+        page.entries[0].verified_with_id = Some(true);
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert_eq!(
+            editor.automatic_label(&editor.rows()[0]),
+            Some("Automatic · TMDB ID")
+        );
+        editor.act(Action::All);
+        editor.act(Action::Edit(Field::Title, "Correction".into()));
+        assert_eq!(editor.act(Action::Preview).len(), 1);
+        page.entries[0].proposed = Some("Correction".into());
+        editor.hear(editor.serial, Ok(page.clone()));
+        assert_eq!(editor.rows().len(), 1);
+        assert_eq!(editor.act(Action::Apply).len(), 1);
+        page.applied = true;
+        page.entries[0].target.revision += 1;
+        page.entries[0].corrected = true;
+        page.entries[0].verified_with_id = None;
+        editor.hear(editor.serial, Ok(page));
+        assert!(editor.rows().is_empty());
+        assert_eq!(editor.count(), 0);
+        assert_eq!(
+            read(editor.act(Action::Edited).remove(0)),
+            ReviewLocal::Find {
+                query: "Harbor".into(),
+                after: None,
+                edited: true
+            }
+        );
+        assert!(!editor.automatic && editor.edited);
     }
 
     #[test]
@@ -842,6 +1412,9 @@ mod tests {
         editor.open(library, Kind::Anime);
         let mut page = example(library, Uuid::from_u128(2));
         page.entries[0].awaiting_review = true;
+        page.entries[0].lookup_issue =
+            Some(ferrex_api_types::api::types::catalog::TmdbIssue::Order);
+        assert_eq!(editor.hold(&page.entries[0]).unwrap().0, "Check order");
         editor.hear(editor.serial, Ok(page.clone()));
         editor.act(Action::Awaiting);
         editor.hear(editor.serial, Ok(page.clone()));
@@ -865,6 +1438,7 @@ mod tests {
         );
         page.applied = true;
         page.entries[0].awaiting_review = false;
+        assert!(editor.hold(&page.entries[0]).is_none());
         page.entries[0].target.revision += 1;
         editor.hear(editor.serial, Ok(page));
         assert!(editor.rows().is_empty());

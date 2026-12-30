@@ -46,6 +46,9 @@ pub enum PartyLookup {
         action: ChannelCheck,
         /// Server-selected room identity. Never accepted from the peer.
         private_run: Option<Uuid>,
+        /// Only try the Music resolver when the initiating player can
+        /// authenticate a recording. An old tune must never start a run.
+        listening: bool,
         viewers: Vec<PartyViewer>,
     },
     Admission {
@@ -359,7 +362,21 @@ impl HubCore {
                 room: target,
                 ref catalog,
                 offset,
-            } if target == room && offset <= 100_000 => {
+            } if target == room
+                && match catalog {
+                    PartyCatalog::Playlist {
+                        channel,
+                        occurrence,
+                    } => {
+                        r.playlist()
+                            && r.occurrence == Some(*occurrence)
+                            && r.live
+                                .as_ref()
+                                .is_some_and(|v| v.link.channel == *channel)
+                    }
+                    _ => offset <= 100_000 && !r.playlist(),
+                } =>
+            {
                 let lookup = PartyLookup::Catalog {
                     catalog: catalog.clone(),
                     offset,
@@ -582,7 +599,21 @@ impl HubCore {
             return;
         };
         if let Operation::Find = pending.action {
-            if let Some(page) = grant.and_then(|g| g.page) {
+            if let Some(page) =
+                grant.and_then(|g| g.page).filter(|p| match p.catalog {
+                    PartyCatalog::Playlist {
+                        channel,
+                        occurrence,
+                    } => {
+                        r.playlist()
+                            && r.occurrence == Some(occurrence)
+                            && r.live
+                                .as_ref()
+                                .is_some_and(|v| v.link.channel == channel)
+                    }
+                    _ => !r.playlist(),
+                })
+            {
                 self.party_send(
                     link,
                     PartyEvent::Results { request, page },

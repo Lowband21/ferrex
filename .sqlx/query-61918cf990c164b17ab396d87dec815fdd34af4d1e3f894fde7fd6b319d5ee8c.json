@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT stamp AS \"stamp!\",subject AS \"subject!\",item_id AS \"item!\",link AS \"link?\",\n                EXISTS(SELECT FROM ferrex.reviewed_watch_links x WHERE x.library_id=p.library_id AND x.subject_id=p.item_id) AS \"joined!\"\n                FROM ferrex.profile_local_titles p WHERE p.id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stamp!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "subject!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "link?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "joined!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "61918cf990c164b17ab396d87dec815fdd34af4d1e3f894fde7fd6b319d5ee8c"
+}

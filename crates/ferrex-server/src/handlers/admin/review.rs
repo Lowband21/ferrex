@@ -2,6 +2,8 @@
 //! about them.
 
 mod metadata;
+pub(crate) use metadata::{anime_directory, lookup_choice};
+pub mod progress;
 
 use crate::infra::{
     app_state::AppState,
@@ -194,6 +196,8 @@ pub async fn local(
     let store = crate::handlers::catalog::repository(&state).by(author);
     let result = metadata::review(&state,&store,&corpus,request).await.map_err(|e| match e {
             MediaError::NotFound(_) => gone(),
+            MediaError::Conflict(ref why) if why=="separate_watch_history_first"=>
+                AppError::conflict("Preview and confirm separation of the linked watch history before changing this match."),
             MediaError::Conflict(_) | MediaError::RetryableTransaction(_) =>
                 AppError::conflict("The selection changed. Reload the files and preview again."),
             MediaError::InvalidMedia(_) => AppError::bad_request("Check the entered fields and selection."),

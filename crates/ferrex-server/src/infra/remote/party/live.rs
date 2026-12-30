@@ -87,6 +87,7 @@ impl Audience<'_> {
         still_current(self.state, &publisher.corpus).await?;
         let live = Box::new(LiveChannel {
             link: ChannelLink {
+                playlist: None,
                 channel: self.channel,
                 previous: false,
                 next: false,
@@ -217,6 +218,7 @@ impl Audience<'_> {
                                 previous,
                                 next,
                                 next_turn,
+                                playlist: None,
                             },
                             authority: ChannelAuthority::Private {
                                 account: key.account_id,
@@ -252,6 +254,7 @@ impl Audience<'_> {
                 self.validate(&media, ChannelProgress::Shared).await?;
                 let live = Box::new(LiveChannel {
                     link: ChannelLink {
+                        playlist: None,
                         channel: self.channel,
                         previous: plan.previous,
                         next: plan.next,
@@ -298,6 +301,7 @@ pub(super) async fn authorize(
         action,
         private_run,
         viewers,
+        ..
     } = check.lookup.as_ref()
     else {
         return None;
@@ -400,6 +404,6 @@ pub(super) async fn authorize(
             };
             audience.shared(change).await
         }
-        ChannelCheck::Waiting => None,
+        ChannelCheck::Waiting | ChannelCheck::Pick { .. } => None,
     }
 }

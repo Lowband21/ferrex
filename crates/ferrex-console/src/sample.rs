@@ -619,6 +619,7 @@ pub fn libraries() -> Libraries {
         on: true,
         watches: true,
         anime: None,
+        lookup: None,
         regular: true,
         every_minutes: 60,
         folders: Vec::new(),
@@ -712,6 +713,7 @@ pub fn libraries() -> Libraries {
         all,
         disks,
         presets: Vec::new(),
+        anime_lookup: false,
     }
 }
 
@@ -824,6 +826,7 @@ pub fn review() -> Review {
         item("office", office, "Two series have this title", series),
     ];
     Review {
+        releases: Vec::new(),
         groups: groups.map(counted).into(),
         libraries: 2,
         items,
@@ -888,6 +891,7 @@ pub fn cases() -> Vec<Case> {
     vec![
         Case {
             shoko: None,
+            local_title: None,
             item: items[0].clone(),
             hint: Some("The length points to 2006".into()),
             story: "Both films fit the name equally well, so Ferrex asked \
@@ -909,6 +913,7 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             shoko: None,
+            local_title: None,
             item: items[2].clone(),
             hint: None,
             story: "No film at TMDB has a name like this. If it is a video of \

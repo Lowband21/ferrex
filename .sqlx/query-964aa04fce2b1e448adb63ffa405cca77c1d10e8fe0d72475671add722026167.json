@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.asset_id,m.candidate FROM ferrex.catalog_audio_arrivals m\n             JOIN ferrex.catalog_assets a ON a.library_id=m.library_id AND a.id=m.asset_id\n             WHERE m.library_id=$1 AND m.asset_id>$2 AND a.seen_generation=$3\n               AND a.issue='audio_arrival' AND NOT a.available\n             ORDER BY m.asset_id LIMIT 32",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "asset_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "candidate",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "964aa04fce2b1e448adb63ffa405cca77c1d10e8fe0d72475671add722026167"
+}

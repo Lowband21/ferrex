@@ -277,7 +277,7 @@ fn catalog_downloaded_playlist_restores_duplicates_past_a_page_and_drops_on_revo
     assert_eq!(page.rows.len(), 31);
     let order = shelf.order(Some(id_list), 61, &key).unwrap();
     assert_eq!(order.index, 61);
-    assert_eq!(order.keys.len(), 81);
+    assert_eq!(order.steps.len(), 81);
     assert!(shelf.order(Some(id_list), 61, "other").is_err());
     assert!(
         shelf
@@ -490,4 +490,66 @@ fn catalog_offline_budget_keeps_partial_copies_and_the_selected_limit() {
     }
     store.erase().unwrap();
     assert_eq!(store.set_limit(8), Err(Error::Denied));
+}
+
+#[test]
+fn playlist_independent_resume_is_local_to_one_repeat_and_never_syncs() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut s = start(dir.path(), &secret);
+    let key = s.begin(copy(32), None).unwrap().key;
+    s.append(&key, &id(5), 0, &[0; 32]).unwrap();
+    s.checkpoint(&key, &id(5), 11000, 9000, false, false)
+        .unwrap();
+    let pin = |s: &mut Shelf| {
+        s.save_order(
+            id(3),
+            id(42),
+            "Independent".into(),
+            vec![key.clone(); 3],
+            false,
+        )
+        .unwrap()
+    };
+    pin(&mut s);
+    let page = s.page(None, 0, 50).unwrap();
+    assert!(!page.lists[0].record_listens);
+    let list = &page.lists[0].id;
+    let slots = s.order(Some(list), 1, &key).unwrap().steps;
+    assert_eq!(s.open_step(&slots[1]).unwrap().playback.resume_ms, None);
+    s.checkpoint_step(&slots[1], &id(5), 25700, 24500, false, true)
+        .unwrap();
+    drop(s);
+    let mut s = start(dir.path(), &secret);
+    assert_eq!(
+        s.open_step(&slots[1]).unwrap().playback.resume_ms,
+        Some(25700)
+    );
+    assert_eq!(s.open_step(&slots[2]).unwrap().playback.resume_ms, None);
+    assert_eq!(
+        s.page(Some(list), 1, 1).unwrap().rows[0].resume_ms,
+        Some(25700)
+    );
+    assert_eq!(s.open_item(&key).unwrap().playback.resume_ms, Some(11000));
+    assert!(s.pending().unwrap().is_none());
+    pin(&mut s);
+    assert!(s.open_step(&slots[1]).is_err());
+    s.checkpoint_step(&slots[1], &id(5), 0, 90000, true, true)
+        .unwrap();
+    let renewed = s.order(Some(list), 1, &key).unwrap().steps;
+    assert_ne!(renewed[1].independent, slots[1].independent);
+    assert_eq!(
+        s.open_step(&renewed[1]).unwrap().playback.resume_ms,
+        Some(25700)
+    );
+    assert_eq!(s.open_step(&renewed[0]).unwrap().playback.resume_ms, None);
+    s.save_order(id(3), id(42), "Edited".into(), vec![key.clone(); 2], false)
+        .unwrap();
+    let edited = s.order(Some(list), 1, &key).unwrap().steps;
+    assert_eq!(s.open_step(&edited[1]).unwrap().playback.resume_ms, None);
+    assert!(s.pending().unwrap().is_none());
+    let personal = s.order(None, 0, &key).unwrap().steps.remove(0);
+    s.checkpoint_step(&personal, &id(5), 0, 90000, true, true)
+        .unwrap();
+    assert!(s.pending().unwrap().is_some());
 }

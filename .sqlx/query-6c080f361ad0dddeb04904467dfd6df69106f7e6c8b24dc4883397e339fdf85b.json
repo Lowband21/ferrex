@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Only a digest of the ordered rows stays with a preview. One proposed\n-- mapping is one source against the provider and its already merged copies.\nWITH pairs AS MATERIALIZED (\n    SELECT * FROM jsonb_to_recordset($1) p(library_id uuid,item_id uuid,source_key text,target_key text,additional uuid[])\n), members AS MATERIALIZED (\n    SELECT p.item_id AS pair,true AS here,p.library_id,p.item_id,p.source_key AS member FROM pairs p\n    UNION ALL\n    SELECT p.item_id,true,p.library_id,m.item_id,'mixed:'||m.item_id::text\n      FROM pairs p CROSS JOIN LATERAL unnest(p.additional) m(item_id)\n    UNION ALL\n    SELECT p.item_id,false,NULL,NULL,p.target_key FROM pairs p\n    UNION ALL\n    SELECT p.item_id,false,m.library_id,m.item_id,m.source_key\n      FROM pairs p JOIN ferrex.reviewed_watch_versions m ON m.target_key=p.target_key AND m.primary_item<>p.item_id\n), concrete AS MATERIALIZED (\n    SELECT m.pair,m.here,m.member,t.media_uuid,t.file_id\n      FROM members m JOIN ferrex.ordinary_watch_titles t ON t.watch_key=m.member\n), episode_keys AS MATERIALIZED (\n    SELECT pair,here,member,split_part(member,':',4)::bigint AS series,\n           split_part(member,':',5)::int AS season,split_part(member,':',6)::int AS episode\n      FROM members WHERE starts_with(member,'v1:tmdb:episode:')\n), plays AS (\n    SELECT m.pair,m.here,g.owner_id,g.completion_count AS plays\n      FROM members m JOIN ferrex.user_global_watch_state g ON g.canonical_media_key=m.member\n    UNION ALL\n    SELECT m.pair,m.here,v.account_id,coalesce(max(x.completion_count),sum(v.plays)::bigint)\n      FROM members m JOIN ferrex.catalog_viewers v ON v.library_id=m.library_id AND v.item_id=m.item_id\n      LEFT JOIN ferrex.shared_catalog_completions x ON x.account_id=v.account_id AND x.library_id=v.library_id AND x.item_id=v.item_id\n     WHERE starts_with(m.member,'mixed:')\n     GROUP BY m.pair,m.here,v.account_id\n    UNION ALL\n    SELECT m.pair,m.here,x.account_id,x.completion_count FROM members m\n      JOIN ferrex.shared_catalog_completions x ON x.library_id=m.library_id AND x.item_id=m.item_id\n     WHERE starts_with(m.member,'mixed:')\n), counts AS (\n    SELECT pair,here,owner_id,max(plays) AS n FROM plays GROUP BY pair,here,owner_id\n), activity AS (\n    SELECT m.pair,m.here,m.member,g.owner_id,g.is_watched AS watched,\n           NULL::text AS bookmark,jsonb_build_array('global',g.revision,g.is_watched,\n             g.completion_count,g.last_completed_at,g.latest_status_event_id) AS data\n      FROM members m JOIN ferrex.user_global_watch_state g ON g.canonical_media_key=m.member\n    UNION ALL\n    SELECT m.pair,m.here,m.member,e.owner_id,NULL,NULL,\n           jsonb_build_array('events',count(*),max(e.event_order),count(e.undone_by),max(e.event_order) FILTER(WHERE e.undone_by IS NULL))\n      FROM members m JOIN ferrex.watch_events e ON e.canonical_media_key=m.member\n     GROUP BY m.pair,m.here,m.member,e.owner_id\n    UNION ALL\n    SELECT m.pair,m.here,m.member,h.account_id,NULL,NULL,\n           jsonb_build_array('history',count(*),max(h.last_play),count(*) FILTER(WHERE h.finished),max(h.video_completed_at))\n      FROM members m JOIN ferrex.catalog_history h ON h.library_id=m.library_id AND h.item_id=m.item_id\n     WHERE starts_with(m.member,'mixed:') GROUP BY m.pair,m.here,m.member,h.account_id\n    UNION ALL\n    SELECT m.pair,m.here,m.member,a.owner_id,NULL,NULL,jsonb_build_array('action',a.revision)\n      FROM members m JOIN ferrex.watch_ordinary_mutations a ON a.canonical_media_key=m.member\n    UNION ALL\n    SELECT m.pair,m.here,m.member,p.user_id,NULL,\n           CASE WHEN p.position>0 THEN CASE WHEN starts_with(m.member,'v1:tmdb:episode:')\n                           THEN m.member ELSE m.media_uuid::text END END,\n           jsonb_build_array('play',p.media_uuid,p.position,p.duration,p.last_watched)\n      FROM concrete m JOIN ferrex.user_watch_progress p\n        ON p.media_uuid IN (m.media_uuid,m.file_id)\n    UNION ALL\n    SELECT m.pair,m.here,m.member,c.user_id,NULL,NULL,\n           jsonb_build_array('completion',c.media_uuid,c.completed_at)\n      FROM concrete m JOIN ferrex.user_completed_media c\n        ON c.media_uuid IN (m.media_uuid,m.file_id)\n    UNION ALL\n    SELECT m.pair,m.here,m.member,r.user_id,NULL,\n           CASE WHEN r.position>0 AND NOT r.is_completed THEN m.media_uuid::text END,\n           jsonb_build_array('resume',r.episode_id,r.position,r.duration,r.last_watched,r.is_completed)\n      FROM concrete m JOIN ferrex.user_resume_local_episodes r ON r.episode_id=m.media_uuid\n    UNION ALL\n    SELECT m.pair,m.here,m.member,r.user_id,NULL,\n           CASE WHEN r.position>0 THEN m.media_uuid::text END,\n           jsonb_build_array('movie',r.media_uuid,r.position,r.duration,r.last_watched)\n      FROM concrete m JOIN ferrex.user_resume_movies r ON r.media_uuid=m.media_uuid\n    UNION ALL\n    -- A provider bookmark survives the last physical copy. Include it\n    -- even if there is no current episode reference at this coordinate.\n    SELECT k.pair,k.here,k.member,u.user_id,NULL,\n           CASE WHEN u.position>0 AND NOT u.is_completed THEN k.member END,\n           jsonb_build_array('episode',u.last_media_uuid,u.position,u.duration,u.last_watched,u.is_completed)\n      FROM episode_keys k JOIN ferrex.user_episode_state u\n        ON u.tmdb_series_id=k.series AND u.season_number=k.season AND u.episode_number=k.episode\n    UNION ALL\n    SELECT k.pair,k.here,k.member,r.user_id,NULL,\n           CASE WHEN r.position>0 AND NOT r.is_completed THEN k.member END,\n           jsonb_build_array('direct_episode',r.position,r.duration,r.last_watched,r.is_completed)\n      FROM episode_keys k JOIN ferrex.user_resume_episodes r\n        ON r.tmdb_series_id=k.series AND r.season_number=k.season AND r.episode_number=k.episode\n    UNION ALL\n    SELECT m.pair,m.here,m.member,p.account_id,NULL,\n           CASE WHEN v.position_ms>0 AND NOT v.finished THEN p.edition_id::text END,\n           jsonb_build_array('position',p.edition_id,p.revision,p.manifest_revision,p.location)\n      FROM members m JOIN ferrex.catalog_positions p ON p.library_id=m.library_id AND p.item_id=m.item_id\n      LEFT JOIN ferrex.catalog_viewers v ON v.account_id=p.account_id AND v.library_id=p.library_id AND v.item_id=p.item_id\n     WHERE starts_with(m.member,'mixed:')\n    UNION ALL\n    SELECT m.pair,m.here,m.member,v.account_id,\n           coalesce(x.is_watched,v.finished OR v.plays>0),NULL,\n           jsonb_build_array('view',v.plays,v.finished,v.position_ms,v.last_play)\n      FROM members m JOIN ferrex.catalog_viewers v ON v.library_id=m.library_id AND v.item_id=m.item_id\n      LEFT JOIN ferrex.shared_catalog_completions x ON x.account_id=v.account_id AND x.library_id=v.library_id AND x.item_id=v.item_id\n     WHERE starts_with(m.member,'mixed:') AND (v.plays>0 OR v.finished OR v.position_ms IS NOT NULL)\n    UNION ALL\n    SELECT m.pair,m.here,m.member,g.account_id,g.is_watched,NULL,\n           jsonb_build_array('shared',g.is_watched,g.completion_count)\n      FROM members m JOIN ferrex.shared_catalog_completions g ON g.library_id=m.library_id AND g.item_id=m.item_id\n     WHERE starts_with(m.member,'mixed:')\n)\nSELECT a.pair AS \"item!\",a.owner_id AS \"owner!\",a.here AS \"here!\",\n       coalesce(bool_or(a.watched),false) AS \"watched!\",\n       count(DISTINCT a.bookmark) AS \"bookmarks!\",\n       coalesce(max(c.n),0)::bigint AS \"plays!\",\n       coalesce(seq.global_watch_ready,false) AS \"ready!\",\n       sha256(convert_to(jsonb_agg(jsonb_build_array(a.member,a.data)\n              ORDER BY a.member,a.data)::text,'UTF8')) AS \"version!\"\n  FROM activity a\n  LEFT JOIN counts c USING(pair,here,owner_id)\n  LEFT JOIN ferrex.catalog_index_watch_sequence seq ON seq.account_id=a.owner_id\n GROUP BY a.pair,a.owner_id,a.here,seq.global_watch_ready\n ORDER BY a.pair,a.owner_id,a.here\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "owner!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "here!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "watched!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "bookmarks!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "plays!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "ready!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "version!",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "6c080f361ad0dddeb04904467dfd6df69106f7e6c8b24dc4883397e339fdf85b"
+}

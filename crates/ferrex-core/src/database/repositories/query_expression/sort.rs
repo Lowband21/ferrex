@@ -43,7 +43,7 @@ pub(super) async fn facts_on(
             WHERE er.id=ANY($1) AND s.library_id=ANY($2) AND mf.is_available AND mf.tombstoned_at IS NULL
         ) SELECT v.id AS "id!",v.kind AS "kind!",v.bytes AS "bytes?",snap.payload AS "payload?",
           GREATEST((SELECT max(p.last_watched) FROM user_watch_progress p WHERE p.user_id=$3 AND p.media_uuid=ANY(v.watch_ids)),
-                   (SELECT max(c.completed_at) FROM user_completed_media c WHERE c.user_id=$3 AND (c.media_uuid=v.id OR c.media_uuid=ANY(v.watch_ids)))) AS "watched?"
+                   (SELECT max(c.completed_at) FROM ferrex.completed_watch_titles c WHERE c.user_id=$3 AND (c.media_uuid=v.id OR c.media_uuid=ANY(v.watch_ids)))) AS "watched?"
           FROM visible v LEFT JOIN media_metadata_snapshots snap ON snap.media_kind=v.kind AND snap.media_id=v.id"#,
           &keys, &libraries, corpus.account_id()).fetch_all(&mut *connection).await?;
         for row in rows {

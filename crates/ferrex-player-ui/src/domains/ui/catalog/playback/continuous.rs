@@ -6,6 +6,7 @@ pub(super) struct Armed {
     ticket: Uuid,
     current: u64,
     next: u64,
+    spectrum: bool,
     song: Arc<dock::Continuation>,
     source: PlaybackSource,
 }
@@ -13,7 +14,7 @@ pub(super) struct Armed {
 fn eligible(s: &Surface, arm: &Armed) -> bool {
     let sequence = &s.sequence;
     sequence.next.is_none()
-        && !sequence.spectrum
+        && arm.spectrum == sequence.spectrum
         && arm.song.prepared.fresh()
         && sequence
             .lineup
@@ -37,7 +38,6 @@ fn candidate(s: &Surface) -> Option<Armed> {
         || s.selected()?.family != "music"
         || !song.detail.summary.available
         || song.detail.summary.kind != "music.recording"
-        || s.sequence.spectrum
         || !matches!(s.nav.visit().route, CatalogRoute::Playing { .. })
         || next.plan.summary(&s.grant).ok()?.target
             != song.detail.summary.target
@@ -54,12 +54,14 @@ fn candidate(s: &Surface) -> Option<Armed> {
         ticket: Uuid::new_v4(),
         current: current.number,
         next: *number,
+        spectrum: s.sequence.spectrum,
         song: song.clone(),
         source: PlaybackSource::new(next.local.url().clone())
             .with_header("Authorization", next.local.authorization())
             .with_audio_only(true)
             .with_aac_clock(next.clock(song.detail.media.as_ref()))
-            .with_listening(s.sequence.gain, None)
+            .with_listening(s.sequence.gain, spectrum(s))
+            .with_music_format(next.music_format(song.detail.media.as_ref()))
             .with_title(song.detail.summary.title.clone()),
     };
     eligible(s, &arm).then_some(arm)

@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashSet};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Profile {
+    #[serde(default)]
     libraries: Vec<Uuid>,
 }
 
@@ -32,7 +33,7 @@ fn text(name: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-fn normalized(name: &str) -> String {
+pub(super) fn normalized(name: &str) -> String {
     name.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -102,25 +103,17 @@ fn parse(query: &str, film: bool) -> Option<Query<'_>> {
     Some(Query::Name(query, None))
 }
 
-fn exact(found: Found, name: &str, year: Option<u16>) -> Option<u64> {
-    if found.more {
-        return None;
-    }
-    let name = normalized(name);
-    let mut hits = found.titles.iter().filter(|title| {
-        title.tmdb_id > 0
-            && year.is_none_or(|y| title.year == Some(y))
-            && [&title.name, &title.original_name]
-                .iter()
-                .any(|value| normalized(value) == name)
-    });
-    let id = hits.next()?.tmdb_id;
-    hits.next().is_none().then_some(id)
+pub(super) fn exact(
+    found: Found,
+    name: &str,
+    year: Option<u16>,
+) -> Option<u64> {
+    found.unique_title(name, year)
 }
 
 type Lookup<T> = std::result::Result<T, TmdbIssue>;
 
-fn failure(
+pub(super) fn failure(
     error: ferrex_core::infra::media::providers::ProviderError,
 ) -> TmdbIssue {
     use ferrex_core::infra::media::providers::ProviderError;
@@ -252,7 +245,7 @@ fn address(tags: &AnimeTags, grouped: bool) -> Option<(u16, u16)> {
     Some((tags.season?, episode))
 }
 
-fn correction(
+pub(super) fn correction(
     tags: &AnimeTags,
     title: &Title,
     entry: Option<&CatalogEpisode>,
@@ -267,7 +260,8 @@ fn correction(
         alias,
         ..Default::default()
     };
-    let key = if let Some(episode) = entry {
+    use ferrex_core::api::types::catalog::ReleaseMatch;
+    let matched = if let Some(episode) = entry {
         if episode.id == 0
             || episode.episode_number == 0
             || tags.episode.is_none()
@@ -284,28 +278,49 @@ fn correction(
         fields.released = episode.air_date;
         fields.volume = Some(episode.season_number);
         fields.number = Some(episode.episode_number.to_string());
-        format!("tmdb:episode:{}", episode.id)
+        ReleaseMatch::TmdbEpisode {
+            series: id,
+            id: episode.id,
+            season: episode.season_number,
+            number: episode.episode_number,
+        }
     } else {
         if tags.episode.is_some() || tags.series_key.is_some() {
             return None;
         }
         fields.title = Some(name);
-        format!("tmdb:movie:{id}")
+        ReleaseMatch::TmdbMovie { id }
     };
     // Preserve existing cut equivalence, external matches and hand-assigned
     // keys. Remapping an identified episode is a separate correction.
-    if tags.episode_key.as_deref().is_some_and(|old| old != key) {
+    if tags
+        .episode_key
+        .as_deref()
+        .is_some_and(|old| old != matched.reference())
+        || tags.catalog_match.is_some_and(|prior| prior != matched)
+    {
         return None;
     }
-    fields.episode_key = Some(key);
+    fields.catalog_match = Some(matched);
     fields.valid(LibraryFamily::MixedVideo).then_some(fields)
 }
 
-pub(super) async fn lookup(
+#[cfg(test)]
+async fn lookup(
     provider: &TmdbApiProvider,
     items: &[ReviewInput],
     query: &str,
     group: Option<&str>,
+) -> Lookup<Vec<SuggestedCorrection>> {
+    lookup_with_art(provider, items, query, group, None).await
+}
+
+pub(super) async fn lookup_with_art(
+    provider: &TmdbApiProvider,
+    items: &[ReviewInput],
+    query: &str,
+    group: Option<&str>,
+    pictures: Option<(&images::Pictures, LibraryId)>,
 ) -> Lookup<Vec<SuggestedCorrection>> {
     let seed = items
         .first()
@@ -371,8 +386,8 @@ pub(super) async fn lookup(
             exact(found, name, year).ok_or(TmdbIssue::Title)?
         }
     };
-    let (about, film_overview) =
-        provider.review_title(subject, id).await.map_err(failure)?;
+    let (about, film_overview, description) =
+        provider.review_video(subject, id).await.map_err(failure)?;
     let title = about.title;
     if title.tmdb_id != id {
         return Err(TmdbIssue::Identity);
@@ -406,9 +421,10 @@ pub(super) async fn lookup(
             continue;
         }
         if let Some(mut fields) = correction(tags, &title, episode) {
-            if !targets.insert(fields.episode_key.clone()) {
+            if !targets.insert(fields.catalog_match.map(|m| m.reference())) {
                 return Err(TmdbIssue::Identity);
             }
+            fields.catalog_details = Some(description.clone());
             if item.pinned {
                 fields.title = None;
             }
@@ -428,6 +444,14 @@ pub(super) async fn lookup(
     }
     if matched.is_empty() {
         return Err(TmdbIssue::Identity);
+    }
+    if let Some((images, library)) = pictures {
+        let pair = images.lookup(library, film, &title).await;
+        for item in &mut matched {
+            if let Some(data) = item.fields.catalog_details.as_mut() {
+                pair.apply(data);
+            }
+        }
     }
     Ok(matched)
 }
@@ -544,7 +568,11 @@ mod tests {
             ..Default::default()
         };
         let matched = correction(&AnimeTags::default(), &film, None).unwrap();
-        assert_eq!(matched.episode_key.as_deref(), Some("tmdb:movie:812"));
+        assert_eq!(
+            matched.catalog_match.unwrap().reference(),
+            "tmdb:movie:812"
+        );
+        assert!(matched.episode_key.is_none());
     }
 
     fn local(n: u16) -> ReviewInput {
@@ -626,9 +654,10 @@ mod tests {
         assert_eq!(hits[0].fields.synopsis.as_deref(), Some("A boat returns."));
         assert!(hits[1].fields.synopsis.is_none());
         assert_eq!(
-            hits[1].fields.episode_key.as_deref(),
-            Some("tmdb:episode:802")
+            hits[1].fields.catalog_match.unwrap().reference(),
+            "tmdb:episode:802"
         );
+        assert!(hits[1].fields.episode_key.is_none());
         for value in &mut inputs {
             let tags = value.release.as_mut().unwrap();
             tags.season = Some(1);

@@ -64,6 +64,8 @@ On desktop, select the current audience beside the channel name or tabs to chang
 
 Choose **Shared** to pick people or **Public** for everyone on the server. Each viewer needs access to the same copy of the title. For a personal channel, also share any live source collections. A fixed lineup can use picks from a collection that stays private.
 
+Music libraries use the same audience choices for [shared playlists](/start/music-playlists/). Each playlist has its own progress and history settings.
+
 ## Watch together
 
 Open the channel on a second screen and press **Play** or **Resume**. You join at the same scene without a party code. If the first screen is paused, you join paused. Close your player to leave.

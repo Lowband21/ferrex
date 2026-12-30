@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    SELECT e.id,e.file_id,e.season_number,e.episode_number,\n                           (extract(epoch FROM v.decided_at)*1000000)::bigint AS \"version?\",\n                           m.source->>'approval' AS \"release?\",\n                           (e.season_number>=0 AND e.episode_number>0\n                             AND m.source->>'order'='local' AND m.source#>>'{address,kind}'='numbered'\n                             AND m.source#>>'{address,season}'=e.season_number::text\n                             AND m.source#>>'{address,first}'=e.episode_number::text\n                             AND m.source#>>'{address,last}'=e.episode_number::text\n                             AND NOT EXISTS(SELECT FROM ferrex.local_episode_keys x WHERE x.episode_id=e.id)\n                             AND f.is_available AND f.tombstoned_at IS NULL\n                             AND v.before #>> '{decision,said,local_item}'=m.source->>'approval'\n                             AND v.before #>> '{decision,said,local_episode_of}'=$2::uuid::text) IS TRUE AS \"exact!\"\n                      FROM ferrex.episode_references e\n                      JOIN ferrex.media_files f ON f.id=e.file_id AND f.library_id=$1\n                      LEFT JOIN ferrex.episode_file_memberships m ON m.file_id=f.id AND m.episode_id=e.id\n                      LEFT JOIN ferrex.match_verdicts v ON v.library_id=$1 AND v.place=f.file_path AND v.verdict='local'\n                     WHERE e.series_id=$2 AND e.tmdb_series_id IS NULL\n                       AND e.season_number::bigint*65536+e.episode_number>$3\n                     ORDER BY e.season_number,e.episode_number,e.id LIMIT $4 FOR SHARE OF e,f",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "file_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "season_number",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "episode_number",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "version?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "release?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "exact!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3a3552a1772b752a2ac32efe80d038ac19499c341c89df9661c434a08d9b6d84"
+}

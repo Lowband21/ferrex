@@ -179,7 +179,8 @@ impl Network {
         }
         if let Some(list) = list {
             access(store, move |s| {
-                s.save_list(list.library, list.id, list.name, keys)
+                let record = list.access.is_none_or(|a| a.record_listens);
+                s.save_order(list.library, list.id, list.name, keys, record)
             })
             .await?;
         }

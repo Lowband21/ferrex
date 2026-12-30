@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.id AS \"id!\",p.name AS \"name!\",p.owner_id AS \"owner!\",p.rule,\n               p.shared_progress AS \"shared!\",p.record_listens AS \"listens!\"\n               FROM ferrex.readable_playlists($1,$2) p\n               WHERE p.station=$3\n                 AND p.owner_id IS NOT NULL AND ferrex.content_account_can_read_library(p.owner_id,$2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "owner!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "shared!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "listens!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "87c72708ad1b4e7911c09250e1b45eef0c189b2081a598e605cc645335965a33"
+}

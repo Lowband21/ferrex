@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT FROM watch_events e\n                   WHERE e.owner_id=$1 AND e.canonical_media_key=$2 AND e.undone_by IS NULL AND e.count_contribution>0) AS \"counted!\",\n                coalesce((SELECT status_contribution FROM watch_events e\n                   WHERE e.owner_id=$1 AND e.canonical_media_key=$2 AND e.undone_by IS NULL\n                     AND e.status_contribution IS NOT NULL ORDER BY event_order DESC LIMIT 1),false) AS \"watched!\"\n                WHERE EXISTS (SELECT FROM ferrex.reviewed_watch_links l WHERE l.source_key=$2 OR l.target_key=$2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "counted!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "watched!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a9051b1c772ff3a659ab814f6bb64ec1c98b74ef9bfa6c162618a9c215cab267"
+}

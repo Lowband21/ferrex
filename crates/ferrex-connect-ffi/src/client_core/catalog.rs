@@ -10,14 +10,14 @@ use ferrex_client_core::{
         CatalogLyricSelection, CatalogManaged, CatalogNotes,
         CatalogOfflineEvent, CatalogOptions, CatalogPage, CatalogPart,
         CatalogPlacement, CatalogPlan, CatalogPlayback, CatalogPlaylist,
-        CatalogPlaylists, CatalogReceipt, CatalogRecipient, CatalogRelated,
-        CatalogRepeat, CatalogResource, CatalogRule, CatalogSession,
-        CatalogShelf, CatalogSlot, CatalogSource, CatalogSync, CatalogTarget,
-        CatalogTheme, CatalogTimeline, CatalogTitle, CatalogVideoSelection,
-        CatalogWindow, Credit, CueTrack, LyricLine, LyricTrack, LyricWord,
-        Lyrics, Marker, MarkerKind, MusicRoom, OpenedCatalogItem, Outputs,
-        Presentation, RoomAction, ScanReport, UploadInfo, ViewerFacts,
-        catalog_version,
+        CatalogPlaylistAccess, CatalogPlaylists, CatalogReceipt,
+        CatalogRecipient, CatalogRelated, CatalogRepeat, CatalogResource,
+        CatalogRule, CatalogSession, CatalogShelf, CatalogSlot, CatalogSource,
+        CatalogSync, CatalogTarget, CatalogTheme, CatalogTimeline,
+        CatalogTitle, CatalogVideoSelection, CatalogWindow, Credit, CueTrack,
+        LyricLine, LyricTrack, LyricWord, Lyrics, Marker, MarkerKind,
+        MusicRoom, OpenedCatalogItem, Outputs, Presentation, RoomAction,
+        ScanReport, UploadInfo, ViewerFacts, catalog_version,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::ContentId,
@@ -70,6 +70,16 @@ pub struct CatalogPlaylist {
     pub name: String,
     pub rule: Option<CatalogRule>,
     pub imported: bool,
+    pub access: Option<CatalogPlaylistAccess>,
+}
+#[uniffi::remote(Record)]
+pub struct CatalogPlaylistAccess {
+    pub owner: bool,
+    pub visibility: String,
+    pub shared_progress: bool,
+    pub record_listens: bool,
+    pub smart: bool,
+    pub station: String,
 }
 #[uniffi::remote(Record)]
 pub struct CatalogListEntry {
@@ -606,6 +616,7 @@ pub enum CatalogValue {
     Playlists {
         page: CatalogPlaylists,
     },
+    DeviceQueue,
     Queue {
         lineup: Option<Arc<CatalogLineupHandle>>,
         position_ms: Option<u64>,
@@ -687,6 +698,7 @@ impl CatalogRequestHandle {
             },
             CatalogData::Shelves(rows) => CatalogValue::Shelves { rows },
             CatalogData::Playlists(page) => CatalogValue::Playlists { page },
+            CatalogData::DeviceQueue => CatalogValue::DeviceQueue,
             CatalogData::Queue {
                 lineup,
                 position_ms,
@@ -764,6 +776,18 @@ impl CatalogSessionHandle {
         detail: CatalogDetail,
     ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
         self.0.for_download(&detail).map(handle)
+    }
+    pub fn play_in_group(
+        &self,
+        detail: CatalogDetail,
+        station: String,
+        occurrence: String,
+        rendition: String,
+        file: String,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0
+            .play_in_group(&detail, &station, &occurrence, &rendition, &file)
+            .map(handle)
     }
     pub fn play(
         &self,
@@ -972,6 +996,15 @@ impl CatalogSessionHandle {
 
 #[uniffi::export]
 impl CatalogPlanHandle {
+    pub fn playlist_group(&self) -> bool {
+        self.0.playlist_group()
+    }
+    pub fn party_selection(
+        &self,
+        current: FeatureGrant,
+    ) -> Result<CatalogVideoSelection, FeatureRequestError> {
+        self.0.party_selection(&current)
+    }
     pub fn video_selection(
         &self,
         current: FeatureGrant,
@@ -1172,6 +1205,23 @@ impl CatalogLineupHandle {
     pub fn new() -> Arc<Self> {
         Arc::new(Self(std::sync::Mutex::default()))
     }
+    pub fn use_playlist(
+        &self,
+        list: CatalogPlaylist,
+    ) -> Result<(), FeatureRequestError> {
+        self.guard().from_playlist(&list)
+    }
+    pub fn play_from_queue(
+        &self,
+        session: Arc<CatalogSessionHandle>,
+        detail: CatalogDetail,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        session
+            .0
+            .play(&detail, None)?
+            .for_playlist(self.guard().publication())
+            .map(handle)
+    }
     pub fn claim_move(
         &self,
         current: FeatureGrant,
@@ -1180,6 +1230,13 @@ impl CatalogLineupHandle {
         self.guard()
             .claim_move(&current, &plan.0)
             .map(|v| v.map(handle))
+    }
+    pub fn device_station(
+        &self,
+        current: FeatureGrant,
+        plan: Arc<CatalogPlanHandle>,
+    ) -> Option<String> {
+        self.guard().device_station(&current, &plan.0)
     }
     pub fn remember(
         &self,

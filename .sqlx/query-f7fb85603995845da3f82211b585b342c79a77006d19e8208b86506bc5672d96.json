@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_scans AS s(library_id,generation)\n               SELECT id,1 FROM ferrex.libraries WHERE id=$1 AND library_type=$2 AND paths=$3 AND enabled\n               ON CONFLICT(library_id) DO UPDATE SET generation=s.generation+1,\n                   started_at=clock_timestamp(),completed_at=NULL\n               RETURNING generation AS \"generation!\",\n                   (SELECT l.anime_lookup FROM ferrex.libraries l WHERE l.id=$1) AS \"choice?\",\n                  EXISTS(SELECT FROM ferrex.catalog_assets a WHERE a.library_id=$1 AND a.content='audio'\n                    AND a.probe_version=2 AND a.probe_notes ? 'audio_digest') AS \"had_audio!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "generation!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "choice?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "had_audio!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "f7fb85603995845da3f82211b585b342c79a77006d19e8208b86506bc5672d96"
+}

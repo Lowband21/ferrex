@@ -43,6 +43,11 @@ pub(super) fn view<'a>(
     room: Room,
 ) -> Parts<'a, Message> {
     let review = &desk.console.review;
+    if review.managing_history()
+        && let Some(rows) = progress_review(desk, kit)
+    {
+        return Parts::new(panel(scroll(kit, rows))).map(Message::Desk);
+    }
     if review.local.visible() {
         let (list, main) = local_review(desk, kit);
         return Parts::new(main.map(Message::Desk))
@@ -123,6 +128,14 @@ fn files<'a>(
                 .width(Length::Fill)
                 .on_press(Do::PickRelated)
         });
+    let releases = known.releases.iter().map(|r| {
+        let row: Element<'a, Do> = action(kit, r.label())
+            .width(Length::Fill)
+            .id(format!("review:releases:{}", r.library))
+            .on_press(Do::ReviewLibrary(Some(r.library)))
+            .into();
+        row
+    });
     let rows = known.items.iter().map(|item| file(desk, kit, item));
     let older = known.next.is_some().then(|| {
         action(kit, "Show older ones")
@@ -131,7 +144,8 @@ fn files<'a>(
             .busy(review.is_waiting())
             .on_press(Do::OlderReview)
     });
-    let rows = scroll(kit, Column::new().extend(rows).push(older));
+    let rows =
+        scroll(kit, Column::new().extend(releases).extend(rows).push(older));
     panel(
         Column::new()
             .push(libraries(desk, kit))
@@ -143,14 +157,22 @@ fn files<'a>(
 
 /// Shows one library alone, if there are several.
 fn libraries<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
-    let all = &desk.console.libraries.as_ref()?.all;
+    let Some(directory) = desk.console.libraries.as_ref() else {
+        return desk.console.review.local.visible().then(|| {
+            action(kit, "All libraries")
+                .on_press(Do::ReviewLibrary(None))
+                .into()
+        });
+    };
+    let all = &directory.all;
     if all.len() < 2
         && !all.iter().any(|library| {
-            matches!(
-                library.kind,
-                ferrex_console::libraries::Kind::Music
-                    | ferrex_console::libraries::Kind::Anime
-            )
+            library.anime == Some(true)
+                || matches!(
+                    library.kind,
+                    ferrex_console::libraries::Kind::Music
+                        | ferrex_console::libraries::Kind::Anime
+                )
         })
     {
         return None;
@@ -163,7 +185,19 @@ fn libraries<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
     let choice = choice(kit, names, Some(&of), Do::ReviewLibrary)
         .id("review:library")
         .width(Length::Fill);
-    let choice = surface(Paint::none(), choice)
+    let links =
+        Do::ReviewProgress(ferrex_console::review::progress::Action::Links);
+    let visible = all.iter().any(|l| {
+        Some(l.id) == of
+            && l.on
+            && (l.anime == Some(true)
+                || l.kind == ferrex_console::libraries::Kind::Anime)
+    });
+    let rows = Column::new().push(choice).push(
+        (visible && desk.may(&links))
+            .then(|| action(kit, "Linked histories").quiet().on_press(links)),
+    );
+    let choice = surface(Paint::none(), rows)
         .padding(kit.pad(space::SMALL, space::GAP))
         .width(Length::Fill)
         .edge(Side::Bottom, tone::seam());
@@ -237,7 +271,7 @@ fn middle<'a>(desk: &'a Window, kit: &Kit, narrow: bool) -> Element<'a, Do> {
                 panel(loading(kit, "Asking the server", "")).into()
             }
             None => {
-                let (title, words) = review.group().nothing();
+                let (title, words) = review.empty_message();
                 panel(empty(kit, Icon::ListChecks, title, words)).into()
             }
         },
@@ -287,6 +321,10 @@ fn compared<'a>(
     };
     // What is damaged or without its artwork has the right title already.
     let asks = case.item.local_episode_of.is_none()
+        && !case
+            .local_title
+            .as_ref()
+            .is_some_and(|local| local.tmdb.is_some())
         && !matches!(case.item.group, Group::Unreadable | Group::Details)
         && desk.may(&Do::FindTitle);
     let (taken, one) = (kit.px(NAMES + TITLE), kit.px(TITLE));
@@ -663,6 +701,7 @@ fn explained<'a>(
         .push(trailer)
         .push(changes)
         .push(next)
+        .push(progress_review(desk, kit))
         .push(place)
         .into()
 }
@@ -739,7 +778,11 @@ fn local_review<'a>(
     let edit = Do::LocalReview;
     let find = field::text(kit, &form.query)
         .id("review:local:query")
-        .placeholder("File, title or credit")
+        .placeholder(if form.repairing {
+            "File path"
+        } else {
+            "File, title or credit"
+        })
         .on_input(|value| Do::LocalReview(Action::Query(value)))
         .on_submit(edit(Action::Find));
     let filters = row![
@@ -755,16 +798,18 @@ fn local_review<'a>(
             }
         )
         .on_press(edit(Action::Edited)),
+    ]
+    .push((!form.repairing && !form.moving).then(|| {
         action(
             kit,
             if form.count() == form.rows().len() {
                 "Clear"
             } else {
                 "Select page"
-            }
+            },
         )
-        .on_press(edit(Action::All)),
-    ]
+        .on_press(edit(Action::All))
+    }))
     .spacing(kit.px(6.0))
     .wrap();
     let files = form.rows().iter().map(|item| {
@@ -775,12 +820,16 @@ fn local_review<'a>(
             None if item.corrected => "Edited · ",
             None => "",
         };
+        let file = if let Some(reason) = form.automatic_label(item) {
+            format!("{reason} · {}", item.filename)
+        } else if let Some((why, _)) = form.hold(item) {
+            format!("{why} · {}", item.filename)
+        } else {
+            format!("{mark}{}", item.filename)
+        };
         let label = column![
             label(kit, item.current.as_str()).strong().fill(),
-            label(kit, format!("{mark}{}", item.filename))
-                .size(Type::Small)
-                .ink(Ink::Dim)
-                .fill(),
+            label(kit, file).size(Type::Small).ink(Ink::Dim).fill(),
         ];
         ruled(kit, label)
             .height(60.0)
@@ -796,28 +845,160 @@ fn local_review<'a>(
         .push(libraries(desk, kit))
         .push(find)
         .push(filters)
-        .push((!form.music).then(|| {
+        .push(form.show_moves().then(|| {
             action(
                 kit,
-                if form.awaiting {
-                    "All releases"
+                if form.moving {
+                    "All files"
                 } else {
-                    "Awaiting review"
+                    "Possible moves"
                 },
             )
             .busy(form.busy())
-            .on_press(edit(Action::Awaiting))
+            .on_press(edit(Action::Moves))
+        }))
+        .push((!form.music).then(|| {
+            let filters = row![
+                action(
+                    kit,
+                    if form.awaiting {
+                        "All releases"
+                    } else {
+                        "Awaiting review"
+                    },
+                )
+                .busy(form.busy())
+                .on_press(edit(Action::Awaiting))
+            ]
+            .spacing(kit.px(6.0));
+            let filters = if form.show_repairs() {
+                filters.push(
+                    action(
+                        kit,
+                        if form.repairing {
+                            "All releases"
+                        } else {
+                            "Needs repair"
+                        },
+                    )
+                    .busy(form.busy())
+                    .on_press(edit(Action::Repairs)),
+                )
+            } else {
+                filters
+            };
+            let filters = if form.automatic_filter() {
+                filters.push(
+                    action(
+                        kit,
+                        if form.automatic {
+                            "All releases"
+                        } else {
+                            "Automatic only"
+                        },
+                    )
+                    .busy(form.busy())
+                    .on_press(edit(Action::Automatic)),
+                )
+            } else {
+                filters
+            };
+            filters.wrap()
         }))
         .push(scroll(kit, Column::new().extend(files).push(more)))
         .spacing(kit.px(8.0));
     let mut body = Column::new().spacing(kit.px(10.0)).padding(kit.px(14.0));
     body = body.push(
-        label(kit, format!("Review · {} selected", form.count())).strong(),
+        label(
+            kit,
+            if form.moving {
+                "Review · Possible recording moves".to_owned()
+            } else if form.repairing {
+                "Review · Needs repair".to_owned()
+            } else {
+                format!("Review · {} selected", form.count())
+            },
+        )
+        .strong(),
     );
     if let Some(message) = &form.notice {
         body = body.push(prose(kit, message, Type::Small, Ink::Attention));
     }
-    if form.count() == 0 {
+    if let Some(history) = progress_review(desk, kit) {
+        body = body.push(history);
+    }
+    if form.moving {
+        body = body.push(label(
+            kit,
+            "Each saved choice is checked again on the next full scan.",
+        ));
+        for card in form.move_cards() {
+            body = body
+                .push(label(kit, "Incoming recording").strong())
+                .push(prose(kit, card.incoming, Type::Small, Ink::Soft))
+                .push(prose(kit, card.reason, Type::Small, Ink::Attention));
+            for (name, choose, saved) in card.choices {
+                body = body
+                    .push(label(kit, "Earlier recording").strong())
+                    .push(prose(kit, name, Type::Small, Ink::Dim));
+                if let Some(a) = choose {
+                    body = body.push(
+                        action(
+                            kit,
+                            if saved {
+                                "Keep this history · saved"
+                            } else {
+                                "Keep this history"
+                            },
+                        )
+                        .busy(form.busy())
+                        .on_press(edit(a)),
+                    );
+                }
+            }
+            body = body.push(
+                action(
+                    kit,
+                    if card.separated {
+                        "Import separately · saved"
+                    } else {
+                        "Import separately"
+                    },
+                )
+                .busy(form.busy())
+                .on_press(edit(card.separate)),
+            );
+            if let Some(a) = card.clear {
+                body = body.push(
+                    action(kit, "Withdraw choice")
+                        .busy(form.busy())
+                        .on_press(edit(a)),
+                );
+            }
+            if let Some((question, a)) = card.confirmation {
+                body = body.push(label(kit, question).strong()).push(
+                    row![
+                        action(kit, "Confirm")
+                            .busy(form.busy())
+                            .on_press(edit(a)),
+                        action(kit, "Cancel").on_press(edit(Action::Cancel))
+                    ]
+                    .spacing(kit.px(8.0)),
+                );
+            }
+        }
+    } else if form.repairing {
+        body = body.push(label(
+            kit,
+            "These files need attention before Ferrex can match them.",
+        ));
+        for (name, why, help) in form.repair_rows() {
+            body = body
+                .push(label(kit, name).strong())
+                .push(prose(kit, why, Type::Small, Ink::Attention))
+                .push(prose(kit, help, Type::Small, Ink::Dim));
+        }
+    } else if form.count() == 0 {
         body = body.push(label(kit,"Select a file or several files to review their tags and placement."));
     } else if let Some(rows) = form.comparison() {
         for row in rows {
@@ -851,6 +1032,12 @@ fn local_review<'a>(
             body = body
                 .push(label(kit, row.filename.as_str()).strong())
                 .push(prose(kit, &row.scanned, Type::Small, Ink::Dim));
+            if let Some(reason) = form.automatic_label(row) {
+                body = body.push(prose(kit, reason, Type::Small, Ink::Soft));
+            }
+            if let Some((_, hint)) = form.hold(row) {
+                body = body.push(prose(kit, hint, Type::Small, Ink::Soft));
+            }
             if row.corrected {
                 body =
                     body.push(prose(kit, &row.current, Type::Small, Ink::Soft));
@@ -953,4 +1140,42 @@ fn local_review<'a>(
         );
     }
     (panel(left).into(), panel(scroll(kit, body)).into())
+}
+
+fn progress_review<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
+    use ferrex_console::review::progress::Action;
+    let review = &desk.console.review;
+    let dialog = review.progress_dialog()?;
+    let send = Do::ReviewProgress;
+    if !desk.may(&send(Action::Preview)) {
+        return None;
+    }
+    let mut details = Column::new()
+        .spacing(kit.px(8.0))
+        .padding(kit.px(12.0))
+        .push(label(kit, "Watch history").strong())
+        .push(prose(kit, dialog.note(), Type::Small, Ink::Soft));
+    for impact in dialog.impacts() {
+        details = details
+            .push(prose(kit, impact.name, Type::Small, Ink::Soft))
+            .push(prose(kit, impact.description, Type::Small, Ink::Dim));
+        if let Some((name, choice)) = impact.option {
+            details =
+                details.push(action(kit, name).quiet().on_press(send(choice)));
+        }
+    }
+    for (name, choice) in dialog.actions() {
+        let button = action(kit, name);
+        let button = if choice == Action::Confirm {
+            button.lead()
+        } else {
+            button
+        };
+        details = details.push(button.on_press(send(choice)));
+    }
+    Some(
+        surface(Paint::well().edges(Edges::all(tone::seam())), details)
+            .width(Length::Fill)
+            .into(),
+    )
 }

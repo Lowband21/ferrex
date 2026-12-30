@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.reviewed_watch_links\n                 (library_id,subject_id,item_id,source_key,target_key,episode_id,label,destination,cut_key,additional,reviewed_by)\n               SELECT p.library_id,p.subject_id,p.item_id,p.source_key,p.target_key,p.episode_id,p.label,p.destination,p.cut_key,p.additional,$2\n                 FROM jsonb_to_recordset($1) p(library_id uuid,subject_id uuid,item_id uuid,source_key text,target_key text,episode_id bigint,label text,destination text,cut_key text,additional uuid[])\n                WHERE NOT EXISTS(SELECT FROM ferrex.reviewed_watch_links l\n                          WHERE (l.target_key=p.target_key AND l.episode_id IS DISTINCT FROM p.episode_id)\n                            OR (l.episode_id=p.episode_id AND l.target_key<>p.target_key))\n                  AND NOT EXISTS (SELECT FROM ferrex.episode_metadata e\n                    JOIN ferrex.episode_references r ON r.id=e.episode_id\n                    WHERE p.episode_id IS NOT NULL AND r.tmdb_series_id IS NOT NULL AND e.tmdb_id>0\n                      AND ((ferrex.episode_watch_key(r.tmdb_series_id,NULL,r.season_number,r.episode_number)=p.target_key\n                            AND e.tmdb_id<>p.episode_id) OR (e.tmdb_id=p.episode_id AND\n                            ferrex.episode_watch_key(r.tmdb_series_id,NULL,r.season_number,r.episode_number)<>p.target_key)))\n                ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6afdb84bf64aa69edd17f88ee59051355745f15216d3229f532968e1fe69266c"
+}

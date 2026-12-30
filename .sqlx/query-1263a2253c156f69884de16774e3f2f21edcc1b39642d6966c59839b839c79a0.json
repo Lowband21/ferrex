@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.series_metadata m SET original_name=$3,overview=$4,first_air_date=$5,\n                poster_path=$6,backdrop_path=$7\n             FROM ferrex.series s WHERE s.library_id=$1 AND s.id=$2 AND s.tmdb_id IS NULL\n                AND s.local_watch_id IS NOT NULL AND m.series_id=s.id AND m.tmdb_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Date",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1263a2253c156f69884de16774e3f2f21edcc1b39642d6966c59839b839c79a0"
+}

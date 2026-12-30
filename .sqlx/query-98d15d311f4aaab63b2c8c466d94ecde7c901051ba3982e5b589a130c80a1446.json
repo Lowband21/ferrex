@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\",relative_path AS \"path!\",issue AS \"issue!\"\n                FROM ferrex.catalog_anime_repairs\n                WHERE library_id=$1 AND missing_since IS NULL\n                  AND ($2::uuid IS NULL OR id>$2) AND ($3::text='' OR strpos(lower(relative_path),lower($3))>0)\n                ORDER BY id LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "issue!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "98d15d311f4aaab63b2c8c466d94ecde7c901051ba3982e5b589a130c80a1446"
+}

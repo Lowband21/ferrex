@@ -156,6 +156,13 @@ pub(super) async fn project_on(
         FROM watch_events WHERE owner_id=$1 AND canonical_media_key=$2
         ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET is_watched=EXCLUDED.is_watched,completion_count=EXCLUDED.completion_count,
         revision=user_global_watch_state.revision+1,latest_status_event_id=EXCLUDED.latest_status_event_id,last_completed_at=EXCLUDED.last_completed_at"# ,owner,key.storage_key()).execute(&mut **tx).await?;
+    sqlx::query!(
+        "SELECT ferrex.refresh_reviewed_watch($1,ARRAY[$2::text])",
+        owner,
+        key.storage_key()
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 /// After deliberate setup, legacy unkeyed writes can establish a floor of one,
@@ -176,8 +183,23 @@ pub(crate) async fn legacy_status_on(
     }
     let state = global_item_on(tx, owner, media, key).await?;
     if watched {
-        if state.completion_count > 0 {
-            if !state.is_watched {
+        // A watched mark inherited from another cut is no evidence of a
+        // completion on this one. Keep a separate legacy floor for a later
+        // split, and avoid duplicating the provider's baseline while linked.
+        let own = if state.completion_count > 0 {
+            sqlx::query!(r#"SELECT EXISTS(SELECT FROM watch_events e
+                   WHERE e.owner_id=$1 AND e.canonical_media_key=$2 AND e.undone_by IS NULL AND e.count_contribution>0) AS "counted!",
+                coalesce((SELECT status_contribution FROM watch_events e
+                   WHERE e.owner_id=$1 AND e.canonical_media_key=$2 AND e.undone_by IS NULL
+                     AND e.status_contribution IS NOT NULL ORDER BY event_order DESC LIMIT 1),false) AS "watched!"
+                WHERE EXISTS (SELECT FROM ferrex.reviewed_watch_links l WHERE l.source_key=$2 OR l.target_key=$2)"#,
+                owner,key.storage_key()).fetch_optional(&mut **tx).await?
+        } else {
+            None
+        };
+        if state.completion_count > 0 && own.as_ref().is_none_or(|s| s.counted)
+        {
+            if !state.is_watched || own.is_some_and(|s| !s.watched) {
                 sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution) VALUES($1,$2,$3,$4,'legacy_watched',0,true)" ,owner,Uuid::now_v7(),key.storage_key(),serde_json::to_value(media)?).execute(&mut **tx).await?;
                 project_on(tx, owner, key).await?;
             }

@@ -3,6 +3,7 @@
 mod catalog;
 mod channels;
 mod live;
+mod playlist;
 
 use crate::infra::app_state::AppState;
 use ferrex_core::{
@@ -232,7 +233,11 @@ pub(super) async fn authorize(
     let mut existing = None;
     match check.lookup.as_ref() {
         PartyLookup::Channel { .. } => {
-            grant.live = Some(live::authorize(state, key, &user, check).await?)
+            grant.live =
+                Some(match live::authorize(state, key, &user, check).await {
+                    Some(channel) => channel,
+                    None => playlist::authorize(state, &user, check).await?,
+                });
         }
         PartyLookup::Admission {
             target,

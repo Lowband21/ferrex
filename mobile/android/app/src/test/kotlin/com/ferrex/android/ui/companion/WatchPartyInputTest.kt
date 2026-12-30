@@ -368,8 +368,51 @@ class WatchPartyInputTest {
         }
     }
 
+    internal fun playlistConfirmation(tv: Boolean) =
+        withParty(tv = tv, holdPlayback = true, music = true) {
+            fun id() = UUID.randomUUID().toString()
+            val roomId = id()
+            val station = id()
+            val occurrence = id()
+            val music = com.ferrex.remote.core.PlaylistLink(id(), id(), id(), false, true)
+            val link = com.ferrex.remote.core.ChannelLink(station, false, true, playlist = music)
+            val scene = PartyProgramme(occurrence, "Shared mix", 1u, emptyList(), false, link)
+            val room = PartySnapshot(roomId, PartyMedia(id(), id(), false, "Opening", null), scene, null,
+                listOf(PartyMember(id(), "Host", "Desktop", PartyHealth.READY, true, false, false),
+                    PartyMember(id(), "Listener", "Android", PartyHealth.LOADING, false, false, true)),
+                true, false, PlaybackTimeline(boot, 0u, 0u, 0), 4u, 4u)
+            assertTrue(party.tunePlaylist(station) { true })
+            assertTrue(party.connectingMusic?.contains("playlist") == true)
+            party.receive(PartyEvent.Joined(sent.last().id, room))
+            assertEquals(roomId, party.state.value.current?.room)
+            val before = sent.size
+            assertTrue(party.channelStep(false))
+            val stale = requireNotNull(party.trackChoice.value)
+            assertEquals(before, sent.size)
+            party.receive(PartyEvent.Changed(room.copy(revision = 5u, sequence = 5u)))
+            party.confirmTrackChange(stale)
+            assertEquals(before, sent.size)
+            assertTrue(party.channelStep(false))
+            frame()
+            back()
+            assertNull(party.trackChoice.value)
+            assertEquals(before, sent.size)
+            assertTrue(party.channelStep(false))
+            val current = requireNotNull(party.trackChoice.value)
+            assertTrue(party.channelStep(false))
+            assertSame(current, party.trackChoice.value)
+            party.confirmTrackChange(stale)
+            assertSame(current, party.trackChoice.value)
+            frame()
+            click("party-confirm")
+            party.confirmTrackChange(current)
+            assertEquals(before + 1, sent.size)
+            assertEquals(PartyRequest.ChannelStep(roomId, occurrence, 5u, false), sent.last().request())
+        }
+
     private fun withParty(tv: Boolean, playing: Boolean = false, roster: PartySnapshot? = null,
-        devices: ((WatchParty, String) -> DeviceConnection)? = null, run: Window.() -> Unit) {
+                          holdPlayback: Boolean = false,
+        devices: ((WatchParty, String) -> DeviceConnection)? = null, music: Boolean = false, run: Window.() -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
         val frames = BroadcastFrameClock()
@@ -379,11 +422,13 @@ class WatchPartyInputTest {
         val adapter = RemoteAdapter(host, scope, { null }, { null }, { boot }, { 0L },
             { error("No handoff") }, {}, { _, _ -> }, deviceState("fixture", true, false, 1_000_000u, null))
         val sent = mutableListOf<ClientFrame.Intent>()
-        val party = WatchParty(host, scope, { null }, { 0L }, null,
+        // Hold the renderer at admission while driving the real controls and socket reducer.
+        val renderer = if (holdPlayback) CoroutineScope(scope.coroutineContext + kotlinx.coroutines.test.StandardTestDispatcher()) else scope
+        val party = WatchParty(host, renderer, { null }, { 0L }, null,
             { sent.add(it as ClientFrame.Intent) }, adapter)
         try {
             val connection = devices?.invoke(party, boot)
-            party.welcome(boot, if (connection != null) 3u else 2u)
+            party.welcome(boot, if (music) 7u else if (holdPlayback) 4u else if (connection != null) 3u else 2u)
             if (connection != null) party.openDevices() else party.open()
             scope.launch(frames) { recomposer.runRecomposeAndApplyChanges() }
             val shown = roster?.let { party.state.value.copy(current = it) }

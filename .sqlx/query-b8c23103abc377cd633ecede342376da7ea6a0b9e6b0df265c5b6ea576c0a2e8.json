@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_play_queues SET position_ms=$1,updated_at=clock_timestamp()\n                  WHERE listening_station=$2 AND account_id=$3 AND library_id=$4 AND synchronized AND lease_id=$5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b8c23103abc377cd633ecede342376da7ea6a0b9e6b0df265c5b6ea576c0a2e8"
+}

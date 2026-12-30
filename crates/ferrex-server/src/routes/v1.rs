@@ -274,6 +274,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route(v1::sharing::USERS, get(sharing::users))
         .route(v1::sharing::COLLECTION, get(sharing::collection).put(sharing::set_collection))
         .route(v1::sharing::CHANNEL, get(sharing::channel).put(sharing::set_channel))
+        .route(v1::sharing::PLAYLIST, get(sharing::playlist).put(sharing::set_playlist))
         // Optional channel endpoints, behind the same authentication layer.
         .route("/api/v1/channels", get(channels::list).post(channels::save))
         .route("/api/v1/channels/capabilities", get(channels::capabilities))
@@ -896,6 +897,7 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(review::REVIEW, get(admin_review::read))
         .route(review::DECIDE, post(admin_review::decide))
         .route(review::local::PATH, post(admin_review::local))
+        .route(review::progress::PATH, post(admin_review::progress::handle))
         .route(review::CASE, get(admin_review::case))
         .route(review::SHOKO, post(admin_review::compare_shoko))
         .route(review::SEARCH, get(admin_review::search))

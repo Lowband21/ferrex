@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.watch_link_previews WHERE reviewer=$1 AND library_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f27e3a13fe8ade0910337a50de95e2dc25e9558d20f930fd79d30e26c4070c29"
+}

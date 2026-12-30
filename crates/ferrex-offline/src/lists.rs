@@ -8,32 +8,99 @@ const MAX_SLOTS: usize = 32_768;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Collection {
+    // Older indexes contain only lists made with ordinary library history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    independent: Option<LocalPlace>,
     pub(super) library: String,
     name: String,
     pub(super) keys: Vec<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct LocalPlace {
+    version: String,
+    position: Option<(u32, u64)>,
+}
+
+impl LocalPlace {
+    fn resume(&self, at: u32, duration: Option<u64>) -> Option<u64> {
+        self.position.and_then(|(slot, ms)| {
+            (slot == at && ms < duration.unwrap_or(i64::MAX as u64))
+                .then_some(ms)
+        })
+    }
+}
+
+impl Collection {
+    pub(super) fn remove_copy(&mut self, key: &str) {
+        if !self.keys.iter().any(|k| k == key) {
+            return;
+        }
+        if let Some(b) = &mut self.independent {
+            b.version = Uuid::new_v4().to_string();
+            b.position = b.position.and_then(|(slot, ms)| {
+                let before = self.keys.get(..slot as usize)?;
+                (self.keys.get(slot as usize)? != key).then(|| {
+                    (
+                        before.iter().filter(|k| k.as_str() != key).count()
+                            as u32,
+                        ms,
+                    )
+                })
+            });
+        }
+        self.keys.retain(|k| k != key);
+    }
+}
+
+/// A repeated copy in an Independent list has its own location. The
+/// snapshot ID keeps an old player from checkpointing a replacement list.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CatalogLocalStep {
+    /// Local download key. May occur more than once in a list.
+    pub key: String,
+    /// Zero-based position in the saved list, including unavailable rows.
+    pub slot: u32,
+    /// Snapshot handle for a device-only bookmark.
+    pub independent: Option<String>,
+}
+
+/// A saved playlist as it was when downloaded.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CatalogLocalList {
+    /// Whether this snapshot contributes to library history.
+    pub record_listens: bool,
+    /// Local list handle scoped to this store.
     pub id: String,
+    /// Display name at the time of download.
     pub name: String,
+    /// Number of entries, including repeats.
     pub count: u32,
 }
 
+/// One page of downloads with storage use and saved orders.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CatalogLocalPage {
     /// Full reservations include incomplete transfers, artwork and subtitles.
     pub reserved_bytes: u64,
+    /// Maximum reservation for this store.
     pub limit_bytes: u64,
+    /// Available storage choices in GiB.
     pub limits_gib: Vec<u16>,
+    /// Saved orders for this account.
     pub lists: Vec<CatalogLocalList>,
+    /// List handle or the root downloads view when absent.
     pub selected: Option<String>,
+    /// Requested window in display order.
     pub rows: Vec<CatalogDownloadEntry>,
 }
 
+/// Playback order after omitting unavailable files.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CatalogLocalOrder {
-    pub keys: Vec<String>,
+    /// Playable occurrences in saved order.
+    pub steps: Vec<CatalogLocalStep>,
+    /// Zero-based initial step in this filtered order.
     pub index: u32,
 }
 
@@ -46,7 +113,12 @@ macro_rules! redacted {
         }
     )+};
 }
-redacted!(CatalogLocalList, CatalogLocalPage, CatalogLocalOrder);
+redacted!(
+    CatalogLocalStep,
+    CatalogLocalList,
+    CatalogLocalPage,
+    CatalogLocalOrder
+);
 
 impl Index {
     pub(super) fn valid_lists(&self) -> bool {
@@ -57,6 +129,14 @@ impl Index {
                 key.len() == 64
                     && uuid(&list.library)
                     && !list.keys.is_empty()
+                    && list.independent.as_ref().is_none_or(|mark| {
+                        uuid(&mark.version)
+                            && mark.position.is_none_or(|(slot, ms)| {
+                                ms > 0
+                                    && ms < i64::MAX as u64
+                                    && (slot as usize) < list.keys.len()
+                            })
+                    })
                     && !list.name.trim().is_empty()
                     && list.name.len() <= 512
                     && !list.name.chars().any(char::is_control)
@@ -77,6 +157,19 @@ impl Shelf {
         id: String,
         name: String,
         keys: Vec<String>,
+    ) -> Result<()> {
+        self.save_order(library, id, name, keys, true)
+    }
+
+    /// Snapshot a complete list for this device. An Independent renewal
+    /// carries its position only if all download keys and slots still agree.
+    pub fn save_order(
+        &mut self,
+        library: String,
+        id: String,
+        name: String,
+        keys: Vec<String>,
+        record_listens: bool,
     ) -> Result<()> {
         if !uuid(&id)
             || !uuid(&library)
@@ -104,9 +197,35 @@ impl Shelf {
                 return Err(Error::Incomplete);
             }
         }
+        // An offline renewal can replace the permit without changing any
+        // bytes. Carry a mark only across the exact same order and files.
+        // Fresh handles still prevent an old renderer from overwriting it.
+        let independent = (!record_listens).then(|| {
+            let position = self
+                .index
+                .lists
+                .get(&key)
+                .filter(|before| before.keys == keys)
+                .and_then(|before| before.independent.as_ref()?.position)
+                .filter(|&(slot, ms)| {
+                    keys.get(slot as usize)
+                        .and_then(|k| self.index.items.get(k))
+                        .is_some_and(|pin| {
+                            ms < pin
+                                .summary
+                                .duration_ms
+                                .unwrap_or(i64::MAX as u64)
+                        })
+                });
+            LocalPlace {
+                version: Uuid::new_v4().to_string(),
+                position,
+            }
+        });
         let before = self.index.lists.insert(
             key.clone(),
             Collection {
+                independent,
                 library,
                 name,
                 keys,
@@ -187,21 +306,30 @@ impl Shelf {
                 id: id.clone(),
                 name: l.name.clone(),
                 count: l.keys.len() as u32,
+                record_listens: l.independent.is_none(),
             })
             .collect::<Vec<_>>();
         lists.sort_by_cached_key(|l| l.name.to_lowercase());
         let selected = list
             .filter(|id| self.index.lists.contains_key(*id))
             .map(str::to_owned);
+        let mark = selected
+            .as_ref()
+            .and_then(|id| self.index.lists.get(id))
+            .and_then(|list| list.independent.as_ref());
         let rows = self
             .ordered(selected.as_deref())?
             .into_iter()
+            .enumerate()
             .skip(start as usize)
             .take(limit.min(100) as usize)
-            .map(|v| {
+            .map(|(at, v)| {
                 let mut row = v.clone();
+                if let Some(mark) = mark {
+                    row.resume_ms = mark.resume(at as u32, v.duration_ms);
+                }
                 let pin = self.index.items.get(&v.key).ok_or(Error::Invalid)?;
-                row.local_position_only = !pin.write_position;
+                row.local_position_only = mark.is_none() && !pin.write_position;
                 row.received = self.disk.received(&v.key, v.byte_len)?;
                 Ok(row)
             })
@@ -238,13 +366,21 @@ impl Shelf {
         if first.received != first.byte_len {
             return Err(Error::Incomplete);
         }
+        let independent = list
+            .and_then(|id| self.index.lists.get(id))
+            .and_then(|l| l.independent.as_ref());
+        let step = |slot: u32, key: &str| CatalogLocalStep {
+            slot,
+            key: key.to_owned(),
+            independent: independent.map(|b| b.version.clone()),
+        };
         if list.is_none() && first.video {
             return Ok(CatalogLocalOrder {
-                keys: vec![key.to_owned()],
+                steps: vec![step(at, key)],
                 index: 0,
             });
         }
-        let mut keys = vec![];
+        let mut steps = vec![];
         let mut index = None;
         for (number, row) in rows.into_iter().enumerate() {
             if row.expires_ms <= now
@@ -254,13 +390,100 @@ impl Shelf {
                 continue;
             }
             if number == at as usize {
-                index = Some(keys.len() as u32);
+                index = Some(steps.len() as u32);
             }
-            keys.push(row.key.clone());
+            steps.push(step(number as u32, &row.key));
         }
         Ok(CatalogLocalOrder {
-            keys,
+            steps,
             index: index.ok_or(Error::Denied)?,
         })
+    }
+}
+
+impl Shelf {
+    /// Only the playlist stores this position. A direct open of the same
+    /// encrypted copy still sees the listener's personal resume point.
+    pub fn open_step(
+        &mut self,
+        step: &CatalogLocalStep,
+    ) -> Result<CatalogDownload> {
+        let mut item = self.open_item(&step.key)?;
+        if let Some(version) = &step.independent {
+            let list = self
+                .index
+                .lists
+                .values()
+                .find(|l| {
+                    l.independent
+                        .as_ref()
+                        .is_some_and(|m| &m.version == version)
+                })
+                .ok_or(Error::Denied)?;
+            if list.keys.get(step.slot as usize) != Some(&step.key) {
+                return Err(Error::Denied);
+            }
+            item.playback.resume_ms = list
+                .independent
+                .as_ref()
+                .and_then(|m| m.resume(step.slot, item.playback.duration_ms));
+        }
+        Ok(item)
+    }
+
+    /// Record progress for this occurrence. Independent playback changes
+    /// only the local bookmark and produces no playback receipt.
+    pub fn checkpoint_step(
+        &mut self,
+        step: &CatalogLocalStep,
+        permit: &str,
+        source_ms: u64,
+        played_ms: u64,
+        finished: bool,
+        settle: bool,
+    ) -> Result<()> {
+        let Some(version) = &step.independent else {
+            return self.checkpoint(
+                &step.key, permit, source_ms, played_ms, finished, settle,
+            );
+        };
+        let now = self.now()?;
+        let pin = self.pin(&step.key)?;
+        if pin.permit != permit {
+            return Err(Error::Denied);
+        }
+        if (finished && (!settle || source_ms != 0))
+            || source_ms >= pin.summary.duration_ms.unwrap_or(i64::MAX as u64)
+        {
+            return Err(Error::Invalid);
+        }
+        let Some((id, list)) = self.index.lists.iter_mut().find(|(_, l)| {
+            l.independent
+                .as_ref()
+                .is_some_and(|m| &m.version == version)
+        }) else {
+            // A removed or replaced order cannot receive a late Stop.
+            return Ok(());
+        };
+        if list.keys.get(step.slot as usize) != Some(&step.key) {
+            return Err(Error::Denied);
+        }
+        let id = id.clone();
+        let place = list.independent.as_mut().ok_or(Error::Denied)?;
+        let before = place.position;
+        place.position = (source_ms > 0).then_some((step.slot, source_ms));
+        self.index.last_use = now;
+        if let Err(err) = self.persist() {
+            if let Some(place) = self
+                .index
+                .lists
+                .get_mut(&id)
+                .and_then(|l| l.independent.as_mut())
+            {
+                place.position = before;
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 }

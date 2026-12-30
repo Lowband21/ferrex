@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_play_queues q\n                        SET items[q.cursor_index+1]=$5,active_item=$5,lease_id=$6,listening_station=NULL,\n                            manifest_revision=$7,position_ms=$8,sequence=$9,\n                            content=$10,updated_at=clock_timestamp()\n                      WHERE q.account_id=$1 AND q.library_id=$2 AND q.id=$3 AND q.lease_id=$4\n                        AND q.sequence<$9",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b3d2ff3f3e21def4c08e2c067e1b9a6354120a8fae542ac1aa8f657445887e6"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_playlist_places b USING ferrex.catalog_playlist_runs r\n                              WHERE r.station=b.station AND r.occurrence=$1 AND b.started_at<=r.started_at\n                                AND b.viewer IS NOT DISTINCT FROM CASE WHEN r.shared THEN NULL ELSE r.starter END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab8093d4bca397eff7915a4b64d3261528829f0522e13009293e33252cd749b6"
+}

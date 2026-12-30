@@ -1,0 +1,80 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.library_id AS \"library!\",r.item_id AS \"source!\",a.root_path AS \"root!\",\n                 a.relative_path AS \"relative!\",a.byte_len AS \"byte_len!\",a.modified_ns AS \"modified_ns!\",\n                 a.file_key AS \"file_key?\",r.input_kind AS \"input_kind!\",r.correction AS \"correction!\",\n                 r.approved_evidence AS \"approved_evidence?\",r.verified_with_id AS \"verified_with_id?\"\n            FROM ferrex.catalog_review_sources r\n            JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id\n            JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id\n           WHERE r.correction<>'{}'::jsonb OR r.approved_evidence IS NOT NULL\n           UNION ALL\n          SELECT library_id,source_id,root_path,relative_path,byte_len,modified_ns,file_key,input_kind,correction,approved_evidence,verified_with_id\n            FROM ferrex.catalog_deferred_matches\n           ORDER BY 1,2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "root!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "relative!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "byte_len!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "modified_ns!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "file_key?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "input_kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "correction!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "approved_evidence?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "verified_with_id?",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f0bd6986f121a816e93fe24a7c2ed8f74c25cc3f167f346eaa1dcd78152f39e7"
+}

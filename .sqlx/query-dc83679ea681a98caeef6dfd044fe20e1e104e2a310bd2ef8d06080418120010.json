@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_audio_arrivals SET evidence_key=$3,preview=$4,decision=NULL,decision_generation=NULL,\n              revision=revision+1 WHERE library_id=$1 AND asset_id=$2 AND evidence_key IS DISTINCT FROM $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dc83679ea681a98caeef6dfd044fe20e1e104e2a310bd2ef8d06080418120010"
+}

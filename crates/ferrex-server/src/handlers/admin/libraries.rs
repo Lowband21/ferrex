@@ -73,6 +73,11 @@ pub async fn add(
     if demo_mode::is_demo_mode(&state) {
         return Err(AppError::conflict("The demo has its own libraries"));
     }
+    if wanted.lookup.is_some() && wanted.kind != Kind::Anime {
+        return Err(AppError::bad_request(
+            "TMDB scan settings require an Anime library.",
+        ));
+    }
     if let Some(family) = local::family(wanted.kind) {
         local::add(&state, &author, &corpus, family, &wanted, scan).await?;
         state.needs().soon();
@@ -127,6 +132,11 @@ pub async fn change(
     Path(id): Path<Uuid>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
+    if wanted.lookup.is_some() && wanted.kind != Kind::Anime {
+        return Err(AppError::bad_request(
+            "TMDB scan settings require an Anime library.",
+        ));
+    }
     if let Some(family) = local::family(wanted.kind) {
         local::change(&state, &author, &corpus, id, family, &wanted).await?;
         state.needs().soon();

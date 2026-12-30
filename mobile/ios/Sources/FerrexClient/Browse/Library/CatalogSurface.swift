@@ -616,6 +616,7 @@ private struct LibraryPlaylists: View {
     @State private var list: CatalogPlaylist?
     @State private var busy = false
     @State private var notice: String?
+    @State private var pickedEntry: String?
     @State private var name = ""
     @State private var confirming = false
     @State private var minimum: UInt8 = 0
@@ -673,6 +674,14 @@ private struct LibraryPlaylists: View {
 
     private func play(_ selected: CatalogPlaylist, entry: String?) {
         guard canPlay, !busy else { return }
+        if entry == nil, selected.access != nil {
+            guard browser.tunePlaylist(selected, shown: screen.visit) else {
+                notice = "Group listening is unavailable. Check your connection and leave any other party first."
+                return
+            }
+            dismiss()
+            return
+        }
         dismiss()
         Task { await browser.playPlaylist(selected, entry: entry, shown: screen.visit) }
     }
@@ -708,11 +717,14 @@ private struct LibraryPlaylists: View {
                         VStack(alignment: .leading) {
                             Text(row.name)
                             if row.imported { Text("Imported").font(.caption) }
-                            else if row.rule != nil { Text("Smart").font(.caption) }
+                            if let access = row.access, access.visibility != "private" {
+                                Text(access.visibility.capitalized).font(.caption)
+                            }
+                            else if row.rule != nil || row.access?.smart == true { Text("Smart").font(.caption) }
                         }
                     }.buttonStyle(.borderless)
                     Spacer()
-                    if let active, !row.imported, row.rule == nil {
+                    if let active, !row.imported, row.access?.owner != false, row.rule == nil {
                         Button("Add") { send(.append(list: row, items: [active])) }.buttonStyle(.bordered)
                     }
                 }
@@ -722,14 +734,35 @@ private struct LibraryPlaylists: View {
 
     @ViewBuilder private func contents(_ selected: CatalogPlaylist) -> some View {
         Section {
-            Button("Play all", systemImage: "play.fill") { play(selected, entry: nil) }
-                .disabled(!canPlay || page?.entries.isEmpty != false)
+            let group = selected.access != nil
+            let label = selected.access?.visibility == "private" ? "Play on my devices" : (group ? "Play together" : "Play all")
+            Button(label, systemImage: "play.fill") { play(selected, entry: nil) }
+                .disabled(!canPlay || busy || (!group && page?.entries.isEmpty != false))
             if (screen.controls?.offlineDays ?? 0) > 0, let device = browser.downloads {
                 Button("Download playlist", systemImage: "arrow.down.circle") { browser.downloadPlaylist(selected) }
                     .disabled(device.transferring || page?.entries.isEmpty != false)
                 if let notice = device.notice { Text(notice).font(.caption) }
             }
-            if !selected.imported {
+            if let access = selected.access {
+                if access.smart {
+                    Text(access.owner
+                         ? "Sharing uses your current filters at each group start. The changing track list can reveal what you listen to."
+                         : "The owner’s filters set the order when the group starts.").font(.caption)
+                }
+                if access.owner,
+                   let features = browser.listeningStore?.features, let session = features.session, session.fullAccess {
+                    VisibilityButton(features: features, session: session,
+                                     item: .playlist(selected.library, selected.id, selected.revision),
+                                     title: selected.name, current: ItemVisibility(rawValue: access.visibility)) {
+                        send(.index)
+                    }.disabled(busy)
+                }
+                let mode = access.visibility == "private" ? "My devices"
+                    : (access.sharedProgress ? "Shared controls" : "First listener controls playback")
+                let history = access.recordListens ? "Library history" : "Independent history"
+                Text(mode + " · " + history).font(.caption)
+            }
+            if !selected.imported, selected.access?.owner != false {
                 TextField("Playlist name", text: $name)
                 Button("Rename") { send(.rename(list: selected, name: name)) }.disabled(!valid)
                 Button("Delete playlist", role: .destructive) { confirming = true }
@@ -740,14 +773,30 @@ private struct LibraryPlaylists: View {
         }
         Section {
             let entries = page?.entries ?? []
-            if entries.isEmpty { Text("This playlist is empty.") }
+            if entries.isEmpty, !busy {
+                    Text(selected.access != nil
+                         ? "The saved list is empty. You can still join a group in progress."
+                         : "This playlist is empty.")
+                }
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, row in
                 HStack {
                     Button(row.title.title + (row.title.byline.map { " · " + $0 } ?? "") + (row.title.available ? "" : " · Unavailable")) {
-                        play(selected, entry: row.id)
+                        if selected.access != nil {
+                            pickedEntry = row.id
+                        } else {
+                            play(selected, entry: row.id)
+                        }
                     }.buttonStyle(.borderless).disabled(!canPlay || !row.title.available)
+                    .confirmationDialog(row.title.title, isPresented: Binding(
+                        get: { pickedEntry == row.id }, set: { if !$0 { pickedEntry = nil } }), titleVisibility: .visible) {
+                        Button("Join") { play(selected, entry: nil) }
+                        Button("Play on my own") { play(selected, entry: row.id) }
+                        Button("Cancel", role: .cancel) { pickedEntry = nil }
+                    } message: {
+                        Text("Join at the group’s current track, or start here on this device. Joining won’t change what others hear.")
+                    }
                     Spacer()
-                    if !selected.imported, selected.rule == nil {
+                    if !selected.imported, selected.access?.owner != false, selected.rule == nil {
                         Menu {
                             if index > 0 {
                                 Button("Move up") {

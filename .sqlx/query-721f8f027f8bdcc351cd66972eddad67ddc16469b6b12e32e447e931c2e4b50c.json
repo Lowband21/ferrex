@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_audio_arrivals SET decision=$4,decision_generation=$5,revision=revision+1\n                     WHERE library_id=$1 AND asset_id=$2 AND revision=$3 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "721f8f027f8bdcc351cd66972eddad67ddc16469b6b12e32e447e931c2e4b50c"
+}

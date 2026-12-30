@@ -228,20 +228,28 @@ impl TmdbMetadataActor {
             })
         } else if let Some(tmdb) = chosen {
             Choice::known(tmdb, How::Correction)
-        } else {
-            match choose(&*self.tmdb, subject, &said, kept, region).await {
-                Ok(choice) => choice,
-                Err(MediaError::Internal(message))
-                    if message.starts_with("TMDB search failed")
-                        && local.is_some() =>
-                {
-                    if let Some(proposal) = local {
-                        return self.request_review(proposal).await;
-                    }
-                    return Err(MediaError::Internal(message));
-                }
-                Err(error) => return Err(error),
+        } else if profile {
+            if let Some(id) = kept {
+                Choice::known(id, How::Kept)
+            } else {
+                let generation = self.tmdb.catalog_generation();
+                let answer = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    super::super::choice::anime_title(
+                        &*self.tmdb,
+                        subject,
+                        &said,
+                        region,
+                    ),
+                )
+                .await
+                .ok();
+                answer
+                    .filter(|_| self.tmdb.catalog_generation() == generation)
+                    .unwrap_or_else(|| Choice::refused(Refusal::NothingFound))
             }
+        } else {
+            choose(&*self.tmdb, subject, &said, kept, region).await?
         };
         if let Some(proposal) = local
             && matches!(
@@ -255,7 +263,11 @@ impl TmdbMetadataActor {
         match choice.outcome {
             Ok((tmdb, _)) => Ok((decision, Some(tmdb))),
             Err(refusal) => {
-                self.keep(&decision).await;
+                if profile {
+                    self.matches.keep(&decision).await?;
+                } else {
+                    self.keep(&decision).await;
+                }
                 Err(refusal.into())
             }
         }

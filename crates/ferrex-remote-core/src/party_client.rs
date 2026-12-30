@@ -104,6 +104,21 @@ struct Admission {
     until: u64,
 }
 
+const CONNECTION_WAIT_US: u64 = 15_000_000;
+
+/// Check the old renderer once more before giving it up. A seek,
+/// a stalled decoder, or a very late reply must not rewind a personal
+/// queue. Paused native clocks only need room for seek quantization.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn remote_queue_start_matches(
+    accepted_us: u64,
+    observed_us: u64,
+    playing: bool,
+) -> bool {
+    accepted_us.abs_diff(observed_us)
+        <= if playing { 1_250_000 } else { 250_000 }
+}
+
 #[derive(Debug)]
 pub struct PartyClient {
     connected: bool,
@@ -112,6 +127,7 @@ pub struct PartyClient {
     restore_output: bool,
     presence: bool,
     private_channels: bool,
+    listening: bool,
     pulse: Option<(Uuid, Uuid, u64)>,
     run: Uuid,
     boot: Option<Uuid>,
@@ -139,6 +155,7 @@ impl PartyClient {
             restore_output: false,
             presence: false,
             private_channels: false,
+            listening: false,
             pulse: None,
             run,
             boot: None,
@@ -316,7 +333,11 @@ impl PartyClient {
         now: u64,
         out: &mut PartyStep,
     ) {
-        if let PartyRequest::WatchChannel { channel, .. } = request {
+        if let PartyRequest::WatchChannel { channel, .. }
+        | PartyRequest::PlayQueue {
+            station: channel, ..
+        } = request
+        {
             if self.view.current.is_some()
                 || self.view.joining
                 || self.route.is_some()
@@ -329,8 +350,16 @@ impl PartyClient {
             // from an older server permits a local compatibility start.
             if !self.connected {
                 self.waiting_channel =
-                    Some((request, now.saturating_add(15_000_000)));
+                    Some((request, now.saturating_add(CONNECTION_WAIT_US)));
                 self.view.joining = true;
+                return;
+            }
+            if !self.listening
+                && matches!(request, PartyRequest::PlayQueue { .. })
+            {
+                // A personal station is not a channel. An older peer may
+                // never turn an outstanding device action into a local tune.
+                self.view.problem = Some(PartyProblem::Unavailable);
                 return;
             }
             if !self.view.channels {
@@ -374,7 +403,8 @@ impl PartyClient {
             PartyRequest::Discover => {
                 self.discovery = Some(self.send(request, out));
             }
-            PartyRequest::WatchChannel { .. }
+            PartyRequest::PlayQueue { .. }
+            | PartyRequest::WatchChannel { .. }
             | PartyRequest::AcceptDevice { .. }
             | PartyRequest::Open { .. }
             | PartyRequest::Create { .. }
@@ -455,6 +485,23 @@ impl PartyClient {
                     && p.live.is_none_or(|c| {
                         self.view.channels
                             && !c.channel.is_nil()
+                            && c.playlist.is_none_or(|music| {
+                                self.listening
+                                    && !c.next_turn
+                                    && (!music.personal_queue
+                                        || music.individual)
+                                    && !music.library.is_nil()
+                                    && !music.entry.is_nil()
+                                    && !music.rendition.is_nil()
+                                    && music.individual != snapshot.shared
+                                    && snapshot.media.as_ref().is_some_and(
+                                        |m| {
+                                            !m.episode
+                                                && !m.item.is_nil()
+                                                && !m.file.is_nil()
+                                        },
+                                    )
+                            })
                             && p.channel.is_some()
                             && snapshot.code.is_none()
                             && snapshot.media.is_some()
@@ -716,6 +763,15 @@ impl PartyClient {
                     return;
                 };
                 match &pending.request {
+                    PartyRequest::PlayQueue { station, .. }
+                        if snapshot.live().is_some_and(|c| {
+                            c.channel == *station
+                                && c.playlist.is_some_and(|p| p.personal_queue)
+                        }) =>
+                    {
+                        self.view.browsing = false;
+                        Self::load(&snapshot, out);
+                    }
                     PartyRequest::WatchChannel {
                         channel,
                         alone: false,
@@ -732,6 +788,14 @@ impl PartyClient {
                         if snapshot.live().is_some()
                             && self.private_channels
                             && snapshot.shared =>
+                    {
+                        self.view.browsing = false;
+                        Self::load(&snapshot, out);
+                    }
+                    PartyRequest::AcceptDevice { host: None, .. }
+                        if snapshot
+                            .live()
+                            .is_some_and(|l| l.playlist.is_some()) =>
                     {
                         self.view.browsing = false;
                         Self::load(&snapshot, out);
@@ -836,6 +900,7 @@ impl PartyClient {
                     .unwrap_or(0);
                 self.presence = negotiated >= PRESENCE_VERSION;
                 self.private_channels = negotiated >= PRIVATE_CHANNEL_VERSION;
+                self.listening = negotiated >= LISTENING_VERSION;
                 self.pulse = None;
                 self.view.channels = negotiated >= CHANNEL_VERSION;
                 if !self.view.channels {
@@ -846,6 +911,12 @@ impl PartyClient {
                 self.view.continuous = negotiated >= PARTY_VERSION;
                 if self.boot.is_some_and(|old| old != boot)
                     || !self.view.available
+                    || (!self.listening
+                        && (self.pending.as_ref().is_some_and(|p| {
+                            matches!(p.request, PartyRequest::PlayQueue { .. })
+                        }) || self.view.current.as_ref().is_some_and(
+                            |r| r.live().is_some_and(|l| l.playlist.is_some()),
+                        )))
                     || (!self.view.channels
                         && self.pending.as_ref().is_some_and(|p| {
                             matches!(
@@ -885,7 +956,20 @@ impl PartyClient {
                         );
                     }
                 }
-                if let Some((request, _)) = waiting {
+                if let Some((mut request, until)) = waiting {
+                    // Keep playing on the original device through a cold
+                    // handshake. Rebase just this unsent request; retries of
+                    // an admitted request must retain the original payload.
+                    if let PartyRequest::PlayQueue {
+                        playing: true,
+                        position_us,
+                        ..
+                    } = &mut request
+                    {
+                        let sent_at = until.saturating_sub(CONNECTION_WAIT_US);
+                        *position_us = position_us
+                            .saturating_add(now.saturating_sub(sent_at));
+                    }
                     self.view.joining = false;
                     self.request(request, now, &mut out);
                 }

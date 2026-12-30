@@ -333,6 +333,9 @@ impl<'a> TmdbMetadataRepository<'a> {
         )
         .await?;
 
+        if reviewed && series.tmdb_id == 0 {
+            crate::database::repositories::match_verdicts::attachments::reapply(&mut tx,series.library_id.to_uuid(),series_id.to_uuid(),false).await?;
+        }
         tx.commit().await.map_err(|e| {
             MediaError::Internal(format!(
                 "Failed to commit series transaction: {}",
@@ -3274,6 +3277,13 @@ async fn store_local_film(
         &movie.details,
         &library,
         canonical.batch_id,
+    )
+    .await?;
+    crate::database::repositories::match_verdicts::attachments::reapply(
+        tx,
+        library,
+        canonical.id,
+        true,
     )
     .await?;
     Ok(MovieID(canonical.id))

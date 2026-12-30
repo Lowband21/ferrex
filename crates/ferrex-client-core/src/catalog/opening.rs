@@ -185,6 +185,7 @@ pub struct CatalogResource {
 /// commands stay bound to the grant that authorized this plan.
 #[derive(Clone)]
 pub struct OpenedCatalogItem {
+    pub(super) playlist_group: bool,
     pub(super) profile_transfer: bool,
     pub(super) authority: Arc<Authority>,
     pub(super) plan: OpenPlan,
@@ -712,4 +713,60 @@ pub struct CatalogVideoSelection {
     pub file: String,
     /// Distinguish episodes from films.
     pub episode: bool,
+}
+
+impl CatalogSession {
+    /// A playlist renderer can use its own delivery settings, but must open
+    /// the exact recording and cut that were admitted into this live room.
+    pub fn play_in_group(
+        &self,
+        detail: &CatalogDetail,
+        station: &str,
+        occurrence: &str,
+        rendition: &str,
+        file: &str,
+    ) -> Result<CatalogCall, Refusal> {
+        let mut call = self.play(detail, Some(rendition))?;
+        let Subject::Open(request, ItemKind::Recording) = call.subject else {
+            return Err(Refusal::Invalid);
+        };
+        if call.family != Some(LibraryFamily::Music) {
+            return Err(Refusal::Unsupported);
+        }
+        call.subject = Subject::Group(
+            PlaylistOpen {
+                station: id(station)?,
+                occurrence: id(occurrence)?,
+                file: id(file)?,
+                request,
+            },
+            ItemKind::Recording,
+        );
+        Ok(call)
+    }
+}
+
+impl OpenedCatalogItem {
+    /// True for a synchronized session with its own bookmark.
+    pub fn playlist_group(&self) -> bool {
+        self.playlist_group
+    }
+
+    /// A solo audio open cannot be turned into a group output by a stale
+    /// party event. The group open has already verified this exact cut.
+    pub fn party_selection(
+        &self,
+        current: &FeatureGrant,
+    ) -> Result<CatalogVideoSelection, Refusal> {
+        if !self.playlist_group {
+            return self.video_selection(current);
+        }
+        self.authority.check(current)?;
+        let manifest = &self.plan.manifest;
+        Ok(CatalogVideoSelection {
+            item: manifest.target.item.0.to_string(),
+            file: playlist_file(manifest).ok_or(Refusal::Invalid)?.to_string(),
+            episode: false,
+        })
+    }
 }

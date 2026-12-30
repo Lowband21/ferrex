@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.queue_key,q.repeat_mode,q.playlist_listens\n                 FROM ferrex.catalog_play_queues q\n                 WHERE q.listening_station=$1 AND q.library_id=$2 AND q.account_id=$3\n                   AND EXISTS(SELECT FROM ferrex.listening_sources($3,$2) WHERE station=$1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "queue_key",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "repeat_mode",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "playlist_listens",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "16cd5af2331f06b379b833a62251cdccaaaa8ce078ed11c3d7c7b26e951bc21c"
+}

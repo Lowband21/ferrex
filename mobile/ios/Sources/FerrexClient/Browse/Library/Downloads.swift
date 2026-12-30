@@ -83,6 +83,7 @@ private struct DownloadsPage: View {
                     }
                     if let list = device.lists.first(where: { $0.id == device.list }) {
                         Text(list.name).font(.title2)
+                        if !list.recordListens { Text("Independent · Listening stays on this device.").font(.caption) }
                         Button("All downloads") { device.showList(nil) }
                         Button("Remove list only", role: .destructive) { device.removeList(list.id) }
                             .disabled(device.transferring || device.player != nil)

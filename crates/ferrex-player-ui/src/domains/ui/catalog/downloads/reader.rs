@@ -11,6 +11,7 @@ use ferrex_presentation::catalog::CatalogProgress;
 
 pub struct Prepared {
     store: Arc<SavedLibrary>,
+    step: offline::CatalogLocalStep,
     pub(super) key: String,
     pub(super) item: CatalogDownload,
     pub(super) cover: Option<iced::widget::image::Handle>,
@@ -30,11 +31,13 @@ impl Prepared {
 
 pub(super) async fn prepare(
     store: Arc<SavedLibrary>,
-    key: String,
+    step: offline::CatalogLocalStep,
 ) -> Option<Arc<Prepared>> {
+    let key = step.key.clone();
+    let request = step.clone();
     let id = key.clone();
     let (item, clock, rights, picture, subtitles) = access(&store, move |s| {
-        let item = s.open_item(&id)?;
+        let item = s.open_step(&request)?;
         let converted = if item.playback.audio_kbps.is_some()
             && item.byte_len >= AacClock::PREFIX as u64
         {
@@ -83,6 +86,7 @@ pub(super) async fn prepare(
     .await
     .ok()?;
     Some(Arc::new(Prepared {
+        step,
         store,
         key,
         item,
@@ -265,8 +269,8 @@ pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
         async move {
             let saved = input.store.clone();
             access(&saved, move |s| {
-                s.checkpoint(
-                    &input.key,
+                s.checkpoint_step(
+                    &input.step,
                     &input.item.permit,
                     sample.source_ms,
                     sample.played_ms,

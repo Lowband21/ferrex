@@ -12,6 +12,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ferrex.android.core.browse.CatalogCommand
+import com.ferrex.android.core.collections.SharingKind
+import com.ferrex.android.core.collections.SharingTarget
+import com.ferrex.android.ui.sharing.VisibilityButton
 import com.ferrex.connectivity.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -84,12 +87,29 @@ private fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
         }
     }
     fun play(list: CatalogPlaylist, entry: String?) {
-        libraries.send(visit, CatalogCommand.Playlist(list, entry))
+        if (entry == null && list.access != null) {
+            if (!browser.tunePlaylist(visit, list)) {
+                note = "Couldn’t start the group. Check your connection and Sync Play permissions."
+                return
+            }
+        } else libraries.send(visit, CatalogCommand.Playlist(list, entry))
         close()
     }
     LaunchedEffect(visit) { send(CatalogListAction.Index) }
     val list = chosen
-    val canEdit = list?.imported != true
+    var picked by remember(list) { mutableStateOf<String?>(null) }
+    if (list != null && picked != null) {
+        val entry = page?.entries?.firstOrNull { it.id == picked && it.title.available }
+        if (entry != null) {
+            AlertDialog(onDismissRequest = { picked = null },
+                title = { Text(entry.title.title) },
+                text = { Text("Join at the group’s current track, or start here on this device. Joining won’t change what others hear.") },
+                confirmButton = { Button(onClick = { picked = null; play(list, null) }) { Text("Join") } },
+                dismissButton = { TextButton(onClick = { picked = null; play(list, entry.id) }) { Text("Play on my own") } })
+            return
+        }
+    }
+    val canEdit = list?.imported != true && list?.access?.owner != false
     val valid = name.isNotBlank() && name.toByteArray().size <= 256 && !busy
     Dialog(onDismissRequest = { if (!busy) close() },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -105,6 +125,19 @@ private fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
                 }
                 note?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (list != null) list.access?.let { access ->
+                    if (access.smart) Text(if (access.owner)
+                        "Sharing uses your current filters at each group start. The changing track list can reveal what you listen to."
+                        else "The owner’s filters set the order when the group starts.", style = MaterialTheme.typography.bodySmall)
+                    if (access.owner) {
+                        VisibilityButton(SharingTarget(SharingKind.Playlist, list.id, list.library, list.revision),
+                            list.name, !busy, access.visibility) { send(CatalogListAction.Index) }
+                    }
+                    val mode = if (access.visibility == "private") "My devices"
+                        else if (access.sharedProgress) "Shared controls" else "First listener controls playback"
+                    val history = if (access.recordListens) "Library history" else "Independent history"
+                    Text("$mode · $history", style = MaterialTheme.typography.bodySmall)
+                }
                 if (canEdit) OutlinedTextField(name, { if (it.toByteArray().size <= 256) name = it },
                     label = { Text("Playlist name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (list == null) {
@@ -130,7 +163,10 @@ private fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
                                 CatalogRule(type, screen.search, minimum.toUByte(), favorites, false)))
                         }) { Text("Save smart playlist") }
                     } else {
-                        Button(enabled = !busy && !page?.entries.isNullOrEmpty(), onClick = { play(list, null) }) { Text("Play all") }
+                        val group = list.access != null
+                        Button(enabled = !busy && (group || !page?.entries.isNullOrEmpty()), onClick = { play(list, null) }) {
+                            Text(if (list.access?.visibility == "private") "Play on my devices" else if (group) "Play together" else "Play all")
+                        }
                         if ((screen.controls?.offlineDays?.toInt() ?: 0) > 0 && !page?.entries.isNullOrEmpty()) {
                             DownloadButton(libraries, null, false, list)
                         }
@@ -150,10 +186,15 @@ private fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
                             Row(Modifier.fillMaxWidth()) {
                                 TextButton(enabled = !busy, modifier = Modifier.weight(1f),
                                     onClick = { send(CatalogListAction.Read(row)) }) {
-                                    val suffix = if (row.imported) " · Imported" else if (row.rule != null) " · Smart" else ""
-                                    Text(row.name + suffix)
+                                    val suffix = if (row.imported) " · Imported" else if (row.rule != null || row.access?.smart == true) " · Smart" else ""
+                                    val visibility = when (row.access?.visibility) {
+                                        "shared" -> " · Shared"
+                                        "public" -> " · Public"
+                                        else -> ""
+                                    }
+                                    Text(row.name + suffix + visibility)
                                 }
-                                if (detail != null && !row.imported && row.rule == null) {
+                                if (detail != null && !row.imported && row.access?.owner != false && row.rule == null) {
                                     TextButton(enabled = !busy, onClick = {
                                         send(CatalogListAction.Append(row, listOf(detail.summary.target)))
                                     }) { Text("Add") }
@@ -165,7 +206,10 @@ private fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
                         itemsIndexed(entries, key = { _, row -> row.id }) { index, row ->
                             Row(Modifier.fillMaxWidth()) {
                                 TextButton(enabled = !busy && row.title.available, modifier = Modifier.weight(1f),
-                                    onClick = { play(list, row.id) }) {
+                                    onClick = {
+                                        if (list.access != null) picked = row.id
+                                        else play(list, row.id)
+                                    }) {
                                     Column {
                                         Text(row.title.title + if (row.title.available) "" else " · Unavailable")
                                         row.title.byline?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -183,7 +227,11 @@ private fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
                         }
                     }
                     if (!busy && page?.lists.isNullOrEmpty() && list == null) item { Text("No playlists yet.") }
-                    if (!busy && page?.entries.isNullOrEmpty() && list != null) item { Text("This playlist is empty.") }
+                    if (!busy && page?.entries.isNullOrEmpty() && list != null) item {
+                        Text(if (list.access != null)
+                            "The saved list is empty. You can still join a group in progress."
+                            else "This playlist is empty.")
+                    }
                 }
                 next?.let { more ->
                     TextButton(enabled = !busy, onClick = {

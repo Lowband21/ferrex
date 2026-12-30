@@ -247,7 +247,7 @@ internal object SavedMedia {
                         }
                         currentCoroutineContext().ensureActive()
                         if (playlist != null && owns(store) && network.current()) {
-                            store.saveList(playlist.library, playlist.id, playlist.name, order)
+                            store.saveList(playlist.library, playlist.id, playlist.name, order, playlist.access?.recordListens != false)
                         }
                     }
                 } catch (_: CancellationException) { notice = "Download paused. Resume from Downloads." }
@@ -313,11 +313,11 @@ internal object SavedMedia {
         return row.key
     }
 
-    suspend fun open(key: String): SavedInput? = withContext(Dispatchers.IO) {
+    suspend fun open(step: CatalogLocalStep): SavedInput? = withContext(Dispatchers.IO) {
         val store = handle ?: return@withContext null
         try {
-            val item = store.openItem(key)
-            SavedInput(store, key, item, store.subtitles(key, item.permit)).takeIf { it.current() }
+            val item = store.openItem(step)
+            SavedInput(store, step, item, store.subtitles(step.key, item.permit)).takeIf { it.current() }
         } catch (_: Exception) {
             update(store) { it.copy(notice = "Copy unavailable. Renew or remove it when online.") }
             null
@@ -327,9 +327,10 @@ internal object SavedMedia {
 
 /** No network or redirect path exists for the local player. */
 internal class SavedInput(
-    val store: CatalogStorageHandle, val key: String, val item: CatalogDownload,
+    val store: CatalogStorageHandle, private val step: CatalogLocalStep, val item: CatalogDownload,
     private val saved: List<CatalogSavedSubtitle> = emptyList(),
 ) : CatalogInput {
+    val key get() = step.key
     override val textTracks = saved.map {
         CatalogText(it.id, it.format, it.language, it.title, it.preferred, it.forced, it.sdh, it.commentary)
     }
@@ -374,7 +375,7 @@ internal class SavedInput(
         try {
             withContext(Dispatchers.IO + NonCancellable) {
                 if (!current()) throw CatalogFailure(403)
-                store.checkpoint(key, item.permit, sample.sourceMs, sample.playedMs, sample.finished, settle)
+                store.checkpoint(step, item.permit, sample.sourceMs, sample.playedMs, sample.finished, settle)
                 settled = settle
                 lastSave = now
             }

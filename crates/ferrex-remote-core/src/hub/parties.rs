@@ -62,6 +62,7 @@ enum Admission {
     Tune {
         channel: Uuid,
         alone: bool,
+        queued: Option<(u64, bool)>,
     },
     Restore(ChannelOutput),
     Create {
@@ -480,18 +481,34 @@ impl HubCore {
                     now,
                 );
             }
-            PartyRequest::WatchChannel { .. }
+            PartyRequest::PlayQueue { .. }
+            | PartyRequest::WatchChannel { .. }
             | PartyRequest::Open { .. }
             | PartyRequest::Create { .. }
             | PartyRequest::Join { .. }
             | PartyRequest::JoinOwn { .. }
             | PartyRequest::Resume { .. } => {
-                if !self.devices[&key].caps.video
-                    || self.devices[&key]
-                        .state
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.control_only)
+                let device = &self.devices[&key];
+                // A native catalog rendering has an opaque, non-transferable
+                // item. PlayQueue authorizes the saved station afresh, never
+                // that item. A reconnect may also revalidate its existing
+                // playlist seat. Other admissions still require a normal item.
+                let listening = device.party_version >= LISTENING_VERSION
+                    && match request {
+                        PartyRequest::PlayQueue { .. } => true,
+                        PartyRequest::Resume { room } => {
+                            current == Some(room)
+                                && self.parties.rooms[&room].playlist()
+                        }
+                        _ => false,
+                    };
+                if !device.caps.video
+                    || (!listening
+                        && device
+                            .state
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.control_only))
                     || self.parties.retired.contains(&intent)
                 {
                     self.refuse_party(link, id, unavailable, now);
@@ -571,6 +588,28 @@ impl HubCore {
                     return;
                 }
                 let target = match request {
+                    PartyRequest::PlayQueue {
+                        station,
+                        position_us,
+                        playing,
+                    } if !station.is_nil()
+                        && position_us <= MAX_POSITION
+                        && self.devices[&key].party_version
+                            >= LISTENING_VERSION =>
+                    {
+                        self.request_access(
+                            link,
+                            id,
+                            None,
+                            Admission::Tune {
+                                channel: station,
+                                alone: false,
+                                queued: Some((position_us, playing)),
+                            },
+                            now,
+                        );
+                        return;
+                    }
                     PartyRequest::WatchChannel { channel, alone }
                         if !channel.is_nil()
                             && self.devices[&key].party_version
@@ -580,7 +619,11 @@ impl HubCore {
                             link,
                             id,
                             None,
-                            Admission::Tune { channel, alone },
+                            Admission::Tune {
+                                channel,
+                                alone,
+                                queued: None,
+                            },
                             now,
                         );
                         return;
@@ -1150,16 +1193,33 @@ impl HubCore {
             }
         } else {
             if room.host == key {
-                let successor =
-                    room.screens.iter().filter(|s| s.can_host).min_by_key(
-                        |s| {
-                            (
-                                s.link.is_none(),
-                                release.is_some()
-                                    && s.key.account_id != key.account_id,
-                            )
-                        },
-                    );
+                // Individual progress stays on the starter's account.
+                // An explicit Remove can keep that account on a sibling
+                // device without handing playback to another listener.
+                let successor = room
+                    .screens
+                    .iter()
+                    .filter(|s| {
+                        s.can_host
+                            && (!room.playlist()
+                                || (room.shared && release.is_none())
+                                || (release.is_some()
+                                    && s.link.is_some()
+                                    && (room.shared
+                                        || s.key.account_id == key.account_id)
+                                    && matches!(
+                                        s.health,
+                                        PartyHealth::Ready
+                                            | PartyHealth::BestEffort
+                                    )))
+                    })
+                    .min_by_key(|s| {
+                        (
+                            s.link.is_none(),
+                            release.is_some()
+                                && s.key.account_id != key.account_id,
+                        )
+                    });
                 let Some(successor) = successor else {
                     self.retire_screen(screen, id, reason, release, now);
                     self.end_party(id, now);

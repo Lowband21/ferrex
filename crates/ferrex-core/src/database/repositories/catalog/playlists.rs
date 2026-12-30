@@ -3,6 +3,10 @@
 use super::*;
 use uuid::Uuid;
 
+pub(super) mod group;
+mod sharing;
+use sharing::access;
+
 impl PostgresCatalogRepository {
     pub async fn playlists(
         &self,
@@ -10,10 +14,30 @@ impl PostgresCatalogRepository {
         library: LibraryId,
         action: &PlaylistAction,
     ) -> Result<PlaylistPage> {
+        self.playlist_update(corpus, library, action, true)
+            .await
+            .map(|(page, _)| page)
+    }
+
+    /// A removed station is reported only to the authenticated actor so the
+    /// live hub can release its screens immediately after commit.
+    pub async fn playlist_update(
+        &self,
+        corpus: &AuthorizedCorpus,
+        library: LibraryId,
+        action: &PlaylistAction,
+        listening: bool,
+    ) -> Result<(PlaylistPage, Vec<Uuid>)> {
+        let mut retired = vec![];
         if !action.valid() {
             return Err(invalid());
         }
-        let mut tx = self.authorized(corpus, library).await?;
+        let deleting = matches!(action, PlaylistAction::Delete { .. });
+        let mut tx = if deleting {
+            self.publishing(corpus, library).await?
+        } else {
+            self.authorized(corpus, library).await?
+        };
         let (revision, family) = Self::snapshot_on(&mut tx, library).await?;
         if !matches!(family, LibraryFamily::Music | LibraryFamily::MixedVideo) {
             return Err(missing());
@@ -28,10 +52,12 @@ impl PostgresCatalogRepository {
         match action {
             PlaylistAction::Index { after } => {
                 let rows = sqlx::query!(
-                    "SELECT id, revision, name, rule, source_key FROM ferrex.catalog_playlists
-                      WHERE library_id=$1 AND (owner_id=$2 OR owner_id IS NULL)
-                        AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4",
-                    library.0, account, *after, i64::from(PAGE_LIMIT)+1
+                    r#"SELECT id AS "id!", revision AS "revision!", name AS "name!", rule, source_key, owner_id,visibility AS "visibility!",shared_progress AS "shared_progress!",record_listens AS "record_listens!", station AS "station!"
+                       FROM ferrex.readable_playlists($2,$1)
+                      WHERE ($3::uuid IS NULL OR id>$3)
+                         AND ($5 OR (visibility='private' AND record_listens))
+                       ORDER BY id LIMIT $4"#,
+                    library.0, account, *after, i64::from(PAGE_LIMIT)+1,listening
                 ).fetch_all(&mut *tx).await?;
                 for row in rows {
                     if page.lists.len() == usize::from(PAGE_LIMIT) {
@@ -54,8 +80,19 @@ impl PostgresCatalogRepository {
                         },
                         name: row.name,
                         imported: row.source_key.is_some(),
+                        access: access(
+                            family,
+                            account,
+                            row.owner_id,
+                            &row.visibility,
+                            row.shared_progress,
+                            row.record_listens,
+                            row.rule.is_some(),
+                            row.station,
+                        )?,
                         rule: row
                             .rule
+                            .filter(|_| row.owner_id == Some(account))
                             .map(serde_json::from_value)
                             .transpose()?,
                     });
@@ -64,27 +101,38 @@ impl PostgresCatalogRepository {
             PlaylistAction::Create { name, items, rule } => {
                 let json =
                     rule.as_ref().map(serde_json::to_value).transpose()?;
-                let id = sqlx::query_scalar!(
+                let created=sqlx::query!(
                     "INSERT INTO ferrex.catalog_playlists(library_id,owner_id,name,rule)
-                     VALUES ($1,$2,$3,$4) RETURNING id",
+                     VALUES ($1,$2,$3,$4) RETURNING id,station",
                     library.0, account, name.trim(), json
                 ).fetch_one(&mut *tx).await?;
+                let id = created.id;
                 append(&mut tx, library.0, id, items).await?;
                 page.lists.push(Playlist {
                     key: PlaylistKey { id, revision: 1 },
                     name: name.trim().to_owned(),
                     rule: rule.clone(),
                     imported: false,
+                    access: access(
+                        family,
+                        account,
+                        Some(account),
+                        "private",
+                        false,
+                        true,
+                        rule.is_some(),
+                        created.station,
+                    )?,
                 });
             }
             _ => {
                 let key = action.key().ok_or_else(invalid)?;
                 let row = sqlx::query!(
-                    "SELECT owner_id, revision, name, rule FROM ferrex.catalog_playlists
-                      WHERE library_id=$1 AND id=$2 AND (owner_id=$3 OR owner_id IS NULL)",
-                    library.0, key.id, account
+                    r#"SELECT owner_id, revision AS "revision!", name AS "name!", rule,visibility AS "visibility!",shared_progress AS "shared_progress!",record_listens AS "record_listens!", station AS "station!"
+                       FROM ferrex.readable_playlists($3,$1)
+                      WHERE id=$2 AND ($4 OR (visibility='private' AND record_listens))"#, library.0, key.id, account,listening
                 ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
-                if row.owner_id.is_none() && !action.read_only() {
+                if row.owner_id != Some(account) && !action.read_only() {
                     return Err(missing());
                 }
                 if row.revision != key.revision {
@@ -94,18 +142,33 @@ impl PostgresCatalogRepository {
                     key: key.clone(),
                     name: row.name,
                     imported: row.owner_id.is_none(),
+                    access: access(
+                        family,
+                        account,
+                        row.owner_id,
+                        &row.visibility,
+                        row.shared_progress,
+                        row.record_listens,
+                        row.rule.is_some(),
+                        row.station,
+                    )?,
                     rule: row.rule.map(serde_json::from_value).transpose()?,
                 };
                 if let PlaylistAction::Read { cursor, .. } = action {
                     load(
                         &mut tx,
-                        account,
+                        row.owner_id.unwrap_or(account),
                         revision,
                         &list,
                         cursor.as_ref(),
                         &mut page,
                     )
                     .await?;
+                    // The order can be shared, never the search, private
+                    // rating threshold, or the owner's account identifier.
+                    if row.owner_id != Some(account) {
+                        list.rule = None;
+                    }
                     page.lists.push(list);
                 } else if matches!(action, PlaylistAction::Delete { .. }) {
                     let removed = sqlx::query!(
@@ -116,6 +179,18 @@ impl PostgresCatalogRepository {
                     if removed.rows_affected() != 1 {
                         return Err(conflict());
                     }
+                    if family == LibraryFamily::Music {
+                        retired =
+                            sharing::retire(&mut tx, row.station, &[]).await?;
+                        retired.push(row.station);
+                    }
+                    Self::ensure_current(
+                        &mut tx,
+                        corpus,
+                        library,
+                        self.features,
+                    )
+                    .await?;
                 } else {
                     if let PlaylistAction::Rename { name, .. } = action {
                         list.name = name.trim().to_owned();
@@ -168,7 +243,7 @@ impl PostgresCatalogRepository {
             .await?;
         }
         tx.commit().await?;
-        Ok(page)
+        Ok((page, retired))
     }
 }
 
@@ -271,34 +346,9 @@ async fn load(
                FROM ferrex.catalog_playlist_entries p
               WHERE $4::text IS NULL AND p.library_id=$1 AND p.playlist_id=$2
              UNION ALL
-             SELECT i.id, i.id,
-                    CASE WHEN $4 IN ('recent','resume') THEN -(extract(epoch FROM v.last_play)*1000000)::bigint
-                         WHEN $4='top' THEN -v.plays WHEN $4='rated' THEN -v.rating::bigint ELSE 0 END,
-                    lower(i.title)
-               FROM ferrex.catalog_items i
-               LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=i.library_id AND n.item_id=i.id
-               LEFT JOIN ferrex.catalog_viewers v ON v.account_id=$3 AND v.library_id=i.library_id AND v.item_id=i.id
-              WHERE $4 IS NOT NULL AND i.library_id=$1 AND i.kind IN ('music.recording','film.movie','tv.episode')
-                AND coalesce(v.rating,0)>=$6::smallint AND (NOT $7 OR v.favorite)
-                AND (NOT $8 OR coalesce(v.plays,0)=0)
-                AND NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges s
-                                 WHERE s.library_id=i.library_id AND s.item_id=i.id)
-                AND CASE WHEN $11::boolean THEN i.id IN (
-                    SELECT item_id FROM ferrex.catalog_playlist_topic($1,$4,$5::text))
-                    ELSE $5='' OR i.id IN
-                    (SELECT item_id FROM ferrex.catalog_local_matches(ARRAY[$1]::uuid[],$5)) END
-                AND CASE $4
-                  WHEN 'songs' THEN i.kind='music.recording' AND coalesce(n.notes#>>'{music,video}','false')='false'
-                  WHEN 'videos' THEN i.kind='music.recording' AND n.notes#>>'{music,video}'='true'
-                  WHEN 'episodes' THEN i.kind='tv.episode'
-                  WHEN 'films' THEN i.kind='film.movie'
-                  WHEN 'top' THEN v.plays>0
-                  WHEN 'rated' THEN v.rating>0
-                  WHEN 'favorites' THEN v.favorite
-                  WHEN 'unplayed' THEN coalesce(v.plays,0)=0
-                  WHEN 'recent' THEN v.last_play IS NOT NULL
-                  WHEN 'resume' THEN v.last_play IS NOT NULL AND NOT v.finished AND v.position_ms>0
-                  ELSE $11 OR $4='all' END
+             SELECT m.item,m.item,m.priority,m.label
+               FROM ferrex.playlist_rule_matches($1,$3,$4,$5,$6,$7,$8,$11) m
+              WHERE $4::text IS NOT NULL
            ), selection AS (
              SELECT c.* FROM choices c WHERE $9::uuid IS NULL OR
                (c.priority,c.name,c.entry) > (SELECT priority,name,entry FROM choices WHERE entry=$9)

@@ -38,6 +38,8 @@ pub(super) struct CatalogCommands {
     fallback: Arc<dyn LibraryCommandExecutor>,
     sources: RwLock<HashMap<LibraryId, CatalogSource>>,
     scanner: OnceLock<CatalogScanner>,
+    directory:
+        OnceLock<Arc<dyn ferrex_core::domain::scan::catalog::AnimeDirectory>>,
     walks: RwLock<HashMap<LibraryId, Walk>>,
     repository: PostgresCatalogRepository,
     filters: ScannerFileFilterPolicy,
@@ -59,16 +61,22 @@ impl CatalogCommands {
             sources: Default::default(),
             walks: Default::default(),
             scanner: OnceLock::new(),
+            directory: OnceLock::new(),
         }
     }
     fn configure(&self, tools: MediaTools) -> &CatalogScanner {
         self.scanner.get_or_init(|| {
-            CatalogScanner::new(
+            let scanner = CatalogScanner::new(
                 self.repository.clone(),
                 self.filters.clone(),
                 tools,
                 self.grace,
-            )
+            );
+            if let Some(directory) = self.directory.get() {
+                scanner.with_anime_directory(directory.clone())
+            } else {
+                scanner
+            }
         })
     }
     pub(super) async fn remove(&self, id: LibraryId) {
@@ -127,6 +135,18 @@ impl LibraryCommandExecutor for CatalogCommands {
 }
 
 impl ScanOrchestrator {
+    /// Configure before starting watchers or scheduled scans. Only libraries
+    /// explicitly enabled for automatic matching are included.
+    pub fn configure_anime_directory(
+        &self,
+        provider: Arc<ferrex_core::infra::media::providers::TmdbApiProvider>,
+    ) {
+        let service = crate::handlers::admin::review::anime_directory(
+            provider,
+            &self.catalog.repository,
+        );
+        let _ = self.catalog.directory.set(service);
+    }
     pub async fn restore_catalog_watches(
         &self,
         features: CatalogFeatures,

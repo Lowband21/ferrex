@@ -2,6 +2,7 @@
 //! delivery. The ledger still verifies every request, including old receipts.
 //! The hub never writes progress and never decides whether playback finished.
 use ferrex_core::{
+    database::repositories::catalog::PlaylistSeat,
     database::repositories::channels::{
         ChannelScreen, PostgresChannelRepository,
     },
@@ -30,6 +31,8 @@ struct Participation {
 
 #[derive(Default, Debug)]
 struct Groups {
+    listening: BTreeMap<DeviceKey, (PlaylistSeat, Option<Uuid>)>,
+    last_listen: BTreeMap<(Uuid, Uuid), (PlaylistSeat, Instant)>,
     active: BTreeMap<DeviceKey, Participation>,
     // Native EOF and Leave travel on different connections. Only an
     // already-issued delivery can finish after its screen has gone away.
@@ -73,6 +76,7 @@ impl PartyProgress {
     pub(super) fn expire(&self, now: Instant) {
         let mut groups = self.groups.lock().unwrap();
         groups.departed.retain(|_, (_, until)| *until > now);
+        groups.last_listen.retain(|_, (_, until)| *until > now);
         let mut due = Vec::new();
         groups.closing.retain(|key, until| {
             if *until <= now {
@@ -105,7 +109,31 @@ impl PartyProgress {
     ) {
         let mut groups = self.groups.lock().unwrap();
         let mut old = std::mem::take(&mut groups.active);
+        let mut listening = std::mem::take(&mut groups.listening);
         for (key, occurrence, target) in hub.party_memberships() {
+            if let Some(seat) = hub.channel_screen(key).filter(|s| s.playlist) {
+                let lease = if listening
+                    .get(&key)
+                    .is_some_and(|(s, _)| s.occurrence == occurrence)
+                {
+                    listening.remove(&key).and_then(|(_, lease)| lease)
+                } else {
+                    None
+                };
+                groups.listening.insert(
+                    key,
+                    (
+                        PlaylistSeat {
+                            login: Uuid::nil(),
+                            station: seat.channel,
+                            occurrence,
+                            checkpoint: seat.checkpoint,
+                        },
+                        lease,
+                    ),
+                );
+                continue;
+            }
             let media = if target.episode {
                 MediaID::Episode(EpisodeID(target.item))
             } else {
@@ -139,6 +167,26 @@ impl PartyProgress {
                 },
             );
         }
+        for (key, (seat, lease)) in listening {
+            if let Some(id) = lease {
+                groups
+                    .last_listen
+                    .insert((key.account_id, id), (seat, now + DRAIN));
+            }
+        }
+        let Groups {
+            listening,
+            last_listen,
+            ..
+        } = &mut *groups;
+        for (old, _) in last_listen.values_mut() {
+            if listening
+                .values()
+                .any(|(seat, _)| seat.occurrence == old.occurrence)
+            {
+                old.checkpoint = false;
+            }
+        }
         for (key, group) in old {
             if let Some(room) = group.channel.and_then(|s| s.private_room) {
                 groups
@@ -156,6 +204,7 @@ impl PartyProgress {
             active,
             departed,
             closing,
+            ..
         } = &mut *groups;
         for (key, group) in active.iter() {
             if let Some(room) = group.channel.and_then(|s| s.private_room) {
@@ -171,6 +220,70 @@ impl PartyProgress {
                 old.checkpoint = false;
             }
         }
+    }
+
+    pub(crate) fn listener(
+        &self,
+        account: Uuid,
+        device: Uuid,
+        login: Uuid,
+    ) -> Option<PlaylistSeat> {
+        let key = DeviceKey {
+            account_id: account,
+            client_device_id: device,
+        };
+        self.groups
+            .lock()
+            .unwrap()
+            .listening
+            .get(&key)
+            .map(|(s, _)| PlaylistSeat { login, ..*s })
+    }
+
+    pub(crate) fn listening_lease(
+        &self,
+        account: Uuid,
+        device: Uuid,
+        occurrence: Uuid,
+        id: Uuid,
+    ) -> bool {
+        let key = DeviceKey {
+            account_id: account,
+            client_device_id: device,
+        };
+        let mut groups = self.groups.lock().unwrap();
+        let Some((seat, lease)) = groups.listening.get_mut(&key) else {
+            return false;
+        };
+        if seat.occurrence != occurrence {
+            return false;
+        }
+        *lease = Some(id);
+        true
+    }
+
+    pub(crate) fn playlist_seat(
+        &self,
+        account: Uuid,
+        id: Uuid,
+        login: Uuid,
+    ) -> Option<PlaylistSeat> {
+        let groups = self.groups.lock().unwrap();
+        groups
+            .listening
+            .iter()
+            .find_map(|(key, (seat, lease))| {
+                (key.account_id == account && *lease == Some(id))
+                    .then_some(*seat)
+            })
+            .or_else(|| {
+                groups
+                    .last_listen
+                    .get(&(account, id))
+                    .filter(|(_, until)| *until > Instant::now())
+                    .map(|(seat, _)| *seat)
+            })
+            .map(|seat| PlaylistSeat { login, ..seat })
     }
 
     /// Capture the play before the database transaction. A repeated title

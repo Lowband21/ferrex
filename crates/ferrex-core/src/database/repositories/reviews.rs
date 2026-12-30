@@ -121,6 +121,53 @@ impl Reviews {
         Self { pool }
     }
 
+    /// Only count published-library inputs currently visible in Review.
+    /// Never expose release names or unavailable private libraries here.
+    pub async fn recording_moves(
+        &self,
+        reader: Reader,
+    ) -> Result<Vec<(Uuid, String, u64)>> {
+        let rows=sqlx::query!(r#"SELECT l.id,l.name,count(*) AS "waiting!"
+             FROM ferrex.catalog_audio_move_requests m JOIN ferrex.libraries l ON l.id=m.library_id
+             WHERE l.enabled AND l.library_type='music' AND l.private_owner_id IS NULL
+               AND ($2::uuid IS NULL OR l.id=$2) AND ferrex.content_account_can_read_library($1,l.id)
+             GROUP BY l.id,l.name ORDER BY lower(l.name),l.id"#,reader.account,reader.library
+        ).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.id, r.name, r.waiting.unsigned_abs()))
+            .collect())
+    }
+
+    pub async fn anime_waiting(
+        &self,
+        reader: Reader,
+    ) -> Result<Vec<ReleaseCount>> {
+        let rows=sqlx::query!(
+            r#"WITH waiting AS (
+                SELECT library_id,false AS repair FROM ferrex.catalog_review_queue WHERE pending
+                UNION ALL
+                SELECT library_id,true FROM ferrex.catalog_anime_repairs WHERE missing_since IS NULL
+            )
+            SELECT l.id,l.name,count(*) FILTER(WHERE NOT w.repair) AS "pending!",
+                   count(*) FILTER(WHERE w.repair) AS "repairs!"
+            FROM waiting w JOIN ferrex.libraries l ON l.id=w.library_id
+            WHERE l.enabled AND l.library_type='mixed_video' AND l.private_owner_id IS NULL
+              AND ($2::uuid IS NULL OR l.id=$2)
+              AND ferrex.content_account_can_read_library($1,l.id)
+            GROUP BY l.id,l.name ORDER BY lower(l.name),l.id"#,reader.account,reader.library
+        ).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ReleaseCount {
+                library: r.id,
+                name: r.name,
+                pending: r.pending.unsigned_abs(),
+                repairs: r.repairs.unsigned_abs(),
+            })
+            .collect())
+    }
+
     pub async fn count(&self, reader: Reader) -> Result<Counts> {
         let rows = sqlx::query!(
             r#"
@@ -697,4 +744,12 @@ impl WaitingRow {
             local_review: self.local_review,
         })
     }
+}
+
+#[derive(Debug)]
+pub struct ReleaseCount {
+    pub library: Uuid,
+    pub name: String,
+    pub pending: u64,
+    pub repairs: u64,
 }

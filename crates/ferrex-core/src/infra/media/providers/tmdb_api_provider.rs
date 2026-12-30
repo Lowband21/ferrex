@@ -262,6 +262,7 @@ enum Trust {
 /// How to ask TMDB, and in which language. It can change while requests are
 /// under way; each of them keeps what it started with.
 struct Access {
+    generation: uuid::Uuid,
     client: Client<ReqwestClient>,
     /// Where TMDB is.
     address: String,
@@ -291,6 +292,7 @@ impl Access {
             elsewhere.unwrap_or(usual)
         };
         Self {
+            generation: uuid::Uuid::new_v4(),
             client,
             address,
             api_key,
@@ -372,6 +374,12 @@ impl Default for TmdbApiProvider {
 }
 
 impl TmdbApiProvider {
+    /// A scan may reuse answers only from the same credential, language
+    /// and region. This token contains no settings or credential material.
+    pub fn catalog_generation(&self) -> uuid::Uuid {
+        self.access().generation
+    }
+
     /// Whether there is a key at all.
     pub fn is_configured(&self) -> bool {
         !self.access().api_key.trim().is_empty()

@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_leases s SET playlist_revision=playlist_revision+1\n               FROM ferrex.listening_sources($2,$3) p\n              WHERE s.id=$1 AND s.account_id=$2 AND s.library_id=$3 AND s.item_id=$4\n                AND s.edition_id=$5 AND s.rendition_id=$6 AND s.manifest_revision=$7\n                AND s.playlist_station=$8 AND s.playlist_occurrence=$9\n                AND s.policy_revision=$10 AND s.corpus_revision=$11 AND s.playlist_revision=$12 AND s.playlist_login=$13\n                AND s.expires_at>clock_timestamp() AND p.station=s.playlist_station\n                AND p.record_listens=s.playlist_listens AND p.owner_id IS NOT NULL\n              RETURNING s.playlist_listens",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "playlist_listens",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "20d3989655939eb3a96d35b07b12c20f0b8190c157a506d05c74ee9d65cc2a4c"
+}

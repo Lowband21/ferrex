@@ -614,10 +614,18 @@ fn playlists_bind_the_library_revision_and_occurrence_without_deduplicating_titl
         name: "Test".into(),
         rule: None,
         imported: false,
+        access: None,
     };
     let read = s
         .playlists(&uid(3), CatalogListAction::Read { list: list.clone() })
         .unwrap();
+    assert!(
+        read.request(&grant())
+            .unwrap()
+            .query
+            .iter()
+            .any(|q| q.name == "listening" && q.value == "1")
+    );
     let mut body = json!({
         "library":uid(3), "next": null,
         "lists":[{"key":{"id":uid(8),"revision":7},"name":"Test","rule":null,"imported":false}],
@@ -633,6 +641,44 @@ fn playlists_bind_the_library_revision_and_occurrence_without_deduplicating_titl
         panic!()
     };
     assert_eq!(page.entries.len(), 2);
+    let mut published = body.clone();
+    published["lists"][0]["access"] = json!({
+        "is_owner":false,"visibility":"public","progress":"shared","record_listens":false,"smart":true,"station":uid(29)
+    });
+    let CatalogData::Playlists(guest) = decode(&published).unwrap().data else {
+        panic!()
+    };
+    assert!(!guest.lists[0].editable());
+    assert!(guest.lists[0].supports_group());
+    let mut lineup = CatalogLineup::default();
+    lineup.from_playlist(&guest.lists[0]).unwrap();
+    let publication = lineup.publication().unwrap();
+    assert_eq!(publication.station.to_string(), uid(29));
+    assert!(!publication.record_listens);
+    assert!(lineup.insert(
+        guest.entries.iter().map(|x| x.title.clone()).collect(),
+        false
+    ));
+    assert!(lineup.from_playlist(&page.lists[0]).is_err());
+    assert_eq!(lineup.publication(), Some(publication));
+    assert!(
+        s.playlists(
+            &uid(3),
+            CatalogListAction::Delete {
+                list: guest.lists[0].clone()
+            }
+        )
+        .is_err()
+    );
+    published["lists"][0]["access"]["visibility"] = json!("private");
+    assert!(decode(&published).is_err());
+    published["lists"][0]["access"]["is_owner"] = json!(true);
+    published["lists"][0]["access"]["smart"] = json!(false);
+    let CatalogData::Playlists(private) = decode(&published).unwrap().data
+    else {
+        panic!()
+    };
+    assert!(private.lists[0].supports_group() && private.lists[0].editable());
     assert_eq!(page.entries[0].title, page.entries[1].title);
     assert_ne!(page.entries[0].id, page.entries[1].id);
     body["entries"][1]["id"] = json!(uid(11));
@@ -823,6 +869,13 @@ fn catalog_queue_preserves_duplicate_positions_and_rejects_an_invalid_permutatio
         ..Default::default()
     });
     let read = catalog.resume_queue(&uid(3)).unwrap();
+    assert!(
+        read.request(&grant())
+            .unwrap()
+            .query
+            .iter()
+            .any(|q| q.name == "listening" && q.value == "1")
+    );
     let row = title("music.recording");
     let mut reply = json!({"window":{
         "library":uid(3),"id":uid(16),"revision":9,"sequence":14,"start":0,"total":3,"at":1,
@@ -831,6 +884,38 @@ fn catalog_queue_preserves_duplicate_positions_and_rejects_an_invalid_permutatio
     }});
     let decode =
         |r: &Value| read.decode(&grant(), 1, 200, None, &answer(r.clone()));
+    let mut group = reply.clone();
+    group["window"]["synchronized"] = json!(true);
+    let move_here = catalog.move_queue(&uid(3)).unwrap();
+    let result = move_here
+        .decode(&grant(), 1, 200, None, &answer(group.clone()))
+        .unwrap();
+    assert!(
+        result.next.is_none()
+            && matches!(result.data, CatalogData::DeviceQueue)
+    );
+    assert!(matches!(
+        decode(&group).unwrap().data,
+        CatalogData::Queue {
+            lineup: Some(_),
+            ..
+        }
+    ));
+    let mut from_playlist = reply.clone();
+    from_playlist["window"]["playlist"] =
+        json!({"station":uid(29),"record_listens":false});
+    let CatalogData::Queue {
+        lineup: Some(group_copy),
+        ..
+    } = decode(&from_playlist).unwrap().data
+    else {
+        panic!()
+    };
+    let policy = group_copy.publication().unwrap();
+    assert!(!policy.record_listens);
+    assert_eq!(policy.station.to_string(), uid(29));
+    from_playlist["window"]["playlist"]["station"] = json!(uid(0));
+    assert!(decode(&from_playlist).is_err());
     let CatalogData::Queue {
         lineup: Some(mut queue),
         position_ms,

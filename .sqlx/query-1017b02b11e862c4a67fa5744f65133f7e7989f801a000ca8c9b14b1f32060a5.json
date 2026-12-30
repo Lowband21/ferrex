@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT FROM ferrex.reviewed_watch_versions\n                       WHERE library_id=$1 AND item_id=$2) AS \"merged!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "merged!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1017b02b11e862c4a67fa5744f65133f7e7989f801a000ca8c9b14b1f32060a5"
+}

@@ -8,7 +8,9 @@ mod disk;
 mod text;
 pub use text::CatalogSavedSubtitle;
 mod lists;
-pub use lists::{CatalogLocalList, CatalogLocalOrder, CatalogLocalPage};
+pub use lists::{
+    CatalogLocalList, CatalogLocalOrder, CatalogLocalPage, CatalogLocalStep,
+};
 mod playback;
 pub use playback::PlaybackRights;
 #[cfg(test)]
@@ -559,7 +561,7 @@ impl Shelf {
         let old = self.index.items.remove(key).ok_or(Error::Denied)?;
         let before = self.index.lists.clone();
         self.index.lists.retain(|_, list| {
-            list.keys.retain(|k| k != key);
+            list.remove_copy(key);
             !list.keys.is_empty()
         });
         if let Err(error) = self.persist() {

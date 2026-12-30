@@ -88,6 +88,7 @@ impl World {
             reply.live = Some(ChannelGrant::Programme {
                 live: Box::new(LiveChannel {
                     link: ChannelLink {
+                        playlist: None,
                         next_turn: false,
                         channel,
                         previous: true,

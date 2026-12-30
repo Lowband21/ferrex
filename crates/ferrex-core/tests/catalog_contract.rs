@@ -2429,3 +2429,9 @@ async fn catalog_aligned_video_keeps_one_listen_and_one_occurrence(
         .unwrap();
     assert_eq!((first.plays, first.finished), (1, true));
 }
+
+#[path = "fixtures/playlist_visibility.rs"]
+mod playlist_visibility;
+
+#[path = "fixtures/playlist_groups.rs"]
+mod playlist_groups;

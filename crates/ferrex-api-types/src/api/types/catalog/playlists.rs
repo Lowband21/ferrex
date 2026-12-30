@@ -1,5 +1,6 @@
 //! Listening lists and custom watch orders use one library and one account.
 //! A list may contain duplicate recordings, video cuts and unavailable files.
+use super::super::sharing::{ChannelProgress, SharingVisibility};
 use super::*;
 
 /// Bound a single edit separately from list length and the response window.
@@ -160,6 +161,21 @@ pub struct Playlist {
     pub name: String,
     pub rule: Option<PlaylistRule>,
     pub imported: bool,
+    /// Available for Music lists published from a Ferrex account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<PlaylistAccess>,
+}
+
+/// A listener never receives any account IDs or the publisher's rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistAccess {
+    pub is_owner: bool,
+    pub visibility: SharingVisibility,
+    pub progress: ChannelProgress,
+    pub record_listens: bool,
+    pub smart: bool,
+    /// Stable sync identity, separate from a playlist occurrence or a file.
+    pub station: Uuid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,4 +190,61 @@ pub struct PlaylistPage {
     pub lists: Vec<Playlist>,
     pub entries: Vec<PlaylistEntry>,
     pub next: Option<PlaylistCursor>,
+}
+
+/// The room grants an occurrence. Each player still opens the exact cut
+/// under its own account before it can request a byte range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaylistOpen {
+    pub station: Uuid,
+    pub occurrence: Uuid,
+    pub file: Uuid,
+    pub request: OpenRequest,
+}
+
+pub fn playlist_file(manifest: &Manifest) -> Option<Uuid> {
+    let [part] = manifest.parts.as_slice() else {
+        return None;
+    };
+    if manifest.kind != ItemKind::Recording || !manifest.valid() {
+        return None;
+    }
+    let mut key = b"ferrex/catalog/playlist/v1".to_vec();
+    for id in [
+        manifest.target.item.0,
+        manifest.edition.0,
+        manifest.rendition.0,
+        part.id.0,
+        part.asset.0,
+    ] {
+        key.extend_from_slice(id.as_bytes());
+    }
+    key.extend_from_slice(&manifest.revision.to_be_bytes());
+    key.extend_from_slice(&part.asset_revision.to_be_bytes());
+    match part.extent {
+        Extent::Segment { start_ms, end_ms } => {
+            key.extend_from_slice(&start_ms.to_be_bytes());
+            key.extend_from_slice(&end_ms.to_be_bytes());
+        }
+        Extent::Whole => {}
+        Extent::Shared { .. } => return None,
+    }
+    Some(Uuid::new_v5(&manifest.target.library.0, &key))
+}
+
+/// An independent local copy of a published order still obeys that
+/// publication's history setting. It never receives a room identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalPlaylist {
+    pub station: Uuid,
+    pub record_listens: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalOpen {
+    pub playlist: PersonalPlaylist,
+    pub request: OpenRequest,
 }

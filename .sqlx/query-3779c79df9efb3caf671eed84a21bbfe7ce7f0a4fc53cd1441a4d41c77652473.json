@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.watch_link_previews(reviewer,library_id,ticket,expires,plan)\n                 VALUES($1,$2,$3,clock_timestamp()+interval '10 minutes',$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3779c79df9efb3caf671eed84a21bbfe7ce7f0a4fc53cd1441a4d41c77652473"
+}

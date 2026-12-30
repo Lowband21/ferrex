@@ -135,6 +135,13 @@ impl PostgresCatalogRepository {
                   AND s.id=$1 AND s.account_id=$2 AND s.policy_revision=$3 AND s.corpus_revision=$4
                   AND s.library_id=$5 AND s.item_id=$6 AND s.edition_id=$7 AND s.rendition_id=$8
                   AND s.manifest_revision=$9 AND p.part_id=$10 AND p.asset_revision=$11
+                  AND (s.playlist_station IS NULL OR EXISTS (
+                       SELECT FROM ferrex.listening_sources(s.account_id,s.library_id) v
+                        WHERE v.station=s.playlist_station AND s.playlist_listens=v.record_listens
+                          AND (s.playlist_occurrence IS NULL OR (v.owner_id IS NOT NULL AND EXISTS (
+                            SELECT FROM ferrex.catalog_playlist_runs r WHERE r.station=v.station
+                              AND r.occurrence=s.playlist_occurrence AND r.record_listens=v.record_listens
+                              AND r.shared=v.shared_progress)))))
                   AND s.expires_at>clock_timestamp()"#,
             request.lease_id,corpus.account_id(),corpus.policy_revision(),corpus.corpus_revision(),
             target.library.0,target.item.0,request.edition.0,request.rendition.0,
@@ -215,9 +222,17 @@ impl PostgresCatalogRepository {
                  AND p.edition_id=s.edition_id AND p.rendition_id=s.rendition_id
                  AND p.manifest_revision=s.manifest_revision AND p.available AND NOT p.film_file
               WHERE s.id=$1 AND a.id=$2 AND s.account_id=$3 AND v.server_id=$4 AND NOT a.revoked
+                AND (s.playlist_login IS NULL OR s.playlist_login=a.id)
                 AND s.library_id=$5 AND s.item_id=$6 AND s.edition_id=$7 AND s.rendition_id=$8
                 AND s.manifest_revision=$9 AND p.part_id=$10 AND p.asset_revision=$11
-                AND least(a.expires_at,s.expires_at)>clock_timestamp()
+                AND (s.playlist_station IS NULL OR EXISTS (
+                       SELECT FROM ferrex.listening_sources(s.account_id,s.library_id) v
+                        WHERE v.station=s.playlist_station AND s.playlist_listens=v.record_listens
+                          AND (s.playlist_occurrence IS NULL OR (v.owner_id IS NOT NULL AND EXISTS (
+                            SELECT FROM ferrex.catalog_playlist_runs r WHERE r.station=v.station
+                              AND r.occurrence=s.playlist_occurrence AND r.record_listens=v.record_listens
+                              AND r.shared=v.shared_progress)))))
+                  AND least(a.expires_at,s.expires_at)>clock_timestamp()
                 AND ferrex.content_account_can_read_library(a.user_id,s.library_id)"#,
             request.lease_id,session_id,corpus.account_id(),corpus.server_id(),target.library.0,target.item.0,
             request.edition.0,request.rendition.0,request.manifest_revision,request.part.0,request.asset_revision

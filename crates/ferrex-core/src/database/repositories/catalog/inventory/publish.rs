@@ -13,13 +13,26 @@ impl PostgresCatalogRepository {
         content: Content,
         local: LocalItem,
         previous: Option<&Previous>,
-        approval: Option<(ItemId, i64)>,
+        decision: Decision,
     ) -> Result<Publication> {
         if !family.accepts_kind(local.kind) || !local.kind.accepts(content) {
             return Err(invalid());
         }
         let existing = previous.and_then(|p| p.item);
-        let target = ItemRef {
+        let (approval, mut provider, issue) = match decision {
+            Decision::Local(issue) => (None, None, issue),
+            Decision::Reviewed(id, revision) => {
+                (Some((id, revision)), None, None)
+            }
+            Decision::Verified(edit)
+                if family == LibraryFamily::MixedVideo
+                    && existing.is_none() =>
+            {
+                (None, Some(edit), Some(TmdbIssue::Identity))
+            }
+            _ => return Err(invalid()),
+        };
+        let mut target = ItemRef {
             library,
             item: existing
                 .or(approval.map(|(id, _)| id))
@@ -53,6 +66,11 @@ impl PostgresCatalogRepository {
                   WHERE a.library_id=$1 AND a.id=$2 AND saved.input_kind=$3 LIMIT 2",
                 library.0,asset.0,kind.code()
             ).fetch_all(&mut *tx).await?;
+            if !candidates.is_empty() {
+                // A pending restore always wins. Even ambiguous recovery
+                // evidence must not be bypassed by a provider.
+                provider = None;
+            }
             let mut revised = fields.clone();
             if candidates.len() == 1
                 && let Some(row) = candidates.pop()
@@ -106,6 +124,7 @@ impl PostgresCatalogRepository {
                 &dependencies,
                 local.release_revision.as_deref().ok_or_else(invalid)?,
                 existing,
+                None,
             )
             .await?;
             return Ok(Publication::AwaitingReview);
@@ -118,7 +137,51 @@ impl PostgresCatalogRepository {
                       AND approved_evidence IS DISTINCT FROM $3", library.0,target.item.0,signature)
                     .execute(&mut *tx).await?;
             }
+            let edit =
+                super::corrections::proposal_base(edit, approval.is_some());
             kind = super::corrections::project(kind, &mut fields, &edit)?;
+        }
+        let mut automatic = None;
+        if let Some(proof) = provider
+            && reviewable
+            && recovered.is_none()
+            && existing.is_none()
+            && proof.patch.valid(family)
+            && proof.patch.episode_key.is_none()
+            && proof.patch.timeline.is_none()
+            && matches!(
+                (kind, proof.patch.catalog_match),
+                (ItemKind::Episode, Some(ReleaseMatch::TmdbEpisode { .. }))
+                    | (ItemKind::Movie, Some(ReleaseMatch::TmdbMovie { .. }))
+            )
+        {
+            let mut values = fields.clone();
+            if super::corrections::project(kind, &mut values, &proof.patch)
+                .is_ok_and(|result| result == kind)
+            {
+                // A reviewer may have approved a pending file while we
+                // waited. Never replace that decision or create two works.
+                if sqlx::query_scalar!(
+                    r#"SELECT EXISTS(SELECT FROM ferrex.catalog_parts
+                    WHERE library_id=$1 AND asset_id=$2) AS "exists!""#,
+                    library.0,
+                    asset.0
+                )
+                .fetch_one(&mut *tx)
+                .await?
+                {
+                    return Err(conflict());
+                }
+                if let Some(prior)=sqlx::query!(
+                    "SELECT item_id,replacing FROM ferrex.catalog_anime_proposals
+                      WHERE library_id=$1 AND asset_id=$2 FOR UPDATE",library.0,asset.0
+                ).fetch_optional(&mut *tx).await?{
+                    if prior.replacing{return Err(conflict());}
+                    target.item=ItemId(prior.item_id);
+                }
+                automatic = Some((fields, proof));
+                fields = values;
+            }
         }
         let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&fields)?));
         let previous_key = previous.and_then(|p| p.metadata_key.as_deref());
@@ -128,6 +191,7 @@ impl PostgresCatalogRepository {
             && existing.is_none()
             && approval.is_none()
             && recovered.is_none()
+            && automatic.is_none()
         {
             if reviewable {
                 Self::propose_release(
@@ -140,6 +204,7 @@ impl PostgresCatalogRepository {
                     &dependencies,
                     local.release_revision.as_deref().ok_or_else(invalid)?,
                     None,
+                    issue,
                 )
                 .await?;
             } else {
@@ -205,9 +270,9 @@ impl PostgresCatalogRepository {
             let applied=sqlx::query!(
                 "WITH recovered AS (
                      DELETE FROM ferrex.catalog_deferred_matches
-                      WHERE library_id=$1 AND source_id=$3 AND correction=$4 RETURNING correction
-                 )
-                 UPDATE ferrex.catalog_review_sources AS r SET previous=r.correction,
+                      WHERE library_id=$1 AND source_id=$3 AND correction=$4 RETURNING correction,verified_with_id
+             ) UPDATE ferrex.catalog_review_sources AS r SET previous=r.correction,
+                verified_with_id=recovered.verified_with_id,
                         correction=recovered.correction,revision=r.revision+1,
                         preferred_at=CASE WHEN $5 THEN now() END
                    FROM recovered WHERE r.library_id=$1 AND r.item_id=$2",
@@ -216,6 +281,17 @@ impl PostgresCatalogRepository {
             if applied != 1 {
                 return Err(conflict());
             }
+        } else if let Some((local, proof)) = automatic {
+            Self::remember_source(tx, target, kind, &local).await?;
+            let edit = super::corrections::patch_value(&proof.patch)?;
+            sqlx::query!(
+                "UPDATE ferrex.catalog_review_sources r
+                    SET previous=r.correction,correction=$3,verified_with_id=$4,revision=greatest(r.revision,coalesce(
+                         (SELECT p.revision FROM ferrex.catalog_anime_proposals p
+                           WHERE p.library_id=$1 AND p.item_id=$2),0))+1
+                  WHERE r.library_id=$1 AND r.item_id=$2",
+                library.0,target.item.0,edit,proof.by_id
+            ).execute(&mut *tx).await?;
         } else if existing.is_none() && reviewable {
             Self::remember_source(tx, target, kind, &fields).await?;
         }
@@ -257,6 +333,9 @@ impl PostgresCatalogRepository {
                 Selection::Invalid => {}
             }
         }
+        if mixed {
+            Self::provider_images(tx, target).await?;
+        }
         if let Some(notes) = &fields.notes
             && (edit_fields || !local.metadata_invalid)
         {
@@ -284,7 +363,9 @@ impl PostgresCatalogRepository {
                     return false;
                 }
                 match &image.selection {
-                    Selection::Absent => prior.is_some(),
+                    Selection::Absent => {
+                        prior.is_some_and(|p| p.provenance != "tmdb:catalog")
+                    }
                     Selection::Invalid => false,
                     Selection::Selected(pic) => prior.is_none_or(|p| {
                         p.fingerprint != pic.fingerprint

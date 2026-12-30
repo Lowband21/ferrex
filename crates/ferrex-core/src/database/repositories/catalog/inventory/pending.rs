@@ -17,25 +17,27 @@ impl PostgresCatalogRepository {
         dependencies: &[String],
         metadata_revision: &str,
         replacing: Option<ItemId>,
+        issue: Option<TmdbIssue>,
     ) -> Result<()> {
         let evidence = serde_json::to_value(fields)?;
         let pictures = serde_json::to_value(artwork)?;
+        let diagnostic = issue.map(serde_json::to_value).transpose()?;
         let saved=sqlx::query!(r#"
           INSERT INTO ferrex.catalog_anime_proposals AS p
-              (library_id,asset_id,item_id,replacing,input_kind,evidence,artwork,dependencies,metadata_revision,stamp)
-          SELECT a.library_id,a.id,coalesce($8::uuid,gen_random_uuid()),$8 IS NOT NULL,$3,$4,$5,$6,$7,jsonb_build_array(a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key)
+              (library_id,asset_id,item_id,replacing,input_kind,evidence,artwork,dependencies,metadata_revision,lookup_issue,stamp)
+          SELECT a.library_id,a.id,coalesce($8::uuid,gen_random_uuid()),$8 IS NOT NULL,$3,$4,$5,$6,$7,$9,jsonb_build_array(a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key)
             FROM ferrex.catalog_assets a
            WHERE a.library_id=$1 AND a.id=$2 AND a.available
              AND (($8 IS NULL AND NOT EXISTS(SELECT FROM ferrex.catalog_parts t WHERE t.library_id=$1 AND t.asset_id=$2))
                  OR EXISTS (SELECT FROM ferrex.catalog_local_bindings b
                      WHERE b.library_id=$1 AND b.asset_id=$2 AND b.item_id=$8))
           ON CONFLICT(library_id,asset_id) DO UPDATE SET
-              input_kind=excluded.input_kind,evidence=excluded.evidence,artwork=excluded.artwork,
+              lookup_issue=excluded.lookup_issue,input_kind=excluded.input_kind,evidence=excluded.evidence,artwork=excluded.artwork,
               dependencies=excluded.dependencies,metadata_revision=excluded.metadata_revision,stamp=excluded.stamp,revision=p.revision+1
             WHERE p.replacing=excluded.replacing AND (NOT p.replacing OR p.item_id=excluded.item_id)
-              AND (p.input_kind,p.evidence,p.artwork,p.dependencies,p.metadata_revision,p.stamp)
-              IS DISTINCT FROM (excluded.input_kind,excluded.evidence,excluded.artwork,excluded.dependencies,excluded.metadata_revision,excluded.stamp)
-        "#,library.0,asset.0,kind.code(),evidence,pictures,dependencies,metadata_revision,replacing.map(|item|item.0)).execute(&mut *conn).await?;
+              AND (p.input_kind,p.evidence,p.artwork,p.dependencies,p.metadata_revision,p.lookup_issue,p.stamp)
+              IS DISTINCT FROM (excluded.input_kind,excluded.evidence,excluded.artwork,excluded.dependencies,excluded.metadata_revision,excluded.lookup_issue,excluded.stamp)
+        "#,library.0,asset.0,kind.code(),evidence,pictures,dependencies,metadata_revision,replacing.map(|item|item.0),diagnostic).execute(&mut *conn).await?;
         if saved.rows_affected() == 0 {
             return Ok(());
         }
@@ -144,6 +146,8 @@ impl PostgresCatalogRepository {
                 available: true,
                 item: Some(target.item),
                 curated: false,
+                arrival: false,
+                confirming: false,
                 pending: false,
                 metadata_key: None,
             })
@@ -169,7 +173,7 @@ impl PostgresCatalogRepository {
             content,
             local,
             previous.as_ref(),
-            Some((target.item, version)),
+            Decision::Reviewed(target.item, version),
         )
         .await?
         {
@@ -222,6 +226,7 @@ fn assignment(fields: &serde_json::Value) -> serde_json::Value {
     serde_json::json!([
         fields["title"],
         fields["episodes"],
+        fields["references"],
         tag["series"],
         tag["season"],
         tag["episode"],
@@ -252,4 +257,6 @@ fn catalog_review_assignment_distinguishes_renumbering_from_labels() {
         changed["notes"]["anime"][name] = serde_json::json!(value);
         assert_ne!(assignment(&old), assignment(&changed));
     }
+    new["references"] = serde_json::json!(["episode tmdb 41"]);
+    assert_ne!(assignment(&old), assignment(&new));
 }

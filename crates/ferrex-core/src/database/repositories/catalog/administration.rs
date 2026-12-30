@@ -39,6 +39,7 @@ pub struct LibrarySetup {
     pub paths: Vec<String>,
     pub watch: bool,
     pub schedule: CatalogSchedule,
+    pub anime_lookup: Option<AnimeLookup>,
 }
 
 impl LibrarySetup {
@@ -56,6 +57,7 @@ impl LibrarySetup {
             "name": self.name, "library_type": self.family.code(), "paths": self.paths,
             "watch_for_changes": self.watch, "enabled": self.schedule.enabled,
             "auto_scan": self.schedule.regular, "scan_interval_minutes": self.schedule.minutes,
+            "anime_lookup":self.anime_lookup,
         })
     }
 }
@@ -67,7 +69,7 @@ impl PostgresCatalogRepository {
     ) -> Result<Vec<LibrarySetup>> {
         let rows = sqlx::query!(
             "SELECT id, name, library_type, paths, enabled, watch_for_changes,
-                    auto_scan, scan_interval_minutes FROM ferrex.libraries
+                    auto_scan, scan_interval_minutes,anime_lookup FROM ferrex.libraries
              WHERE library_type IN ('music', 'mixed_video')
                AND ferrex.content_account_can_read_library($1, id)
              ORDER BY lower(name), id",
@@ -88,6 +90,10 @@ impl PostgresCatalogRepository {
                 name: row.name,
                 paths: row.paths,
                 watch: row.watch_for_changes,
+                anime_lookup: row
+                    .anime_lookup
+                    .as_deref()
+                    .and_then(AnimeLookup::from_code),
                 schedule: CatalogSchedule {
                     enabled: row.enabled,
                     regular: row.auto_scan,
@@ -112,6 +118,8 @@ impl PostgresCatalogRepository {
             LibraryFamily::Music | LibraryFamily::MixedVideo
         ) || was.id != now.id
             || was.family != now.family
+            || (now.anime_lookup.is_some()
+                && now.family != LibraryFamily::MixedVideo)
             || now.name.trim().is_empty()
             || now.name.len() > 255
             || now.name.chars().any(char::is_control)
@@ -125,15 +133,16 @@ impl PostgresCatalogRepository {
         let mut tx = self.pool.begin().await?;
         let changed = sqlx::query!(
             "UPDATE ferrex.libraries SET name=$1, paths=$2, enabled=$3,
-                    watch_for_changes=$4, auto_scan=$5, scan_interval_minutes=$6,
-                    updated_at=now()
+                    watch_for_changes=$4, auto_scan=$5, scan_interval_minutes=$6,anime_lookup=$16, updated_at=now()
              WHERE id=$7 AND library_type=$8 AND name=$9 AND paths=$10 AND enabled=$11
                AND watch_for_changes=$12 AND auto_scan=$13 AND scan_interval_minutes=$14
-               AND ferrex.content_account_can_read_library($15, id)",
+               AND ferrex.content_account_can_read_library($15, id)
+               AND anime_lookup IS NOT DISTINCT FROM $17",
             &now.name, &now.paths, now.schedule.enabled, now.watch,
             now.schedule.regular, now.schedule.interval()?, was.id.0, was.family.code(),
             &was.name, &was.paths, was.schedule.enabled, was.watch,
-            was.schedule.regular, was.schedule.interval()?, corpus.account_id()
+            was.schedule.regular, was.schedule.interval()?, corpus.account_id(),
+            now.anime_lookup.map(AnimeLookup::code),was.anime_lookup.map(AnimeLookup::code)
         ).execute(&mut *tx).await.map_err(|error| {
             match error.as_database_error().and_then(|e| e.constraint()) {
                 Some("catalog_library_roots" | "libraries_name_key") => conflict(),
@@ -235,5 +244,58 @@ impl PostgresCatalogRepository {
         sqlx::query!("UPDATE ferrex.catalog_assets SET probe_version=0 WHERE library_id=$1",id.0)
             .execute(&self.pool).await?;
         Ok(())
+    }
+}
+
+impl PostgresCatalogRepository {
+    /// Read the current enrollment before a manual lookup. A caller
+    /// cannot enable scans or fetch artwork by changing a preview body.
+    pub async fn anime_lookup(
+        &self,
+        corpus: &AuthorizedCorpus,
+        library: LibraryId,
+    ) -> Result<Option<AnimeLookup>> {
+        if self.require_family(LibraryFamily::MixedVideo).is_err()
+            || !corpus.permits_library(library)
+        {
+            return Ok(None);
+        }
+        Ok(sqlx::query_scalar!(
+            "SELECT anime_lookup FROM ferrex.libraries
+             WHERE id=$1 AND library_type='mixed_video' AND enabled
+                AND ferrex.content_account_can_read_library($2,id)",
+            library.0,
+            corpus.account_id()
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten()
+        .as_deref()
+        .and_then(AnimeLookup::from_code))
+    }
+}
+
+impl PostgresCatalogRepository {
+    /// Revalidate after waiting for a provider slot. An edit retires the
+    /// generation, even if the same settings are selected again later.
+    /// A manual picture request has no scan generation.
+    pub async fn provider_request_allowed(
+        &self,
+        library: LibraryId,
+        generation: Option<i64>,
+        image: bool,
+    ) -> Result<bool> {
+        self.require_family(LibraryFamily::MixedVideo)?;
+        Ok(sqlx::query_scalar!(
+            r#"SELECT EXISTS(
+                SELECT FROM ferrex.libraries l
+                WHERE l.id=$1 AND l.library_type='mixed_video' AND l.enabled
+                  AND (NOT $3 OR l.anime_lookup IN ('review_artwork','automatic_artwork'))
+                  AND (($2::bigint IS NULL AND $3) OR (
+                        l.anime_lookup IN ('automatic','automatic_artwork')
+                        AND EXISTS(SELECT FROM ferrex.catalog_scans s
+                             WHERE s.library_id=l.id AND s.generation=$2)))
+            ) AS "allowed!""#,library.0,generation,image
+        ).fetch_one(&self.pool).await?)
     }
 }

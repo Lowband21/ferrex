@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                WITH works AS (\n                    SELECT unnest($1::uuid[]) id,'movie'::text kind,ARRAY[unnest($1::uuid[])] watch_ids\n                    UNION ALL SELECT s.id,'series',ARRAY(SELECT e.id FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id WHERE e.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL) FROM series s WHERE s.id=ANY($2)\n                    UNION ALL SELECT unnest($3::uuid[]),'episode',ARRAY[unnest($3::uuid[])]\n                ) SELECT v.id AS \"id!\",v.kind AS \"kind!\",COALESCE(w.started,false) AS \"started!\",COALESCE(w.in_progress,false) AS \"in_progress!\",COALESCE(w.completed_count,0)=cardinality(v.watch_ids) AS \"completed!\",w.last_watched\n                FROM works v LEFT JOIN LATERAL (\n                    SELECT BOOL_OR(COALESCE(p.position>0,false) OR c.media_uuid IS NOT NULL) started,BOOL_OR(c.media_uuid IS NULL AND p.position>0 AND p.duration>0 AND p.position/NULLIF(p.duration,0)<$5) in_progress,\n                        COUNT(*) FILTER(WHERE c.media_uuid IS NOT NULL OR (p.duration>0 AND p.position/NULLIF(p.duration,0)>=$5)) completed_count,MAX(GREATEST(p.last_watched,c.completed_at))::bigint last_watched\n                    FROM unnest(v.watch_ids) watched_id LEFT JOIN user_watch_progress p ON p.user_id=$4 AND p.media_uuid=watched_id LEFT JOIN ferrex.completed_watch_titles c ON c.user_id=$4 AND c.media_uuid=watched_id\n                ) w ON TRUE\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "started!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "in_progress!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "completed!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_watched",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Uuid",
+        "Float4"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "be60b808e6ff910a4a477d8e2e3fad34307f7c5cba20a152692252aacd3da2db"
+}

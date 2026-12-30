@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.revision,p.visibility,p.shared_progress,p.record_listens,p.music_assistant,p.station,\n                   ARRAY(SELECT r.user_id FROM ferrex.catalog_playlist_recipients r\n                         JOIN ferrex.users u ON u.id=r.user_id AND u.is_active\n                         WHERE r.library_id=p.library_id AND r.playlist_id=p.id ORDER BY r.user_id) AS \"recipients!\"\n               FROM ferrex.catalog_playlists p\n               WHERE p.library_id=$1 AND p.id=$2 AND p.owner_id=$3 FOR UPDATE OF p",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "visibility",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "shared_progress",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "record_listens",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "music_assistant",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "station",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "recipients!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "fa7b5d7881b571c67123392ea7bf953e2ba84fd532150917cdbde8972638ddc5"
+}

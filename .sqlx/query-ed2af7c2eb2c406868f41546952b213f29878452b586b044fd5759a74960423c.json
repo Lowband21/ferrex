@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.item_id,r.revision,i.title,i.kind,\n                           n.notes#>'{anime,catalog_match}' AS \"matched?\",\n                           CASE WHEN i.kind='tv.episode' THEN n.notes#>>'{anime,episode_key}' END AS \"work?\",\n                           a.id AS \"asset!\",a.available AS \"available!\",\n                           EXISTS(SELECT FROM ferrex.catalog_anime_proposals p\n                              WHERE p.library_id=r.library_id AND p.asset_id=a.id) AS \"pending!\"\n                      FROM ferrex.catalog_review_sources r\n                      JOIN ferrex.catalog_items i ON i.library_id=r.library_id AND i.id=r.item_id\n                      JOIN ferrex.catalog_local_bindings b ON b.library_id=r.library_id AND b.item_id=r.item_id\n                      JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id\n                      LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=r.library_id AND n.item_id=r.item_id\n                     WHERE r.library_id=$1 AND r.item_id=ANY($2) AND i.family='mixed_video'\n                       AND i.kind IN ('tv.episode','film.movie') ORDER BY r.item_id FOR SHARE OF r,i,a",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "matched?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "work?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "asset!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "pending!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "ed2af7c2eb2c406868f41546952b213f29878452b586b044fd5759a74960423c"
+}

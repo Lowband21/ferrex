@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT true AS \"ok!\" FROM ferrex.libraries\n              WHERE id=$1 AND enabled AND private_owner_id IS NULL\n                AND current_setting('ferrex.catalog_anime',true)='on'\n                AND (library_type='mixed_video' OR (library_type IN ('tvshows','movies') AND anime_profile))\n                AND ferrex.content_account_can_read_library($2,id) FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ok!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "de3054c119c40cdfe46760891b88940a72bc55027066b882f3d664304e70412d"
+}

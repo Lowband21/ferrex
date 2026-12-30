@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH old AS (\n                SELECT a.ctid AS rid FROM ferrex.catalog_provider_images a\n                 WHERE a.library_id=$1 AND requested_at<now()-interval '1 day'\n                   AND NOT EXISTS (SELECT FROM ferrex.catalog_review_sources r\n                     WHERE r.library_id=$1 AND r.correction ? 'catalog_details'\n                       AND r.correction @> jsonb_build_object('catalog_details',jsonb_build_object(a.slot,a.picture)))\n                   AND NOT EXISTS (SELECT FROM ferrex.catalog_review_sources r\n                     WHERE r.library_id=$1 AND (r.previous->'catalog_details')->>a.slot=a.picture)\n                 ORDER BY requested_at LIMIT 16 FOR UPDATE SKIP LOCKED\n            ) DELETE FROM ferrex.catalog_provider_images a USING old WHERE a.ctid=old.rid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "692ffec0dde23575f6e8511b02961995d6a61a0b8a1c4376b3fd94e6a0038b0a"
+}

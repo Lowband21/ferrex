@@ -66,8 +66,12 @@ internal fun VisibilityDialog(session: SharingSession, target: SharingTarget, ti
     LaunchedEffect(reload) {
         error = null
         when (val result = session.read(target)) {
-            is ApiResult.Success -> if (result.data.isOwner) draft = SharingDraft(result.data)
-                else failed(ApiResult.HttpError(403, "Only the owner can edit"))
+            is ApiResult.Success -> when {
+                !result.data.isOwner -> failed(ApiResult.HttpError(403, "Only the owner can edit"))
+                target.kind == SharingKind.Playlist && (target.revision != result.data.revision || result.data.recordListens == null) ->
+                    error = "This playlist changed. Reopen it before sharing."
+                else -> draft = SharingDraft(result.data)
+            }
             else -> failed(result)
         }
     }
@@ -115,8 +119,9 @@ internal fun VisibilityDialog(session: SharingSession, target: SharingTarget, ti
                         if (value.saved.isOwner && !value.saved.canChoose) {
                             Text("An administrator must allow sharing with specific users before you can choose people.")
                         }
-                        if (target.kind == SharingKind.Channel && value.progress != null && value.visibility != ItemVisibility.Private) {
-                            Text("Channel progress", style = MaterialTheme.typography.titleSmall)
+                        if (target.kind != SharingKind.Collection && value.progress != null && value.visibility != ItemVisibility.Private) {
+                            val playlist = target.kind == SharingKind.Playlist
+                            Text(if (playlist) "Playlist progress" else "Channel progress", style = MaterialTheme.typography.titleSmall)
                             val editable = value.saved.isOwner && !saving
                             Column(Modifier.selectableGroup()) {
                                 ChannelProgress.entries.forEach { mode ->
@@ -129,14 +134,41 @@ internal fun VisibilityDialog(session: SharingSession, target: SharingTarget, ti
                                         RadioButton(value.progress == mode, null, enabled = editable)
                                         Column {
                                             Text(mode.label, style = MaterialTheme.typography.titleSmall)
-                                            Text(mode.explanation, style = MaterialTheme.typography.bodySmall)
+                                            Text(if (!playlist) mode.explanation else if (mode == ChannelProgress.Shared)
+                                                "One saved place. Everyone listening can control playback."
+                                                else "The first listener controls playback. Guests keep their own place and can listen separately.", style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
                                 }
                             }
-                            Text("Titles that use library history update each viewer’s own record. Independent titles leave it unchanged.", style = MaterialTheme.typography.bodySmall)
-                            if (value.saved.visibility != ItemVisibility.Private && value.saved.progress != value.progress)
-                                Text("Changing progress ends the current group. Saved places are kept.", style = MaterialTheme.typography.bodyMedium)
+                            if (!playlist) Text("Titles that use library history update each viewer’s own record. Independent titles leave it unchanged.", style = MaterialTheme.typography.bodySmall)
+                            if (value.saved.visibility != ItemVisibility.Private &&
+                                (value.saved.progress != value.progress || value.recordListens != value.saved.recordListens)
+                            ) Text(if (playlist) "Changing progress or history ends the group. Saved places are kept." else
+                                "Changing progress ends the current group. Saved places are kept.", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (target.kind == SharingKind.Playlist) {
+                            val editable = value.saved.isOwner && !saving
+                            if (value.visibility == ItemVisibility.Public) value.musicAssistant?.let { included ->
+                                Row(Modifier.fillMaxWidth().toggleable(included, enabled = editable, role = Role.Switch) {
+                                    draft = value.copy(musicAssistant = it)
+                                }, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Include in Music Assistant", Modifier.weight(1f))
+                                    Switch(included, null, enabled = editable)
+                                }
+                                Text("Anyone using a Music Assistant key for this library can see the name and current songs, including smart selections. They can keep copies after you turn this off.",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            value.recordListens?.let { record ->
+                                    Row(Modifier.fillMaxWidth().toggleable(record, enabled = editable, role = Role.Switch) {
+                                        draft = value.copy(recordListens = it)
+                                    }, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (record) "Library history" else "Independent history", Modifier.weight(1f))
+                                        Switch(record, null, enabled = editable)
+                                    }
+                                    Text("Independent keeps your place without adding plays to library history.",
+                                        style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         if (value.needsPeople) {
                             val people = value.people
@@ -169,6 +201,7 @@ internal fun VisibilityDialog(session: SharingSession, target: SharingTarget, ti
                         }
                         Text(if (target.kind == SharingKind.Channel)
                             "Viewers need access to the libraries and live collections in this channel."
+                            else if (target.kind == SharingKind.Playlist) "Everyone needs this Music library. Only you can edit the playlist."
                             else "Each viewer keeps their own library access and watch progress.",
                             style = MaterialTheme.typography.bodySmall)
                     }

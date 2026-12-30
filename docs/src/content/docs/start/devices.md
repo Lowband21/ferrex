@@ -27,6 +27,8 @@ For a **Private** channel, use the same actions as for an episode. For example, 
 
 Keep both players and the server up to date. **Play on my own** keeps a channel outside the group. To join through the guide, open the same channel and press **Play**. People using their own accounts can [join a shared or public channel](/start/channels/#watch-together) without a code.
 
+To move an album or your own Music queue, choose **Play on my devices** in the current player. On iPhone, open **Queue** to find this button. For [Music playlists](/start/music-playlists/#use-another-device), choose **Play on my devices** or **Play together** first. Choose **Add**, **Move** or **Remove** on the current device list. A move keeps the song, playback time and pause state. Each destination must be able to stream that recording.
+
 ## Retire a device
 
 To sign out an old device or remove its registration, open your account's device settings. Check the name before confirming. [Account access and recovery](/operator/auth-security/) explains what happens to remembered devices and PINs.

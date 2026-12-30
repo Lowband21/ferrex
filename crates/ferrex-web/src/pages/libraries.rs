@@ -277,6 +277,11 @@ fn form(bench: Bench, draft: &Draft, all: &Libraries) -> Element {
         ..Field::default()
     };
     let every = every.view(move |text| edit(Edit::Every(text)), save(), None);
+    let lookups = draft.lookup_controls().into_iter().map(move |setting| {
+        turned(setting.name, setting.help, setting.on, move |on| {
+            edit((setting.edit)(on))
+        })
+    });
     let wrong = crate::controls::guidance(
         draft
             .wrong
@@ -313,6 +318,7 @@ fn form(bench: Bench, draft: &Draft, all: &Libraries) -> Element {
                 {look.view(bench)}
             }
             h3 { "Scanning" }
+            {lookups}
             if let Some(on) = draft.anime {
                 {turned(
                     "Anime matching",

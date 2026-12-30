@@ -5216,6 +5216,7 @@ fn party_screen(state: &mut State, screen: PartyScreen) -> uuid::Uuid {
             live: (!invitation).then_some(
                 ferrex_remote_core::party::ChannelLink {
                     next_turn: false,
+                    playlist: None,
                     channel,
                     previous: true,
                     next: true,

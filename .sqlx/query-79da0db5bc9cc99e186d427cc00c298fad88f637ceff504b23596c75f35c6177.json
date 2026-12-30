@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH removed AS MATERIALIZED (\n            SELECT queue_key,listening_station FROM ferrex.catalog_play_queues\n             WHERE playlist_station=$1 AND listening_station IS NOT NULL\n               AND NOT(account_id=ANY($2::uuid[])) FOR UPDATE\n         ) UPDATE ferrex.catalog_play_queues q SET listening_station=NULL\n             FROM removed r WHERE q.queue_key=r.queue_key\n          RETURNING r.listening_station AS \"station!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "station!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "79da0db5bc9cc99e186d427cc00c298fad88f637ceff504b23596c75f35c6177"
+}

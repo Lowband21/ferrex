@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ferrex.refresh_watch_groups($1,NULL)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refresh_watch_groups",
+        "type_info": "Void"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a5936cfb8e948d48c2bc5f91e1d6dce2db9a330eaa0505a4d1e7ba20be788d1f"
+}

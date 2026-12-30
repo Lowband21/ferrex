@@ -414,8 +414,14 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
             languageNotice?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
             val quality = stream.playback.audioKbps?.let { "AAC · stereo · " + it + " kbps" } ?: notes?.quality
             if (!quality.isNullOrBlank()) Text(quality, style = MaterialTheme.typography.labelMedium)
+            if (music is com.ferrex.android.core.playback.service.MusicSession && !music.group && music.remote != null) {
+                TextButton(enabled = usable, onClick = {
+                    languageNotice = if (music.listenOnDevices()) null
+                        else "The queue isn’t ready on the server. Check the connection and try again."
+                }) { Text("Play on my devices") }
+            }
             if (!stream.playback.video && com.ferrex.android.BuildConfig.FLAVOR != "tv" &&
-                music is com.ferrex.android.core.playback.service.MusicSession) {
+                music is com.ferrex.android.core.playback.service.MusicSession && !music.group) {
                 val car by music.car.collectAsState()
                 TextButton(enabled = usable, onClick = { music.allowCar(car == null) }) {
                     Text(if (car == null) "Share this library with Android Auto for this session" else "End Android Auto sharing")
@@ -431,12 +437,14 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                         tracks.forEach { track ->
                             DropdownMenuItem(text = { Text(track.number.toString() + " · " + track.title) },
                                 enabled = usable && player.isCurrentMediaItemSeekable,
-                                onClick = { expanded = false; player.seekTo(track.startMs.toLong()) })
+                                onClick = { expanded = false
+                                    if (following) watchParty?.intercept(com.ferrex.android.core.playback.PlaybackControl.Seek(track.startMs.toLong()))
+                                    else player.seekTo(track.startMs.toLong()) })
                         }
                     }
                 }
             }
-            if (order == null && music != null && (music.canStep(true) || music.canStep(false))) {
+            if (!following && order == null && music != null && (music.canStep(true) || music.canStep(false))) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     TextButton(enabled = usable && music.canStep(true),
                         onClick = { finish(CatalogCommand.Step(previous = true)) }) { Text("Previous") }
@@ -445,6 +453,15 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                 }
             }
             if (following && watchParty != null) {
+                if (room?.current?.programme?.live?.playlist != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        TextButton(enabled = usable && watchParty.canStepPlaylist(true),
+                            onClick = { watchParty.channelStep(true) }) { Text("Previous") }
+                        TextButton(onClick = { watchParty.open() }) { Text("Group controls") }
+                        TextButton(enabled = usable && watchParty.canStepPlaylist(false),
+                            onClick = { watchParty.channelStep(false) }) { Text("Next") }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     TextButton(enabled = usable, onClick = {
                         watchParty.intercept(com.ferrex.android.core.playback.PlaybackControl.SeekBack)
@@ -559,7 +576,9 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
                             style = if (active == index) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
                             color = if (active == index || !timed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth().clickable(enabled = timed && usable && player.isCurrentMediaItemSeekable) {
-                                cues.seekTo(index.toUInt(), adjustment)?.let { follows = true; player.seekTo(it.toLong()) }
+                                cues.seekTo(index.toUInt(), adjustment)?.let { follows = true
+                                    if (following) watchParty?.intercept(com.ferrex.android.core.playback.PlaybackControl.Seek(it.toLong()))
+                                    else player.seekTo(it.toLong()) }
                             }.padding(vertical = 6.dp))
                     }
                 }

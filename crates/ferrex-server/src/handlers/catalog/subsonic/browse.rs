@@ -261,50 +261,104 @@ async fn search(
     Ok(list(&hits))
 }
 
-async fn imports(
-    state: &AppState,
-    g: &Grant,
-    selected: Option<Uuid>,
-) -> Reply<Value> {
+use ferrex_core::database::repositories::catalog::MusicImport;
+
+fn list_meta(record: &MusicImport) -> Value {
+    json!({"id":record.id,"name":record.name,"songCount":record.count,
+        "duration":record.duration_ms/1000,"owner":"ferrex","public":true,
+        "created":record.created.to_rfc3339(),"changed":record.changed.to_rfc3339()})
+}
+
+async fn imports(state: &AppState, g: &Grant) -> Reply<Value> {
     let records = repository(state)
-        .music_imports(&g.corpus, g.library, selected)
+        .music_imports(&g.corpus, g.library, None)
         .await
         .map_err(|_| 0_u16)?;
-    let mut playlists = Vec::new();
-    for record in records {
-        let mut meta = json!({"id":record.id,"name":record.name,"songCount":record.count,
-            "duration":record.duration_ms/1000,"owner":"ferrex","public":true,
-            "created":record.created.to_rfc3339(),"changed":record.changed.to_rfc3339()});
-        if selected.is_some() {
-            let mut items = Vec::with_capacity(record.ids.len());
-            for batch in record.ids.chunks(PAGE as usize) {
-                let limit = batch.len() as u32;
-                let hits = rows(
-                    state,
-                    g,
-                    ItemKind::Recording,
-                    MusicIndexQuery {
-                        ids: Some(batch),
-                        count: limit,
-                        ..Default::default()
-                    },
-                )
-                .await?;
-                let index: HashMap<_, _> =
-                    hits.iter().map(|row| (row.id, row)).collect();
-                for id in batch {
-                    items.push(named(index.get(id).ok_or(70_u16)?));
-                }
-            }
-            meta["entry"] = Value::Array(items);
-            return Ok(json!({"playlist":meta}));
-        }
-        playlists.push(meta);
+    let playlists = records.iter().map(list_meta).collect::<Vec<_>>();
+    Ok(json!({"playlists":{"playlist":playlists}}))
+}
+
+async fn playlist_page(
+    state: &AppState,
+    g: &Grant,
+    list: &MusicImport,
+    batch: &[Uuid],
+    writer: &mut wire::Playlist,
+    out: &mut String,
+) -> Reply<()> {
+    let hits = rows(
+        state,
+        g,
+        ItemKind::Recording,
+        MusicIndexQuery {
+            ids: Some(batch),
+            count: batch.len() as u32,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let index: HashMap<_, _> = hits.iter().map(|row| (row.id, row)).collect();
+    for id in batch {
+        writer.entry(named(index.get(id).ok_or(70_u16)?), out);
     }
-    if selected.is_some() {
+    if !g.valid(state).await {
+        return Err(40);
+    }
+    if !repository(state)
+        .music_list_available(&g.corpus, g.library, list.id, list.revision)
+        .await
+        .map_err(|_| 0u16)?
+    {
         return Err(70);
     }
-    Ok(json!({"playlists":{"playlist":playlists}}))
+    Ok(())
+}
+
+pub(super) async fn playlist(
+    state: &AppState,
+    g: &Grant,
+    id: Uuid,
+    json: bool,
+) -> Reply<Response> {
+    use axum::body::{Body, Bytes};
+    let list = repository(state)
+        .music_imports(&g.corpus, g.library, Some(id))
+        .await
+        .map_err(|_| 0u16)?
+        .pop()
+        .ok_or(70u16)?;
+    let (mut writer, mut head) = wire::Playlist::begin(json, list_meta(&list))?;
+    let first = usize::min(PAGE as usize, list.ids.len());
+    playlist_page(state, g, &list, &list.ids[..first], &mut writer, &mut head)
+        .await?;
+    // Errors before the first page can still use the protocol envelope.
+    // On loss of authority mid-response, terminate the document. A partial
+    // selection must never look like a complete, shorter playlist.
+    let mime = if json {
+        "application/json"
+    } else {
+        "application/xml; charset=utf-8"
+    };
+    let headers = [(header::CONTENT_TYPE, mime)];
+    if first == list.ids.len() {
+        head.push_str(writer.end());
+        return Ok((headers, head).into_response());
+    }
+    let state = state.clone();
+    let grant = g.clone();
+    let pages = async_stream::stream! {
+        yield Ok::<Bytes,std::io::Error>(Bytes::from(head));
+        for ids in list.ids[first..].chunks(PAGE as usize){
+            let mut page=String::new();
+            if playlist_page(&state,&grant,&list,ids,&mut writer,&mut page).await.is_err(){
+                yield Err(std::io::Error::other("Music playlist unavailable"));
+                return;
+            }
+            yield Ok(Bytes::from(page));
+        }
+        yield Ok(Bytes::from_static(writer.end().as_bytes()));
+    };
+    Ok((headers, Body::from_stream(pages)).into_response())
 }
 
 async fn lyrics(state: &AppState, g: &Grant, track: Uuid) -> Reply<Value> {
@@ -429,8 +483,7 @@ pub(super) async fn read(
             "album":search(state,g,p,Release,"album").await?,
             "song":search(state,g,p,Recording,"song").await?,
         }}),
-        "getPlaylists" => return imports(state, g, None).await,
-        "getPlaylist" => return imports(state, g, Some(id(p)?)).await,
+        "getPlaylists" => return imports(state, g).await,
         "getLyricsBySongId" => return lyrics(state, g, id(p)?).await,
         "getRandomSongs" => {
             let batch = rows(

@@ -370,6 +370,11 @@ impl Console {
             Ask::Devices => put(&mut self.devices, answer),
             Ask::Review(number, about) => {
                 let heard = match about {
+                    About::Progress => {
+                        return self
+                            .review
+                            .progress_answer(*number, read(answer));
+                    }
                     About::Local => {
                         self.review.local.hear(*number, read(answer));
                         return Vec::new();

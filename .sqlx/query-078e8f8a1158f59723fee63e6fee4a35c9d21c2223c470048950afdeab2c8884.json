@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.slot,r.track_count AS \"length!\"\n                 FROM ferrex.listening_sources($1,$2) p JOIN ferrex.catalog_playlist_runs r ON r.station=p.station\n                WHERE p.station=$3 AND r.occurrence=$4\n                  AND p.shared_progress=r.shared AND p.record_listens=r.record_listens",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "slot",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "length!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "078e8f8a1158f59723fee63e6fee4a35c9d21c2223c470048950afdeab2c8884"
+}

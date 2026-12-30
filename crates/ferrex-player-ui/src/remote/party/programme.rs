@@ -80,6 +80,15 @@ pub(crate) fn offer_playback(
 }
 
 pub(super) fn back(state: &mut State) -> bool {
+    if current(state)
+        .and_then(PartySnapshot::live)
+        .is_some_and(|live| live.playlist.is_some())
+        && matches!(state.remote.party.page, Page::Results)
+    {
+        state.remote.party.page = Page::People;
+        state.remote.party.return_focus = Some("party-playlist".into());
+        return true;
+    }
     let party = &mut state.remote.party;
     let caller = match &party.page {
         Page::People => return false,
@@ -148,8 +157,66 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
     };
     // A stale device or search action must never open an invitation
     // queue over a live channel.
-    if p.live.is_some() {
-        return Task::none();
+    if let Some(live) = p.live {
+        let (Some(music), Some(occurrence)) = (live.playlist, p.occurrence)
+        else {
+            return Task::none();
+        };
+        if view(state).reconnecting || state.remote.party.confirm.is_some() {
+            return Task::none();
+        }
+        let expected = PartyCatalog::Playlist {
+            channel: live.channel,
+            occurrence,
+        };
+        match &input {
+            Input::People => {}
+            Input::Catalog(catalog, _) if catalog == &expected => {}
+            Input::Select(result)
+                if matches!(state.remote.party.page, Page::Results)
+                    && !view(state).searching =>
+            {
+                let Some(index) = page(state)
+                    .filter(|p| p.catalog == expected)
+                    .and_then(|p| p.results.iter().position(|v| v == result))
+                else {
+                    return Task::none();
+                };
+                let PartyChoice::Queued { entry } = result.choice else {
+                    return Task::none();
+                };
+                if music.entry == entry {
+                    state.remote.party.notice =
+                        Some("This track is playing now.");
+                } else if !snapshot.can_control() {
+                    state.remote.party.notice = Some(
+                        "Only the first listener can change this playlist.",
+                    );
+                } else {
+                    let question = format!(
+                        "Play “{}” for everyone?",
+                        result.title.as_str()
+                    );
+                    let request = PartyRequest::PlaylistPick {
+                        room,
+                        occurrence,
+                        revision,
+                        entry,
+                    };
+                    confirm(
+                        state,
+                        Confirm::Playlist {
+                            id: Uuid::new_v4(),
+                            question,
+                            request,
+                        },
+                        format!("party-result-{index}"),
+                    );
+                }
+                return Task::none();
+            }
+            _ => return Task::none(),
+        }
     }
     let queue_revision = p.queue_revision;
     match input {

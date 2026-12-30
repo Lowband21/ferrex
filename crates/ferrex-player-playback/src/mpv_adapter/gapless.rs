@@ -68,7 +68,8 @@ impl MpvPlaybackAdapter {
             || self.snapshot.state != PlaybackState::Playing
             || self.snapshot.first_playing_position.is_none()
             || self.snapshot.video.is_some()
-            || source.spectrum.is_some()
+            || self.meter.is_some() != source.spectrum.is_some()
+            || (source.spectrum.is_some() && meter::layout(source).is_none())
             || !source.audio_only()
             || !source.is_direct_bridge()
         {
@@ -194,8 +195,21 @@ mod tests {
 #[test]
 #[ignore = "writes a short synthetic FLAC sequence and captures the decoded output using libmpv"]
 fn catalog_continuous_pcm() {
+    compare_pcm::<101>(false)
+}
+
+/// Verify the production visualizer through mpv. Capture real meter
+/// readings and every decoded stereo frame in one uninterrupted sink.
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+#[test]
+#[ignore = "requires libmpv with FFmpeg audio filters and a PCM sink"]
+fn catalog_spectrum_continuous_pcm() {
+    compare_pcm::<101>(true)
+}
+
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+fn compare_pcm<const TRACKS: usize>(spectrum: bool) {
     use std::{fs, process::Command};
-    const TRACKS: usize = 101;
     const FRAMES: usize = 23_040;
     let root =
         std::env::temp_dir().join(format!("ferrex-pcm-{}", Uuid::new_v4()));
@@ -268,7 +282,8 @@ fn catalog_continuous_pcm() {
         .filter(|entry| entry.path().extension().is_some_and(|s| s == "flac"))
         .count();
     assert_eq!(files, TRACKS);
-    let bytes = play_into_pcm(&root, "flac", TRACKS);
+    let bytes =
+        capture_pcm(&root, "flac", TRACKS, Duration::ZERO, &[], spectrum);
     assert_eq!(
         bytes.len(),
         signal.len(),
@@ -280,20 +295,12 @@ fn catalog_continuous_pcm() {
         bytes.iter().zip(&signal).position(|(a, b)| a != b)
     );
     eprintln!(
-        "Matched {} frames across {} FLAC boundaries at 48 kHz",
+        "Matched {} frames across {} FLAC boundaries at 48 kHz, spectrum={spectrum}",
         bytes.len() / 4,
         TRACKS - 1
     );
 }
 
-#[cfg(all(test, feature = "mpv", target_os = "linux"))]
-fn play_into_pcm(
-    root: &std::path::Path,
-    extension: &str,
-    tracks: usize,
-) -> Vec<u8> {
-    capture_pcm(root, extension, tracks, Duration::ZERO, &[])
-}
 #[cfg(all(test, feature = "mpv", target_os = "linux"))]
 fn capture_pcm(
     root: &std::path::Path,
@@ -301,9 +308,11 @@ fn capture_pcm(
     tracks: usize,
     start: Duration,
     clocks: &[crate::contract::AacClock],
+    spectrum: bool,
 ) -> Vec<u8> {
     use std::{fs, time::Instant};
-    let capture = root.join(format!("captured-{}.pcm", start.as_millis()));
+    let capture =
+        root.join(format!("captured-{}-{spectrum}.pcm", start.as_millis()));
     let config = MpvSessionConfig::native_window()
         .with_option("vo", "null")
         .with_option("ao", "pcm")
@@ -321,12 +330,22 @@ fn capture_pcm(
         MpvWorkerConfig::default(),
     )
     .unwrap();
+    let mut observed = 0;
+    if spectrum {
+        mpv.observe_property(meter::PROPERTY, MpvFormat::Node)
+            .unwrap();
+    }
     let source = |i| {
         PlaybackSource::new(
             url::Url::from_file_path(root.join(format!("{i:03}.{extension}")))
                 .unwrap(),
         )
         .with_audio_only(true)
+        .with_listening(
+            crate::contract::MusicGain::Off,
+            spectrum.then_some([229, 93, 10]),
+        )
+        .with_music_format(Some((2, clocks.first().map_or(48_000, |c| c.rate))))
         .with_aac_clock(if clocks.is_empty() {
             None
         } else {
@@ -356,6 +375,15 @@ fn capture_pcm(
         for event in mpv.drain_events() {
             match event {
                 MpvEvent::FileLoaded => loaded = true,
+                MpvEvent::PropertyChanged(change)
+                    if change.name == meter::PROPERTY =>
+                {
+                    if meter::levels(change.value.as_ref())
+                        .is_some_and(|v| v.bands.iter().any(|n| *n > 0.))
+                    {
+                        observed += 1;
+                    }
+                }
                 MpvEvent::AsyncReply(reply) => {
                     assert!(
                         reply.result.is_ok(),
@@ -381,7 +409,19 @@ fn capture_pcm(
         std::thread::sleep(Duration::from_millis(3));
     }
     mpv.shutdown().unwrap();
-    fs::read(capture).unwrap()
+    let bytes = fs::read(capture).unwrap();
+    if spectrum {
+        eprintln!(
+            "Desktop spectrum reported {observed} frames, captured {} audio frames from {count} tracks",
+            bytes.len() / 4
+        );
+        // A short resumed capture runs without a clock and may finish
+        // before even one observation reaches the polling thread.
+        if start.is_zero() {
+            assert!(observed > 0, "no non-silent frequency readings");
+        }
+    }
+    bytes
 }
 
 /// Check decoder delay and trailing padding on independent encodes, not
@@ -526,33 +566,55 @@ fn catalog_continuous_compressed() {
             )
             .unwrap();
         }
-        let bytes = capture_pcm(&dir, ext, TRACKS, Duration::ZERO, &clocks);
-        let frames = bytes.len() / 4;
-        // Lossy coding changes amplitude. Check both sides of each join
-        // against the source clock as well as the total number of frames.
-        let aligned = aligned_impulses(&bytes, &probes, 0);
-        eprintln!(
-            "{ext} at {rate} Hz: {frames}/{length} stereo frames, {aligned}/{} impulses on time across {} joins",
-            probes.len(),
-            TRACKS - 1
-        );
-        if bytes.len() != length * 4 || aligned != probes.len() {
-            failures.push((ext, rate, frames, aligned));
-        }
-        if ext == "m4a" {
-            // A seek starts inside the first file. A filter that counted
-            // emitted samples from zero would append the first tail again.
-            let skipped = rate / 10;
-            let resumed =
-                capture_pcm(&dir, ext, 3, Duration::from_millis(100), &clocks);
-            let wanted = LENGTHS.iter().sum::<usize>() - skipped;
-            let matched = aligned_impulses(&resumed, &probes[1..6], skipped);
-            eprintln!(
-                "resumed {ext} at {rate} Hz: {}/{wanted} frames, {matched}/5 on time",
-                resumed.len() / 4
+        for spectrum in [false, true] {
+            let bytes = capture_pcm(
+                &dir,
+                ext,
+                TRACKS,
+                Duration::ZERO,
+                &clocks,
+                spectrum,
             );
-            if resumed.len() != wanted * 4 || matched != 5 {
-                failures.push((ext, rate, resumed.len() / 4, matched));
+            let frames = bytes.len() / 4;
+            // Lossy coding changes amplitude. Check both sides of each join
+            // against the source clock as well as the total number of frames.
+            let aligned = aligned_impulses(&bytes, &probes, 0);
+            eprintln!(
+                "{ext} at {rate} Hz, spectrum={spectrum}: {frames}/{length} stereo frames, {aligned}/{} impulses on time across {} joins",
+                probes.len(),
+                TRACKS - 1
+            );
+            if bytes.len() != length * 4 || aligned != probes.len() {
+                failures.push((ext, rate, spectrum, frames, aligned));
+            }
+            if ext == "m4a" {
+                // A seek starts inside the first file. A filter that counted
+                // emitted samples from zero would append the first tail again.
+                let skipped = rate / 10;
+                let resumed = capture_pcm(
+                    &dir,
+                    ext,
+                    3,
+                    Duration::from_millis(100),
+                    &clocks,
+                    spectrum,
+                );
+                let wanted = LENGTHS.iter().sum::<usize>() - skipped;
+                let matched =
+                    aligned_impulses(&resumed, &probes[1..6], skipped);
+                eprintln!(
+                    "resumed {ext} at {rate} Hz, spectrum={spectrum}: {}/{wanted} frames, {matched}/5 on time",
+                    resumed.len() / 4
+                );
+                if resumed.len() != wanted * 4 || matched != 5 {
+                    failures.push((
+                        ext,
+                        rate,
+                        spectrum,
+                        resumed.len() / 4,
+                        matched,
+                    ));
+                }
             }
         }
     }

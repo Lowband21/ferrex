@@ -77,6 +77,11 @@ final class CatalogFlowTests: XCTestCase {
         var audioAllowed = true
         var version = "1"
         var ranges = 0
+        let second = LibraryFixtures.id(14)
+        private(set) var queueSlots = [Int]()
+        private(set) var playedParts = Set<String>()
+        private(set) var completedTracks = [String]()
+        private var revisions = [String: Int]()
         var coverRevision = 3
         private func jpeg() throws -> Data {
             let size = CGSize(width: coverRevision == 3 ? 48 : 56, height: 64)
@@ -99,7 +104,7 @@ final class CatalogFlowTests: XCTestCase {
 
         func bindCatalogMedia(_ proposed: NativeMediaSession, for identity: NativeSessionIdentity,
                               until deadline: UInt64, video: Bool, localDecoder: Bool) throws {
-            XCTAssertTrue(video)
+            XCTAssertEqual(video, family != "music")
             XCTAssertEqual(identity.access.permittedLibraryIds, [library])
             media = proposed
             proposed.authorize(title: "Personal video", validUntilContinuousUS: deadline,
@@ -139,6 +144,9 @@ final class CatalogFlowTests: XCTestCase {
                 return NativeResponse(status: 200, body: mixedDirectory ? ClientCoreCorpus.adminLibraries.body : empty)
             }
             XCTAssertEqual(request.headers["x-ferrex-catalog-version"], "1")
+            if family == "music", request.path != base + "libraries" {
+                return try recording(request)
+            }
             let target = ["library": library, "item": clip]
             let folder: [String: Any] = ["id": library, "family": family, "name": "Journeys",
                                          "enabled": true, "private": family == "personal_videos"]
@@ -154,7 +162,7 @@ final class CatalogFlowTests: XCTestCase {
                 access["expires_at"] = "2026-01-02T00:00:00Z"
                 let personal = family == "personal_videos"
                 let controls: [String: Any] = [
-                    "create": personal && owner, "scan": owner, "owned": personal && owner ? ids : [],
+                    "create": personal && owner, "scan": owner, "resume_queue": family == "music", "owned": personal && owner ? ids : [],
                     "presets": !personal && owner ? [family] : []
                 ]
                 return try json(["access": access, "controls": controls, "libraries": exists ? [folder] : []])
@@ -255,6 +263,90 @@ final class CatalogFlowTests: XCTestCase {
                     "Content-Range": "bytes \(numbers[0])-\(numbers[1])/\(movie.count)"
                 ], body: bytes)
             default: throw NativeRequestError.invalidPath
+            }
+        }
+
+        // Two separate recordings served through the normal catalog
+        // ranges. A prepared lease can read but cannot report a listen.
+        private func recording(_ request: NativeRequest) throws -> NativeResponse {
+            func row(_ key: String) -> [String: Any] {
+                ["target": ["library": library, "item": key], "kind": "music.recording",
+                 "title": key == clip ? "First" : "Second", "revision": 1, "available": true]
+            }
+            func body() throws -> [String: Any] {
+                guard case .json(let value) = request.body else { throw NativeRequestError.undecodable }
+                return try object(value)
+            }
+            func item(_ reference: [String: Any]) throws -> String {
+                let key = try XCTUnwrap(reference["item"] as? String)
+                XCTAssertEqual(reference["library"] as? String, library)
+                XCTAssertTrue([clip, second].contains(key))
+                return key
+            }
+            switch request.path {
+            case base + "page":
+                return try json(["library": library, "revision": 1, "entries": [row(clip), row(second)]])
+            case base + "detail":
+                let key = try item(body())
+                let music: [String: Any] = ["artists": ["Fixture"], "sample_rate": 48_000, "channels": 2,
+                                            "bits_per_sample": 16, "codec": "pcm_s16le", "duration_ms": 4_000]
+                let choice: [String: Any] = ["edition": key == clip ? edition : LibraryFixtures.id(15),
+                                             "rendition": key == clip ? variant : LibraryFixtures.id(16),
+                                             "content": "audio", "available": true, "whole_file": true]
+                return try json(["summary": row(key), "renditions": [choice], "media": ["music": music],
+                                 "orderings": [], "artwork": [], "credits": [], "more_credits": false])
+            case base + "open":
+                let input = try body()
+                let key = try item(XCTUnwrap(input["target"] as? [String: Any]))
+                let first = key == clip
+                XCTAssertEqual(input["presentation"] as? String, "audio")
+                let piece: [String: Any] = [
+                    "id": first ? part : LibraryFixtures.id(17), "asset": LibraryFixtures.id(first ? 8 : 18),
+                    "asset_revision": 1, "extent": ["kind": "whole"], "duration_ms": 4000
+                ]
+                let manifest: [String: Any] = [
+                    "target": ["library": library, "item": key], "kind": "music.recording",
+                    "edition": first ? edition : LibraryFixtures.id(15), "rendition": first ? variant : LibraryFixtures.id(16),
+                    "content": "audio", "revision": 1, "parts": [piece]
+                ]
+                let resource = ["id": first ? lease : LibraryFixtures.id(19), "expires_at": "2099-01-01T00:00:00Z"]
+                return try json(["manifest": manifest, "presentation": "audio", "delivery": "catalog_resource", "lease": resource])
+            case base + "play-queue":
+                let action = try XCTUnwrap(body()["action"] as? [String: Any])
+                let order = try XCTUnwrap(action["remember"] as? [String: Any])
+                let at = try XCTUnwrap(order["at"] as? Int)
+                XCTAssertEqual(order["lease"] as? String, at == 0 ? lease : LibraryFixtures.id(19))
+                queueSlots.append(at)
+                let result: [String: Any] = ["id": try XCTUnwrap(order["id"] as? String),
+                                             "sequence": try XCTUnwrap(order["sequence"] as? Int)]
+                return try json(["stored": result])
+            case base + "position":
+                let input = try body()
+                let command = try XCTUnwrap(input["command"] as? [String: Any])
+                let evidence = try XCTUnwrap(input["evidence"] as? [String: Any])
+                let key = try XCTUnwrap(evidence["lease"] as? String)
+                XCTAssertTrue([lease, LibraryFixtures.id(19)].contains(key))
+                XCTAssertEqual(command["expected_revision"] as? Int, revisions[key, default: 0])
+                revisions[key, default: 0] += 1
+                if evidence["finished"] as? Bool == true { completedTracks.append(key == lease ? clip : second) }
+                return try json(["operation_id": try XCTUnwrap(command["operation_id"] as? String),
+                                 "revision": revisions[key, default: 0]])
+            default:
+                let first = request.path.hasPrefix(base + library + "/" + clip + "/")
+                let identifiers = first ? [library, clip, edition, variant, part] :
+                    [library, second, LibraryFixtures.id(15), LibraryFixtures.id(16), LibraryFixtures.id(17)]
+                XCTAssertEqual(request.path, base + identifiers.joined(separator: "/") + "/1/1")
+                XCTAssertEqual(request.headers["x-ferrex-catalog-lease"], first ? lease : LibraryFixtures.id(19))
+                let range = try XCTUnwrap(request.headers["Range"])
+                let limits = range.dropFirst(6).split(separator: "-").compactMap { Int($0) }
+                guard limits.count == 2, limits[0] >= 0, limits[0] <= limits[1], limits[1] < movie.count,
+                      range.hasPrefix("bytes=") else { throw NativeRequestError.invalidPath }
+                let payload = movie.subdata(in: limits[0]..<(limits[1] + 1))
+                playedParts.insert(first ? clip : second)
+                return NativeResponse(status: 206, headers: [
+                    "Content-Type": "audio/wav", "x-ferrex-catalog-version": "1",
+                    "Content-Range": "bytes \(limits[0])-\(limits[1])/\(movie.count)"
+                ], body: payload)
             }
         }
 
@@ -397,6 +489,72 @@ final class CatalogFlowTests: XCTestCase {
         XCTAssertNil(missing)
         let duplicate = await build([first.id, last.id, first.id])
         XCTAssertNil(duplicate)
+    }
+
+    func testMusicPreparesTheNextFileButChangesQueueAndHistoryOnlyOnOutput() async throws {
+        // Four seconds of stereo PCM silence. No microphone, account, system
+        // music library or network source is involved.
+        let payload = 48_000 * 4 * 4
+        var data = Data("RIFF".utf8)
+        func put(_ value: Int, _ width: Int = 4) {
+            for i in 0..<width { data.append(UInt8(truncatingIfNeeded: value >> (8 * i))) }
+        }
+        put(payload + 36)
+        data.append(Data("WAVEfmt ".utf8))
+        put(16); put(1, 2); put(2, 2)
+        put(48_000); put(192_000); put(4, 2); put(16, 2)
+        data.append(Data("data".utf8))
+        put(payload)
+        data.append(Data(count: payload))
+
+        let server = Server(movie: data)
+        server.family = "music"
+        server.exists = true
+        let browser = try await server.browser()
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        let features = try XCTUnwrap(server.live?.features)
+        let session = try XCTUnwrap(features.session)
+        store.bind(session.scope.authority)
+        store.features = features
+        browser.listeningStore = store
+        defer { store.stopListening(); browser.close() }
+        await browser.select(try XCTUnwrap(browser.browseLibraries.first))
+        let first = try XCTUnwrap(browser.screen.page?.titles.first, browser.screen.notice ?? "No songs")
+        await browser.show(first, from: browser.screen.visit, play: true)
+        let output = try XCTUnwrap(store.listening, browser.screen.notice ?? "No listening session")
+        let player = try XCTUnwrap(output.screen.playback)
+        let engine = player.engine
+        let original = player.playbackInstance
+        try await playerEventually("two prepared WAV items in the same player", seconds: 20) {
+            engine.items().count == 2 && player.deviceStation != nil
+        }
+        let station = try XCTUnwrap(player.deviceStation)
+        let prepared = try XCTUnwrap(engine.items().last)
+        XCTAssertTrue(player.listening)
+        XCTAssertEqual(server.playedParts, [server.clip, server.second])
+        XCTAssertEqual(output.screen.detail?.summary.title, "First")
+        XCTAssertEqual(output.screen.order?.index, 0)
+        XCTAssertFalse(server.queueSlots.contains(1))
+        XCTAssertTrue(server.completedTracks.isEmpty)
+        // Minimize and discard the browsing screen while the output runs.
+        store.showingMusic = false
+        browser.close()
+        try await playerEventually("the second item advanced on the playback clock", seconds: 16) {
+            player.playbackInstance != original && player.seconds > 0.1 && player.playing &&
+                player.deviceStation != nil && !server.completedTracks.isEmpty
+        }
+        XCTAssertTrue(store.listening === output)
+        XCTAssertTrue(output.screen.playback === player)
+        XCTAssertTrue(engine.currentItem === prepared)
+        XCTAssertEqual(output.screen.order?.index, 1)
+        XCTAssertEqual(output.screen.detail?.summary.title, "Second")
+        XCTAssertEqual(server.completedTracks, [server.clip])
+        XCTAssertEqual(server.queueSlots.last, 1)
+        XCTAssertNotEqual(station, player.deviceStation)
+        player.pause()
+        let settled = await player.finish()
+        XCTAssertTrue(settled)
+        XCTAssertEqual(server.completedTracks, [server.clip])
     }
 
     func testOrdinaryMusicAndAnimeUseTheLibraryPickerWithoutPersonalControls() async throws {

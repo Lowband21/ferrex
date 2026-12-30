@@ -16,7 +16,7 @@ mod wire;
 type Reply<T> = Result<T, u16>;
 type Params = BTreeMap<String, String>;
 
-fn enabled(state: &AppState) -> bool {
+pub(crate) fn enabled(state: &AppState) -> bool {
     catalog_features(state.config()).music
         && !demo_mode::is_demo_mode(state)
         && state
@@ -207,8 +207,9 @@ async fn call(
             return Err(43);
         }
         let key = authenticate(&params, key)?;
-        let (id, entry) = state.connections().find_key(&key.0).ok_or(40_u16)?;
-        let grant = Grant::authorize(&state, id, entry).await?;
+        let (key_id, entry) =
+            state.connections().find_key(&key.0).ok_or(40_u16)?;
+        let grant = Grant::authorize(&state, key_id, entry).await?;
         state.connections().key_was_used(
             &grant.key_id,
             keys::Use {
@@ -237,10 +238,17 @@ async fn call(
                 )
                 .await
             }
+            "getPlaylist" => {
+                browse::playlist(&state, &grant, id(&params)?, format == "json")
+                    .await
+            }
             "getCoverArt" => delivery::cover(&state, &grant, &params).await,
             _ => {
                 let data =
                     browse::read(&state, &grant, endpoint, &params).await?;
+                if endpoint == "getPlaylists" && !grant.valid(&state).await {
+                    return Err(40);
+                }
                 Ok(wire::metadata(format, Ok(data)))
             }
         }

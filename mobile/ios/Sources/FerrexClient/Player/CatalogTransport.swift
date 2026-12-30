@@ -38,6 +38,7 @@ struct CatalogPlayerScreen: View {
     @State private var savingTiming = false
     @State private var timingFailed = false
     @State private var showQueue = false
+    @State private var waitingForQueue = false
     var minimize: (@MainActor () -> Void)? = nil
     let back: @MainActor () -> Void
     let revoke: @MainActor () -> Void
@@ -53,10 +54,14 @@ struct CatalogPlayerScreen: View {
         return notes.lyricTracks[sheetIndex - 1]
     }
 
-    private func chooseSheet(_ index: Int, in notes: CatalogNotes) {
+    private func loadSheet(_ index: Int, in notes: CatalogNotes) {
         sheetIndex = index
         cues = CatalogCues(notes: notes, sheet: UInt32(index))
         follows = true
+    }
+
+    private func chooseSheet(_ index: Int, in notes: CatalogNotes) {
+        loadSheet(index, in: notes)
         showSpectrum = false
         showLyrics = true
     }
@@ -124,14 +129,22 @@ struct CatalogPlayerScreen: View {
                 Text("AAC · stereo · \(rate) kbps").font(.caption).foregroundStyle(.secondary)
             } else if let notes, !notes.quality.isEmpty { Text(notes.quality).font(.caption).foregroundStyle(.secondary) }
             if let party = player.watchParty, party.state.available {
-                Button(party.controlling ? "Party controls" : "Watch party", systemImage: "person.2") { party.open() }
+                Button(party.controlling ? (party.room?.programme?.live?.playlist != nil ? "Group controls" : "Party controls") : "Watch party", systemImage: "person.2") { party.open() }
                 if party.controlling { WatchPartyStatus(party: party) }
+                if party.controlling, let live = party.room?.programme?.live, live.playlist != nil {
+                    HStack {
+                        Button("Previous", systemImage: "backward.end.fill") { party.channelStep(previous: true) }
+                            .disabled(!live.previous || !party.canControl)
+                        Button("Next", systemImage: "forward.end.fill") { party.channelStep(previous: false) }
+                            .disabled(!live.next || !party.canControl)
+                    }
+                }
             }
             if let order, player.watchParty?.controlling != true { queueBar(order) }
             if let tracks = notes?.cueTracks, !tracks.isEmpty {
                 Menu {
                     ForEach(tracks, id: \.number) { track in
-                        Button("\(track.number) · \(track.title)") { player.seek(Double(track.startMs) / 1000) }
+                        Button("\(track.number) · \(track.title)") { player.seekHere(Double(track.startMs) / 1000) }
                     }
                 } label: {
                     if let index = cue?.track, tracks.indices.contains(Int(index)) {
@@ -249,7 +262,7 @@ struct CatalogPlayerScreen: View {
         .background(Color.black.ignoresSafeArea())
         .onChange(of: phase, initial: true) { _, new in player.sceneActive(new == .active) }
         .ferrexFeedback(feedback, toastEdge: .top)
-        .task(id: player.playback.part) {
+        .task(id: player.playbackInstance) {
             cues = nil
             adjustment = 0
             savingTiming = false
@@ -258,9 +271,10 @@ struct CatalogPlayerScreen: View {
             if let notes {
                 let language = order?.reading?.language?.lowercased()
                 let sheet = notes.lyricTracks.firstIndex { $0.language.lowercased() == language }
-                chooseSheet((sheet ?? -1) + 1, in: notes)
+                loadSheet((sheet ?? -1) + 1, in: notes)
                 adjustment = order?.reading?.adjustmentMs ?? notes.viewer?.lyricOffsetMs ?? 0
             }
+            if player.playback.video || !player.listening { showSpectrum = false }
             showLyrics = order?.reading?.visible ?? !player.playback.video
             if !player.listening { await player.run(revoke) }
         }
@@ -273,13 +287,13 @@ struct CatalogPlayerScreen: View {
             player.seekHere(Double(end) / 1000)
         }
         .onChange(of: player.ended) { _, ended in
-            if ended, let party = player.watchParty, party.controlling {
+            if ended, !player.listening, let party = player.watchParty, party.controlling {
                 party.browse(finished: true)
                 Task { if await player.finish() { back() } }
             } else if ended && !player.listening && order != nil { transition(.ended) }
         }
         .onDisappear { if !player.listening { player.stop() } }
-        .watchPartySheet(player.watchParty, player: true)
+        .watchPartySheet(player.watchParty ?? player.queueParty, player: true)
         .privacySensitive(privateFolder)
     }
 
@@ -363,6 +377,15 @@ struct CatalogPlayerScreen: View {
 
     @ViewBuilder
     private func queueActions(_ order: CatalogWindow) -> some View {
+        if let play = player.playAcrossDevices {
+            Button("Play on my devices", systemImage: "hifispeaker.2") {
+                waitingForQueue = !play()
+                if !waitingForQueue { showQueue = false }
+            }
+            if waitingForQueue {
+                Text("The queue isn’t ready on the server. Check the connection and try again.").font(.caption)
+            }
+        }
         let after = order.start + UInt32(order.rows.count)
         if order.start > 0 || after < order.total {
             HStack {
@@ -420,7 +443,7 @@ struct CatalogPlayerScreen: View {
                                 Button {
                                     if let ms = cues?.seekTo(line: UInt32(index), adjustmentMs: adjustment) {
                                         follows = true
-                                        player.seek(Double(ms) / 1000)
+                                        player.seekHere(Double(ms) / 1000)
                                     }
                                 } label: {
                                     lineText(line, active: index == active ? now : nil)
@@ -445,11 +468,11 @@ struct CatalogPlayerScreen: View {
                    savingTiming || saved != adjustment {
                     Button(savingTiming ? "Saving…" : timingFailed ? "Couldn’t save timing · Retry" : "Save timing") {
                         let value = adjustment
-                        let part = player.playback.part
+                        let occurrence = player.playbackInstance
                         savingTiming = true
                         Task {
                             let success = await saveTiming(value)
-                            guard player.playback.part == part else { return }
+                            guard player.playbackInstance == occurrence else { return }
                             timingFailed = !success
                             savingTiming = false
                         }

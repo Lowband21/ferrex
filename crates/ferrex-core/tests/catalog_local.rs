@@ -2927,3 +2927,6 @@ async fn catalog_review_mixed_selection_is_unlisted_until_every_release_is_check
     );
     assert_eq!(scan.full(&source).await.unwrap().published, 0);
 }
+
+#[path = "fixtures/moves.rs"]
+mod moves;

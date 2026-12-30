@@ -93,6 +93,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(route::ROOM, post(subsonic::rooms::control))
         .route(route::DISCOVERY, post(discovery))
         .route(route::OPEN, post(open))
+        .route(route::PLAYLIST_OPEN, post(open_playlist))
+        .route(route::PERSONAL_OPEN, post(open_personal))
         .route(route::POSITION, post(save_position))
         .route(route::ARTWORK, get(delivery::artwork))
         .route(route::RESOURCE, get(delivery::resource))
@@ -386,8 +388,63 @@ async fn open(
         .map_err(status)?;
     success(&corpus, value, MAX_MANIFEST_BYTES)
 }
+async fn open_personal(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<UserPermissions>,
+    Json(request): Json<PersonalOpen>,
+) -> Result<Response, StatusCode> {
+    require(&permissions, permissions::MEDIA_STREAM)?;
+    let plan = repository(&state)
+        .open_personal(&corpus, &request)
+        .await
+        .map_err(status)?;
+    success(&corpus, plan, MAX_MANIFEST_BYTES)
+}
+
+async fn open_playlist(
+    State(state): State<AppState>,
+    Extension(user): Extension<ferrex_core::domain::users::user::User>,
+    Extension(device_session_id): Extension<Option<Uuid>>,
+    Extension(auth): Extension<
+        crate::handlers::users::auth::middleware::ValidatedAuthSessionContext,
+    >,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<UserPermissions>,
+    Json(request): Json<PlaylistOpen>,
+) -> Result<Response, StatusCode> {
+    require(&permissions, permissions::MEDIA_STREAM)?;
+    let device = super::channels::authenticated_client_device(
+        &state,
+        &user,
+        device_session_id,
+    )
+    .await
+    .map_err(|_| StatusCode::FORBIDDEN)?;
+    let groups = state.context().remote().party_progress;
+    let seat = groups
+        .listener(corpus.account_id(), device, auth.session_id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let plan = repository(&state)
+        .open_playlist(&corpus, &request, seat)
+        .await
+        .map_err(status)?;
+    if !groups.listening_lease(
+        corpus.account_id(),
+        device,
+        seat.occurrence,
+        plan.lease.as_ref().ok_or(StatusCode::NOT_FOUND)?.id,
+    ) {
+        return Err(StatusCode::CONFLICT);
+    }
+    success(&corpus, plan, MAX_MANIFEST_BYTES)
+}
+
 async fn save_position(
     State(state): State<AppState>,
+    Extension(auth): Extension<
+        crate::handlers::users::auth::middleware::ValidatedAuthSessionContext,
+    >,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(session): Extension<SessionScope>,
     Json(request): Json<ScopedPosition>,
@@ -395,8 +452,15 @@ async fn save_position(
     if request.expected != scope(&corpus) {
         return Err(StatusCode::CONFLICT);
     }
+    let seat = request.evidence.as_ref().and_then(|event| {
+        state.context().remote().party_progress.playlist_seat(
+            corpus.account_id(),
+            event.lease,
+            auth.session_id,
+        )
+    });
     let value = repository(&state)
-        .save_playback(&corpus, &request.command, request.evidence.as_ref())
+        .save_screen(&corpus, &request.command, request.evidence.as_ref(), seat)
         .await
         .map_err(status)?;
     if session == SessionScope::Full
@@ -428,7 +492,16 @@ async fn discovery(
     success(&corpus, entries, MAX_PAGE_BYTES)
 }
 
+/// A previous player can still use its private lists and imported files.
+/// It cannot prompt before joining or honor an independent history policy.
+/// This is presentation negotiation. All authority checks are server-side.
+#[derive(serde::Deserialize)]
+struct PlaylistClient {
+    listening: Option<u8>,
+}
+
 async fn play_queue(
+    axum::extract::Query(client): axum::extract::Query<PlaylistClient>,
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(session): Extension<SessionScope>,
@@ -444,10 +517,17 @@ async fn play_queue(
         .play_queue(&corpus, request.library, &request.action)
         .await
         .map_err(status)?;
+    if client.listening != Some(1)
+        && let QueueResponse::Window(window) = &value
+        && window.playlist.is_some_and(|p| !p.record_listens)
+    {
+        return success(&corpus, QueueResponse::Empty, MAX_PAGE_BYTES);
+    }
     success(&corpus, value, MAX_PAGE_BYTES)
 }
 
 async fn playlists(
+    axum::extract::Query(client): axum::extract::Query<PlaylistClient>,
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(session): Extension<SessionScope>,
@@ -459,10 +539,26 @@ async fn playlists(
     if request.expected != scope(&corpus) {
         return Err(StatusCode::CONFLICT);
     }
-    let value = repository(&state)
-        .playlists(&corpus, request.library, &request.action)
+    let (value, retired) = repository(&state)
+        .playlist_update(
+            &corpus,
+            request.library,
+            &request.action,
+            client.listening == Some(1),
+        )
         .await
         .map_err(status)?;
+    for channel in retired {
+        state
+            .context()
+            .remote()
+            .event(ferrex_remote_core::hub::Event::ChannelChanged {
+                channel,
+                shared: false,
+                audience: Some(vec![]),
+            })
+            .await;
+    }
     success(&corpus, value, MAX_PAGE_BYTES)
 }
 

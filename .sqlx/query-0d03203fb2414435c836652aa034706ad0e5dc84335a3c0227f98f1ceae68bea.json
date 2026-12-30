@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_playlist_recipients(library_id,playlist_id,user_id)\n                              SELECT $1,$2,unnest($3::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0d03203fb2414435c836652aa034706ad0e5dc84335a3c0227f98f1ceae68bea"
+}

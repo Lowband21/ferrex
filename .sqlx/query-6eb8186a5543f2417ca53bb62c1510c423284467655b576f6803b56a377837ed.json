@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT entries[$2:$3] AS \"entries?\",tracks[$2:$3] AS \"tracks!\"\n                   FROM ferrex.catalog_playlist_runs WHERE occurrence=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entries?",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 1,
+        "name": "tracks!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "6eb8186a5543f2417ca53bb62c1510c423284467655b576f6803b56a377837ed"
+}

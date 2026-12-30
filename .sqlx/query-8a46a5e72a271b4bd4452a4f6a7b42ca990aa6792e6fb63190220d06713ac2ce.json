@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_playlist_recipients WHERE library_id=$1 AND playlist_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a46a5e72a271b4bd4452a4f6a7b42ca990aa6792e6fb63190220d06713ac2ce"
+}

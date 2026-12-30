@@ -181,12 +181,14 @@ impl PostgresCatalogRepository {
                     WHEN 'resume' THEN v.last_play IS NOT NULL AND NOT v.finished AND v.position_ms>0
                     WHEN 'top' THEN v.plays>0
                     WHEN 'rated' THEN v.rating>0
-                    WHEN 'unplayed' THEN e.kind IN ('tv.episode','film.movie','music.recording') AND coalesce(v.plays,0)=0
-                        AND NOT EXISTS (SELECT FROM ferrex.catalog_episode_cuts here
+                    WHEN 'unplayed' THEN e.kind IN ('tv.episode','film.movie','music.recording') AND NOT coalesce(
+                           (SELECT w.is_watched FROM ferrex.shared_catalog_completions w
+                               WHERE w.account_id=$6 AND w.library_id=$1 AND w.item_id=e.id),
+                           v.plays>0 OR EXISTS (SELECT FROM ferrex.catalog_episode_cuts here
                             JOIN ferrex.catalog_episode_cuts peer ON peer.library_id=here.library_id AND peer.work=here.work
                             JOIN ferrex.catalog_viewers seen ON seen.account_id=$6 AND seen.library_id=peer.library_id
                               AND seen.item_id=peer.item_id AND seen.plays>0
-                            WHERE here.library_id=$1 AND here.item_id=e.id)
+                            WHERE here.library_id=$1 AND here.item_id=e.id AND peer.item_id<>here.item_id),false)
                     ELSE false
                   END)
             ), chosen AS MATERIALIZED (

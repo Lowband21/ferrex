@@ -55,6 +55,12 @@ pub struct SharingUser {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingSettings {
+    /// Music only. A playlist can advance without adding personal listens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_listens: Option<bool>,
+    /// Only on a playlist owner's editor. Never grants library access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_assistant: Option<bool>,
     /// For private channels this is the suggested choice on publication.
     /// Collections and older servers omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +76,11 @@ pub struct SharingSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetVisibilityRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_listens: Option<bool>,
+    /// Only on a playlist owner's editor. Never grants library access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_assistant: Option<bool>,
     /// Omission preserves an existing publication's setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_progress: Option<ChannelProgress>,

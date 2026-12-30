@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::fs::{self, File};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Observation {
     pub byte_len: i64,
     pub modified_ns: i64,

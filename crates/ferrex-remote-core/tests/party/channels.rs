@@ -2,10 +2,13 @@ use super::*;
 use ferrex_remote_core::party_client::*;
 
 fn hub() -> HubCore {
+    versioned_hub(CHANNEL_VERSION)
+}
+fn versioned_hub(version: u16) -> HubCore {
     let mut hub = HubCore::new(uuid(999));
     for n in 1..=4 {
         let mut hello = hello(idle());
-        hello.party_version = Some(CHANNEL_VERSION);
+        hello.party_version = Some(version);
         hub.step(
             Event::Connect {
                 link: link(n),
@@ -77,6 +80,7 @@ fn approve(
         let live = Box::new(LiveChannel {
             link: ChannelLink {
                 next_turn: false,
+                playlist: None,
                 channel,
                 previous: occurrence > 1,
                 next: true,
@@ -164,6 +168,7 @@ fn individual_channel_joins_paused_host_and_does_not_expose_a_code_or_controls()
         h.channel_screen(device(3)),
         Some(ChannelParticipation {
             private_room: None,
+            playlist: false,
             channel: uuid(88),
             shared: false,
             record_history: true,
@@ -192,6 +197,7 @@ fn individual_channel_joins_paused_host_and_does_not_expose_a_code_or_controls()
         h.channel_screen(device(2)),
         Some(ChannelParticipation {
             private_room: None,
+            playlist: false,
             channel: uuid(88),
             shared: false,
             record_history: false,
@@ -282,6 +288,7 @@ fn shared_channel_serializes_starts_and_title_changes_and_keeps_playing_on_host_
         h.channel_screen(device(1)),
         Some(ChannelParticipation {
             private_room: None,
+            playlist: false,
             channel: uuid(88),
             shared: true,
             record_history: true,
@@ -1263,4 +1270,571 @@ fn cancelled_or_legacy_admission_never_gets_a_delayed_idle_start() {
             ..
         }
     )));
+}
+
+fn playlist_grant(
+    h: &mut HubCore,
+    n: u128,
+    check: PartyCheck,
+    occ: u128,
+    entry: u128,
+    shared: bool,
+    at: u64,
+) -> Vec<Effect> {
+    listening_grant(h, n, check, occ, entry, shared, at, false)
+}
+fn listening_grant(
+    h: &mut HubCore,
+    n: u128,
+    check: PartyCheck,
+    occ: u128,
+    entry: u128,
+    shared: bool,
+    at: u64,
+    personal_queue: bool,
+) -> Vec<Effect> {
+    let mut answer = grant(n).unwrap();
+    let mut media = answer.media.take().unwrap();
+    media.episode = false;
+    let music = PlaylistLink {
+        personal_queue,
+        library: uuid(801),
+        entry: uuid(entry),
+        rendition: uuid(802),
+        individual: !shared,
+        record_listens: false,
+    };
+    let live = LiveChannel {
+        link: ChannelLink {
+            playlist: Some(music),
+            next_turn: false,
+            channel: uuid(88),
+            previous: occ > 1,
+            next: true,
+        },
+        title: Text::new("Music").unwrap(),
+        occurrence: uuid(occ),
+        record_history: false,
+        authority: ChannelAuthority::Playlist,
+    };
+    answer.live = Some(ChannelGrant::Programme {
+        live: Box::new(live),
+        media,
+        position_us: 7_000_000,
+    });
+    h.step(
+        Event::PartyAccess {
+            link: link(n),
+            check,
+            grant: Some(answer),
+        },
+        now(at),
+    )
+}
+
+#[test]
+fn playlist_join_preserves_the_current_track_and_pick_is_a_separate_checked_action()
+ {
+    for shared in [false, true] {
+        let mut h = versioned_hub(LISTENING_VERSION);
+        let first = pending(&send(&mut h, 1, 31, watch(false), 1));
+        let host =
+            snapshot(&playlist_grant(&mut h, 1, first, 1, 901, shared, 2), 1);
+        assert!(
+            host.code.is_none()
+                && host.host()
+                && host.can_control()
+                && host.can_stop()
+        );
+        assert_eq!(host.shared, shared);
+        let check = pending(&send(&mut h, 3, 32, watch(false), 3));
+        assert!(
+            matches!(*check.lookup,PartyLookup::Channel{action:ChannelCheck::Current{occurrence},..} if occurrence==uuid(1))
+        );
+        let admitted = playlist_grant(&mut h, 3, check, 1, 901, shared, 4);
+        let guest = snapshot(&admitted, 3);
+        assert_eq!(guest.timeline, host.timeline);
+        assert_eq!(guest.can_control(), shared);
+        assert_eq!(guest.can_stop(), shared);
+        assert!(live_channel_command(&host, LiveNavigation::Next).is_some());
+        assert!(
+            live_channel_command(&host, LiveNavigation::NextTurn).is_none()
+        );
+        assert_eq!(
+            live_channel_command(&guest, LiveNavigation::Next).is_some(),
+            shared
+        );
+        assert_eq!(guest.live().unwrap().playlist.unwrap().entry, uuid(901));
+        assert!(h.channel_screen(device(1)).unwrap().checkpoint);
+        let seat = h.channel_screen(device(3)).unwrap();
+        assert!(seat.playlist && !seat.record_history && !seat.checkpoint);
+        let browse = PartyRequest::Find {
+            room: guest.room,
+            catalog: PartyCatalog::Playlist {
+                channel: uuid(88),
+                occurrence: uuid(1),
+            },
+            offset: u32::MAX,
+        };
+        let check = pending(&send(&mut h, 3, 33, browse, 5));
+        assert!(matches!(
+            *check.lookup,
+            PartyLookup::Catalog {
+                catalog: PartyCatalog::Playlist { .. },
+                ..
+            }
+        ));
+        let command = |revision| PartyRequest::PlaylistPick {
+            room: guest.room,
+            revision,
+            occurrence: uuid(1),
+            entry: uuid(902),
+        };
+        if !shared {
+            refused(
+                &send(&mut h, 3, 34, command(guest.revision), 6),
+                PartyProblem::HostOnly,
+            );
+        }
+        let who = if shared { 3 } else { 1 };
+        let stale = send(&mut h, who, 35, command(guest.revision + 1), 7);
+        assert!(!stale.iter().any(|e| matches!(e, Effect::CheckParty { .. })));
+        let checked =
+            pending(&send(&mut h, who, 36, command(guest.revision), 8));
+        assert!(matches!(*checked.lookup,PartyLookup::Channel{
+            action:ChannelCheck::Pick{entry,occurrence},ref viewers,..
+        } if entry==uuid(902) && occurrence==uuid(1) && viewers.len()==2));
+        let busy = send(&mut h, who, 37, command(guest.revision), 9);
+        assert!(!busy.iter().any(|e| matches!(e, Effect::CheckParty { .. })));
+        let changed = playlist_grant(&mut h, who, checked, 2, 902, shared, 10);
+        for screen in [1, 3] {
+            let after = snapshot(&changed, screen);
+            assert_eq!(after.occurrence(), Some(uuid(2)));
+            assert_eq!(after.target(), guest.target());
+            assert_eq!(
+                after.live().unwrap().playlist.unwrap().entry,
+                uuid(902)
+            );
+        }
+        let repeated = send(&mut h, who, 38, command(guest.revision), 11);
+        assert!(
+            !repeated
+                .iter()
+                .any(|e| matches!(e, Effect::CheckParty { .. }))
+        );
+        send(&mut h, 1, 39, PartyRequest::Leave { room: guest.room }, 12);
+        assert_eq!(h.party_memberships().count(), usize::from(shared));
+        if shared {
+            assert!(h.channel_screen(device(3)).unwrap().checkpoint);
+        }
+        h.step(
+            Event::ChannelChanged {
+                channel: uuid(88),
+                shared,
+                audience: Some(vec![]),
+            },
+            now(13),
+        );
+        assert_eq!(h.party_memberships().count(), 0);
+    }
+}
+
+#[test]
+fn playlist_device_routes_verify_the_destination_before_the_first_listener_moves()
+ {
+    use ferrex_remote_core::devices::*;
+    fn roster(effects: &[Effect]) -> Vec<Device> {
+        effects
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Effect::Roster { link: to, roster } if *to == link(1) => {
+                    Some(roster.devices.iter().cloned().collect())
+                }
+                _ => None,
+            })
+            .expect("account roster")
+    }
+    let ready = |s: &PartySnapshot| PartyRequest::Report {
+        room: s.room,
+        revision: s.revision,
+        health: PartyHealth::Ready,
+    };
+    for add in [false, true] {
+        let mut h = versioned_hub(LISTENING_VERSION);
+        let first = pending(&send(&mut h, 1, 51, watch(false), 1));
+        let host =
+            snapshot(&playlist_grant(&mut h, 1, first, 1, 901, false, 2), 1);
+        let playing = snapshot(&send(&mut h, 1, 52, ready(&host), 3), 1);
+        let paused =
+            send(&mut h, 1, 53, control(playing.revision, Action::Pause), 4);
+        let frozen = snapshot(&paused, 1);
+        assert_eq!(frozen.timeline.rate_ppm, 0);
+        let targets = roster(&paused);
+        assert!(
+            targets
+                .iter()
+                .all(|d| d.key.account_id == device(1).account_id)
+        );
+        let get = |n| targets.iter().find(|d| d.key == device(n)).unwrap();
+        let source = get(1);
+        assert_eq!(source.group().unwrap().required_version, LISTENING_VERSION);
+        let choices = device_controls(device(1), Some(source), get(2), false);
+        let mut obsolete = get(2).clone();
+        obsolete.routing.as_mut().unwrap().version = PRIVATE_CHANNEL_VERSION;
+        assert!(
+            device_controls(device(1), Some(source), &obsolete, false)
+                .add
+                .is_none()
+        );
+        let route = if add { choices.add } else { choices.move_group }.unwrap();
+        let forged = DeviceRoute {
+            to: device(3),
+            ..route
+        };
+        refused(
+            &send(&mut h, 1, 54, PartyRequest::Route { route: forged }, 5),
+            PartyProblem::Changed,
+        );
+        let offered = send(&mut h, 1, 55, PartyRequest::Route { route }, 6);
+        let prompt=offered.iter().find_map(|e|match e{
+            Effect::Send{link:to,frame:ServerFrame::Party(PartyEvent::PrepareDevice{prompt})}
+                if *to==link(2)=>Some(*prompt),_=>None
+        }).unwrap();
+        assert!(!prompt.hosting);
+        let mut client = PartyClient::new(uuid(8123));
+        let welcome = client.step(
+            PartyInput::Welcome {
+                boot: uuid(999),
+                version: Some(LISTENING_VERSION),
+            },
+            0,
+        );
+        assert!(welcome.view.channels);
+        let accept = client.step(
+            PartyInput::Prepare {
+                prompt,
+                accepting: true,
+                occupied: false,
+                session: None,
+                start: None,
+            },
+            7,
+        );
+        let check = pending(&h.step(
+            Event::Frame {
+                link: link(2),
+                frame: accept.outgoing.into_iter().next().unwrap(),
+            },
+            now(8),
+        ));
+        assert!(
+            matches!(*check.lookup,PartyLookup::Channel{action:ChannelCheck::Current{occurrence},..} if occurrence==uuid(1))
+        );
+        let admitted = playlist_grant(&mut h, 2, check, 1, 901, false, 9);
+        let new = snapshot(&admitted, 2);
+        assert_eq!(new.timeline, frozen.timeline);
+        assert!(!new.host());
+        let event=admitted.iter().find_map(|e|match e{
+            Effect::Send{link:to,frame:ServerFrame::Party(event @ PartyEvent::Joined{..})}
+                if *to==link(2)=>Some(event.clone()),_=>None
+        }).unwrap();
+        let received = client.step(PartyInput::Received { event }, 10);
+        assert!(
+            matches!(received.effect,Some(PartyEffect::Load{position_us,..}) if position_us==frozen.timeline.position_us)
+        );
+        assert!(h.channel_screen(device(1)).unwrap().checkpoint);
+        let finished = send(&mut h, 2, 56, ready(&new), 11);
+        let removed = if add {
+            let both = roster(&finished);
+            let one = both.iter().find(|d| d.key == device(1)).unwrap();
+            let two = both.iter().find(|d| d.key == device(2)).unwrap();
+            assert!(!h.channel_screen(device(2)).unwrap().checkpoint);
+            let route = device_controls(device(2), Some(two), one, false)
+                .remove
+                .unwrap();
+            send(&mut h, 2, 57, PartyRequest::Route { route }, 12)
+        } else {
+            finished
+        };
+        assert!(removed.iter().any(
+            |e| matches!(e,Effect::Send{link:to,frame:ServerFrame::Party(
+            PartyEvent::ReleaseDevice{stop:true,..})} if *to==link(1))
+        ));
+        assert!(h.channel_screen(device(1)).is_none());
+        assert!(h.channel_screen(device(2)).unwrap().checkpoint);
+        let replacement = snapshot(&removed, 2);
+        assert!(replacement.host() && replacement.can_control());
+        assert_eq!(replacement.timeline, frozen.timeline);
+        assert_eq!(replacement.occurrence(), frozen.occurrence());
+    }
+}
+
+#[test]
+fn playlist_queue_starts_paused_at_the_native_clock_and_rejects_unrelated_outputs()
+ {
+    let request = |playing| PartyRequest::PlayQueue {
+        station: uuid(88),
+        position_us: 24_500_000,
+        playing,
+    };
+    for playing in [false, true] {
+        let mut h = versioned_hub(LISTENING_VERSION);
+        // Native catalog playback advertises an opaque rendering even
+        // while the saved queue is ready. Its item must stay private.
+        let mut renderer = idle();
+        let mut local = session(
+            711,
+            if playing {
+                Rendering::Playing
+            } else {
+                Rendering::Paused
+            },
+        );
+        local.control_only = true;
+        local.item.kind = Kind::Audio;
+        renderer.session = Some(local);
+        h.step(
+            Event::Frame {
+                link: link(1),
+                frame: ClientFrame::State(renderer),
+            },
+            now(1),
+        );
+        refused(
+            &send(&mut h, 1, 91, watch(false), 2),
+            PartyProblem::Unavailable,
+        );
+        let mut client = PartyClient::new(uuid(8931));
+        let welcome = |version| PartyInput::Welcome {
+            boot: uuid(999),
+            version: Some(version),
+        };
+        client.step(welcome(PRESENCE_VERSION), 0);
+        let old = client.step(
+            PartyInput::Request {
+                request: request(playing),
+            },
+            1,
+        );
+        assert!(old.outgoing.is_empty());
+        client.step(welcome(LISTENING_VERSION), 2);
+        let asked = client.step(
+            PartyInput::Request {
+                request: request(playing),
+            },
+            3,
+        );
+        let check = pending(&h.step(
+            Event::Frame {
+                link: link(1),
+                frame: asked.outgoing.into_iter().next().unwrap(),
+            },
+            now(4),
+        ));
+        let opened = listening_grant(&mut h, 1, check, 91, 801, false, 5, true);
+        let host = snapshot(&opened, 1);
+        assert_eq!(host.timeline.position_us, 24_500_000);
+        assert_eq!(host.timeline.rate_ppm, 0);
+        let event=opened.iter().find_map(|e|match e{
+            Effect::Send{frame:ServerFrame::Party(event @ PartyEvent::Joined{..}),..}=>Some(event.clone()),
+            _=>None
+        }).unwrap();
+        let installed = client.step(PartyInput::Received { event }, 6);
+        assert!(matches!(
+            installed.effect,
+            Some(PartyEffect::Load {
+                position_us: 24_500_000,
+                ..
+            })
+        ));
+        let ready = send(
+            &mut h,
+            1,
+            66,
+            PartyRequest::Report {
+                room: host.room,
+                revision: host.revision,
+                health: PartyHealth::Ready,
+            },
+            7,
+        );
+        let ready = snapshot(&ready, 1);
+        assert_eq!(
+            ready.timeline.rate_ppm,
+            if playing { 1_000_000 } else { 0 }
+        );
+        assert_eq!(ready.timeline.position_us, 24_500_000);
+        let check = pending(&send(&mut h, 2, 67, watch(false), 8));
+        let other = snapshot(
+            &listening_grant(&mut h, 2, check, 91, 801, false, 9, true),
+            2,
+        );
+        assert_eq!(other.occurrence(), ready.occurrence());
+        assert_eq!(other.timeline.rate_ppm, ready.timeline.rate_ppm);
+        assert!(other.timeline.position_us >= ready.timeline.position_us);
+        // Resume only the room which already owns this device and
+        // require a fresh authorization for it.
+        refused(
+            &send(&mut h, 1, 92, PartyRequest::Resume { room: uuid(404) }, 10),
+            PartyProblem::Unavailable,
+        );
+        pending(&send(
+            &mut h,
+            1,
+            93,
+            PartyRequest::Resume { room: host.room },
+            11,
+        ));
+    }
+    let mut h = versioned_hub(LISTENING_VERSION);
+    let check = pending(&send(&mut h, 1, 40, request(true), 1));
+    refused(
+        &playlist_grant(&mut h, 1, check, 1, 901, false, 2),
+        PartyProblem::Unavailable,
+    );
+    assert_eq!(h.party_memberships().count(), 0);
+}
+
+#[test]
+fn playlist_admission_requires_more_than_private_channel_support() {
+    for version in [
+        CHANNEL_VERSION,
+        PRESENCE_VERSION,
+        PRIVATE_CHANNEL_VERSION,
+        LISTENING_VERSION,
+    ] {
+        let mut h = versioned_hub(version);
+        let check = pending(&send(&mut h, 1, 81, watch(false), 1));
+        let PartyLookup::Channel {
+            listening,
+            private_run,
+            ..
+        } = *check.lookup
+        else {
+            panic!()
+        };
+        assert_eq!(listening, version >= LISTENING_VERSION);
+        assert_eq!(private_run.is_some(), version >= PRIVATE_CHANNEL_VERSION);
+        let joined = playlist_grant(&mut h, 1, check, 1, 901, true, 2);
+        if listening {
+            assert!(snapshot(&joined, 1).live().unwrap().playlist.is_some());
+        } else {
+            refused(&joined, PartyProblem::Unavailable);
+            assert_eq!(h.party_memberships().count(), 0);
+        }
+    }
+}
+
+#[test]
+fn playlist_first_devices_tap_waits_for_handshake_or_cancellation() {
+    let admission = PartyInput::Request {
+        request: PartyRequest::PlayQueue {
+            station: uuid(88),
+            position_us: 630_000,
+            playing: false,
+        },
+    };
+    let welcome = |version| PartyInput::Welcome {
+        boot: uuid(888),
+        version: Some(version),
+    };
+    for version in [
+        PARTY_VERSION,
+        PRESENCE_VERSION,
+        PRIVATE_CHANNEL_VERSION,
+        LISTENING_VERSION,
+    ] {
+        let mut client = PartyClient::new(uuid(9081));
+        let pending = client.step(admission.clone(), 0);
+        assert!(
+            pending.view.joining
+                && pending.outgoing.is_empty()
+                && pending.local_channel.is_none()
+        );
+        let ready = client.step(welcome(version), 1);
+        assert!(ready.local_channel.is_none());
+        if version == LISTENING_VERSION {
+            assert!(ready.view.joining);
+            assert!(matches!(
+                ready.outgoing.as_slice(),
+                [ClientFrame::Intent {
+                    intent: Intent::Party {
+                        request: PartyRequest::PlayQueue {
+                            position_us: 630_000,
+                            playing: false,
+                            ..
+                        }
+                    },
+                    ..
+                }]
+            ));
+            client.step(PartyInput::Disconnected, 2);
+            let downgrade = client.step(welcome(PRESENCE_VERSION), 3);
+            assert!(downgrade.outgoing.is_empty() && !downgrade.view.joining);
+        } else {
+            assert!(ready.outgoing.is_empty() && !ready.view.joining);
+            assert_eq!(ready.view.problem, Some(PartyProblem::Unavailable));
+        }
+    }
+    for input in [PartyInput::Withdraw, PartyInput::Tick] {
+        let mut client = PartyClient::new(uuid(9082));
+        let time = if matches!(input, PartyInput::Withdraw) {
+            1
+        } else {
+            15_000_001
+        };
+        client.step(admission.clone(), 0);
+        let cancelled = client.step(input, time);
+        assert!(!cancelled.view.joining);
+        let next = client.step(welcome(LISTENING_VERSION), time + 1);
+        assert!(next.local_channel.is_none() && next.outgoing.is_empty());
+    }
+}
+
+#[test]
+fn playlist_playing_queue_survives_a_cold_connect_without_seeking_back() {
+    let mut client = PartyClient::new(uuid(9102));
+    let welcome = || PartyInput::Welcome {
+        boot: uuid(888),
+        version: Some(LISTENING_VERSION),
+    };
+    let started = 1_000_000;
+    let current = client.step(
+        PartyInput::Request {
+            request: PartyRequest::PlayQueue {
+                station: uuid(88),
+                position_us: 2_350_000,
+                playing: true,
+            },
+        },
+        started,
+    );
+    assert!(current.view.joining && current.outgoing.is_empty());
+    let sent = client.step(welcome(), started + 7_000_000);
+    let [
+        ClientFrame::Intent {
+            intent:
+                Intent::Party {
+                    request:
+                        PartyRequest::PlayQueue {
+                            position_us: at,
+                            playing: true,
+                            ..
+                        },
+                },
+            ..
+        },
+    ] = sent.outgoing.as_slice()
+    else {
+        panic!("missing admission")
+    };
+    assert_eq!(*at, 9_350_000);
+    assert!(remote_queue_start_matches(*at, 9_400_000, true));
+    assert!(remote_queue_start_matches(*at, 9_351_000, false));
+    assert!(!remote_queue_start_matches(*at, 2_350_000, true));
+    assert!(!remote_queue_start_matches(*at, 10_300_000, false));
+    client.step(PartyInput::Disconnected, started + 7_200_000);
+    let retry = client.step(welcome(), started + 7_400_000);
+    assert_eq!(sent.outgoing, retry.outgoing);
 }

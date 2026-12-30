@@ -1,0 +1,79 @@
+---
+title: Share a Music playlist
+description: Start a group, join at the current track or listen on your own.
+---
+
+Open **Playlists** inside a Music library. Create a list, save your queue, or save a smart playlist from a filtered view. Add the same track twice to hear it twice. Ferrex keeps each entry in its own place.
+
+Use a current player for shared or Independent playlists. Older players can still open imported lists and ordinary private playlists. The server hides Independent queues from clients that would resume them with history turned on. A queue that was already open on an older device retains the settings it started with.
+
+## Decide who can listen
+
+Open a saved playlist you own and select its audience. Only the owner can edit the saved order, filters or sharing settings. Imported M3U files follow the library and stay read-only. Save a copy of the queue to publish your own version.
+
+| Audience | Who can open the playlist |
+| --- | --- |
+| Private | Only you |
+| Shared | You and the accounts you select |
+| Public | Everyone with access to that Music library |
+
+Every listener needs permission to use the library and play the recording. To invite specific people, you also need permission to share with users. Publishing never opens up a folder or grants someone library access.
+
+**Smart playlists can reveal listening habits.** The tracks reflect the owner's current rules, including ratings, favorites and play history. A listener can infer changes in those preferences from which songs appear. The rules themselves stay hidden from other accounts. Save a fixed copy instead if you want the selection to stay the same.
+
+## Start or join
+
+Choose **Play on my devices** on a Private playlist or **Play together** on a Shared or Public playlist. If someone is listening, you join at the current track and time. Otherwise, you start a group at its saved place. The server checks your group playback permissions. No code is needed.
+
+The group gets the order at the time it starts, including repeats. A new group gets the current order. Editing the saved list or playing a song that changes a smart filter leaves the current group's order alone.
+
+Selecting a track in the library offers two choices.
+
+- **Join** follows the group. Selecting a different track this way does not skip anyone ahead.
+- **Play on my own** starts a separate queue at your selection on this device. You can edit, resume or move that queue without changing the group bookmark.
+
+To pick a different track for everyone, open the group controls, choose **Group playlist**, select a track and confirm **Play for everyone**. Manual previous and next actions also ask first. If playback has changed since you opened the prompt, select again. Unavailable entries are skipped during ordinary progression. A confirmed pick never substitutes a different song. The numbers in the list and confirmation follow the group’s saved order, so you can distinguish repeated entries. A gap in the numbers means a track is unavailable.
+
+## Use another device
+
+To share your personal queue across your own screens, open the current player and choose **Play on my devices**. On iPhone, open **Queue** first. This also works for a queue you started with **Play on my own**. Wait for the server to save any edits before starting. Ferrex keeps the selection, shuffle order, repeats and pause state. The other group keeps playing independently.
+
+While Ferrex connects, you can still cancel on the original player. If you skip, seek or pause during the handoff, the group can no longer start at the agreed place. Open **Play on my devices** again from the current track. Update both players and the server if a device can play channels but does not appear as a destination for Music.
+
+Open [Devices](/start/devices/) on a player signed in to the same account. Select the playing device first if several are active.
+
+- **Add** starts another synchronized player at the same position. A paused group stays paused.
+- **Move** waits for the destination to join and report that it can play, then stops the source device.
+- **Remove** stops a selected player. If that device is leading an Individual group, another ready player on that account must be able to host. Move first if necessary.
+
+If you choose **Move playback here** in the library, Ferrex looks for a solo stream. A synchronized player needs **Devices** instead. Once a group ends, **Resume queue** can reopen your saved personal order. Leaving or removing a device does not delete the saved playlist.
+
+A group never gives you control of a different account’s devices. If the destination is busy, confirm the replacement there or stop that player first. On iPhone, start the move or addition from the phone.
+
+## Choose progress and history separately
+
+Private playlists use Individual progress. The same account keeps its place when switching between devices. Publishing with Shared progress gives the group its own saved place.
+
+| Playlist progress | Who controls playback | Where the next group starts |
+| --- | --- | --- |
+| Shared | Everyone listening | The group's saved place |
+| Individual | The first listener | That listener's saved place |
+
+The first listener can be someone other than the owner. In an Individual group, another ready device on the first listener’s account can take over. When that account’s last device leaves, the group ends. In Shared mode another eligible screen can take over. **Stop for everyone** closes the group. Leaving your own player releases just your screen when other eligible listeners can continue.
+
+- **Library history** credits a listen after an account has played half the recording or four minutes, whichever comes first. Two screens signed in to the same account can earn one listen for the same group play. Joining late or skipping ahead does not credit the minutes you missed. Replaying the track later starts another listen.
+- **Independent** keeps your place without changing library history. This setting also follows a private queue started from the playlist, including tracks you add to that queue. Open a recording directly from the library to listen under your ordinary history settings.
+
+A downloaded playlist keeps the order and history setting it had when you saved it. Independent plays from that list stay on this device. Download the list again to pick up a new setting. Renewing the same Independent list keeps your place when its files and order are unchanged. A new order starts with a fresh bookmark. Individual downloads follow the library’s offline permit and can be opened separately.
+
+Removing someone's access disconnects them. Making the list private, deleting the playlist or changing its progress or history setting closes the group. Previously credited listens stay on the accounts that earned them.
+
+## Include a playlist in Music Assistant
+
+When the operator has enabled [Music Assistant](/operator/music-and-anime/), each key for this Music library can read imported M3U lists. Your saved playlists start with access off. To include one, choose **Public** in its visibility settings, turn on **Include in Music Assistant** and save. On desktop select **Include playlist** under **Music Assistant**.
+
+Keys can read the name and current playable audio tracks. If a list contains songs and videos, Music Assistant gets the songs in order, including repeats. The videos stay in Ferrex. A video-only list is omitted. A smart selection can reveal changes in your listening. People using the connection may have no Ferrex account. The connection cannot edit your list or add to your Ferrex history.
+
+Turn the option off or change the audience to Shared or Private to stop new reads. Switching back to Public leaves it off. Already cached names, songs and room queues may remain outside Ferrex.
+
+See also [sharing a channel](/start/channels/#watch-together) and [Music library settings](/operator/music-and-anime/#music).

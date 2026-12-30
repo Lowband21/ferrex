@@ -11,7 +11,7 @@ use crate::{
     },
     state::State,
 };
-use SharingTarget::{Channel, Collection};
+use SharingTarget::{Channel, Collection, Playlist};
 use SharingVisibility::{Private, Public, Shared};
 use ferrex_core::api::types::{
     channels::ChannelAccess,
@@ -55,6 +55,8 @@ impl std::fmt::Debug for Editor {
 struct Draft {
     settings: SharingSettings,
     progress: Option<ChannelProgress>,
+    record_listens: Option<bool>,
+    music_assistant: Option<bool>,
     visibility: SharingVisibility,
     selected: BTreeSet<Uuid>,
     users: Option<Vec<SharingUser>>,
@@ -64,6 +66,8 @@ impl Draft {
     fn new(settings: SharingSettings) -> Self {
         Self {
             progress: settings.channel_progress,
+            record_listens: settings.record_listens,
+            music_assistant: settings.music_assistant,
             visibility: settings.visibility,
             selected: settings.shared_user_ids.iter().copied().collect(),
             settings,
@@ -79,6 +83,9 @@ impl Draft {
             return false;
         }
         self.visibility = visibility;
+        if visibility != Public && self.music_assistant.is_some() {
+            self.music_assistant = Some(false);
+        }
         self.search.clear();
         if visibility != Shared {
             self.users = None;
@@ -121,6 +128,13 @@ impl Draft {
 
     fn progress_warning(&self) -> Option<&'static str> {
         let choice = self.channel_progress()?;
+        if self.settings.visibility != Private
+            && self.settings.record_listens != self.record_listens
+        {
+            return Some(
+                "Changing listening history ends the current group. Saved places are kept.",
+            );
+        }
         (self.settings.visibility != Private
             && self.settings.channel_progress != Some(choice))
         .then_some(
@@ -145,6 +159,8 @@ impl Draft {
         };
         let progress = self.channel_progress();
         if self.visibility == self.settings.visibility
+            && self.record_listens == self.settings.record_listens
+            && self.music_assistant == self.settings.music_assistant
             && (self.visibility == Private
                 || progress == self.settings.channel_progress)
             && (self.visibility != Shared
@@ -154,6 +170,10 @@ impl Draft {
             return None;
         }
         Some(SetVisibilityRequest {
+            record_listens: self.record_listens,
+            music_assistant: self
+                .music_assistant
+                .filter(|_| self.visibility == Public),
             channel_progress: progress,
             visibility: self.visibility,
             expected_revision: self.settings.revision,
@@ -168,6 +188,8 @@ pub enum Message {
     Loaded(Uuid, Result<SharingSettings, HistoryError>),
     Choose(SharingVisibility),
     Progress(ChannelProgress),
+    RecordListens(bool),
+    MusicAssistant(bool),
     Search(String),
     Toggle(Uuid, bool),
     Users(Uuid, Result<Vec<SharingUser>, HistoryError>),
@@ -193,6 +215,7 @@ impl From<Message> for UiMessage {
 fn route(state: &State) -> Option<SharingTarget> {
     let ui = &state.domains.ui.state;
     match ui.view {
+        ViewState::Library => super::catalog::sharing_playlist(state),
         ViewState::CollectionDetail { collection_id } => {
             Some(Collection(collection_id.0))
         }
@@ -344,6 +367,16 @@ pub(super) fn update(
             editor.pending = None;
             match result {
                 Ok(settings) => {
+                    if let Playlist(_, _, version) = editor.target
+                        && (version != settings.revision
+                            || !settings.is_owner
+                            || settings.record_listens.is_none())
+                    {
+                        editor.error = Some(
+                            "The playlist changed. Reopen it before sharing.",
+                        );
+                        return none();
+                    }
                     let show = settings.is_owner
                         && settings.can_share_with_users
                         && settings.visibility == Shared;
@@ -374,6 +407,12 @@ pub(super) fn update(
                     let target = editor.target;
                     state.domains.ui.state.sharing = None;
                     match target {
+                        Playlist(..) => {
+                            work = super::catalog::playlist_changed(
+                                state,
+                                settings.revision,
+                            )
+                        }
                         Collection(id) => {
                             work=Task::batch([
                                 super::collections::start_collections_refresh(state),
@@ -434,6 +473,23 @@ pub(super) fn update(
                 .is_some_and(|d| d.set_visibility(choice))
             {
                 work = editor.people();
+            }
+        }
+        Message::MusicAssistant(value) => {
+            if let Some(draft) = &mut editor.draft
+                && draft.settings.is_owner
+                && draft.visibility == Public
+                && draft.settings.music_assistant.is_some()
+            {
+                draft.music_assistant = Some(value);
+            }
+        }
+        Message::RecordListens(value) => {
+            if let Some(draft) = &mut editor.draft
+                && draft.settings.is_owner
+                && draft.settings.record_listens.is_some()
+            {
+                draft.record_listens = Some(value);
             }
         }
         Message::Progress(value) => {
@@ -573,7 +629,7 @@ pub fn collection_entry<'a>(
     entry(state, Collection(id), title, Some(visibility), enabled)
 }
 
-fn entry<'a>(
+pub(super) fn entry<'a>(
     state: &State,
     target: SharingTarget,
     title: &str,
@@ -633,6 +689,9 @@ fn audience(visibility: SharingVisibility) -> &'static str {
 /// What sharing does not change.
 fn help(target: SharingTarget) -> &'static str {
     match target {
+        Playlist(..) => {
+            "Everyone needs access to this Music library. Only you can edit the playlist."
+        }
         Collection(_) => {
             "Library access still applies. Each viewer sees their own watch progress."
         }
@@ -642,6 +701,37 @@ fn help(target: SharingTarget) -> &'static str {
     }
 }
 
+fn progress_heading(target: SharingTarget) -> &'static str {
+    if matches!(target, Playlist(..)) {
+        "Playlist progress"
+    } else {
+        "Channel progress"
+    }
+}
+fn progress_detail(
+    target: SharingTarget,
+    mode: ChannelProgress,
+) -> &'static str {
+    if matches!(target, Playlist(..)) {
+        match mode {
+            ChannelProgress::Shared => {
+                "One saved place. Play joins anyone listening. Everyone can control playback."
+            }
+            ChannelProgress::Individual => {
+                "Play joins the first listener, who controls playback. Guests keep their own place and can listen separately."
+            }
+        }
+    } else {
+        super::channels::tuning::description(mode)
+    }
+}
+
+const BRIDGE_HINT: &str = "Anyone using a Music Assistant key for this library can see the name and current songs, including smart selections. They can keep copies after you turn this off.";
+const BRIDGE_CHOICES: [(bool, &str); 2] =
+    [(false, "Off"), (true, "Include playlist")];
+const HISTORY_HINT: &str = "Library history counts plays on this playlist. Independent keeps your place without adding plays to library history.";
+const HISTORY_CHOICES: [(bool, &str); 2] =
+    [(true, "Library history"), (false, "Independent")];
 const PROGRESS_CHOICES: [(ChannelProgress, &str); 2] = [
     (ChannelProgress::Shared, "Shared"),
     (ChannelProgress::Individual, "Individual"),
@@ -686,16 +776,37 @@ fn desktop<'a>(state: &'a State, editor: &'a Editor) -> Dialog<'a, UiMessage> {
     };
     panel = panel.say(audience(draft.visibility));
     if let Some(progress) = draft.channel_progress() {
-        panel = panel.push(line(kit, "Channel progress").strong());
+        panel = panel.push(line(kit, progress_heading(editor.target)).strong());
         if owner {
             let choose = |value| UiMessage::from(Message::Progress(value));
             let choices = segments(kit, PROGRESS_CHOICES, &progress, choose);
             panel = panel.push(choices.id("sharing-progress").disabled(!idle));
         }
-        panel = panel.say(super::channels::tuning::description(progress));
+        panel = panel.say(progress_detail(editor.target, progress));
         if owner {
             panel = panel.push(field::guidance(kit, draft.progress_warning()));
         }
+    }
+    if let Some(record) = &draft.record_listens {
+        let choices = segments(kit, HISTORY_CHOICES, record, |value| {
+            UiMessage::from(Message::RecordListens(value))
+        });
+        panel = panel
+            .push(line(kit, "Listening history").strong())
+            .push(choices.id("sharing-listens").disabled(!idle || !owner))
+            .say(HISTORY_HINT);
+    }
+    if owner
+        && draft.visibility == Public
+        && let Some(enabled) = &draft.music_assistant
+    {
+        let choices = segments(kit, BRIDGE_CHOICES, enabled, |value| {
+            UiMessage::from(Message::MusicAssistant(value))
+        });
+        panel = panel
+            .push(line(kit, "Music Assistant").strong())
+            .push(choices.id("sharing-music-assistant").disabled(!idle))
+            .say(BRIDGE_HINT);
     }
     if owner && !with_people {
         panel = panel.push(prose(kit, NOT_ALLOWED, Type::Small, Ink::Dim));
@@ -827,7 +938,8 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
         }
         content = content.push(text(audience(draft.visibility)).size(words));
         if let Some(progress) = draft.channel_progress() {
-            content = content.push(text("Channel progress").size(words));
+            content =
+                content.push(text(progress_heading(editor.target)).size(words));
             if draft.settings.is_owner {
                 let mut choices = row![].spacing(8. * scale);
                 for (choice, title) in PROGRESS_CHOICES {
@@ -841,13 +953,48 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                 }
                 content = content.push(choices.wrap());
             }
-            let explanation = super::channels::tuning::description(progress);
+            let explanation = progress_detail(editor.target, progress);
             content = content.push(text(explanation).size(notes).color(muted));
             if draft.settings.is_owner {
                 let note = text(draft.progress_warning().unwrap_or_default())
                     .size(notes);
                 content = content.push(scrollable(note).height(notes * 2.8));
             }
+        }
+        if let Some(record) = draft.record_listens {
+            let mut choices = row![].spacing(8. * scale);
+            for (value, title) in HISTORY_CHOICES {
+                choices = choices.push(action(
+                    state,
+                    title,
+                    Message::RecordListens(value),
+                    idle && draft.settings.is_owner,
+                    choice_style(value == record),
+                ));
+            }
+            content = content
+                .push(text("Listening history"))
+                .push(choices.wrap())
+                .push(text(HISTORY_HINT).size(notes).color(muted));
+        }
+        if draft.settings.is_owner
+            && draft.visibility == Public
+            && let Some(enabled) = draft.music_assistant
+        {
+            let mut choices = row![].spacing(8. * scale);
+            for (value, title) in BRIDGE_CHOICES {
+                choices = choices.push(action(
+                    state,
+                    title,
+                    Message::MusicAssistant(value),
+                    idle,
+                    choice_style(value == enabled),
+                ));
+            }
+            content = content
+                .push(text("Music Assistant"))
+                .push(choices.wrap())
+                .push(text(BRIDGE_HINT).size(notes).color(muted));
         }
         if draft.settings.is_owner && !draft.settings.can_share_with_users {
             let notice = text(NOT_ALLOWED).size(notes).color(muted);
@@ -962,6 +1109,8 @@ mod tests {
 
     fn owner(visibility: SharingVisibility) -> SharingSettings {
         SharingSettings {
+            record_listens: None,
+            music_assistant: None,
             channel_progress: None,
             visibility,
             revision: 7,
@@ -980,8 +1129,46 @@ mod tests {
     }
 
     #[test]
+    fn music_assistant_requires_a_deliberate_publication() {
+        let mut draft = Draft::new(SharingSettings {
+            music_assistant: Some(false),
+            record_listens: Some(true),
+            ..owner(Public)
+        });
+        assert!(draft.request().is_none());
+        draft.music_assistant = Some(true);
+        assert_eq!(draft.request().unwrap().music_assistant, Some(true));
+        draft.set_visibility(Private);
+        assert_eq!(draft.request().unwrap().music_assistant, None);
+        draft.set_visibility(Public);
+        assert!(draft.request().is_none());
+    }
+
+    #[test]
+    fn playlist_history_is_separate_from_group_visibility() {
+        let mut draft = Draft::new(SharingSettings {
+            record_listens: Some(true),
+            channel_progress: Some(ChannelProgress::Shared),
+            ..owner(Private)
+        });
+        assert!(draft.request().is_none());
+        draft.record_listens = Some(false);
+        let change = draft.request().unwrap();
+        assert_eq!(change.record_listens, Some(false));
+        assert_eq!(change.channel_progress, None);
+        draft.set_visibility(Public);
+        assert_eq!(draft.request().unwrap().record_listens, Some(false));
+        draft.settings.visibility = Public;
+        assert!(draft.progress_warning().is_some());
+        draft.settings.is_owner = false;
+        assert!(draft.request().is_none());
+    }
+
+    #[test]
     fn progress_is_a_channel_only_change_and_private_has_no_mode() {
         let mut draft = Draft::new(SharingSettings {
+            record_listens: None,
+            music_assistant: None,
             channel_progress: Some(ChannelProgress::Shared),
             ..owner(Public)
         });
@@ -1191,6 +1378,8 @@ mod tests {
             .pending
             .unwrap();
         let settings = SharingSettings {
+            record_listens: None,
+            music_assistant: None,
             channel_progress: Some(ChannelProgress::Shared),
             ..owner(Public)
         };
@@ -1247,6 +1436,8 @@ mod tests {
     fn sharing_requires_an_owner_and_permission_before_loading_people() {
         for (is_owner, can_share_with_users) in [(false, true), (true, false)] {
             let mut draft = Draft::new(SharingSettings {
+                record_listens: None,
+                music_assistant: None,
                 is_owner,
                 can_share_with_users,
                 ..owner(Private)

@@ -108,14 +108,17 @@ private struct VisibilityEditor: View {
                 if value.saved.isOwner && !value.saved.canChoose {
                     Text("An administrator must allow sharing with specific users before you can choose people.")
                 }
-                if case .channel = item {
+                if case .playlist = item {
+                    Text("Everyone needs access to this Music library. Only you can edit the playlist.")
+                } else if case .channel = item {
                     Text("Viewers need access to the libraries and live collections in this channel.")
                 } else {
                     Text("Each viewer keeps their own library access and watch progress.")
                 }
             }
         }
-        if case .channel = item, value.visibility != .owner, let progress = value.progress {
+        if value.visibility != .owner, let progress = value.progress {
+            let playlist = value.recordListens != nil
             Section {
                 ForEach(ChannelProgressMode.allCases, id: \.self) { mode in
                     Button {
@@ -124,7 +127,9 @@ private struct VisibilityEditor: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(mode.rawValue.capitalized).font(.headline)
-                                Text(mode.explanation).font(.subheadline).foregroundStyle(.secondary)
+                                Text(!playlist ? mode.explanation : (mode == .shared
+                                    ? "One saved place. Everyone listening can control playback."
+                                    : "The first listener controls playback. Guests keep their own place and can listen separately.")).font(.subheadline).foregroundStyle(.secondary)
                             }
                             Spacer()
                             if mode == progress {
@@ -135,12 +140,32 @@ private struct VisibilityEditor: View {
                     .disabled(!value.saved.isOwner)
                 }
             } header: {
-                Text("Channel progress")
+                Text(playlist ? "Playlist progress" : "Channel progress")
             } footer: {
-                Text("Titles that use library history update each viewer’s own record. Independent titles leave it unchanged.")
-                if value.saved.visibility != .owner, value.saved.progress != progress {
-                    Text("Changing progress ends the current group. Saved places are kept.")
+                if !playlist {
+                    Text("Titles that use library history update each viewer’s own record. Independent titles leave it unchanged.")
                 }
+                if value.saved.visibility != .owner, value.saved.progress != progress || value.saved.recordListens != value.recordListens {
+                    Text(playlist ? "Changing progress or history ends the group. Saved places are kept." : "Changing progress ends the current group. Saved places are kept.")
+                }
+            }
+        }
+        if value.visibility == .everyone, let enabled = value.musicAssistant {
+            Section {
+                Toggle("Include in Music Assistant", isOn: Binding(get: { enabled }, set: { draft?.musicAssistant = $0 }))
+                    .disabled(!value.saved.isOwner)
+            } footer: {
+                Text("Anyone using a Music Assistant key for this library can see the name and current songs, including smart selections. They can keep copies after you turn this off.")
+            }
+        }
+        if let record = value.recordListens {
+            Section {
+                Toggle("Library history", isOn: Binding(get: { record }, set: { draft?.recordListens = $0 }))
+                    .disabled(!value.saved.isOwner)
+            } header: {
+                Text("Listening history")
+            } footer: {
+                Text("Turn off library history for Independent listening. You keep your place without adding plays to library history.")
             }
         }
     }
@@ -192,6 +217,11 @@ private struct VisibilityEditor: View {
             let settings = try await features.visibility(item, in: session)
             guard !Task.isCancelled else { return }
             guard settings.isOwner else { throw SharingError.forbidden }
+            if case .playlist(_, _, let revision) = item,
+               UInt64(exactly: revision) != settings.revision || settings.recordListens == nil {
+                error = "This playlist changed. Reopen it before sharing."
+                return
+            }
             draft = SharingDraft(settings)
         } catch { failed(error) }
     }

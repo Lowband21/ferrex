@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH recovered AS (\n                     DELETE FROM ferrex.catalog_deferred_matches\n                      WHERE library_id=$1 AND source_id=$3 AND correction=$4 RETURNING correction,verified_with_id\n             ) UPDATE ferrex.catalog_review_sources AS r SET previous=r.correction,\n                verified_with_id=recovered.verified_with_id,\n                        correction=recovered.correction,revision=r.revision+1,\n                        preferred_at=CASE WHEN $5 THEN now() END\n                   FROM recovered WHERE r.library_id=$1 AND r.item_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d0d7774cf9e14ea903bd8eeb5786e81447612620e2dc315e00b3cb40c63a796"
+}

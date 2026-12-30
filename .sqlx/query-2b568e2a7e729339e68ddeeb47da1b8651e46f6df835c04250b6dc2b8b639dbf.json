@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n                        SELECT FROM ferrex.reviewed_watch_versions l\n                        LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=l.library_id AND n.item_id=l.item_id\n                        WHERE l.library_id=$1 AND (\n                            (l.item_id=$2 AND (l.cut_key IS DISTINCT FROM $3::text\n                               OR n.notes#>'{anime,catalog_match}' IS DISTINCT FROM $4::jsonb\n                               OR $5::boolean))\n                            OR (l.cut_key=$3 AND l.primary_item<>$2 AND NOT EXISTS (\n                              SELECT FROM ferrex.reviewed_watch_versions own\n                               WHERE own.library_id=$1 AND own.item_id=$2 AND own.cut_key=l.cut_key\n                            ))\n                        )) AS \"blocked!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blocked!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2b568e2a7e729339e68ddeeb47da1b8651e46f6df835c04250b6dc2b8b639dbf"
+}

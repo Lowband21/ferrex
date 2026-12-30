@@ -139,6 +139,7 @@ impl Pair {
                     live: Box::new(LiveChannel {
                         link: ChannelLink {
                             next_turn: false,
+                            playlist: None,
                             channel: *channel,
                             previous: false,
                             next: false,

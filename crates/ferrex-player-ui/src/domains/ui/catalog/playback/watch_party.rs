@@ -7,7 +7,7 @@ fn target(
     plan: &OpenedCatalogItem,
     grant: &FeatureGrant,
 ) -> Option<PartyTarget> {
-    let video = plan.video_selection(grant).ok()?;
+    let video = plan.party_selection(grant).ok()?;
     Some(PartyTarget {
         item: video.item.parse().ok()?,
         file: video.file.parse().ok()?,
@@ -38,22 +38,45 @@ pub(crate) struct GuestVideo {
 pub(crate) async fn guest_video(
     connection: CatalogConnection,
     wanted: PartyTarget,
+    group: Option<(ferrex_remote_core::party::ChannelLink, Uuid)>,
+    bitrate: Option<u16>,
 ) -> Option<Arc<GuestVideo>> {
     let grant = connection.grant().ok()?;
     let session = connection.directory().await.ok()?;
-    let resolve = session
-        .selected_video(
-            &wanted.item.to_string(),
-            &wanted.file.to_string(),
-            wanted.episode,
-        )
-        .ok()?;
+    let resolve = if let Some((link, _)) = group {
+        session
+            .detail(&CatalogTarget {
+                library: link.playlist?.library.to_string(),
+                item: wanted.item.to_string(),
+            })
+            .ok()?
+    } else {
+        session
+            .selected_video(
+                &wanted.item.to_string(),
+                &wanted.file.to_string(),
+                wanted.episode,
+            )
+            .ok()?
+    };
     let CatalogData::Detail(detail) =
         connection.exchange(&resolve).await.ok()?.data
     else {
         return None;
     };
-    let open = session.play(&detail, None).ok()?;
+    let open = if let Some((link, occurrence)) = group {
+        session
+            .play_in_group(
+                &detail,
+                &link.channel.to_string(),
+                &occurrence.to_string(),
+                &link.playlist?.rendition.to_string(),
+                &wanted.file.to_string(),
+            )
+            .ok()?
+    } else {
+        session.play(&detail, None).ok()?
+    };
     let CatalogData::Opened(plan) = connection.exchange(&open).await.ok()?.data
     else {
         return None;
@@ -61,8 +84,16 @@ pub(crate) async fn guest_video(
     if target(&plan, &grant) != Some(wanted) {
         return None;
     }
+    let plan = if let Some(kbps) = bitrate
+        && group.is_some()
+        && !plan.playback(&grant).ok()?.video
+    {
+        plan.listening_at(&grant, kbps).ok()?
+    } else {
+        plan
+    };
     let prepared = prepare(connection.clone(), plan).await?;
-    if !prepared.playback.video {
+    if !prepared.playback.video && group.is_none() {
         return None;
     }
     Some(Arc::new(GuestVideo {
@@ -81,11 +112,16 @@ pub(crate) fn start_guest(
     wanted: PartyTarget,
     at_ms: u64,
 ) -> Option<Task<DomainMessage>> {
+    let adopting = guest.prepared.plan.playlist_group()
+        && crate::remote::party::adopting_queue(state);
     if !authority.is_current(state)
         || !supported(state)
         || !crate::remote::party::opening(state)
         || !crate::remote::party::watching(state)
-        || state.catalog.listening.is_some()
+        || !adopting
+            && state.catalog.listening.as_ref().is_some_and(|s| {
+                !s.playlist_output || !guest.prepared.plan.playlist_group()
+            })
         || state.catalog.downloads.reader.is_some()
         || state.ordinary_playback.starting()
         || !guest.prepared.fresh()
@@ -99,24 +135,37 @@ pub(crate) fn start_guest(
             !p.current(state)
                 || p.previous.is_some()
                 || p.uncertain
-                || (p.active.is_some() && party_target(state).is_none())
+                || (!adopting
+                    && p.active.is_some()
+                    && party_target(state).is_none())
         })
     {
         return None;
     }
     let player = &state.domains.player.state;
     // Avoid bypassing the ordinary player's final checkpoint on handover.
-    if !player.idle() && party_target(state).is_none() {
+    if !adopting && !player.idle() && party_target(state).is_none() {
         return None;
     }
     let surface = surface_for(state, authority, guest)?;
     let mut previous = state.catalog.pending.take();
-    let old_surface = state.catalog.surface.replace(surface);
+    // Keep the user's playlist, filters and viewport on the original
+    // navigator. The output has no editable queue of its own.
+    let detached = surface.playlist_output && state.catalog.surface.is_some();
+    let old_surface = if detached {
+        state.catalog.listening.replace(surface)
+    } else {
+        state.catalog.surface.replace(surface)
+    };
     let update =
         start_output(state, Some(guest.prepared.clone()), Some(at_ms), None);
     let Some(now) = state.catalog.pending.as_mut() else {
         state.catalog.pending = previous;
-        state.catalog.surface = old_surface;
+        if detached {
+            state.catalog.listening = old_surface;
+        } else {
+            state.catalog.surface = old_surface;
+        }
         return None;
     };
     let mut tasks = vec![update.task];
@@ -155,8 +204,17 @@ fn surface_for(
     ] {
         surface.nav.push(surface.nav.visit().serial, route)?;
     }
-    if !surface.local_video() {
+    if !surface.local_video() && !guest.prepared.plan.playlist_group() {
         return None;
+    }
+    if guest.prepared.plan.playlist_group() {
+        surface.playlist_output = true;
+        surface.controls.resume_queue = false;
+        if let Some(prior) = state.catalog.output() {
+            surface.audio_kbps = prior.audio_kbps;
+            surface.sequence.gain = prior.sequence.gain;
+            surface.sequence.spectrum = prior.sequence.spectrum;
+        }
     }
     surface.detail = Some(guest.detail.clone());
     surface.replay = true;

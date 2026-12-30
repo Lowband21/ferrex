@@ -12,6 +12,7 @@ use std::{
     sync::LazyLock,
 };
 
+pub(super) mod automatic;
 mod profile;
 pub(in crate::domain::scan) use profile::{
     film_names, profile_episode, profile_film, profile_names,
@@ -241,12 +242,25 @@ fn show_key(provider: &str, external_id: &str) -> Option<String> {
     Some(format!("{provider}:{id}"))
 }
 
+fn reference_type(name: &str) -> Option<&'static str> {
+    match name {
+        "uniqueid" | "id" => Some("unknown"),
+        "tmdbid" | "tmdb_id" => Some("tmdb"),
+        "tvdbid" | "tvdb_id" => Some("tvdb"),
+        "imdbid" | "imdb_id" => Some("imdb"),
+        "anidbid" | "anidb_id" => Some("anidb"),
+        "anilistid" | "anilist_id" => Some("anilist"),
+        "malid" | "mal_id" => Some("mal"),
+        _ => None,
+    }
+}
+
 fn nfo(
     bytes: &[u8],
     tags: &mut AnimeTags,
     title: &mut Option<String>,
     show: bool,
-) -> Result<(), ()> {
+) -> Result<Vec<String>, ()> {
     let text = std::str::from_utf8(bytes).map_err(|_| ())?;
     let doc = roxmltree::Document::parse(text).map_err(|_| ())?;
     let root = doc.root_element();
@@ -254,7 +268,49 @@ fn nfo(
         (true, "tvshow") | (false, "episodedetails") | (false, "movie") => {}
         _ => return Err(()),
     }
+    let subject = if show {
+        "series"
+    } else if root.has_tag_name("movie") {
+        "film"
+    } else {
+        "episode"
+    };
+    let mut ids = Vec::new();
     for node in root.children().filter(roxmltree::Node::is_element) {
+        let key = node.tag_name().name().to_ascii_lowercase();
+        if let Some(default) = reference_type(&key)
+            && let Some(value) =
+                node.text().map(str::trim).filter(|v| !v.is_empty())
+        {
+            if ids.len() >= 32 {
+                return Err(());
+            }
+            let provider = if key == "uniqueid" {
+                node.attribute("type").unwrap_or(default)
+            } else {
+                default
+            };
+            let token = |s: &str| {
+                !s.is_empty()
+                    && s.len() <= 48
+                    && s.bytes().all(|b| {
+                        b.is_ascii_alphanumeric()
+                            || matches!(b, b'-' | b'_' | b'.')
+                    })
+            };
+            let label = if token(provider) && token(value) {
+                format!("{} {value}", provider.to_ascii_lowercase())
+            } else {
+                // Compare changes without reflecting arbitrary text in Review.
+                use sha2::{Digest, Sha256};
+                let mut digest = Sha256::new();
+                digest.update(provider);
+                digest.update([0]);
+                digest.update(value);
+                format!("unrecognized {:x}", digest.finalize())
+            };
+            ids.push(format!("{subject} {label}"));
+        }
         if node.has_tag_name("actor") {
             if let Some(name) = node
                 .children()
@@ -326,7 +382,9 @@ fn nfo(
         tags.season = None;
         tags.format = Some("Film".into());
     }
-    Ok(())
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// Explicit credit for an opening, ending or insert. A name or fingerprint
@@ -598,6 +656,7 @@ pub(super) async fn load(
         Vec<Marker>,
         Vec<EpisodeSlice>,
         Vec<Theme>,
+        Vec<String>,
         String,
     ),
     (),
@@ -610,11 +669,12 @@ pub(super) async fn load(
     tags.subtitles.clone_from(&facts.notes.subtitles);
     let mut markers = facts.notes.markers.clone();
     let inputs = release_inputs(&candidate.root, path, paths).await?;
+    let mut ids = Vec::new();
     if let Some(bytes) = inputs.show {
-        nfo(&bytes, &mut tags, title, true)?;
+        ids.extend(nfo(&bytes, &mut tags, title, true)?);
     }
     if let Some(bytes) = inputs.file {
-        nfo(&bytes, &mut tags, title, false)?;
+        ids.extend(nfo(&bytes, &mut tags, title, false)?);
     }
     if let Some(bytes) = inputs.sidecar {
         let mut value: Override =
@@ -648,7 +708,7 @@ pub(super) async fn load(
         }
         tags.season.get_or_insert(1);
     }
-    Ok((tags, markers, episodes, themes, inputs.revision))
+    Ok((tags, markers, episodes, themes, ids, inputs.revision))
 }
 
 pub(super) fn chapter(

@@ -100,6 +100,18 @@ use uuid::Uuid;
 const SEASON_NOT_FOUND_PREFIX: &str = "season_not_found";
 const EPISODE_NOT_FOUND_PREFIX: &str = "episode_not_found";
 
+// Numeric addresses have no external episode id until the provider
+// resolves them. Verify the full reply before reducing numbers to u16.
+fn episode_answer_matches(
+    (season, episode, id): (u16, u16, Option<u64>),
+    (returned_season, returned_episode, returned_id): (u64, u64, u64),
+) -> bool {
+    returned_id > 0
+        && returned_season == u64::from(season)
+        && returned_episode == u64::from(episode)
+        && id.is_none_or(|value| value == returned_id)
+}
+
 pub struct TmdbMetadataActor {
     media_refs: Arc<dyn MediaReferencesRepository>,
     media_files_write: Arc<dyn MediaFilesWritePort>,
@@ -2421,6 +2433,9 @@ impl TmdbMetadataActor {
                     "Failed to fetch movie details: {e}"
                 ))
             })?;
+        if tmdb_id == 0 || tmdb_details.inner.id != tmdb_id {
+            return Err(MediaError::Conflict("media_identity_conflict".into()));
+        }
 
         let (
             release_dates_res,
@@ -3160,6 +3175,9 @@ impl TmdbMetadataActor {
                     "Failed to fetch series details: {e}"
                 ))
             })?;
+        if tmdb_id == 0 || details.inner.id != tmdb_id {
+            return Err(MediaError::Conflict("media_identity_conflict".into()));
+        }
 
         let mut metadata_coverage = Vec::new();
         Self::mark_coverage(
@@ -3610,12 +3628,18 @@ impl TmdbMetadataActor {
         season_number: u16,
         season_details: TmdbSeason,
     ) -> Result<SeasonReference> {
+        if season_details.inner.id == 0
+            || season_details.inner.season_number != u64::from(season_number)
+        {
+            return Err(MediaError::Conflict(
+                "episode_identity_conflict".into(),
+            ));
+        }
         let key = CatalogKey::Season {
             series: series_ref.id,
             number: season_number,
         };
         let season_id = SeasonID(self.media_refs.id_for(key).await?);
-
         let poster_path = season_details.inner.poster_path.clone();
         let primary_poster_iid = if let Some(path) = poster_path
             .as_deref()
@@ -3799,8 +3823,18 @@ impl TmdbMetadataActor {
                 .await
             {
                 Ok(details) => {
-                    if expected_tmdb_id.is_some_and(|id| id != details.inner.id)
-                    {
+                    if !episode_answer_matches(
+                        (
+                            season_ref.season_number.value(),
+                            info.episode_number,
+                            expected_tmdb_id,
+                        ),
+                        (
+                            details.inner.season_number,
+                            details.inner.episode_number,
+                            details.inner.id,
+                        ),
+                    ) {
                         return Err(MediaError::Conflict(
                             "episode_identity_conflict".into(),
                         ));
@@ -3832,7 +3866,10 @@ impl TmdbMetadataActor {
             &["title", "overview", "episode_dates", "runtime", "ratings"],
             "episode",
         );
-        if expected_tmdb_id != Some(0)
+        // A locally approved series has no provider series id. A local
+        // special under a provider series has no provider episode id.
+        if series_ref.tmdb_id != 0
+            && details.id != 0
             && let Ok(credits) = self
                 .tmdb
                 .get_episode_credits(

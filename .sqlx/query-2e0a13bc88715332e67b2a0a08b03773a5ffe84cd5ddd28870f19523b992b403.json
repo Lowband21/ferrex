@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.entry AS \"entry!\",\n                  concat_ws(' · ', s.ord+$3::integer-1, e.title,\n                      coalesce(nullif(n.notes#>>'{music,artists,0}',''),\n                               nullif(n.notes#>>'{music,album_artists,0}',''))) AS \"title!\"\n                 FROM ferrex.catalog_playlist_runs r\n                 CROSS JOIN LATERAL unnest(coalesce(r.entries[$3:$4],r.tracks[$3:$4]),r.tracks[$3:$4]) WITH ORDINALITY s(entry,item,ord)\n                 JOIN ferrex.catalog_entries e ON e.id=s.item AND e.library_id=$1\n                LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=e.library_id AND n.item_id=e.id\n                 WHERE r.occurrence=$2 AND e.available AND e.kind='music.recording'\n                ORDER BY s.ord",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "2e0a13bc88715332e67b2a0a08b03773a5ffe84cd5ddd28870f19523b992b403"
+}

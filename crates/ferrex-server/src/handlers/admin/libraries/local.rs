@@ -73,7 +73,13 @@ pub(super) async fn add(
     };
     let library = repository(state)
         .by(author.clone())
-        .register_with_schedule(corpus, base, &request, schedule(wanted))
+        .register_with_schedule(
+            corpus,
+            base,
+            &request,
+            schedule(wanted),
+            wanted.lookup,
+        )
         .await?;
     let current = state
         .unit_of_work()
@@ -102,7 +108,17 @@ pub(super) async fn change(
         .await?
         .filter(|one| one.family == family)
         .ok_or_else(|| AppError::not_found("There is no such library"))?;
+    let effective = crate::handlers::admin::review::lookup_choice(
+        state,
+        id,
+        was.anime_lookup,
+    );
     if let Some(seen) = &wanted.seen {
+        if seen.lookup.is_some_and(|seen| seen != effective) {
+            return Err(AppError::conflict(
+                "The metadata settings changed. Refresh the library before saving.",
+            ));
+        }
         was.name.clone_from(&seen.name);
         was.paths.clone_from(&seen.folders);
         was.watch = seen.watches;
@@ -116,6 +132,10 @@ pub(super) async fn change(
     let (base, roots) =
         source.relative(&wanted.folders).map_err(unavailable)?;
     let mut now = LibrarySetup {
+        anime_lookup: wanted
+            .lookup
+            .filter(|v| *v != effective)
+            .or(was.anime_lookup),
         name: wanted.name.trim().into(),
         paths: Vec::new(),
         watch: wanted.watches,

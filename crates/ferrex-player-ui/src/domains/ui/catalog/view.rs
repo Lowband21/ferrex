@@ -429,15 +429,30 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
     }
     if s.lists.visible {
         buttons.push(Control::new("back", "Back", Action::Back));
+        if s.lists.picked.is_some() {
+            return buttons;
+        }
         if let Some(list) = &s.lists.selected {
             buttons.push(
                 Control::new(
                     "play-list",
-                    "Play all",
+                    if list
+                        .access
+                        .as_ref()
+                        .is_some_and(|a| a.visibility == "private")
+                    {
+                        "Play on my devices"
+                    } else if list.supports_group() {
+                        "Play together"
+                    } else {
+                        "Play all"
+                    },
                     Action::Lists(ListInput::Play(None)),
                 )
                 .primary(
-                    playback::supported(state) && playback::can_start(state),
+                    playback::supported(state)
+                        && (playback::can_start(state)
+                            || list.supports_group() && minimized(state)),
                 ),
             );
             if s.controls.offline_days > 0
@@ -449,7 +464,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     Action::Download,
                 ));
             }
-            if !list.imported && !state.interface_mode.is_tenfoot() {
+            if list.editable() && !state.interface_mode.is_tenfoot() {
                 buttons.push(Control::new(
                     "rename",
                     "Rename",
@@ -1431,6 +1446,13 @@ fn list_key(index: usize) -> crate::common::focus::SemanticFocusKey {
 }
 
 fn list_rows(s: &Surface) -> Vec<(String, ListInput)> {
+    if s.lists.picked.is_some() {
+        return vec![
+            ("Join".into(), ListInput::Play(None)),
+            ("Play on my own".into(), ListInput::Solo),
+            ("Cancel".into(), ListInput::Back),
+        ];
+    }
     let Some(page) = &s.lists.page else {
         return Vec::new();
     };
@@ -1460,14 +1482,26 @@ fn list_rows(s: &Surface) -> Vec<(String, ListInput)> {
             .iter()
             .enumerate()
             .map(|(i, list)| {
-                let label = if list.rule.is_some() {
+                let label = if list.rule.is_some()
+                    || list.access.as_ref().is_some_and(|a| a.smart)
+                {
                     " · Smart"
                 } else if list.imported {
                     " · Imported"
                 } else {
                     ""
                 };
-                (format!("{}{label}", list.name), ListInput::Open(i))
+                let audience = list.access.as_ref().map_or("", |a| {
+                    match a.visibility.as_str() {
+                        "public" => " · Public",
+                        "shared" => " · Shared",
+                        _ => "",
+                    }
+                });
+                (
+                    format!("{}{label}{audience}", list.name),
+                    ListInput::Open(i),
+                )
             })
             .collect()
     }
@@ -1509,7 +1543,53 @@ fn list_panel<'a>(state: &'a State, s: &'a Surface) -> Element<'a, UiMessage> {
     let heading = list.map_or("Playlists", |l| &l.name);
     let mut body =
         column![text(heading).size(26.0 * scale)].spacing(10.0 * scale);
-    if !tv && list.is_none_or(|l| !l.imported) {
+    let choice = s
+        .lists
+        .picked
+        .and_then(|i| s.lists.page.as_ref()?.entries.get(i));
+    if let Some(picked) = choice {
+        body=body.push(caption(picked.title.title.clone()))
+            .push(caption("Join at the group’s current track, or start here on this device. Joining won’t change what others hear."));
+    } else if let Some(list) = list
+        && let Some(access) = list.access.as_ref()
+    {
+        use ferrex_player_api::sharing::SharingVisibility;
+        let visibility = match access.visibility.as_str() {
+            "public" => SharingVisibility::Public,
+            "shared" => SharingVisibility::Shared,
+            _ => SharingVisibility::Private,
+        };
+        if let Some(target) = super::sharing_playlist(state) {
+            body = body.push(crate::domains::ui::sharing::entry(
+                state,
+                target,
+                &list.name,
+                Some(visibility),
+                !s.busy,
+            ));
+        }
+        if access.smart {
+            body=body.push(caption(if access.owner{
+                "Sharing uses your current filters at each group start. The changing track list can reveal what you listen to."
+            }else{"The owner’s filters set the order when the group starts."}));
+        }
+        {
+            let mode = if access.visibility == "private" {
+                "My devices"
+            } else if access.shared_progress {
+                "Shared controls"
+            } else {
+                "First listener controls playback"
+            };
+            let history = if access.record_listens {
+                "Library history"
+            } else {
+                "Independent history"
+            };
+            body = body.push(caption(format!("{mode} · {history}")));
+        }
+    }
+    if choice.is_none() && !tv && list.is_none_or(|l| l.editable()) {
         body = body.push(
             text_input("Playlist name", &s.lists.name)
                 .on_input(move |value| {
@@ -1555,7 +1635,9 @@ fn list_panel<'a>(state: &'a State, s: &'a Surface) -> Element<'a, UiMessage> {
     let mut rows = column![].spacing(4.0 * scale);
     let contents = list_rows(s);
     if contents.is_empty() && !s.busy {
-        rows = rows.push(caption(if list.is_some() {
+        rows = rows.push(caption(if list.is_some_and(|p|p.supports_group()){
+            "The saved list is empty. You can still join a group in progress."
+        }else if list.is_some() {
             "This playlist is empty."
         } else {
             "No saved playlists yet."
@@ -1565,9 +1647,9 @@ fn list_panel<'a>(state: &'a State, s: &'a Surface) -> Element<'a, UiMessage> {
         let cell = list_button(s, scale, i, name, Action::Lists(input));
         let mut line =
             row![container(cell).width(Length::Fill)].spacing(10.0 * scale);
-        if !tv && !s.busy {
+        if choice.is_none() && !tv && !s.busy {
             if let Some(l) = list {
-                if !l.imported && l.rule.is_none() {
+                if l.editable() && l.rule.is_none() {
                     if i > 0 {
                         line = line.push(button("Move up").on_press(
                             s.click(Action::Lists(ListInput::Earlier(i))),
@@ -1582,7 +1664,7 @@ fn list_panel<'a>(state: &'a State, s: &'a Surface) -> Element<'a, UiMessage> {
                     .page
                     .as_ref()
                     .and_then(|v| v.lists.get(i))
-                    .is_some_and(|l| l.rule.is_none() && !l.imported)
+                    .is_some_and(|l| l.rule.is_none() && l.editable())
             {
                 line = line.push(
                     button("Add")

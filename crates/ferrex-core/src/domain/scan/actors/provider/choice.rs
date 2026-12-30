@@ -25,6 +25,9 @@ use crate::{
     infra::media::providers::ProviderError,
 };
 
+mod verified;
+pub(super) use verified::anime_title;
+
 /// So many titles are kept for people to choose from.
 pub(super) const MOST_CANDIDATES: usize = 8;
 /// Looking for other names takes a request for each title.

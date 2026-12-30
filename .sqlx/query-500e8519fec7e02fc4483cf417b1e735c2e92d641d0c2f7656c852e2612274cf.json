@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_provider_images a SET requested_at=clock_timestamp()\n              FROM ferrex.libraries l WHERE l.id=$1 AND l.library_type='mixed_video' AND l.enabled\n               AND l.anime_lookup IN ('review_artwork','automatic_artwork')\n               AND a.library_id=l.id AND a.subject=$2 AND a.tmdb=$3 AND a.slot=$4 AND a.path_key=$5\n              RETURNING a.picture",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "picture",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "500e8519fec7e02fc4483cf417b1e735c2e92d641d0c2f7656c852e2612274cf"
+}

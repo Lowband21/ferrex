@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_leases SET expires_at=clock_timestamp()\n         WHERE playlist_station=$1 AND NOT(account_id=ANY($2::uuid[])) AND expires_at>clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ae3d090ece9cf2c71d1d3f24da0e1d7395e860475bffb9d5064b21a5fe37cbb"
+}

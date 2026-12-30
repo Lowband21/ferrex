@@ -457,6 +457,7 @@ fn wanted(name: &str, folder: &Path) -> Wanted {
         on: true,
         watches: false,
         anime: None,
+        lookup: None,
         regular: false,
         every_minutes: 60,
         seen: None,

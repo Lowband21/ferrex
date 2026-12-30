@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH choices AS NOT MATERIALIZED (\n             SELECT p.id AS entry, p.item_id, p.position::bigint AS priority, '' AS name\n               FROM ferrex.catalog_playlist_entries p\n              WHERE $4::text IS NULL AND p.library_id=$1 AND p.playlist_id=$2\n             UNION ALL\n             SELECT m.item,m.item,m.priority,m.label\n               FROM ferrex.playlist_rule_matches($1,$3,$4,$5,$6,$7,$8,$11) m\n              WHERE $4::text IS NOT NULL\n           ), selection AS (\n             SELECT c.* FROM choices c WHERE $9::uuid IS NULL OR\n               (c.priority,c.name,c.entry) > (SELECT priority,name,entry FROM choices WHERE entry=$9)\n              ORDER BY c.priority,c.name,c.entry LIMIT $10\n           )\n           SELECT s.entry AS \"entry!\", e.id AS \"id!\", e.kind AS \"kind!\", e.title AS \"title!\",\n                  e.revision AS \"revision!\", e.available AS \"available!\", a.revision AS \"cover_revision?\"\n             FROM selection s\n             JOIN ferrex.catalog_entries e ON e.library_id=$1 AND e.id=s.item_id\n             LEFT JOIN ferrex.catalog_artwork a ON a.library_id=e.library_id AND a.item_id=e.id AND a.slot='cover'\n            ORDER BY s.priority,s.name,s.entry",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "cover_revision?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int2",
+        "Bool",
+        "Bool",
+        "Uuid",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "c36a63190fdefdbbf176428deddf041d6e1b7d66c3f09ca766e5b2836f30904b"
+}

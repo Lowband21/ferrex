@@ -32,6 +32,7 @@ mod companion_start;
 mod cut_frame;
 mod film;
 mod gapless;
+mod meter;
 #[cfg(feature = "mpv")]
 pub(crate) mod silent_preparation;
 
@@ -157,6 +158,7 @@ enum PendingAction {
     Seek,
     SeekPosition(MpvRequestId),
     PositionSample(std::time::Instant),
+    Spectrum,
     Control(&'static str),
     CompanionPause,
     CompanionControl,
@@ -323,6 +325,7 @@ pub(crate) struct MpvPlaybackAdapter {
     pending: HashMap<MpvRequestId, PendingAction>,
     cut: cut_frame::CutFrames,
     gapless: gapless::Handoff,
+    meter: Option<meter::Meter>,
     companion_outstanding: HashSet<MpvRequestId>,
     companion_seek_requests: HashSet<MpvRequestId>,
     companion_retired_requests: HashSet<MpvRequestId>,
@@ -756,6 +759,7 @@ impl MpvPlaybackAdapter {
             pending: HashMap::new(),
             cut: Default::default(),
             gapless: Default::default(),
+            meter: None,
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),
@@ -1602,6 +1606,7 @@ impl MpvPlaybackAdapter {
         self.automatic_file_loaded = None;
         let command =
             build_load_command_with_preferences(source, start, preferences)?;
+        self.meter = meter::layout(source).map(|_| meter::Meter::default());
         let before = self.playing.take();
         self.playing = film::Playing::new(source, start, before);
         self.mapper.reset_for_load();
@@ -1779,6 +1784,12 @@ impl MpvPlaybackAdapter {
                     return;
                 }
                 let action = self.pending.remove(&reply.id);
+                if action == Some(PendingAction::Spectrum) {
+                    if let Some(meter) = self.meter.as_mut() {
+                        meter.update(&reply);
+                    }
+                    return;
+                }
                 if let Some(PendingAction::AppendRecording(ticket)) = action {
                     self.gapless.reply(
                         ticket,
@@ -1865,6 +1876,7 @@ impl MpvPlaybackAdapter {
                             Some(PendingAction::PositionSample(_)) => {
                                 "sample position"
                             }
+                            Some(PendingAction::Spectrum) => "sample spectrum",
                             Some(PendingAction::Stop) => "stop",
                             Some(PendingAction::Seek) => "seek",
                             Some(PendingAction::SeekPosition(_)) => {
@@ -1949,6 +1961,16 @@ impl MpvPlaybackAdapter {
             }
             other => {
                 self.cut.follow(&other);
+                if matches!(
+                    &other,
+                    MpvEvent::StartFile { .. }
+                        | MpvEvent::Seek
+                        | MpvEvent::EndFile(_)
+                        | MpvEvent::Shutdown
+                ) && let Some(meter) = self.meter.as_mut()
+                {
+                    meter.reset();
+                }
                 if matches!(&other, MpvEvent::Seek) {
                     // Loading a saved offset can emit Seek after FileLoaded.
                     // It changes position, not the source whose load/query
@@ -3325,9 +3347,12 @@ fn build_load_command_with_preferences(
             let end = (clock.frames as f64 + 0.5) / f64::from(clock.rate);
             options.push(("end".into(), MpvNode::String(format!("{end:.12}"))));
         }
-        // A single decoder clock drives both outputs. The visual branch
-        // never feeds the audio sink and receives no user-supplied filter.
-        if let Some([red, green, blue]) = source.spectrum {
+        let bands = meter::layout(source);
+        if let Some([red, green, blue]) =
+            source.spectrum.filter(|_| bands.is_none())
+        {
+            // Preserve the source layout for surround and unknown audio.
+            // The video graph can render these but cannot run gaplessly.
             // FFmpeg draws a channel without a color of its own in white.
             let bars =
                 vec![format!("0x{red:02X}{green:02X}{blue:02X}"); 8].join("|");
@@ -3336,6 +3361,10 @@ fn build_load_command_with_preferences(
             );
             options.push(("lavfi-complex".into(), MpvNode::String(graph)));
         } else {
+            if let Some(layout) = bands {
+                options
+                    .push(("af".into(), MpvNode::String(meter::graph(layout))));
+            }
             options.push(("vid".into(), MpvNode::String("no".into())));
             options
                 .push(("gapless-audio".into(), MpvNode::String("weak".into())));

@@ -19,6 +19,7 @@ final class WatchPartyTests: XCTestCase {
         var devices = false
         var channels = false
         var privateChannel = false
+        var playlists = false
         var frames: [ClientFrame] = []
         var playing = false
         private(set) var lastPing: UInt64?
@@ -33,18 +34,21 @@ final class WatchPartyTests: XCTestCase {
             switch frame {
             case .hello(let hello):
                 XCTAssertFalse(hello.state.acceptsRemoteStart)
-                XCTAssertEqual(hello.partyVersion, 6)
+                XCTAssertEqual(hello.partyVersion, 7)
                 XCTAssertNil(hello.state.session)
                 let key = CorpusSession.identity()
                 try respond(["Welcome": ["you": ["account_id": key.account, "client_device_id": key.deviceID.uuidString],
-                                         "boot_id": boot, "party_version": privateChannel ? 6 : (channels ? 5 : (devices ? 3 : (continuous ? 2 : 1))), "server_us": 1_000_000]])
+                                         "boot_id": boot, "party_version": playlists ? 7 : privateChannel ? 6 : (channels ? 5 : (devices ? 3 : (continuous ? 2 : 1))), "server_us": 1_000_000]])
             case .ping(let sent, _):
                 try respond(["Pong": ["c0": sent, "s1": sent, "s2": sent]])
                 lastPing = sent
             case .intent(let request, .party(.watching(_, _, true))):
                 try respond(["Party": ["Watching": ["request": request]]])
             case .intent(let request, .party(.watchChannel(let channel, let alone))):
-                if alone {
+                if playlists && !alone {
+                    let value = playlistState(1, station: channel)
+                    try respond(["Party": ["Joined": ["request": request, "snapshot": value]]])
+                } else if alone {
                     try respond(["Party": ["ChannelReady": ["request": request, "channel": channel, "publish": false, "idle": true] as [String: Any]]])
                 } else {
                     let value = channelState(1, channel: channel, occurrence: 72)
@@ -78,6 +82,20 @@ final class WatchPartyTests: XCTestCase {
             var value = snapshot(revision, shared: privateChannel)
             let link: [String: Any] = ["channel": channel, "previous": false, "next": privateChannel, "next_turn": privateChannel]
             value["programme"] = ["occurrence": LibraryFixtures.id(occurrence), "channel": "Late show", "live": link,
+                                  "queue": [], "queue_revision": 1, "blocked": false] as [String: Any]
+            return value
+        }
+
+        func playlistState(_ revision: Int, station: String) -> [String: Any] {
+            var value = snapshot(revision, shared: true)
+            value["media"] = ["item": PlayerHarness.item, "file": "00000000-0000-5000-8000-000000000052",
+                              "episode": false, "title": "Audio check", "duration_us": 60_000_000] as [String: Any]
+            let playlist: [String: Any] = [
+                "library": LibraryFixtures.id(81), "entry": LibraryFixtures.id(82),
+                "rendition": LibraryFixtures.id(83), "individual": false, "record_listens": true
+            ]
+            let link: [String: Any] = ["channel": station, "previous": false, "next": true, "playlist": playlist]
+            value["programme"] = ["occurrence": LibraryFixtures.id(72), "channel": "Playback checks", "live": link,
                                   "queue": [], "queue_revision": 1, "blocked": false] as [String: Any]
             return value
         }
@@ -392,6 +410,63 @@ final class WatchPartyTests: XCTestCase {
         try await playerEventually { player.owner.plays.count == 2 && party.controlling }
         XCTAssertEqual(player.owner.plays.last?.channelOccurrence, UUID(uuidString: LibraryFixtures.id(73)))
         XCTAssertNil(player.controller.cut.stage)
+    }
+
+    @MainActor
+    func testPlaylistTrackChangeRequiresTheCurrentConfirmation() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.playlists = true
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        party.catalogStore = store
+        defer {
+            party.reset()
+            withExtendedLifetime(store) {}
+        }
+        // Keep the cover transition pending. No physical output is needed
+        // to check the command that leaves the phone.
+        let station = LibraryFixtures.id(71)
+        XCTAssertFalse(party.state.available)
+        XCTAssertTrue(party.tunePlaylist(station, kbps: nil, leveling: 0))
+        XCTAssertEqual(party.connectingMusic?.label, "Joining playlist…")
+        XCTAssertFalse(party.checkingChannel)
+        party.cancelMusicCheck(UUID())
+        XCTAssertTrue(party.state.joining)
+        party.open()
+        try await playerEventually { party.canControl && !party.showing && !party.checking }
+        XCTAssertTrue(party.directsPlaylist)
+        XCTAssertFalse(party.hasQueue)
+        func steps() -> [UInt64] {
+            peer.frames.compactMap { frame in
+                if case .intent(_, .party(.channelStep(let id, let occurrence, let revision, false))) = frame {
+                    XCTAssertEqual(id, peer.room)
+                    XCTAssertEqual(occurrence, LibraryFixtures.id(72))
+                    return revision
+                }
+                return nil
+            }
+        }
+        party.channelStep(previous: false)
+        let stale = try XCTUnwrap(party.playlistDecision?.id)
+        XCTAssertTrue(steps().isEmpty)
+        try peer.respond(["Party": ["Changed": ["snapshot": peer.playlistState(2, station: station)]]])
+        try await playerEventually { party.room?.revision == 2 }
+        party.confirmTrackChange(stale)
+        XCTAssertNil(party.playlistDecision)
+        XCTAssertTrue(steps().isEmpty)
+        party.channelStep(previous: false)
+        party.back()
+        XCTAssertNil(party.playlistDecision)
+        party.channelStep(previous: false)
+        let current = try XCTUnwrap(party.playlistDecision?.id)
+        party.confirmTrackChange(stale)
+        XCTAssertEqual(party.playlistDecision?.id, current)
+        party.confirmTrackChange(current)
+        party.confirmTrackChange(current)
+        try await playerEventually { !steps().isEmpty }
+        XCTAssertEqual(steps(), [2])
+        XCTAssertTrue(player.owner.plays.isEmpty)
     }
 
     @MainActor

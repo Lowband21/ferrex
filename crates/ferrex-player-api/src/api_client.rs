@@ -3592,6 +3592,8 @@ mod tests {
         );
         let users = editor.users().await.unwrap();
         let change = SetVisibilityRequest {
+            record_listens: None,
+            music_assistant: None,
             channel_progress: None,
             visibility: SharingVisibility::Shared,
             expected_revision: 3,

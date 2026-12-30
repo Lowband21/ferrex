@@ -434,7 +434,17 @@ fn form<'a>(
             turn(Edit::Anime),
         )
     });
+    let lookups = draft.lookup_controls().into_iter().map(|setting| {
+        turned(
+            kit,
+            setting.name,
+            setting.help,
+            setting.on,
+            turn(setting.edit),
+        )
+    });
     let rules = Column::new()
+        .extend(lookups)
         .push(anime)
         .push(turned(
             kit,

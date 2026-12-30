@@ -33,6 +33,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     let offered =
         !crate::infra::demo_mode::is_demo_mode(state) && features.any();
     let mut presets = Vec::new();
+    let mut lookup = std::collections::HashMap::new();
     let mut rows = known
         .into_iter()
         .map(|one| {
@@ -65,6 +66,16 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
                 LibraryFamily::MixedVideo => Kind::Anime,
                 _ => continue,
             };
+            if kind == Kind::Anime {
+                lookup.insert(
+                    one.id.0,
+                    crate::handlers::admin::review::lookup_choice(
+                        state,
+                        one.id.0,
+                        one.anime_lookup,
+                    ),
+                );
+            }
             let source = one.source();
             rows.push((
                 one.id,
@@ -135,6 +146,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
             kind,
             on,
             watches,
+            lookup: lookup.remove(&id),
             anime: profiles
                 .as_ref()
                 .filter(|_| matches!(kind, Kind::Films | Kind::Series))
@@ -165,6 +177,9 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     Ok(Libraries {
         all,
         disks,
+        anime_lookup: offered
+            && features.anime
+            && presets.contains(&Kind::Anime),
         presets,
     })
 }

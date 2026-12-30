@@ -28,6 +28,7 @@ import com.ferrex.remote.core.Rendering
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 
 /** A single process output for admitted music. An Activity can attach UI,
  * but only this owner advances the queue, renews leases and writes progress. */
@@ -76,7 +77,7 @@ internal object MusicOutput {
     fun start(context: Context, source: CatalogBrowser, stream: CatalogStream, remote: RemoteRuntime?): Boolean {
         val app = context.applicationContext
         val host = PlaybackServiceConnection.current() ?: return false
-        if (host.activeRoute != null || !stream.current() || stream.playback.video) return false
+        if (host.activeRoute != null || !stream.current() || (stream.playback.video && stream.partyVisit == null)) return false
         if (selected() != null) return false
         if (runCatching { app.startService(Intent(app, FerrexPlaybackService::class.java)) }.getOrNull() == null) return false
         val browser = source.detachMusic(stream) ?: return false
@@ -88,6 +89,9 @@ internal object MusicOutput {
 
     suspend fun yieldForNewItem(): Boolean {
         val old = selected() ?: return true
+        if (old is MusicSession && old.leaving && old.group) {
+            return withTimeoutOrNull(8_000) { active.first { it !== old }; selected() == null } == true
+        }
         if (!old.saveBeforeReplacement() || selected() !== old) return false
         stop(old)
         return true
@@ -104,14 +108,25 @@ internal object MusicOutput {
 }
 
 internal class MusicSession(
-    context: Context, val browser: CatalogBrowser, private val remote: RemoteRuntime?,
+    context: Context, val browser: CatalogBrowser, val remote: RemoteRuntime?,
 ) : DeviceMusic {
+    val group get() = stream?.partyVisit != null
     override fun owns(input: CatalogInput) = browser.state.value.playback === input
     private val sharing = MutableStateFlow<CarLibrary?>(null)
     val car = sharing.asStateFlow()
 
+    fun listenOnDevices(): Boolean {
+        val old = stream ?: return false
+        if (!controlAllowed() || !rendered || group) return false
+        val station = old.deviceStation() ?: return false
+        val playing = player.playWhenReady
+        return remote?.party?.playQueue(station, { player.currentPosition }, playing) {
+            controlAllowed() && stream === old && old.deviceStation() == station && player.playWhenReady == playing
+        } == true
+    }
+
     fun allowCar(allowed: Boolean) {
-        if (allowed && (sharing.value != null || !controlAllowed() || stream?.playback?.video != false)) return
+        if (allowed && (group || sharing.value != null || !controlAllowed() || stream?.playback?.video != false)) return
         sharing.value?.close()
         sharing.value = if (allowed) CarLibrary(this) else null
         MusicOutput.changed?.invoke()
@@ -160,17 +175,25 @@ internal class MusicSession(
         if (!active && stream?.playback?.video == true) player.pause()
         if (active && pendingPicture && controlAllowed()) {
             pendingPicture = false
-            player.play()
+            if (!group) player.play()
         }
     }
 
     override fun canStep(previous: Boolean): Boolean {
+        if (group) return controlAllowed() && remote?.party?.canStepPlaylist(previous) == true
         val order = browser.state.value.order ?: return false
         return controlAllowed() && (order.repeat == CatalogRepeat.ALL ||
             if (previous) order.index > 0u else order.index + 1u < order.total)
     }
 
     override fun command(control: PlaybackControl): Boolean {
+        if (!controlAllowed()) return false
+        if (group && control !is PlaybackControl.Volume && control !is PlaybackControl.Muted)
+            return remote?.party?.intercept(control) == true
+        return renderer(control)
+    }
+
+    private fun renderer(control: PlaybackControl): Boolean {
         if (!controlAllowed()) return false
         when (control) {
             PlaybackControl.Next, PlaybackControl.Previous -> {
@@ -302,7 +325,10 @@ internal class MusicSession(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && rendered && current() && !leaving) {
                 stream?.finished()
-                finish(CatalogCommand.Step(automatic = true))
+                if (group) {
+                    output?.let { remote?.party?.endCatalog(it) }
+                    finish()
+                } else finish(CatalogCommand.Step(automatic = true))
             }
         }
         override fun onPlayerError(error: PlaybackException) {
@@ -332,6 +358,7 @@ internal class MusicSession(
         videoVisible = false
         pendingPicture = next.playback.video
         if (pendingPicture) expanded.value = true
+        var acquiring = false
         val route = CatalogOutput(next.playback.video, observe = {
             if (!current() || stream !== next) null else {
                 val rendering = when {
@@ -341,13 +368,20 @@ internal class MusicSession(
                 }
                 CatalogOutput.Facts(rendering, player.currentPosition, player.duration.takeIf { it > 0 }, outputVolume)
             }
-        }, play = { stream === next && command(PlaybackControl.SetPlaying(it)) },
-            seek = { stream === next && command(PlaybackControl.Seek(it)) },
+        }, play = { stream === next && renderer(PlaybackControl.SetPlaying(it)) },
+            seek = { stream === next && renderer(PlaybackControl.Seek(it)) },
             volume = { if (stream === next && controlAllowed()) {
                 outputVolume = it.coerceIn(0f, 1f)
-                player.volume = outputVolume * trim
+                player.volume = if (acquiring) 0f else outputVolume * trim
             } },
-            revoke = { if (stream === next) MusicOutput.stop(this) })
+            revoke = { if (stream === next) MusicOutput.stop(this) },
+            target = next.videoTarget(), ticket = next.partyVisit,
+            speed = { if (stream === next) player.setPlaybackSpeed(it.coerceIn(0.5f, 2f)) },
+            muted = { if (stream === next) {
+                acquiring = it
+                player.volume = if (it) 0f else outputVolume * trim
+            } },
+            finishVideo = { if (stream === next) finish() })
         if (remote?.attachCatalog(route) == false) return false
         output = route
         player.addListener(events)
@@ -363,7 +397,7 @@ internal class MusicSession(
             player.prepare()
         }
         MusicOutput.changed?.invoke()
-        if (!next.playback.video && !continuing) player.play()
+        if (!next.playback.video && !continuing && !group) player.play()
         verification = guard(next, 2_000L) {
             if (!next.confirm()) MusicOutput.stop(this)
             val previous = retired
@@ -371,7 +405,7 @@ internal class MusicSession(
         }
         recording = guard(next, 500L) {
             if (!uncertain && !leaving) {
-                prepareAhead(next)
+                if (!group) prepareAhead(next)
                 sample()
                 val now = flush
                 flush = false
@@ -399,7 +433,7 @@ internal class MusicSession(
 
     fun insert(visit: com.ferrex.presentation.core.CatalogVisit,
                rows: List<com.ferrex.connectivity.CatalogTitle>, next: Boolean): Boolean {
-        if (!controlAllowed() || browser.state.value.visit != visit) return false
+        if (group || !controlAllowed() || browser.state.value.visit != visit) return false
         cancelAhead()
         attempted = false
         val added = browser.insert(visit, rows, next)
@@ -459,6 +493,10 @@ internal class MusicSession(
     }
 
     override fun finish(step: CatalogCommand.Step?) {
+        if (group && step != null) {
+            remote?.party?.channelStep(step.previous)
+            return
+        }
         val old = stream ?: return
         if (!current() || leaving) return
         leaving = true

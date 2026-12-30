@@ -11,13 +11,16 @@ use std::{
 };
 use uuid::Uuid;
 
+mod arrivals;
 mod corrections;
 pub use corrections::ReviewInput;
 mod cues;
 mod grouping;
 mod pending;
 mod playlists;
+mod provider_art;
 mod publish;
+pub use provider_art::ProviderPicture;
 mod retag;
 mod slices;
 mod summaries;
@@ -36,6 +39,9 @@ mod tests;
 pub(crate) struct Inventory {
     pub library: LibraryId,
     pub generation: i64,
+    pub anime_lookup: AnimeLookup,
+    had_audio: bool,
+    roots: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -49,6 +55,8 @@ pub(crate) struct Previous {
     item: Option<ItemId>,
     curated: bool,
     pending: bool,
+    arrival: bool,
+    confirming: bool,
     metadata_key: Option<String>,
 }
 
@@ -87,6 +95,68 @@ pub(crate) struct Inspected {
     previous: Option<Previous>,
     result: Inspection,
     changed: bool,
+}
+
+pub(crate) struct VerifiedRelease {
+    patch: LocalCorrection,
+    by_id: bool,
+}
+
+impl Inspected {
+    pub(crate) async fn identify(
+        &self,
+        matcher: &mut dyn crate::domain::scan::catalog::AnimePass,
+    ) -> Option<std::result::Result<VerifiedRelease, TmdbIssue>> {
+        if self.result.candidate.family != LibraryFamily::MixedVideo
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|p| p.curated || p.pending || p.item.is_some())
+        {
+            return None;
+        }
+        Some(match self.result.anime_query().await {
+            Some(query) => {
+                matcher.identify(&query).await.map(|patch| VerifiedRelease {
+                    patch,
+                    by_id: query.tmdb.is_some(),
+                })
+            }
+            None => Err(TmdbIssue::Query),
+        })
+    }
+
+    pub(crate) async fn confirm(
+        &mut self,
+        tools: &crate::domain::scan::catalog::MediaTools,
+    ) -> Result<bool> {
+        if tokio::time::timeout(
+            Duration::from_secs(3),
+            self.result.verify_anime_query(),
+        )
+        .await
+        .map_err(|_| conflict())?
+        {
+            return Ok(true);
+        }
+        // A sidecar changed while the remote request was outstanding.
+        // Re-read the local proposal once, without retrying the provider.
+        // resolve also checks the original file stamp before admitting it.
+        let streams = self.result.streams.take().ok_or_else(conflict)?;
+        self.result = self
+            .result
+            .candidate
+            .clone()
+            .resolve(tools, Some(streams))
+            .await?;
+        Ok(false)
+    }
+}
+
+enum Decision {
+    Local(Option<TmdbIssue>),
+    Reviewed(ItemId, i64),
+    Verified(Box<VerifiedRelease>),
 }
 
 fn text(path: &Path) -> Result<&str> {
@@ -128,17 +198,27 @@ impl PostgresCatalogRepository {
             .iter()
             .map(|p| text(p).map(str::to_owned))
             .collect::<Result<_>>()?;
-        let generation=sqlx::query_scalar!(
+        let run=sqlx::query!(
             r#"INSERT INTO ferrex.catalog_scans AS s(library_id,generation)
                SELECT id,1 FROM ferrex.libraries WHERE id=$1 AND library_type=$2 AND paths=$3 AND enabled
                ON CONFLICT(library_id) DO UPDATE SET generation=s.generation+1,
                    started_at=clock_timestamp(),completed_at=NULL
-               RETURNING generation AS "generation!""#,
+               RETURNING generation AS "generation!",
+                   (SELECT l.anime_lookup FROM ferrex.libraries l WHERE l.id=$1) AS "choice?",
+                  EXISTS(SELECT FROM ferrex.catalog_assets a WHERE a.library_id=$1 AND a.content='audio'
+                    AND a.probe_version=2 AND a.probe_notes ? 'audio_digest') AS "had_audio!""#,
             source.id.0,source.family.code(),&paths
         ).fetch_optional(&self.pool).await?.ok_or_else(missing)?;
         Ok(Inventory {
             library: source.id,
-            generation,
+            generation: run.generation,
+            had_audio: run.had_audio,
+            roots: paths,
+            anime_lookup: run
+                .choice
+                .as_deref()
+                .and_then(AnimeLookup::from_code)
+                .unwrap_or_default(),
         })
     }
 
@@ -167,6 +247,9 @@ impl PostgresCatalogRepository {
                       a.content,a.media_type,a.duration_ms,a.audio_codec,a.video_codec,a.available,
                       a.embedded_title,a.embedded_artist,a.embedded_album,a.attached_picture,a.probe_version,a.probe_notes,a.issue,
                       b.item_id AS "item?",b.metadata_key AS "metadata_key?",
+                CASE WHEN a.issue='audio_arrival' THEN EXISTS(SELECT FROM ferrex.catalog_audio_arrivals m
+                   WHERE m.library_id=a.library_id AND m.asset_id=a.id AND m.decision IS NOT NULL)
+                   ELSE false END AS "confirming!",
                       (b.item_id IS NULL AND EXISTS(
                         SELECT FROM ferrex.catalog_parts p WHERE p.library_id=a.library_id AND p.asset_id=a.id
                       )) AS "curated!"
@@ -187,13 +270,25 @@ impl PostgresCatalogRepository {
         if row.root_path != root || row.relative_path != relative {
             // A copy or hard link is an independent item. Reuse an identity
             // only if the old location is verifiably gone on a mounted root.
+            // A volume change can preserve (or reuse) a file key. Never
+            // inspect a previous location outside this inventory. For
+            // recordings in different roots, wait for the complete walk
+            // so a temporarily empty mount cannot prove a move.
+            if row.root_path != root
+                && (!run.roots.contains(&row.root_path)
+                    || candidate.family == LibraryFamily::Music
+                        && row.content.as_deref() == Some("audio"))
+            {
+                return Ok(None);
+            }
             let prior_root = Path::new(&row.root_path);
             let may_be_retagged = candidate.family == LibraryFamily::Music
                 && row.item.is_some()
                 && !row.curated
                 && row.probe_version == 2
                 && row.content.as_deref() == Some("audio");
-            if rows.next().is_some()
+            if row.issue.as_deref() == Some("audio_arrival")
+                || rows.next().is_some()
                 || (candidate.observed != observed && !may_be_retagged)
                 || !tokio::fs::metadata(prior_root)
                     .await
@@ -231,6 +326,8 @@ impl PostgresCatalogRepository {
             facts,
             available: row.available,
             curated: row.curated,
+            confirming: row.confirming,
+            arrival: row.issue.as_deref() == Some("audio_arrival"),
             pending: row.issue.as_deref() == Some("replacement_pending"),
             item: row.item.map(ItemId),
             metadata_key: row.metadata_key,
@@ -254,7 +351,7 @@ impl PostgresCatalogRepository {
         // if its stamp matches the retained, unavailable original.
         let recheck = candidate.family == LibraryFamily::Music
             && previous.as_ref().is_some_and(|p| {
-                (notified || p.pending || moved)
+                (notified || p.pending || moved || p.confirming)
                     && p.facts
                         .as_ref()
                         .is_some_and(|f| f.content == Content::Audio)
@@ -292,27 +389,66 @@ impl PostgresCatalogRepository {
         run: &Inventory,
         inspection: Inspected,
         report: &mut ScanReport,
+        verified: Option<std::result::Result<VerifiedRelease, TmdbIssue>>,
+    ) -> Result<()> {
+        let tx = self.current_scan(run).await?;
+        self.admit_on(tx, run, inspection, report, verified, false)
+            .await
+    }
+
+    async fn admit_on(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        run: &Inventory,
+        inspection: Inspected,
+        report: &mut ScanReport,
+        verified: Option<std::result::Result<VerifiedRelease, TmdbIssue>>,
+        resolved: bool,
     ) -> Result<()> {
         let Inspected {
             mut previous,
             result,
             changed,
         } = inspection;
-        let mut tx = self.current_scan(run).await?;
         let library = run.library.0;
         let candidate = &result.candidate;
         let stamp = &candidate.observed;
         let root = text(&candidate.root)?;
         let relative = text(&candidate.relative)?;
         let asset = previous.as_ref().map_or_else(AssetId::generate, |p| p.id);
-        report.inspected += 1;
+        if !resolved {
+            report.inspected += 1;
+        }
+        let stage = !resolved
+            && run.had_audio
+            && candidate.family == LibraryFamily::Music
+            && previous
+                .as_ref()
+                .is_none_or(|p| p.item.is_none() && !p.curated)
+            && Self::possible_move(&mut tx, run, &result).await?;
         let retag = if let Some(prior) = &previous
             && candidate.family == LibraryFamily::Music
             && !prior.curated
             && prior.item.is_some()
             && (prior.pending || changed)
         {
-            Self::retag(&mut tx, run, prior, &result).await?
+            if resolved {
+                // A reviewed recording may deliberately change catalog IDs.
+                // It still has to be the same audio on the same time base.
+                if prior.pending
+                    || !prior.moved_recording(candidate)
+                    || !prior
+                        .facts
+                        .as_ref()
+                        .zip(result.streams.as_ref())
+                        .is_some_and(|(a, b)| a.same_audio(b))
+                {
+                    return Err(conflict());
+                }
+                true
+            } else {
+                Self::retag(&mut tx, run, prior, &result).await?
+            }
         } else {
             false
         };
@@ -329,7 +465,7 @@ impl PostgresCatalogRepository {
             if !retag && (prior.curated || prior.item.is_some()) && changed {
                 // Never give the replacement bytes the original's history.
                 sqlx::query!("UPDATE ferrex.catalog_assets SET issue='replacement_pending',
-                      seen_generation=$3,available=false WHERE library_id=$1 AND id=$2",
+                      seen_generation=$3,available=false,missing_since=NULL WHERE library_id=$1 AND id=$2",
                       library,asset.0,run.generation).execute(&mut *tx).await?;
                 if prior.available {
                     Self::invalidate_assets(&mut tx, library, &[asset.0])
@@ -351,6 +487,7 @@ impl PostgresCatalogRepository {
         }
         let facts = result.streams.as_ref();
         let issue = match (&result.item, facts) {
+            _ if stage => Some("audio_arrival"),
             (None, None) => Some("probe_failed"),
             (None, Some(_)) => Some("family_mismatch"),
             (Some(item), _) if item.metadata_invalid => {
@@ -366,7 +503,7 @@ impl PostgresCatalogRepository {
             }
             _ => None,
         };
-        let ready = result.item.is_some();
+        let ready = result.item.is_some() && !stage;
         let notes = match facts {
             Some(f)
                 if matches!(
@@ -400,6 +537,20 @@ impl PostgresCatalogRepository {
             facts.and_then(|f|f.attached_picture).and_then(|n|i32::try_from(n).ok()),
             ready,issue,run.generation,changed,notes
         ).execute(&mut *tx).await?;
+        if stage {
+            let input = serde_json::to_value(candidate)?;
+            sqlx::query!("INSERT INTO ferrex.catalog_audio_arrivals AS m(library_id,asset_id,candidate)
+                VALUES($1,$2,$3) ON CONFLICT(library_id,asset_id) DO UPDATE SET
+                candidate=excluded.candidate,revision=m.revision+1,evidence_key=NULL,preview=NULL,decision=NULL,decision_generation=NULL
+                WHERE m.candidate IS DISTINCT FROM excluded.candidate",
+                library,asset.0,input).execute(&mut *tx).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        if previous.is_some_and(|p| p.arrival) {
+            sqlx::query!("DELETE FROM ferrex.catalog_audio_arrivals WHERE library_id=$1 AND asset_id=$2",
+                library,asset.0).execute(&mut *tx).await?;
+        }
         if let Some(prior) = previous.filter(|p| p.curated) {
             // A curator detached the single-file import. Continue tracking
             // the bytes for every existing use without inventing a new work.
@@ -422,7 +573,11 @@ impl PostgresCatalogRepository {
                 content,
                 item,
                 previous,
-                None,
+                match verified {
+                    Some(Ok(patch)) => Decision::Verified(Box::new(patch)),
+                    Some(Err(issue)) => Decision::Local(Some(issue)),
+                    None => Decision::Local(None),
+                },
             )
             .await?
             {
@@ -484,6 +639,20 @@ impl PostgresCatalogRepository {
         let mut tx = self.current_scan(run).await?;
         let library = run.library.0;
         if full {
+            // A vanished proposal carries no public identity. Retire it
+            // after the same grace interval and discard its old decision.
+            sqlx::query!("WITH absent AS (
+                    UPDATE ferrex.catalog_assets SET missing_since=clock_timestamp()
+                    WHERE library_id=$1 AND seen_generation<$2 AND issue='audio_arrival'
+                    AND missing_since IS NULL RETURNING library_id,id
+                ) UPDATE ferrex.catalog_audio_arrivals m SET revision=m.revision+1,decision=NULL,decision_generation=NULL
+                    FROM absent a WHERE m.library_id=a.library_id AND m.asset_id=a.id",
+                library,run.generation).execute(&mut *tx).await?;
+            sqlx::query!("DELETE FROM ferrex.catalog_assets a WHERE a.library_id=$1 AND a.seen_generation<$2
+                AND a.issue='audio_arrival' AND NOT a.available
+                AND a.missing_since<=clock_timestamp()-make_interval(secs=>$3)
+                AND NOT EXISTS(SELECT FROM ferrex.catalog_parts p WHERE p.library_id=a.library_id AND p.asset_id=a.id)",
+                library,run.generation,grace.as_secs_f64()).execute(&mut *tx).await?;
             sqlx::query!(
                 "UPDATE ferrex.catalog_playlists SET missing_since=clock_timestamp()
                    WHERE library_id=$1 AND source_key IS NOT NULL AND seen_generation<$2 AND missing_since IS NULL",
@@ -495,7 +664,8 @@ impl PostgresCatalogRepository {
                 library, run.generation, grace.as_secs_f64()
             ).execute(&mut *tx).await?;
             sqlx::query!("UPDATE ferrex.catalog_assets SET missing_since=clock_timestamp()
-                WHERE library_id=$1 AND available AND seen_generation>0 AND seen_generation<$2 AND missing_since IS NULL",
+                WHERE library_id=$1 AND seen_generation>0 AND seen_generation<$2 AND missing_since IS NULL
+                  AND (available OR id IN(SELECT id FROM ferrex.catalog_anime_repairs WHERE library_id=$1))",
                 library,run.generation).execute(&mut *tx).await?;
             let gone=sqlx::query_scalar!(
                 "UPDATE ferrex.catalog_assets SET available=false,issue='missing'

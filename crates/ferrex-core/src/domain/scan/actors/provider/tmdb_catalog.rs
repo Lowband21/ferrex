@@ -36,6 +36,10 @@ struct Details {
     #[serde(default)]
     created_by: Vec<Person>,
     #[serde(default)]
+    genres: Vec<Person>,
+    #[serde(default)]
+    production_companies: Vec<Person>,
+    #[serde(default)]
     credits: Credits,
     #[serde(default)]
     alternative_titles: OtherTitles,
@@ -58,6 +62,8 @@ struct Person {
 
 #[derive(Default, Deserialize)]
 struct Credits {
+    #[serde(default)]
+    cast: Vec<Person>,
     #[serde(default)]
     crew: Vec<Person>,
 }
@@ -139,6 +145,18 @@ impl TmdbApiProvider {
         subject: Subject,
         tmdb_id: u64,
     ) -> Result<(About, Option<String>), ProviderError> {
+        self.review_entry(subject, tmdb_id)
+            .await
+            .map(|(about, overview, _)| (about, overview))
+    }
+
+    /// Only an explicit attachment needs to persist the full release date.
+    pub async fn review_entry(
+        &self,
+        subject: Subject,
+        tmdb_id: u64,
+    ) -> Result<(About, Option<String>, Option<chrono::NaiveDate>), ProviderError>
+    {
         let (path, also) = match subject {
             Subject::Film => {
                 ("movie", "alternative_titles,translations,credits")
@@ -153,7 +171,10 @@ impl TmdbApiProvider {
             ));
         }
         let overview = found.overview.take();
-        Ok((found.into(), overview))
+        let date = found.release_date.as_deref().and_then(|s| {
+            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+        });
+        Ok((found.into(), overview, date))
     }
 }
 
@@ -170,14 +191,18 @@ impl Catalog for TmdbApiProvider {
             Subject::Film => {
                 let page = self.search_movies(name, year, None, region).await?;
                 Found {
-                    more: page.total_pages > 1,
+                    more: page.total_pages != 1
+                        || page.page != 1
+                        || page.total_results != page.results.len() as u64,
                     titles: page.results.into_iter().map(Title::from).collect(),
                 }
             }
             Subject::Series => {
                 let page = self.search_series(name, year, None, region).await?;
                 Found {
-                    more: page.total_pages > 1,
+                    more: page.total_pages != 1
+                        || page.page != 1
+                        || page.total_results != page.results.len() as u64,
                     titles: page.results.into_iter().map(Title::from).collect(),
                 }
             }
@@ -255,5 +280,132 @@ mod tests {
         assert_eq!((series.title.year, series.minutes), (None, Some(50)));
         assert_eq!(series.by, ["Álex Pina"]);
         assert_eq!(series.other_names, ["LCDP", "Haus des Geldes"]);
+    }
+}
+
+impl TmdbApiProvider {
+    /// Extended catalog data only for a reviewed or automatically verified
+    /// movie or show. Do not request these credits during ordinary searches.
+    pub async fn review_video(
+        &self,
+        subject: Subject,
+        id: u64,
+    ) -> Result<
+        (
+            About,
+            Option<String>,
+            crate::api::types::catalog::VideoDescription,
+        ),
+        ProviderError,
+    > {
+        use crate::api::types::catalog::{AnimeTags, VideoDescription};
+        let kind = match subject {
+            Subject::Film => "movie",
+            Subject::Series => "tv",
+        };
+        let mut found: Details = self
+            .title_with(
+                &format!("/{kind}/{id}"),
+                "alternative_titles,translations,credits",
+            )
+            .await?;
+        if id == 0 || found.id != id {
+            return Err(ProviderError::ParseError(
+                "TMDB answered with another title".into(),
+            ));
+        }
+        let mut room = 4096usize;
+        fn collect<'a>(
+            values: impl Iterator<Item = &'a str>,
+            limit: usize,
+            room: &mut usize,
+        ) -> Vec<String> {
+            let mut list = Vec::<String>::new();
+            for value in values {
+                let name = value.trim();
+                if name.is_empty()
+                    || name.len() > 192
+                    || name.len() > *room
+                    || name.chars().any(char::is_control)
+                    || list.iter().any(|s| s.eq_ignore_ascii_case(name))
+                {
+                    continue;
+                }
+                *room -= name.len();
+                list.push(name.to_string());
+                if list.len() == limit {
+                    break;
+                }
+            }
+            list
+        }
+        let overview = found.overview.take();
+        let mut data = VideoDescription {
+            genres: collect(
+                found.genres.iter().map(|p| p.name.as_str()),
+                12,
+                &mut room,
+            ),
+            studios: collect(
+                found.production_companies.iter().map(|p| p.name.as_str()),
+                12,
+                &mut room,
+            ),
+            premiered: found
+                .release_date
+                .as_deref()
+                .and_then(|s| s.parse().ok()),
+            overview: if subject == Subject::Series {
+                overview.as_deref().and_then(AnimeTags::synopsis_text)
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        if subject == Subject::Film {
+            data.directors = collect(
+                found
+                    .credits
+                    .crew
+                    .iter()
+                    .filter(|p| p.job == "Director")
+                    .map(|p| p.name.as_str()),
+                8,
+                &mut room,
+            );
+            data.writers = collect(
+                found
+                    .credits
+                    .crew
+                    .iter()
+                    .filter(|p| {
+                        matches!(
+                            p.job.as_str(),
+                            "Screenplay" | "Writer" | "Story"
+                        )
+                    })
+                    .map(|p| p.name.as_str()),
+                12,
+                &mut room,
+            );
+        }
+        data.cast = collect(
+            found.credits.cast.iter().map(|p| p.name.as_str()),
+            24,
+            &mut room,
+        );
+        let about = About::from(found);
+        data.aliases = collect(
+            about
+                .other_names
+                .iter()
+                .filter(|s| {
+                    **s != about.title.name && **s != about.title.original_name
+                })
+                .map(String::as_str),
+            16,
+            &mut room,
+        );
+        Ok((about, overview, data))
     }
 }

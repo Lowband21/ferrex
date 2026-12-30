@@ -1227,7 +1227,7 @@ impl QueryRepository for PostgresQueryRepository {
             r#"
             WITH completed AS (
                 SELECT media_uuid, media_type, completed_at
-                FROM user_completed_media
+                FROM ferrex.completed_watch_titles
                 WHERE user_id = $1
             )
             SELECT * FROM (
@@ -1341,8 +1341,8 @@ impl QueryRepository for PostgresQueryRepository {
         // Check completed media
         let completed_opt = sqlx::query!(
             r#"
-            SELECT completed_at
-            FROM user_completed_media
+            SELECT completed_at AS "completed_at!"
+            FROM ferrex.completed_watch_titles
             WHERE user_id = $1
                 AND media_uuid = $2
             "#,
@@ -1398,8 +1398,8 @@ impl QueryRepository for PostgresQueryRepository {
 
         let completed_opt = sqlx::query!(
             r#"
-            SELECT completed_at
-            FROM user_completed_media
+            SELECT completed_at AS "completed_at!"
+            FROM ferrex.completed_watch_titles
             WHERE user_id = $1
                 AND media_uuid = $2
             "#,

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ferrex.refresh_reviewed_watch($1,ARRAY[$2::text])",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refresh_reviewed_watch",
+        "type_info": "Void"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "588bc54668780370c7e4ad1b23768854c77ef93c9d5b6052204201c444139ccc"
+}

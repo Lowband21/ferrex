@@ -406,8 +406,8 @@ impl PostgresChannelRepository {
                     LEFT JOIN user_watch_progress wp ON wp.user_id=$2 AND wp.media_uuid=er.id
                     LEFT JOIN ferrex.profile_ranks($2) ranked ON ranked.id=er.id
                     WHERE er.series_id=$1 AND coalesce(ranked.included,er.season_number>0) AND mf.is_available AND mf.tombstoned_at IS NULL
-                    AND NOT EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=er.id)
-                    AND NOT EXISTS(SELECT 1 FROM user_episode_state es WHERE es.user_id=$2 AND es.tmdb_series_id=er.tmdb_series_id
+                    AND NOT EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c WHERE c.user_id=$2 AND c.media_uuid=er.id)
+                    AND NOT EXISTS(SELECT 1 FROM ferrex.visible_episode_state es WHERE es.user_id=$2 AND es.tmdb_series_id=er.tmdb_series_id
                       AND es.season_number=er.season_number AND es.episode_number=er.episode_number AND es.is_completed)
                     ORDER BY (COALESCE(wp.position,0)>0) DESC,ranked.priority NULLS LAST, er.season_number,er.episode_number,er.id LIMIT 50"# , series_id.to_uuid(), owner).fetch_all(&self.pool).await?
                     .into_iter().map(|id| MediaID::Episode(EpisodeID(id))).collect::<Vec<_>>();

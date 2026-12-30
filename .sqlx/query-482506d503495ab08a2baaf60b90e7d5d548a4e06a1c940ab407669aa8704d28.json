@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n            SELECT FROM ferrex.catalog_assets a\n            WHERE a.library_id=$1 AND a.probe_version=2 AND a.content='audio'\n              AND a.probe_notes ? 'audio_digest' AND a.probe_notes->>'audio_digest'=$2\n              AND a.seen_generation=$3 AND a.id<>$4\n            ) AS \"multiple!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "multiple!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "482506d503495ab08a2baaf60b90e7d5d548a4e06a1c940ab407669aa8704d28"
+}

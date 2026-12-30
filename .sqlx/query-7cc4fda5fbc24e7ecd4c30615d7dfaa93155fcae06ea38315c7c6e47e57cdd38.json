@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT is_watched AS \"watched!\",completion_count AS \"count!\"\n             FROM ferrex.shared_catalog_completions WHERE account_id=$1 AND library_id=$2 AND item_id=$3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "watched!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "7cc4fda5fbc24e7ecd4c30615d7dfaa93155fcae06ea38315c7c6e47e57cdd38"
+}

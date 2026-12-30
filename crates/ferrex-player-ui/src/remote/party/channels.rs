@@ -60,6 +60,31 @@ pub(super) fn navigate(
     let Some(input) = live_channel_command(snapshot, step) else {
         return open(state);
     };
+    if snapshot.live().is_some_and(|v| v.playlist.is_some()) {
+        if state.remote.party.confirm.is_some() {
+            return Task::none();
+        }
+        let task = if is_open(state) {
+            Task::none()
+        } else {
+            open(state)
+        };
+        let (question, caller) = if step == LiveNavigation::Previous {
+            ("Play the previous track for everyone?", "channel-previous")
+        } else {
+            ("Play the next track for everyone?", "channel-next")
+        };
+        confirm(
+            state,
+            Confirm::Playlist {
+                id: Uuid::new_v4(),
+                question: question.into(),
+                request: input,
+            },
+            caller,
+        );
+        return task;
+    }
     request(state, input)
 }
 

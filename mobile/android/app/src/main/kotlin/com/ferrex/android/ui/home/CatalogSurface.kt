@@ -610,7 +610,7 @@ internal fun MusicPlaybackBar() {
                 dismissOnBackPress = false)) {
             Surface(Modifier.fillMaxSize()) {
                 key(stream) {
-                    CatalogPlayer(stream, title, null, screen.detail?.media, order = screen.order,
+                    CatalogPlayer(stream, title, session.remote, screen.detail?.media, order = screen.order,
                         send = session::send, music = session,
                         saveTiming = { session.browser.saveTiming(screen.visit, stream, it) },
                         back = stop, revoke = stop)
@@ -698,6 +698,10 @@ internal fun BindCatalogParty(libraries: PersonalLibraries?, remote: com.ferrex.
     val browser = libraries?.browser ?: return
     DisposableEffect(party, browser) {
         party.browser = browser
-        onDispose { if (party.browser === browser) party.browser = null }
+        browser.playlistParty = party
+        onDispose {
+            if (party.browser === browser) party.browser = null
+            if (browser.playlistParty === party) browser.playlistParty = null
+        }
     }
 }

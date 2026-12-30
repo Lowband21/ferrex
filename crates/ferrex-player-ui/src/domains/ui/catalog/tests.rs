@@ -97,8 +97,14 @@ async fn drive(state: &mut State, task: Task<DomainMessage>) {
                     | UiMessage::Settings(_)
                     | UiMessage::Library(_)),
                 ) => crate::domains::ui::update::update_ui(state, input).task,
+                DomainMessage::Remote(input) => {
+                    crate::remote::update(state, input)
+                }
                 DomainMessage::Player(input) => {
-                    update_player(state, input).task
+                    // As in the root update, the group reads the terminal
+                    // generation before the decoder is reset.
+                    let end = crate::remote::party::terminal(state, &input);
+                    Task::batch([end, update_player(state, input).task])
                 }
                 DomainMessage::LibraryStartup(input) => {
                     crate::domains::library::startup::update(state, input)
@@ -389,6 +395,9 @@ async fn advance(state: &mut State, video: bool, until_ms: u64) {
     let timeout = Instant::now();
     loop {
         control(state, PlayerMessage::PlaybackEventsReady).await;
+        if sequence::display(state).is_some() {
+            send(state, Message::ListeningFrame).await;
+        }
         send(state, Message::Tick).await;
         let snapshot = state
             .domains
@@ -400,6 +409,33 @@ async fn advance(state: &mut State, video: bool, until_ms: u64) {
             && snapshot.position.as_millis() >= u128::from(until_ms)
         {
             assert_eq!(snapshot.video.is_some(), video);
+            if !video && surface(state).sequence.spectrum {
+                let levels = state
+                    .domains
+                    .player
+                    .state
+                    .video_opt
+                    .as_ref()
+                    .unwrap()
+                    .spectrum()
+                    .expect("audio-only spectrum");
+                assert_eq!(levels.len(), 24);
+                assert!(levels.iter().all(|n| (0.0..=1.0).contains(n)));
+                if surface(state).detail.as_ref().unwrap().summary.title
+                    != "Quiet"
+                {
+                    let (peak, value) = levels
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .unwrap();
+                    assert!(
+                        (8..=10).contains(&peak) && *value > 0.5,
+                        "missing 440 Hz tone: {levels:?}"
+                    );
+                    eprintln!("Calibration energy on band {peak}");
+                }
+            }
             assert!(!snapshot.tracks.audio.is_empty());
             assert!(snapshot.first_playing_position.is_some());
             assert!(state.domains.player.state.current_media_id.is_none());
@@ -433,7 +469,12 @@ async fn advance(state: &mut State, video: bool, until_ms: u64) {
             "playback stalled in {:?}",
             snapshot.state
         );
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        let interval = match sequence::display(state) {
+            Some(sequence::Display::Lyrics) => 40,
+            Some(sequence::Display::Spectrum) => 33,
+            None => 80,
+        };
+        tokio::time::sleep(Duration::from_millis(interval)).await;
     }
 }
 
@@ -818,6 +859,16 @@ async fn paired_controls(state: &mut State) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "driven by the matching library_console test with an isolated HTTP server"]
 async fn catalog_regular_desktop() {
+    everyday_desktop(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "driven by the server's catalog_spectrum_desktop"]
+async fn catalog_spectrum_desktop() {
+    everyday_desktop(true).await;
+}
+
+async fn everyday_desktop(spectrum: bool) {
     let mut input = String::new();
     std::io::stdin().read_line(&mut input).unwrap();
     let args: Vec<_> = input.split_whitespace().collect();
@@ -865,6 +916,10 @@ async fn catalog_regular_desktop() {
         assert_eq!(detail.summary.title, title);
         if !is_video {
             assert!(detail.media.as_ref().unwrap().lyrics.is_some());
+            if spectrum {
+                click(&mut state, "Spectrum off").await;
+                assert!(surface(&state).sequence.spectrum);
+            }
         }
         click(&mut state, play).await;
         advance(&mut state, is_video, 3300).await;
@@ -887,6 +942,47 @@ async fn catalog_regular_desktop() {
             let generation = state.domains.player.state.playback_generation;
             let attempt = state.domains.player.state.playback_attempt;
             let original = state.catalog.pending.as_ref().unwrap().id;
+            assert_eq!(
+                sequence::display(&state),
+                Some(if spectrum {
+                    sequence::Display::Spectrum
+                } else {
+                    sequence::Display::Lyrics
+                })
+            );
+            assert!(
+                state
+                    .domains
+                    .player
+                    .state
+                    .playback_snapshot()
+                    .unwrap()
+                    .native_sample
+                    .is_some()
+            );
+            assert!(sequence::cue_clock(&state).unwrap() >= 1_000);
+            if spectrum {
+                for visible in [false, true] {
+                    let visit = surface(&state).token();
+                    send(
+                        &mut state,
+                        Message::Transport(visit, Transport::ShowLyrics),
+                    )
+                    .await;
+                    assert_eq!(
+                        sequence::display(&state),
+                        Some(if visible {
+                            sequence::Display::Spectrum
+                        } else {
+                            sequence::Display::Lyrics
+                        })
+                    );
+                    assert_eq!(
+                        state.domains.player.state.playback_attempt,
+                        attempt
+                    );
+                }
+            }
             let next =
                 surface(&state).sequence.lineup.upcoming().unwrap().number;
             for (edit, expected) in [
@@ -929,9 +1025,10 @@ async fn catalog_regular_desktop() {
             );
             assert_eq!(state.domains.player.state.playback_attempt, attempt);
             assert_ne!(state.catalog.pending.as_ref().unwrap().id, original);
+            assert_eq!(surface(&state).sequence.spectrum, spectrum);
             advance(&mut state, false, 1000).await;
             eprintln!(
-                "Two authorized recordings reached one continuous player"
+                "Two authorized recordings reached one continuous player, spectrum={spectrum}"
             );
             let visit = surface(&state).token();
             send(
@@ -969,8 +1066,9 @@ async fn catalog_regular_desktop() {
                 assert_eq!(slot.title.target, detail.summary.target);
                 assert_eq!(s.sequence.lyrics.sheet, 1);
                 assert_eq!(s.sequence.adjustment, 100);
+                assert_eq!(s.sequence.spectrum, spectrum);
                 if picture {
-                    assert!(s.sequence.show_lyrics);
+                    assert_eq!(s.sequence.show_lyrics, !spectrum);
                 }
                 let media = detail.media.as_ref().unwrap();
                 assert_eq!(media.lyric_label(1), "fr");
@@ -1023,3 +1121,11 @@ async fn standalone_recording() {
     advance(&mut state, false, 3300).await;
     stop(&mut state).await;
 }
+
+#[cfg(target_os = "linux")]
+mod profiles;
+
+#[cfg(target_os = "linux")]
+mod group;
+
+mod timing;

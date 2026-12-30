@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import struct FerrexRemoteCoreFfi.PartyTarget
+import struct FerrexRemoteCoreFfi.PartyProgramme
 import FerrexConnectFfi
 import FerrexFoundation
 import FerrexPresentationCore
@@ -104,6 +105,7 @@ final class CatalogBrowser {
     }
     @ObservationIgnored private var output = false
     @ObservationIgnored private var expectedVideo: PartyTarget?
+    @ObservationIgnored private var expectedProgramme: PartyProgramme?
     @ObservationIgnored private var stillJoining: (@MainActor () -> Bool)?
     @ObservationIgnored private var directory: CatalogSessionHandle?
     @ObservationIgnored private var pages = [CatalogRequestHandle]()
@@ -426,6 +428,12 @@ final class CatalogBrowser {
         }
     }
 
+    func tunePlaylist(_ playlist: CatalogPlaylist, shown: CatalogVisit) -> Bool {
+        guard valid(shown), selected?.id == playlist.library, let access = playlist.access,
+              let party = listeningStore?.catalogPlayer?.party else { return false }
+        return party.tunePlaylist(access.station, kbps: audioKbps, leveling: leveling)
+    }
+
     func playPlaylist(_ playlist: CatalogPlaylist, entry: String?, shown: CatalogVisit) async {
         guard valid(shown), selected?.id == playlist.library else { return }
         await playOrder("", playlist: playlist, entry: entry)
@@ -436,7 +444,7 @@ final class CatalogBrowser {
               let output = listeningStore?.listening, output !== self, output.current,
               output.connection.session == connection.session,
               output.selected?.id == detail.summary.target.library,
-              output.screen.playback != nil else { return false }
+              let player = output.screen.playback, player.plan?.playlistGroup() != true else { return false }
         return (detail.summary.kind == "music.recording" && detail.summary.available)
             || detail.orderings.contains(where: { ["album", "songs", "videos", "music_videos"].contains($0) })
     }
@@ -466,7 +474,8 @@ final class CatalogBrowser {
                 }
             }
             guard output === listeningStore?.listening, output.valid(playing),
-                  let active = output.screen.detail, output.screen.playback != nil,
+                  let active = output.screen.detail, let renderer = output.screen.playback,
+                  renderer.plan?.playlistGroup() != true,
                   rows.allSatisfy({ $0.target.library == active.summary.target.library && $0.kind == "music.recording" })
             else { throw FeatureRequestError.Invalid }
             guard output.screen.playback?.cancelUpcoming() == true else { throw NativeRequestError.stale }
@@ -500,6 +509,10 @@ final class CatalogBrowser {
                 guard valid(visit) else { return }
                 if let next = answer.next { request = next; continue }
                 screen.busy = false
+                if case .deviceQueue = answer.value {
+                    screen.notice = "Open Devices to move the group, or choose Resume queue for your own copy."
+                    return
+                }
                 guard case .queue(let order?, let position) = answer.value else {
                     screen.notice = "No unfinished queue in this library."
                     return
@@ -533,6 +546,7 @@ final class CatalogBrowser {
         do {
             var request: CatalogRequestHandle?
             if let playlist {
+                try list.usePlaylist(list: playlist)
                 request = try directory.playlists(library: playlist.library, action: .read(list: playlist))
             } else if radio, let seed = screen.detail?.summary.target {
                 request = try directory.browse(library: seed.library, view: "radio", query: seed.item)
@@ -940,7 +954,7 @@ final class CatalogBrowser {
 
     /// Use the same catalog player as a library tap. Keep the room target
     /// through both reads and verify it once more before taking the display.
-    func enterParty(_ store: BrowseStore, target: PartyTarget,
+    func enterParty(_ store: BrowseStore, target: PartyTarget, programme: PartyProgramme? = nil,
                     position: @MainActor () -> UInt64,
                     currentRequest: @escaping @MainActor () -> Bool) async throws {
         guard current, currentRequest(), store.listening == nil else { throw NativeRequestError.stale }
@@ -951,17 +965,25 @@ final class CatalogBrowser {
         }
         let controls = try session.controls(current: grant)
         let libraries = try session.libraries(current: grant)
-        let lookup = try session.selectedVideo(item: target.item, file: target.file, episode: target.episode)
+        let playlist = programme?.live?.playlist
+        let lookup: CatalogRequestHandle
+        if let playlist {
+            lookup = try session.detail(target: CatalogTarget(library: playlist.library, item: target.item))
+        } else {
+            lookup = try session.selectedVideo(item: target.item, file: target.file, episode: target.episode)
+        }
+        let family = playlist == nil ? "mixed_video" : "music"
         let answer = try await connection.send(lookup)
         guard current, currentRequest(), case .detail(let detail) = answer.value,
-              libraries.contains(where: { $0.enabled && $0.family == "mixed_video" && $0.id == detail.summary.target.library })
+              libraries.contains(where: { $0.enabled && $0.family == family && $0.id == detail.summary.target.library })
         else { throw NativeRequestError.stale }
         directory = session
         listeningStore = store
         output = true
         expectedVideo = target
+        expectedProgramme = programme
         stillJoining = currentRequest
-        defer { stillJoining = nil; expectedVideo = nil }
+        defer { stillJoining = nil; expectedVideo = nil; expectedProgramme = nil }
         let key = detail.summary.target
         guard let titles = navigation.push(from: screen.visit.serial, route: .titles(library: key.library)),
               let page = navigation.push(from: titles.serial, route: .detail(library: key.library, item: key.item))
@@ -998,6 +1020,14 @@ final class CatalogBrowser {
                 _ = lineup.insert(titles: [detail.summary], next: false)
             }
             player.playingOrder = lineup
+            if detail.summary.kind == "music.recording" {
+                player.queueParty = listeningStore?.catalogPlayer?.party
+                player.playAcrossDevices = { [weak self, weak player] in
+                    guard let self, let player, self.screen.playback === player,
+                          let party = self.listeningStore?.catalogPlayer?.party else { return false }
+                    return party.playQueue(player, kbps: self.audioKbps, leveling: self.leveling)
+                }
+            }
         }
         screen = Screen(visit: playing, controls: model.controls, libraries: model.libraries,
                         detail: detail, shelf: model.shelf, search: model.search, playback: player, order: orderWindow)
@@ -1012,7 +1042,13 @@ final class CatalogBrowser {
             listeningStore?.showingMusic = true
             return
         }
+        let group = expectedProgramme?.live?.playlist != nil
         let skip: @MainActor (Bool) -> Void = { [weak self, weak player] previous in
+            if group {
+                guard let player, let party = player.watchParty, party.catalog === player, party.controlling else { return }
+                party.channelStep(previous: previous)
+                return
+            }
             guard let self, let player, let queue = self.screen.order, self.screen.playback === player,
                   queue.repeat == .all || (previous ? queue.index > 0 : queue.index + 1 < queue.total)
             else { return }
@@ -1025,9 +1061,16 @@ final class CatalogBrowser {
         }
         player.startListening(title: detail.summary.title, artist: detail.media?.artists.joined(separator: " · "),
                               step: skip, upcoming: { [weak self] in
-            try await self?.prepareRecording()
+            guard !group else { return nil }
+            return try await self?.prepareRecording()
         }, completed: { [weak self, weak player] in
-            guard let self, let player else { return }
+            guard let self, let player, self.screen.playback === player else { return }
+            if group {
+                guard let party = player.watchParty, party.catalog === player, party.controlling else { return }
+                party.browse(finished: true)
+                Task { _ = await player.closePartyVideo() }
+                return
+            }
             self.finishMusic(player, .ended)
         }, revoke: { [weak self] in self?.revoke() })
     }
@@ -1045,7 +1088,7 @@ final class CatalogBrowser {
               found.summary.target == target, found.summary.kind == "music.recording",
               let tags = found.media, !tags.video, tags.sampleRate == rate, tags.channels == channels
         else { return nil }
-        let opened = try await connection.send(directory.play(detail: found, rendition: nil))
+        let opened = try await connection.send(lineup.playFromQueue(session: directory, detail: found))
         guard valid(visit), case .opened(let original) = opened.value,
               try original.summary(current: connection.grant).target == target else { return nil }
         let plan = try audioKbps.map { try original.listeningAt(current: connection.grant, kbps: $0) } ?? original
@@ -1087,7 +1130,17 @@ final class CatalogBrowser {
         var file: String?
         let grant = connection.grant
         if case .play(let replay, let position) = command {
-            let answer = try await connection.send(directory.play(detail: detail, rendition: nil))
+            let call: CatalogRequestHandle
+            if let link = expectedProgramme?.live, let playlist = link.playlist {
+                guard let occurrence = expectedProgramme?.occurrence, let target = expectedVideo,
+                      playlist.library == detail.summary.target.library, target.item == detail.summary.target.item
+                else { throw NativeRequestError.stale }
+                call = try directory.playInGroup(detail: detail, station: link.channel, occurrence: occurrence,
+                                                 rendition: playlist.rendition, file: target.file)
+            } else {
+                call = try lineup.playFromQueue(session: directory, detail: detail)
+            }
+            let answer = try await connection.send(call)
             guard valid(visit), case .opened(let plan) = answer.value else { throw NativeRequestError.stale }
             let summary = try plan.summary(current: grant)
             let target = detail.summary.target

@@ -130,7 +130,7 @@ struct PlayingSpectrum: View {
                 }.accessibilityLabel("Audio spectrum")
             }
         }
-        .task(id: active && player.ready ? player.playback.part : nil) {
+        .task(id: active && player.ready ? player.playbackInstance : nil) {
             levels = []
             missing = false
             guard active, player.ready, let item = player.engine.currentItem else { return }

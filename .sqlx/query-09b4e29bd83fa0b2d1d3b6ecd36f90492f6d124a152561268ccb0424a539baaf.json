@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_playlist_runs(station,starter,shared,record_listens,\n            entries,tracks,slot,occurrence,media,queue_key,prior_session,prior_ms,launch_edition,launch_rendition)\n            VALUES ($1,$2,false,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "UuidArray",
+        "UuidArray",
+        "Int4",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "09b4e29bd83fa0b2d1d3b6ecd36f90492f6d124a152561268ccb0424a539baaf"
+}

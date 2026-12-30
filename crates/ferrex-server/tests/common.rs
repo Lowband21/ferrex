@@ -186,13 +186,26 @@ pub async fn build_test_app_with_presets<H: StartupHooks>(
     root: std::path::PathBuf,
     layer: ferrex_settings::Layer,
 ) -> Result<TestApp> {
+    build_test_app_from_presets(pool, hooks, root, layer, None).await
+}
+
+/// A restart can apply new operator settings while keeping server identity
+/// and the stored program key grants.
+#[allow(unused)]
+pub async fn build_test_app_from_presets<H: StartupHooks>(
+    pool: PgPool,
+    hooks: &H,
+    root: std::path::PathBuf,
+    layer: ferrex_settings::Layer,
+    folder: Option<TempDir>,
+) -> Result<TestApp> {
     build_test_app_internal(
         pool,
         hooks,
         Some((root, Some(layer))),
         false,
         None,
-        None,
+        folder,
         #[cfg(feature = "demo")]
         None,
     )

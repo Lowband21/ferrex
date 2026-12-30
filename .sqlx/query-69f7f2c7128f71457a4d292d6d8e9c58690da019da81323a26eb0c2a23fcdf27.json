@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.evidence_key,m.decision,m.decision_generation FROM ferrex.catalog_audio_arrivals m\n            JOIN ferrex.catalog_assets a ON a.library_id=m.library_id AND a.id=m.asset_id\n            WHERE m.library_id=$1 AND m.asset_id=$2 AND a.seen_generation=$3 AND a.issue='audio_arrival'\n              AND a.root_path=$4 AND a.relative_path=$5 AND NOT a.available\n              AND a.probe_notes->>'audio_digest'=$6\n              AND NOT EXISTS(SELECT FROM ferrex.catalog_parts p WHERE p.library_id=m.library_id AND p.asset_id=m.asset_id)\n            FOR UPDATE OF m,a",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "evidence_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "decision",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "decision_generation",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "69f7f2c7128f71457a4d292d6d8e9c58690da019da81323a26eb0c2a23fcdf27"
+}

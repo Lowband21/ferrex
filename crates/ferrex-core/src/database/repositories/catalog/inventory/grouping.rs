@@ -272,7 +272,7 @@ impl PostgresCatalogRepository {
                JOIN ferrex.catalog_artwork a ON a.library_id=p.library_id AND a.item_id=p.child_id AND a.slot='cover'
                LEFT JOIN ferrex.catalog_review_sources r ON r.library_id=p.library_id AND r.item_id=p.child_id
               WHERE i.library_id=$1 AND i.id=$2 AND p.local_sort IS NOT NULL
-              ORDER BY r.preferred_at DESC NULLS LAST,p.scheme,p.position,p.id LIMIT 1
+              ORDER BY r.preferred_at DESC NULLS LAST,(a.provenance='tmdb:catalog'),p.scheme,p.position,p.id LIMIT 1
              ON CONFLICT(library_id,item_id,slot) DO UPDATE SET
                 fingerprint=excluded.fingerprint,jpeg=excluded.jpeg,picture=excluded.picture,width=excluded.width,height=excluded.height,
                 revision=greatest(cover.revision+1,excluded.revision)

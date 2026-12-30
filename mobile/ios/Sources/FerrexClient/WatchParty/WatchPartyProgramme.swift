@@ -82,6 +82,7 @@ struct WatchPartyProgramme: View {
 
     private func heading(_ page: PartyPage) -> String {
         switch page.catalog {
+        case .playlist: "Group playlist"
         case .channels: "Your channels"
         case .episodes: "Choose an episode"
         case .titles(let query): "Results for “\(query)”"
@@ -94,20 +95,29 @@ struct WatchPartyProgramme: View {
         } else if let page = party.state.page {
             Section(heading(page)) {
                 if page.results.isEmpty {
-                    Text(page.catalog == .channels ? "No saved channels are available." : "No playable titles found.")
-                        .foregroundStyle(.secondary)
+                    if case .playlist = page.catalog {
+                        Text("No tracks are available on this page.").foregroundStyle(.secondary)
+                    } else {
+                        Text(page.catalog == .channels ? "No saved channels are available." : "No playable titles found.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 ForEach(Array(page.results.enumerated()), id: \.offset) { _, result in
                     Button {
-                        if case .series(let id) = result.choice { party.find(.episodes(series: id)) }
+                        if case .playlist = page.catalog { party.requestTrack(result, from: page) }
+                        else if case .series(let id) = result.choice { party.find(.episodes(series: id)) }
                         else { party.panel = .choice(result) }
                     } label: {
-                        if case .series = result.choice {
+                        if case .queued(let entry) = result.choice, entry == programme.live?.playlist?.entry {
+                            Label(result.title + " · Now playing", systemImage: "speaker.wave.2")
+                        } else if case .series = result.choice {
                             Label("\(result.title) · Episodes", systemImage: "rectangle.stack")
                         } else {
                             Label(result.title, systemImage: page.catalog == .channels ? "tv" : "play.rectangle")
                         }
                     }
+                    .disabled(programme.live?.playlist != nil && (!party.canControl || !party.directsPlaylist ||
+                        result.choice == .queued(entry: programme.live?.playlist?.entry ?? "")))
                 }
                 if page.offset > 0 {
                     Button("Previous page") { party.find(page.catalog, offset: page.offset > 12 ? page.offset - 12 : 0) }

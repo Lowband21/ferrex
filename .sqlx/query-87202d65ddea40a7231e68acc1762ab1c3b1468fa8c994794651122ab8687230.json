@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT entry,media,position_ms FROM ferrex.catalog_playlist_places\n                    WHERE station=$1 AND viewer IS NOT DISTINCT FROM $2::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "media",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "position_ms",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "87202d65ddea40a7231e68acc1762ab1c3b1468fa8c994794651122ab8687230"
+}

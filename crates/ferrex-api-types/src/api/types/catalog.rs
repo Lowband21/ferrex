@@ -32,6 +32,8 @@ pub fn collection_video_id(kind: &str, id: Uuid) -> Option<CollectionVideoId> {
 }
 mod corrections;
 pub use corrections::*;
+mod progress_links;
+pub use progress_links::*;
 mod discovery;
 pub use discovery::*;
 mod queues;

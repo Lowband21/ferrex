@@ -25,6 +25,13 @@ pub(super) struct Reader {
 }
 
 impl Reader {
+    pub(super) fn timed(&self, notes: &CatalogNotes) -> bool {
+        notes
+            .lyric_sheet(self.sheet)
+            .and_then(|s| s.lines.first())
+            .is_some_and(|l| l.at_ms.is_some())
+    }
+
     pub(super) fn save_label(&self) -> &'static str {
         if self.saving.is_some() {
             "Saving…"

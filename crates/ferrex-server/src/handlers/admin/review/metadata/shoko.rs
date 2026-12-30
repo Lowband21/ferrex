@@ -155,10 +155,14 @@ fn preserves_identity(
         }
         candidate.series_key = Some(previous.clone());
     }
+    let proposed = candidate.catalog_match.map(|m| m.reference());
     release
         .episode_key
         .as_ref()
-        .is_none_or(|old| candidate.episode_key.as_ref() == Some(old))
+        .is_none_or(|old| proposed.as_ref() == Some(old))
+        && release
+            .catalog_match
+            .is_none_or(|old| candidate.catalog_match == Some(old))
 }
 
 fn resolve(
@@ -268,7 +272,12 @@ fn correction(
         film: Some(film),
         collection: Some(name),
         series_key: Some(format!("anidb:anime:{}", reference.anime)),
-        episode_key: Some(format!("anidb:episode:{}", reference.part)),
+        catalog_match: Some(
+            ferrex_core::api::types::catalog::ReleaseMatch::AniDb {
+                anime: reference.anime,
+                episode: reference.part,
+            },
+        ),
         number: (!film).then(|| number.to_string()),
         volume: (!regular).then_some(0),
         absolute: (regular && !film).then(|| number.to_string()),

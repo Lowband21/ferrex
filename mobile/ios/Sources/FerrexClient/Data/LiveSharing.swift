@@ -15,12 +15,18 @@ enum ItemVisibility: String, Codable, CaseIterable, Sendable {
 }
 
 enum SharingTarget: Equatable, Sendable {
-    case collection(String), channel(String)
+    case collection(String), channel(String), playlist(String, String, Int64)
 
     func path() throws -> String {
-        let (kind, id) = switch self {
-        case .collection(let id): ("collections", id)
-        case .channel(let id): ("channels", id)
+        let (kind, id): (String, String)
+        switch self {
+        case .collection(let item): (kind, id) = ("collections", item)
+        case .channel(let item): (kind, id) = ("channels", item)
+        case .playlist(let library, let item, _):
+            guard let shelf = UUID(uuidString: library), shelf.uuidString.lowercased() == library.lowercased() else {
+                throw FeatureRequestError.Invalid
+            }
+            (kind, id) = ("music/\(shelf.uuidString.lowercased())/playlists", item)
         }
         guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id.lowercased() else {
             throw FeatureRequestError.Invalid
@@ -84,9 +90,11 @@ struct SharingSettings: Decodable, Sendable {
     let canChoose: Bool
     let selected: [UUID]?
     var progress: ChannelProgressMode? = nil
+    var recordListens: Bool? = nil
+    var musicAssistant: Bool? = nil
     enum CodingKeys: String, CodingKey {
         case visibility, revision, isOwner = "is_owner"
-        case progress = "channel_progress"
+        case progress = "channel_progress", recordListens = "record_listens", musicAssistant = "music_assistant"
         case canChoose = "can_share_with_users", selected = "shared_user_ids"
     }
 }
@@ -105,24 +113,34 @@ struct SharingChange: Encodable, Sendable {
     let expectedRevision: UInt64
     let selected: [UUID]
     var progress: ChannelProgressMode? = nil
+    var recordListens: Bool? = nil
+    var musicAssistant: Bool? = nil
     enum CodingKeys: String, CodingKey {
         case visibility, expectedRevision = "expected_revision", selected = "shared_user_ids"
-        case progress = "channel_progress"
+        case progress = "channel_progress", recordListens = "record_listens", musicAssistant = "music_assistant"
     }
 }
 
 struct SharingDraft {
     let saved: SharingSettings
-    var visibility: ItemVisibility
+    var visibility: ItemVisibility {
+        didSet {
+            if visibility != .everyone, musicAssistant != nil { musicAssistant = false }
+        }
+    }
     var selected: Set<UUID>
     var people: [SharingPerson]?
     var progress: ChannelProgressMode?
+    var recordListens: Bool?
+    var musicAssistant: Bool?
 
     init(_ settings: SharingSettings) {
         saved = settings
         visibility = settings.visibility
         selected = Set(settings.selected ?? [])
         progress = settings.progress
+        recordListens = settings.recordListens
+        musicAssistant = settings.musicAssistant
     }
 
     var needsPeople: Bool { saved.isOwner && saved.canChoose && visibility == .shared }
@@ -137,8 +155,10 @@ struct SharingDraft {
         }
         let mode = visibility == .owner || saved.progress == nil ? nil : progress
         guard visibility != saved.visibility || Set(ids) != Set(saved.selected ?? []) ||
-                (mode != nil && mode != saved.progress) else { return nil }
-        return SharingChange(visibility: visibility, expectedRevision: saved.revision, selected: ids, progress: mode)
+                (mode != nil && mode != saved.progress) || recordListens != saved.recordListens ||
+                musicAssistant != saved.musicAssistant else { return nil }
+        return SharingChange(visibility: visibility, expectedRevision: saved.revision, selected: ids, progress: mode, recordListens: recordListens,
+            musicAssistant: visibility == .everyone ? musicAssistant : nil)
     }
 }
 

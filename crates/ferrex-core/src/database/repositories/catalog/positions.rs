@@ -47,6 +47,16 @@ impl PostgresCatalogRepository {
         command: &SavePosition,
         evidence: Option<&PlaybackEvidence>,
     ) -> Result<PositionReceipt> {
+        self.save_screen(corpus, command, evidence, None).await
+    }
+
+    pub async fn save_screen(
+        &self,
+        corpus: &AuthorizedCorpus,
+        command: &SavePosition,
+        evidence: Option<&PlaybackEvidence>,
+        seat: Option<PlaylistSeat>,
+    ) -> Result<PositionReceipt> {
         if command.operation_id.is_nil()
             || command.expected_revision < 0
             || command.expected_revision == i64::MAX
@@ -69,6 +79,7 @@ impl PostgresCatalogRepository {
                         &command,
                         features,
                         evidence.as_ref(),
+                        seat,
                     )
                     .await
                 })
@@ -83,6 +94,7 @@ impl PostgresCatalogRepository {
         command: &SavePosition,
         features: Option<CatalogFeatures>,
         evidence: Option<&PlaybackEvidence>,
+        seat: Option<PlaylistSeat>,
     ) -> Result<PositionReceipt> {
         let account = corpus.account_id();
         let bookmark = &command.bookmark;
@@ -129,6 +141,18 @@ impl PostgresCatalogRepository {
             || manifest.resolve(bookmark).is_none()
         {
             return Err(invalid());
+        }
+        if manifest.kind == ItemKind::Recording
+            && let Some(event) = evidence
+            && Self::playlist_sample(
+                tx, corpus, command, event, &manifest, seat,
+            )
+            .await?
+        {
+            return Ok(PositionReceipt {
+                operation_id,
+                revision: next,
+            });
         }
         let location = serde_json::to_value(&bookmark.location)?;
         let changed = if command.expected_revision == 0 {

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_play_queues q\n                    SET synchronized=true,lease_id=r.occurrence,\n                        sequence=q.sequence+CASE WHEN q.synchronized THEN 0 ELSE 1 END,\n                        updated_at=clock_timestamp()\n                   FROM ferrex.catalog_playlist_runs r\n                  WHERE q.queue_key=$1 AND q.account_id=$2 AND q.library_id=$3\n                    AND q.listening_station=$4 AND r.station=q.listening_station AND r.queue_key=q.queue_key\n                    AND r.occurrence=$5 AND q.cursor_index=r.slot-1 AND q.active_item=r.current_item\n                    AND NOT q.finished AND (NOT q.synchronized OR q.lease_id=r.occurrence)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dffeedbef54f1b7df834d840c8b4ca6811f7637d3b67d144c108e8dab4fb480a"
+}

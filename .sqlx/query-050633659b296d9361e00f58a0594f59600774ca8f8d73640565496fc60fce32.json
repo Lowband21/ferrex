@@ -1,0 +1,137 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.item_id AS \"item_id!\",r.revision AS \"revision!\",r.input_kind AS \"input_kind!\",\n                     r.evidence AS \"evidence!\",r.correction AS \"correction!\",r.previous,\n                     a.relative_path,a.duration_ms,r.title_pinned AS \"title_pinned!\",\n                     r.pending_audio->>'label' AS \"incoming?\",r.retain_audio AS \"retain_audio!\",\n                     coalesce(n.notes#>>'{anime,catalog_match,source}' IN ('tmdb_episode','tmdb_movie'),false) AS \"progress_match!\",\n                     EXISTS(SELECT FROM ferrex.reviewed_watch_versions x\n                         WHERE x.library_id=r.library_id AND x.item_id=r.item_id) AS \"joined!\",\n                     scan.verified_with_id AS \"verified_with_id?\",pending.lookup_issue AS \"issue?\",r.has_cover AS \"has_cover!\",r.pending AS \"pending!\",r.published AS \"published?\",r.published_kind AS \"published_kind?\"\n                 FROM ferrex.catalog_review_queue r\n                 JOIN ferrex.catalog_assets a ON a.library_id=r.library_id AND a.id=r.asset_id\n                 LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=r.library_id AND n.item_id=r.item_id\n                 LEFT JOIN ferrex.catalog_review_sources scan ON NOT r.pending\n                    AND scan.library_id=r.library_id AND scan.item_id=r.item_id AND scan.verified_with_id IS NOT NULL\n                 LEFT JOIN ferrex.catalog_anime_proposals pending ON r.pending AND pending.library_id=r.library_id\n                           AND pending.asset_id=r.asset_id AND pending.item_id=r.item_id\n                WHERE r.library_id=$1 AND ($2::uuid IS NULL OR r.item_id>$2)\n                  AND (cardinality($3::uuid[])=0 OR r.item_id=ANY($3))\n                  AND (NOT $4 OR (r.correction<>'{}'::jsonb AND scan.verified_with_id IS NULL))\n                   AND (NOT $7 OR r.pending) AND (NOT $8 OR scan.verified_with_id IS NOT NULL)\n                  AND ($5::text='' OR strpos(lower(r.title),lower($5))>0\n                        OR (r.pending AND strpos(lower(r.evidence->'notes'->'anime'->>'series'),lower($5))>0)\n                        OR (r.pending_audio IS NOT NULL AND\n                             (strpos(lower(r.pending_audio->>'label'),lower($5))>0 OR lower($5)='changed file'))\n                        OR strpos(lower(n.search_text),lower($5))>0 OR strpos(lower(a.relative_path),lower($5))>0)\n                ORDER BY r.item_id LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "input_kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "evidence!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "correction!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "previous",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "relative_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "title_pinned!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "incoming?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "retain_audio!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "progress_match!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 12,
+        "name": "joined!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 13,
+        "name": "verified_with_id?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "issue?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 15,
+        "name": "has_cover!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 16,
+        "name": "pending!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 17,
+        "name": "published?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 18,
+        "name": "published_kind?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Bool",
+        "Text",
+        "Int8",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      null,
+      true,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "050633659b296d9361e00f58a0594f59600774ca8f8d73640565496fc60fce32"
+}

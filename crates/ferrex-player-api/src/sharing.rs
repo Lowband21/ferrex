@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub enum SharingTarget {
     Collection(Uuid),
     Channel(Uuid),
+    Playlist(Uuid, Uuid, u64),
 }
 impl SharingTarget {
     fn path(self) -> String {
@@ -20,6 +21,9 @@ impl SharingTarget {
             Self::Collection(id) => {
                 sharing::COLLECTION.replace("{collection_id}", &id.to_string())
             }
+            Self::Playlist(library, id, _) => sharing::PLAYLIST
+                .replace("{library}", &library.to_string())
+                .replace("{id}", &id.to_string()),
             Self::Channel(id) => {
                 sharing::CHANNEL.replace("{id}", &id.to_string())
             }

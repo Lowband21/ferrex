@@ -300,6 +300,17 @@ impl PlaybackSession {
         }
     }
 
+    /// Read a frame from the running local audio filter, if enabled.
+    pub fn request_spectrum(&mut self) {
+        self.backend.request_spectrum()
+    }
+
+    /// Live frequency levels, kept out of persisted snapshots and remote control.
+    /// An empty slice means no frame has been reported by the decoder.
+    pub fn spectrum(&self) -> Option<&[f32]> {
+        self.backend.spectrum()
+    }
+
     pub fn snapshot(&self) -> &PlaybackSnapshot {
         self.story_parent.as_ref().map_or_else(
             || self.backend.snapshot(),

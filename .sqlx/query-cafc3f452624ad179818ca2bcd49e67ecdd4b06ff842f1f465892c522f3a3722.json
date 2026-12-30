@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_review_sources r\n                    SET previous=r.correction,correction=$3,verified_with_id=$4,revision=greatest(r.revision,coalesce(\n                         (SELECT p.revision FROM ferrex.catalog_anime_proposals p\n                           WHERE p.library_id=$1 AND p.item_id=$2),0))+1\n                  WHERE r.library_id=$1 AND r.item_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cafc3f452624ad179818ca2bcd49e67ecdd4b06ff842f1f465892c522f3a3722"
+}

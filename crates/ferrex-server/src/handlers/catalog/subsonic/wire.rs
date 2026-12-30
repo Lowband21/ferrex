@@ -139,3 +139,63 @@ mod tests {
         assert_eq!(error["error"]["code"], 43);
     }
 }
+
+/// Stream the entries of one OpenSubsonic playlist without materializing
+/// a full JSON or XML tree for a large smart selection. The metadata and
+/// each entry use the same encoders as a regular response.
+pub(super) struct Playlist {
+    json: bool,
+    first: bool,
+}
+impl Playlist {
+    pub(super) fn begin(json: bool, mut info: Value) -> Reply<(Self, String)> {
+        let head = if json {
+            let mut outer =
+                json!({"subsonic-response":response(Ok(Value::Null))})
+                    .to_string();
+            let mut attributes = info.to_string();
+            if !outer.ends_with("}}") || attributes.pop() != Some('}') {
+                return Err(0);
+            }
+            outer.truncate(outer.len() - 2);
+            outer.push_str(",\"playlist\":");
+            outer.push_str(&attributes);
+            outer.push_str(",\"entry\":[");
+            outer
+        } else {
+            let mut outer =
+                String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+            info["entry"] = json!([]);
+            xml(
+                "subsonic-response",
+                &response(Ok(json!({"playlist":info}))),
+                &mut outer,
+            );
+            let tail = "</playlist></subsonic-response>";
+            if !outer.ends_with(tail) {
+                return Err(0);
+            }
+            outer.truncate(outer.len() - tail.len());
+            outer
+        };
+        Ok((Self { json, first: true }, head))
+    }
+    pub(super) fn entry(&mut self, track: Value, out: &mut String) {
+        if self.json {
+            if !self.first {
+                out.push(',');
+            }
+            let _ = write!(out, "{track}");
+        } else {
+            xml("entry", &track, out);
+        }
+        self.first = false;
+    }
+    pub(super) fn end(&self) -> &'static str {
+        if self.json {
+            "]}}}"
+        } else {
+            "</playlist></subsonic-response>"
+        }
+    }
+}

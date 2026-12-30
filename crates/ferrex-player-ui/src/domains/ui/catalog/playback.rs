@@ -85,6 +85,18 @@ impl Prepared {
     fn clock(&self, media: Option<&CatalogNotes>) -> Option<AacClock> {
         aac_clock(&self.playback, self.mp4, media, self.converted)
     }
+    fn music_format(&self, notes: Option<&CatalogNotes>) -> Option<(u16, u32)> {
+        if self.playback.video {
+            return None;
+        }
+        if self.playback.audio_kbps.is_some() {
+            // The audio delivery endpoint always converts to AAC stereo at 48 kHz.
+            return Some((2, 48_000));
+        }
+        let notes = notes?;
+        notes.channels.zip(notes.sample_rate)
+    }
+
     pub(super) fn fresh(&self) -> bool {
         self.verified.elapsed() < Duration::from_secs(6)
     }
@@ -278,6 +290,14 @@ pub(super) fn start(
     start_output(state, prepared, None, None)
 }
 
+fn spectrum(surface: &Surface) -> Option<[u8; 3]> {
+    surface.sequence.spectrum.then(|| {
+        let [red, green, blue, _] =
+            crate::domains::ui::theme::design_accent().into_rgba8();
+        [red, green, blue]
+    })
+}
+
 fn start_output(
     state: &mut State,
     prepared: Option<Arc<Prepared>>,
@@ -401,14 +421,10 @@ fn start_output(
                 })
                 .cloned(),
         )
-        .with_listening(
-            surface.sequence.gain,
-            surface.sequence.spectrum.then(|| {
-                let [red, green, blue, _] =
-                    crate::domains::ui::theme::design_accent().into_rgba8();
-                [red, green, blue]
-            }),
-        )
+        .with_listening(surface.sequence.gain, spectrum(surface))
+        .with_music_format(prepared.music_format(
+            surface.detail.as_ref().and_then(|d| d.media.as_ref()),
+        ))
         .with_title(label.to_owned());
     let player = &mut state.domains.player.state;
     player.reset();
@@ -540,8 +556,14 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     if p.active.is_none() {
         return Task::none();
     }
+    // Joining Devices first acknowledges the saved station, then opens
+    // a separate lease for this occurrence. Keep the solo position writer
+    // until start_guest retires it. Range and access checks still run.
+    if crate::remote::party::adopting_queue(state) {
+        return Task::none();
+    }
     if crate::remote::party::active(state)
-        && p.plan.video_selection(&p.grant).is_err()
+        && p.plan.party_selection(&p.grant).is_err()
     {
         return revoke(state);
     }
@@ -893,4 +915,36 @@ pub(crate) fn remote_item(
             Kind::Audio
         },
     })
+}
+
+/// The same live player must still own the acknowledged order when a
+/// response arrives. Do not replace a newer solo queue or a different cut.
+pub(crate) fn device_order(state: &State) -> Option<(Uuid, u64, bool)> {
+    let surface = state.catalog.output()?;
+    let session = state.catalog.pending.as_ref()?;
+    let player = &state.domains.player.state;
+    if surface.playlist_output
+        || !surface.controls.resume_queue
+        || !session.current(state)
+        || session.completed
+        || session.uncertain
+        || session.previous.is_some()
+        || session.active.is_none()
+        || session.attempt != player.playback_attempt
+    {
+        return None;
+    }
+    let station = surface
+        .sequence
+        .lineup
+        .device_station(&session.grant, &session.plan)?
+        .parse()
+        .ok()?;
+    let position = super::sequence::clock(state)?.checked_mul(1000)?;
+    let playing = match player.playback_snapshot()?.state {
+        PlaybackState::Playing => true,
+        PlaybackState::Paused => false,
+        _ => return None,
+    };
+    Some((station, position, playing))
 }

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_review_sources SET verified_with_id=NULL,previous=CASE WHEN correction<>$4 THEN correction ELSE previous END,correction=$4,revision=revision+1,\n                            preferred_at=CASE WHEN $5 THEN coalesce(preferred_at,now()) ELSE NULL END\n                          WHERE library_id=$1 AND item_id=$2 AND revision=$3 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1cab7d2de39d0415af7c61ebdd19b4a6430b025b6ecdbcd0a4f8ab72d7d2dbb0"
+}

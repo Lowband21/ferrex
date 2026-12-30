@@ -86,6 +86,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     } } }
     init {
         adapter.party = party
+        val app = context.applicationContext
+        party.installListening = { source, stream ->
+            com.ferrex.android.core.playback.service.MusicOutput.start(app, source, stream, this)
+        }
         host.partyControl = party::intercept
         host.sharedPlayback = { adapter.sharedPlayback }
         host.sharedObservation = { welcomed && adapter.sharedObservation() }

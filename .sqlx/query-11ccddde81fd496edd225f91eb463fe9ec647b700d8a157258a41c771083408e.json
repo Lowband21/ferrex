@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id FROM ferrex.catalog_assets a\n                JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id\n                WHERE a.library_id=$1 AND a.id=$2 AND b.item_id=$3 AND a.revision=$4 AND a.seen_generation<$5\n                  AND a.root_path=$6 AND a.relative_path=$7 AND a.probe_notes->>'audio_digest'=$8\n                  AND b.metadata_key=$9 AND a.issue IS DISTINCT FROM 'replacement_pending'\n                FOR UPDATE OF a,b",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "11ccddde81fd496edd225f91eb463fe9ec647b700d8a157258a41c771083408e"
+}

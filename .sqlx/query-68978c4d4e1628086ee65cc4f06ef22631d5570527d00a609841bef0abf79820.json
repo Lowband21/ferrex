@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_provider_images(library_id,subject,tmdb,slot,path_key,picture,width,height)\n            VALUES($1,$2,$3,$4,$5,$6,$7,$8)\n            ON CONFLICT(library_id,subject,tmdb,slot,picture) DO UPDATE SET\n                requested_at=clock_timestamp(),path_key=excluded.path_key",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "68978c4d4e1628086ee65cc4f06ef22631d5570527d00a609841bef0abf79820"
+}

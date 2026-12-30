@@ -156,15 +156,23 @@ pub(crate) fn bar<'a>(
             button(if playing { "Pause" } else { "Play" })
                 .on_press(send(Transport::Pause)),
         );
+    if s.playlist_output {
+        actions =
+            actions.push(button("Group").on_press(send(Transport::Group)));
+    }
     if s.sequence.lineup.window(0, 0).total > 0 {
         actions =
             actions.push(button("Next").on_press(send(Transport::Step(false))));
     }
-    let strip =
-        container(actions.push(button("Stop").on_press(send(Transport::Stop))))
-            .padding(10)
-            .width(Length::Fill)
-            .style(iced::widget::container::dark);
+    let strip = container(
+        actions.push(
+            button(if s.playlist_output { "Leave" } else { "Stop" })
+                .on_press(send(Transport::Stop)),
+        ),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(iced::widget::container::dark);
     column![container(base).height(Length::Fill), strip]
         .height(Length::Fill)
         .into()
@@ -193,6 +201,13 @@ pub(super) fn advance(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     if state.catalog.pending.is_some() || s.busy {
+        return Task::none();
+    }
+    if s.playlist_output
+        && s.current(state)
+        && crate::remote::party::active(state)
+    {
+        // During a track change only the hub can supply the next occurrence.
         return Task::none();
     }
     if !s.current(state) || !playback::available(state) {
@@ -226,6 +241,7 @@ pub(super) fn advance(state: &mut State) -> Task<DomainMessage> {
             surface.connection.clone(),
             target,
             surface.sequence.spectrum,
+            surface.sequence.lineup.publication(),
             surface.audio_kbps,
             false,
         ),
@@ -291,6 +307,7 @@ pub(super) fn continue_with(
 pub(super) fn accepts(state: &State, s: &Surface) -> bool {
     minimized(state)
         && recording(state)
+        && !crate::remote::party::active(state)
         && !s.busy
         && s.detail.as_ref().is_some_and(|detail| {
             state
@@ -335,7 +352,7 @@ pub(super) fn insert(
     let done = minimized(state)
         && recording(state)
         && state.catalog.listening.as_mut().is_some_and(|s| {
-            if s.token() != visit {
+            if s.token() != visit || s.playlist_output {
                 return false;
             }
             let Some(rows) = rows else { return false };
@@ -366,6 +383,7 @@ async fn prepare_next(
     connection: CatalogConnection,
     target: CatalogTarget,
     spectrum: bool,
+    publication: Option<PersonalPlaylist>,
     kbps: Option<u16>,
     audio_only: bool,
 ) -> Option<Arc<Continuation>> {
@@ -382,7 +400,9 @@ async fn prepare_next(
     {
         return None;
     }
-    let call = Surface::play_call(&session, &detail, spectrum)?;
+    let call = Surface::play_call(&session, &detail, spectrum)?
+        .for_playlist(publication)
+        .ok()?;
     let CatalogData::Opened(mut plan) =
         connection.exchange(&call).await.ok()?.data
     else {
@@ -445,6 +465,7 @@ pub(super) fn preload(state: &mut State) -> Task<DomainMessage> {
             s.connection.clone(),
             target,
             s.sequence.spectrum,
+            s.sequence.lineup.publication(),
             s.audio_kbps,
             true,
         ),

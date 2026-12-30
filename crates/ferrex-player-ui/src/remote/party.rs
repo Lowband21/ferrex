@@ -57,6 +57,7 @@ pub enum Input {
     Leave,
     End,
     Confirm,
+    ConfirmTrack(Uuid),
     Refresh,
     SelectedVideo {
         token: Uuid,
@@ -81,6 +82,11 @@ impl std::fmt::Debug for Input {
 
 #[derive(Clone)]
 enum Confirm {
+    Playlist {
+        id: Uuid,
+        question: String,
+        request: PartyRequest,
+    },
     Replace(PartyRequest),
     Transfer {
         room: Uuid,
@@ -114,6 +120,9 @@ struct Loading {
     original_attempt: u64,
     previous_native: SessionGeneration,
     replacing: bool,
+    // Only PlayQueue can keep the current solo renderer during hydration.
+    // Remember the acknowledged station and its play/pause intent.
+    queue: Option<(Uuid, bool)>,
     // Only the ordinary admission that owns this attempt can advance it.
     attempt: Option<u64>,
 }
@@ -143,6 +152,8 @@ pub(crate) fn advance_admission(
 pub(super) struct Party {
     client: PartyClient,
     tuning: Option<Box<crate::domains::ui::channels::tuning::Pending>>,
+    joining_playlist: Option<(Uuid, crate::domains::ui::catalog::Visit, Uuid)>,
+    starting_queue: Option<(Uuid, bool, Uuid)>,
     open: bool,
     code: String,
     page: Page,
@@ -170,6 +181,8 @@ impl Default for Party {
         Self {
             client: PartyClient::new(Uuid::new_v4()),
             tuning: None,
+            joining_playlist: None,
+            starting_queue: None,
             open: false,
             code: String::new(),
             page: Page::People,
@@ -384,7 +397,7 @@ pub(crate) fn transport(
     };
     if view(state).reconnecting {
         Transport::Reconnecting
-    } else if room.shared && room.can_control() {
+    } else if (room.shared || link.playlist.is_some()) && room.can_control() {
         Transport::Shared {
             previous: link.previous,
             next: link.next,
@@ -554,7 +567,7 @@ pub(crate) async fn expect_test_channel_join(
     channel: Uuid,
 ) -> Uuid {
     assert!(tuning_channel(state));
-    drop(welcome(state, Uuid::new_v4(), Some(PRESENCE_VERSION)));
+    drop(welcome(state, Uuid::new_v4(), Some(LISTENING_VERSION)));
     let frames = super::test_protocol_frames(state);
     loop {
         if let ClientFrame::Intent {
@@ -672,6 +685,134 @@ fn request(state: &mut State, request: PartyRequest) -> Task<DomainMessage> {
     step(state, PartyInput::Request { request })
 }
 
+pub(crate) fn listening_here(state: &State, station: Uuid) -> bool {
+    current(state)
+        .and_then(|v| v.live())
+        .is_some_and(|v| v.channel == station && v.playlist.is_some())
+}
+
+pub(crate) fn playlist_buttons(state: &State) -> Option<(bool, bool)> {
+    let room = current(state)?;
+    let live = room.live()?;
+    live.playlist?;
+    let allowed = room.can_control() && !view(state).reconnecting;
+    Some((allowed && live.previous, allowed && live.next))
+}
+
+pub(crate) fn playlist_control(
+    state: &mut State,
+    input: Input,
+) -> Task<DomainMessage> {
+    if playlist_buttons(state).is_some() {
+        update(state, input)
+    } else {
+        Task::none()
+    }
+}
+
+fn pending_listener(state: &State) -> Option<(Uuid, &'static str)> {
+    let pending = &state.remote.party;
+    if let Some((_, _, token)) = &pending.starting_queue {
+        Some((*token, "Connecting queue to Devices… Cancel"))
+    } else {
+        pending
+            .joining_playlist
+            .as_ref()
+            .map(|(_, _, token)| (*token, "Joining playlist… Cancel"))
+    }
+}
+
+pub(crate) fn queue_devices(state: &mut State) -> Task<DomainMessage> {
+    if current(state).is_some() {
+        return controller::update(state, Message::OpenController);
+    }
+    if view(state).joining {
+        return Task::none();
+    }
+    let Some((station, position_us, playing)) =
+        guest_playback::device_order(state)
+    else {
+        return Task::none();
+    };
+    state.remote.party.starting_queue =
+        Some((station, playing, Uuid::new_v4()));
+    request(
+        state,
+        PartyRequest::PlayQueue {
+            station,
+            position_us,
+            playing,
+        },
+    )
+}
+
+fn same_station(room: &PartySnapshot, station: Uuid) -> bool {
+    room.live().is_some_and(|link| {
+        link.channel == station
+            && link.playlist.is_some_and(|p| p.personal_queue)
+    })
+}
+
+fn queue_matches(
+    state: &State,
+    room: &PartySnapshot,
+    station: Uuid,
+    playing: bool,
+) -> bool {
+    same_station(room, station)
+        && guest_playback::device_order(state).is_some_and(
+            |(current, at, live)| {
+                current==station && live==playing &&
+                ferrex_remote_core::party_client::remote_queue_start_matches(
+                    room.timeline.position_us,at,playing)
+            },
+        )
+}
+
+fn queue_changed(state: &mut State) -> Task<DomainMessage> {
+    let task = withdraw(state);
+    let panel = open(state);
+    state.remote.party.notice = Some(
+        "The queue changed while connecting. Try Devices again from the current track.",
+    );
+    Task::batch([task, panel])
+}
+
+/// Keep the original lease alive only through this device's own PlayQueue
+/// admission. It cannot report group progress or bind as the new output.
+pub(crate) fn adopting_queue(state: &State) -> bool {
+    let Some(load) = &state.remote.party.loading else {
+        return false;
+    };
+    let Some((station, _)) = load.queue else {
+        return false;
+    };
+    let p = &state.domains.player.state;
+    load.attempt.is_none()
+        && load.original_attempt == p.playback_attempt
+        && load.previous_native == p.playback_generation
+        && current(state).is_some_and(|room| same_station(room, station))
+}
+
+pub(crate) fn listen_together(
+    state: &mut State,
+    station: Uuid,
+    visit: crate::domains::ui::catalog::Visit,
+) -> Task<DomainMessage> {
+    if view(state).joining || current(state).is_some() {
+        return open(state);
+    }
+    state.remote.party.joining_playlist =
+        Some((station, visit, Uuid::new_v4()));
+    request(
+        state,
+        PartyRequest::WatchChannel {
+            channel: station,
+            alone: false,
+        },
+    )
+}
+
 pub(crate) fn channel_launch_failed(
     state: &mut State,
     occurrence: Uuid,
@@ -683,6 +824,9 @@ pub(crate) fn channel_launch_failed(
 }
 
 fn fail_load(state: &mut State) -> Task<DomainMessage> {
+    let playlist = current(state)
+        .and_then(PartySnapshot::live)
+        .is_some_and(|l| l.playlist.is_some());
     let channel = channel_occurrence(state).is_some();
     let keep = continuous(state);
     let task = if keep {
@@ -698,7 +842,9 @@ fn fail_load(state: &mut State) -> Task<DomainMessage> {
     } else {
         withdraw(state)
     };
-    state.remote.party.notice = Some(if channel {
+    state.remote.party.notice = Some(if playlist {
+        "Couldn’t open the current track. Check your access and connection, then try joining again."
+    } else if channel {
         "Couldn’t open this channel’s current title. Refresh the guide and choose Play to join again."
     } else if keep {
         "This screen couldn’t open this title. Check access and try Return to playback."
@@ -721,6 +867,7 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     ) && view(state).choosing;
     let owned = owns_renderer(state);
     let reconnecting = view(state).reconnecting;
+    let old_play = current(state).and_then(PartySnapshot::occurrence);
     let before = current(state).map(|s| (s.room, s.revision));
     let now = state.remote.us(Instant::now());
     let update = state.remote.party.client.step(input, now);
@@ -742,6 +889,50 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         state.remote.send(frame);
     }
     let mut tasks = Vec::new();
+    let mut queue = None;
+    if !update.view.joining
+        && let Some((station, playing, _)) =
+            state.remote.party.starting_queue.take()
+    {
+        if let Some(room) = update.view.current.as_ref() {
+            if !queue_matches(state, room, station, playing) {
+                return queue_changed(state);
+            }
+            queue = Some((station, playing));
+        } else if !replacing {
+            let task = open(state);
+            state.remote.party.notice = Some(
+                "Couldn’t put this queue on Devices. Check the connection and Sync Play permissions, then try again.",
+            );
+            return task;
+        }
+    }
+    if !update.view.joining
+        && let Some((station, visit, _)) =
+            state.remote.party.joining_playlist.take()
+    {
+        if let Some(room) = update.view.current.as_ref() {
+            if crate::domains::ui::catalog::playlist_station(state, visit)
+                != Some(station)
+                || room.live().is_none_or(|live| {
+                    live.channel != station || live.playlist.is_none()
+                })
+            {
+                return withdraw(state);
+            }
+        } else if !replacing {
+            let task = open(state);
+            state.remote.party.notice = Some(match update.view.problem {
+                Some(PartyProblem::NoProgramme) => {
+                    "This playlist has no available tracks."
+                }
+                _ => {
+                    "Couldn’t join the playlist. Check access, Sync Play permissions and the server connection."
+                }
+            });
+            return task;
+        }
+    }
     if !update.view.joining
         && let Some(start) = state.remote.party.tuning.take()
     {
@@ -825,6 +1016,12 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     }
     if let Some(room) = update.view.current {
         let starting = before.is_none();
+        if room.live().is_some_and(|live| live.playlist.is_some())
+            && old_play != room.occurrence()
+        {
+            state.remote.party.confirm = None;
+            state.remote.party.page = Page::People;
+        }
         if starting {
             state.remote.party.code.clear();
             state.remote.party.page = Page::People;
@@ -872,7 +1069,14 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
             state.remote.party.bound = None;
             state.remote.party.ended = None;
             state.remote.party.confirm = None;
-            tasks.push(hydrate(state, media, owned));
+            // A reconnect may have invalidated the pending response.
+            if let Some(load) = state.remote.party.loading.as_ref()
+                && load.token.is_nil()
+                && adopting_queue(state)
+            {
+                queue = load.queue;
+            }
+            tasks.push(hydrate(state, media, owned, queue));
             return Task::batch(tasks);
         }
         if starting {
@@ -974,13 +1178,15 @@ pub(crate) fn resume_after_channel(
     let Some(media) = current(state).and_then(|room| room.media.clone()) else {
         return Task::none();
     };
-    hydrate(state, &media, replacing)
+    let queue = load.queue;
+    hydrate(state, &media, replacing, queue)
 }
 
 fn hydrate(
     state: &mut State,
     media: &PartyMedia,
     replacing: bool,
+    queue: Option<(Uuid, bool)>,
 ) -> Task<DomainMessage> {
     let Some(authority) = ContentTaskAuthority::capture(state) else {
         return fail_load(state);
@@ -1002,6 +1208,7 @@ fn hydrate(
         original_attempt: player.playback_attempt,
         previous_native: player.playback_generation,
         replacing,
+        queue,
         attempt: None,
     });
     // A native personal channel owns a ticket and must confirm its final
@@ -1013,6 +1220,37 @@ fn hydrate(
         )
     {
         return task;
+    }
+    if let Some((link, occurrence)) =
+        current(state).and_then(|r| Some((r.live()?, r.occurrence()?)))
+        && link.playlist.is_some()
+    {
+        let Ok(connection) =
+            state.companion_api.catalog_connection(authority.account_id)
+        else {
+            return fail_load(state);
+        };
+        let run = state.remote.run;
+        return Task::perform(
+            guest_playback::guest_video(
+                connection,
+                media.target(),
+                Some((link, occurrence)),
+                crate::domains::ui::catalog::playlist_bitrate(state),
+            ),
+            move |response| {
+                DomainMessage::Remote(Message::Transport {
+                    run,
+                    message: Box::new(Message::Party(Box::new(
+                        Input::SelectedVideo {
+                            token,
+                            authority: authority.clone(),
+                            response,
+                        },
+                    ))),
+                })
+            },
+        );
     }
     let read = state.api_service.hydrate_media_references(request);
     let run = state.remote.run;
@@ -1061,6 +1299,14 @@ fn selected_video(
     let at = server_now(state).map_or(room.timeline.position_us, |now| {
         room.timeline.position_at(now)
     });
+    // Opening the authorized file can take time. A later pause, seek,
+    // queue edit or a different occurrence still wins up to the swap.
+    if let Some((station, playing)) = load.queue
+        && !queue_matches(state, room, station, playing)
+    {
+        return queue_changed(state);
+    }
+    let show_devices = adopting_queue(state);
     let Some(task) = response.and_then(|guest| {
         guest_playback::start_guest(state, authority, &guest, target, at / 1000)
     }) else {
@@ -1069,7 +1315,11 @@ fn selected_video(
     state.remote.party.open = false;
     state.remote.party.page = Page::People;
     state.remote.controller.open = false;
-    task
+    if show_devices {
+        Task::batch([task, controller::update(state, Message::OpenController)])
+    } else {
+        task
+    }
 }
 
 fn launch(
@@ -1143,7 +1393,7 @@ fn launch(
         };
         let run = state.remote.run;
         return Task::perform(
-            guest_playback::guest_video(connection, wanted),
+            guest_playback::guest_video(connection, wanted, None, None),
             move |response| {
                 DomainMessage::Remote(Message::Transport {
                     run,
@@ -1461,6 +1711,7 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                 .tuning
                 .as_ref()
                 .is_some_and(|t| t.token == token)
+                || pending_listener(state).is_some_and(|(id, _)| id == token)
             {
                 withdraw(state)
             } else {
@@ -1574,27 +1825,77 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
         Input::JoinOwn(room) => {
             return join(state, PartyRequest::JoinOwn { room });
         }
-        Input::Confirm => match state.remote.party.confirm.take() {
-            Some(Confirm::End(room)) => {
-                return request(state, PartyRequest::End { room });
+        // A stale button press queued by an earlier dialog is not a
+        // confirmation of the track currently displayed.
+        Input::ConfirmTrack(clicked) if !matches!(&state.remote.party.confirm,Some(Confirm::Playlist{id,..}) if *id==clicked) =>
+        {
+            return Task::none();
+        }
+        Input::Confirm
+            if matches!(
+                &state.remote.party.confirm,
+                Some(Confirm::Playlist { .. })
+            ) =>
+        {
+            return Task::none();
+        }
+        Input::Confirm | Input::ConfirmTrack(_) => {
+            match state.remote.party.confirm.take() {
+                Some(Confirm::End(room)) => {
+                    return request(state, PartyRequest::End { room });
+                }
+                Some(Confirm::Playlist {
+                    request: action, ..
+                }) => {
+                    // The question belongs to the exact programme the user saw.
+                    let (room, occurrence, revision) = match &action {
+                        PartyRequest::PlaylistPick {
+                            room,
+                            occurrence,
+                            revision,
+                            ..
+                        }
+                        | PartyRequest::ChannelStep {
+                            room,
+                            occurrence,
+                            revision,
+                            ..
+                        } => (*room, *occurrence, *revision),
+                        _ => return Task::none(),
+                    };
+                    if current(state).is_some_and(|r| {
+                        r.room == room
+                            && r.occurrence() == Some(occurrence)
+                            && r.revision == revision
+                            && r.can_control()
+                            && r.live().is_some_and(|l| l.playlist.is_some())
+                    }) && !view(state).reconnecting
+                    {
+                        state.remote.party.page = Page::People;
+                        return request(state, action);
+                    }
+                    state.remote.party.notice =
+                        Some("Playback changed. Select the track again.");
+                    return Task::none();
+                }
+                Some(Confirm::Replace(r)) => return request(state, r),
+                Some(Confirm::Transfer {
+                    room,
+                    revision,
+                    member,
+                }) => {
+                    return request(
+                        state,
+                        PartyRequest::Transfer {
+                            room,
+                            revision,
+                            member,
+                        },
+                    );
+                }
+                None => {}
             }
-            Some(Confirm::Replace(r)) => return request(state, r),
-            Some(Confirm::Transfer {
-                room,
-                revision,
-                member,
-            }) => {
-                return request(
-                    state,
-                    PartyRequest::Transfer {
-                        room,
-                        revision,
-                        member,
-                    },
-                );
-            }
-            None => {}
-        },
+        }
         Input::Resync => {
             if let Some(follower) = &mut state.remote.party.follower {
                 follower.resync();
@@ -1943,4 +2244,17 @@ async fn watch_party_network_outage_retires_the_socket_and_preserves_the_exact_p
     ));
     assert!(view(&state).available && view(&state).joining);
     assert!(view(&state).problem.is_none());
+}
+
+/// Observations for the native loopback test. Control and admission use the
+/// live transport, including the confirmation ID generated by the view.
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+pub(crate) fn test_listening(
+    state: &State,
+) -> (&PartyView, Option<Uuid>, Option<&'static str>) {
+    let prompt = match &state.remote.party.confirm {
+        Some(Confirm::Playlist { id, .. }) => Some(*id),
+        _ => None,
+    };
+    (view(state), prompt, state.remote.party.notice)
 }

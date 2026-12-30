@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.reviewed_watch_links l USING jsonb_to_recordset($1)\n                  p(library_id uuid,subject_id uuid,item_id uuid,source_key text,target_key text,episode_id bigint)\n                 WHERE l.library_id=p.library_id AND l.subject_id=p.subject_id AND l.item_id=p.item_id\n                   AND l.source_key=p.source_key AND l.target_key=p.target_key\n                   AND l.episode_id IS NOT DISTINCT FROM p.episode_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "17edda3ad33ab352b6619cccfb55df7a238382cbd5fc26f8fe0d8fef3d60d228"
+}

@@ -45,14 +45,16 @@ impl PostgresCatalogRepository {
                     ORDER BY s.id LIMIT 1
                  ) p ON true
                  LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=r.lib AND n.item_id=r.item
-                WHERE NOT EXISTS (
+                WHERE NOT coalesce((SELECT x.is_watched FROM ferrex.shared_catalog_completions x
+                          WHERE x.account_id=$1 AND x.library_id=r.lib AND x.item_id=r.item),
+                   EXISTS (
                    SELECT FROM ferrex.catalog_viewers v
                     WHERE v.account_id=$1 AND v.library_id=r.lib AND (v.finished OR v.plays>0)
                     AND (v.item_id=r.item OR v.item_id IN (
                        SELECT peer.item_id FROM ferrex.catalog_media_notes peer
                         WHERE peer.library_id=r.lib
                           AND peer.notes#>>'{anime,episode_key}'=n.notes#>>'{anime,episode_key}'))
-                )"#,account,&libraries,&items
+                ))"#,account,&libraries,&items
         ).fetch_all(tx).await?;
         if hidden.is_empty() {
             return Ok(false);

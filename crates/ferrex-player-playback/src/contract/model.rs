@@ -189,6 +189,7 @@ pub struct PlaybackSource {
     pub(crate) music_gain: MusicGain,
     /// The color of the bars, as red, green and blue.
     pub(crate) spectrum: Option<[u8; 3]>,
+    pub(crate) music_format: Option<(u16, u32)>,
     start_paused: bool,
     headers: Vec<PlaybackHttpHeader>,
     cookies: Vec<PlaybackCookie>,
@@ -218,6 +219,7 @@ impl PlaybackSource {
             video_interval: None,
             music_gain: MusicGain::Off,
             spectrum: None,
+            music_format: None,
             start_paused: false,
             headers: Vec::new(),
             cookies: Vec::new(),
@@ -323,6 +325,13 @@ impl PlaybackSource {
     ) -> Self {
         self.music_gain = gain;
         self.spectrum = spectrum;
+        self
+    }
+
+    /// Use the delivered audio layout to analyze mono or stereo without
+    /// opening a video output. An unspecified layout keeps the original graph.
+    pub fn with_music_format(mut self, format: Option<(u16, u32)>) -> Self {
+        self.music_format = format;
         self
     }
 
@@ -1205,6 +1214,27 @@ impl PlaybackSnapshot {
         }
     }
 
+    /// Clock for drawing short cues between ordinary position events. A
+    /// prediction must never drive seeks, history, EOF or synchronization.
+    /// Fall back to the decoded position if a reply is slow, stale or on
+    /// the wrong side of a seek.
+    pub fn display_position(&self, now: std::time::Instant) -> Duration {
+        if self.is_playing()
+            && !self.buffer.buffering
+            && let Some(sample) = &self.native_sample
+            && sample.uncertainty <= Duration::from_millis(25)
+            && let Some(age) = now.checked_duration_since(sample.sampled_at)
+            && age <= Duration::from_millis(100)
+            && let Ok(step) =
+                Duration::try_from_secs_f64(age.as_secs_f64() * self.speed)
+            && let Some(at) = sample.position.checked_add(step)
+            && at.abs_diff(self.position) <= Duration::from_millis(300)
+        {
+            return self.duration.map_or(at, |end| at.min(end));
+        }
+        self.position
+    }
+
     pub const fn is_playing(&self) -> bool {
         matches!(self.state, PlaybackState::Playing)
     }
@@ -1221,6 +1251,46 @@ impl PlaybackSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_continuation_draws_only_from_a_current_clock_and_keeps_progress_unchanged()
+     {
+        let mut snapshot = PlaybackSnapshot::new(
+            SessionGeneration::INITIAL,
+            PlaybackTarget::MPV_INTEGRATED,
+            PlaybackCapabilities::default(),
+        );
+        let ms = Duration::from_millis;
+        let start = std::time::Instant::now();
+        snapshot.native_sample = Some(NativePositionSample {
+            requested_at: start,
+            position: ms(1040),
+            sampled_at: start + ms(5),
+            uncertainty: ms(5),
+        });
+        snapshot.speed = 1.5;
+        snapshot.position = ms(1000);
+        let now = start + ms(45);
+        assert_eq!(snapshot.display_position(now), ms(1000));
+        snapshot.state = PlaybackState::Playing;
+        assert_eq!(snapshot.display_position(now), ms(1100));
+        assert_eq!(snapshot.position, ms(1000));
+        assert_eq!(snapshot.display_position(start), ms(1000));
+        assert_eq!(snapshot.display_position(start + ms(115)), ms(1000));
+        snapshot.duration = Some(ms(1080));
+        assert_eq!(snapshot.display_position(now), ms(1080));
+        snapshot.buffer.buffering = true;
+        assert_eq!(snapshot.display_position(now), ms(1000));
+        snapshot.buffer.buffering = false;
+        snapshot.position = ms(50);
+        assert_eq!(snapshot.display_position(now), ms(50));
+        snapshot.position = ms(1000);
+        snapshot.native_sample.as_mut().unwrap().uncertainty = ms(26);
+        assert_eq!(snapshot.display_position(now), ms(1000));
+        snapshot.native_sample.as_mut().unwrap().uncertainty = ms(5);
+        snapshot.state = PlaybackState::Paused;
+        assert_eq!(snapshot.display_position(now), ms(1000));
+    }
 
     #[test]
     fn vulkan_composited_target_has_distinct_serialized_semantics() {

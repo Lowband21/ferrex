@@ -34,7 +34,7 @@ pub(super) struct Device {
     limits_gib: Vec<u16>,
     lists: Vec<offline::CatalogLocalList>,
     list: Option<String>,
-    next: std::collections::VecDeque<String>,
+    next: std::collections::VecDeque<offline::CatalogLocalStep>,
     notice: Option<&'static str>,
     saving: Option<Arc<Transfer>>,
     pub(super) reader: Option<reader::Reader>,
@@ -121,6 +121,15 @@ impl Device {
             || !self.rows.is_empty()
             || !self.limits_gib.is_empty()
     }
+    pub(super) fn timed_lyrics(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| {
+            let copy = &r.input.item;
+            !copy.playback.video
+                && r.input.valid()
+                && copy.media.as_ref().is_some_and(|m| r.lyrics.timed(m))
+        })
+    }
+
     pub(super) fn ticking(&self) -> bool {
         self.reader.is_some() || self.shown || self.saving.is_some()
     }
@@ -286,7 +295,10 @@ fn begin(
     )
 }
 
-fn open(state: &mut State, key: String) -> Task<DomainMessage> {
+fn open(
+    state: &mut State,
+    key: offline::CatalogLocalStep,
+) -> Task<DomainMessage> {
     if !playback::can_start(state) {
         return Task::none();
     }
@@ -464,7 +476,7 @@ pub(super) fn handle(
             d.busy = false;
             if let Some(list) = order {
                 d.next = list
-                    .keys
+                    .steps
                     .iter()
                     .skip(list.index as usize)
                     .cloned()
@@ -541,4 +553,21 @@ pub(super) fn handle(
         _ => {}
     }
     none()
+}
+
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+impl Device {
+    pub(super) fn checked_row(&self, target: &CatalogTarget) -> Message {
+        let (at, row) = self
+            .rows
+            .iter()
+            .enumerate()
+            .find(|(_, r)| &r.title.target == target)
+            .unwrap_or_else(|| {
+                panic!("profile copy not listed · {:?}", self.notice)
+            });
+        assert_eq!(row.received, row.byte_len);
+        assert!(row.video && row.received > 0);
+        Message::Device(self.stamp, Event::Open(at as u32, row.key.clone()))
+    }
 }

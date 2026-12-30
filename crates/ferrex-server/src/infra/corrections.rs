@@ -149,6 +149,7 @@ pub struct Corrections {
     intelligence: Arc<dyn IntelligenceRepository>,
     titles: Arc<TmdbMetadataActor>,
     catalog: Arc<dyn Catalog>,
+    tmdb: Arc<ferrex_core::infra::media::providers::TmdbApiProvider>,
     scans: Arc<ScanOrchestrator>,
 }
 
@@ -172,6 +173,7 @@ impl Corrections {
             intelligence: unit_of_work.intelligence.clone(),
             titles: scans.actors().titles(),
             catalog: Arc::clone(state.metadata_provider()) as Arc<dyn Catalog>,
+            tmdb: Arc::clone(state.metadata_provider()),
             scans,
         }
     }
@@ -553,10 +555,68 @@ impl Corrections {
         Ok(done + self.decisions.play_whole_films().await?)
     }
 
+    pub async fn local_metadata(
+        &self,
+        turn: &Turn,
+        item: Uuid,
+        stamp: i64,
+        tmdb: Option<u64>,
+        by: Uuid,
+    ) -> Result<(), Refusal> {
+        use ferrex_core::database::repositories::match_verdicts::attachments::Attachment;
+        let id = turn.place.id;
+        let local = self
+            .verdicts
+            .approved_title(id)
+            .await?
+            .filter(|local| {
+                local.item == item
+                    && local.stamp == stamp
+                    && local.linked.is_some() != tmdb.is_some()
+                    && Some(local.subject) == turn.place.subject
+            })
+            .ok_or(Refusal::LocalChanged)?;
+        let facts = if let Some(number) = tmdb {
+            if !(1..=i32::MAX as u64).contains(&number) {
+                return Err(Refusal::UnknownTitle);
+            }
+            if !self.tmdb.is_configured() {
+                return Err(Refusal::NoAnswer);
+            }
+            let (about, plot, date) = self
+                .tmdb
+                .review_entry(local.subject, number)
+                .await
+                .map_err(|err| match err {
+                    ProviderError::NotFound => Refusal::UnknownTitle,
+                    _ => Refusal::NoAnswer,
+                })?;
+            Some(
+                Attachment::new(number, about, plot, date)
+                    .ok_or(Refusal::NoAnswer)?,
+            )
+        } else {
+            None
+        };
+        if !self.verdicts.attach(id, stamp, by, facts.as_ref()).await? {
+            return Err(Refusal::LocalChanged);
+        }
+        Ok(())
+    }
+
     /// Takes back the last thing that somebody decided about it.
     pub async fn undo(&self, turn: &Turn) -> Result<KeptVerdict, Refusal> {
         let said = self.verdicts.about(&turn.place).await?;
         let said = said.ok_or(Refusal::NothingSaid)?;
+        if said.verdict == Verdict::Local
+            && self
+                .verdicts
+                .approved_title(said.id)
+                .await?
+                .is_some_and(|v| v.linked.is_some())
+        {
+            return Err(Refusal::LocalIdentity);
+        }
         self.take_back(&said).await?;
         Ok(said)
     }

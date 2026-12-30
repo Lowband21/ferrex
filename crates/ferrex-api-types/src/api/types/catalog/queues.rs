@@ -5,6 +5,15 @@ use super::*;
 pub const MAX_QUEUE_ITEMS: usize = 32_768;
 pub const QUEUE_PAGE: usize = 64;
 
+/// An opaque routing identity for this acknowledged revision. The hub
+/// never receives a stream lease. This ID does not authorize any request.
+pub fn listening_station(queue: Uuid, lease: Uuid, sequence: i64) -> Uuid {
+    let mut name = b"ferrex:queue:v1".to_vec();
+    name.extend_from_slice(queue.as_bytes());
+    name.extend_from_slice(&sequence.to_be_bytes());
+    Uuid::new_v5(&lease, &name)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueueRequest {
@@ -164,6 +173,12 @@ impl QueueAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueWindow {
+    /// The saved order was handed off to a group. A lease-to-lease
+    /// handoff cannot displace a group clock.
+    #[serde(default)]
+    pub synchronized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<PersonalPlaylist>,
     pub library: LibraryId,
     pub id: Uuid,
     pub sequence: i64,

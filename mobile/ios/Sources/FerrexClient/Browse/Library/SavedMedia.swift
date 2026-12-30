@@ -28,14 +28,15 @@ actor SavedFiles {
     }
 
     func saveList(_ list: CatalogPlaylist, _ keys: [String]) throws {
-        try storage.saveList(library: list.library, id: list.id, name: list.name, keys: keys)
+        try storage.saveList(library: list.library, id: list.id, name: list.name, keys: keys,
+                             recordListens: list.access?.recordListens != false)
     }
 
     func setLimit(_ gib: UInt16) throws { try storage.setLimit(gib: gib) }
 
     func removeList(_ id: String) throws { try storage.removeList(id: id) }
 
-    func item(_ id: String) throws -> CatalogDownload { try storage.openItem(key: id) }
+    func item(_ step: CatalogLocalStep) throws -> CatalogDownload { try storage.openItem(step: step) }
     func remove(_ id: String) throws { try storage.remove(key: id) }
     func erase() throws { try storage.erase() }
     func refresh(_ grant: FeatureGrant, _ ids: [String], _ days: UInt8) throws {
@@ -54,8 +55,8 @@ actor SavedFiles {
         guard first >= 0, last >= first, last - first < 1024 * 1024 else { throw NativeRequestError.invalidPath }
         return try storage.read(key: id, permit: permit, offset: UInt64(first), count: UInt32(last - first + 1))
     }
-    func save(_ id: String, _ permit: String, _ source: UInt64, _ played: UInt64, _ finished: Bool, _ settle: Bool) throws {
-        try storage.checkpoint(key: id, permit: permit, sourceMs: source, playedMs: played, finished: finished, settle: settle)
+    func save(_ step: CatalogLocalStep, _ permit: String, _ source: UInt64, _ played: UInt64, _ finished: Bool, _ settle: Bool) throws {
+        try storage.checkpoint(step: step, permit: permit, sourceMs: source, playedMs: played, finished: finished, settle: settle)
     }
     func cover(_ key: String) throws -> Data? { try storage.cover(key: key) }
     func pending() throws -> CatalogOfflineEvent? { try storage.pending() }
@@ -68,16 +69,17 @@ actor SavedFiles {
 @MainActor
 final class SavedSource {
     let login: SessionVault.SavedLogin
-    let key: String
+    let step: CatalogLocalStep
+    var key: String { step.key }
     let item: CatalogDownload
     let owner: NativeAuthorityOwner
     let files: SavedFiles
     let subtitles: [CatalogSavedSubtitle]
-    init(_ login: SessionVault.SavedLogin, _ key: String, _ item: CatalogDownload,
+    init(_ login: SessionVault.SavedLogin, _ step: CatalogLocalStep, _ item: CatalogDownload,
          _ owner: NativeAuthorityOwner, _ files: SavedFiles, subtitles: [CatalogSavedSubtitle] = []) {
         self.subtitles = subtitles
         self.login = login
-        self.key = key
+        self.step = step
         self.item = item
         self.owner = owner
         self.files = files
@@ -94,7 +96,7 @@ final class SavedSource {
     }
     func record(source: UInt64, played: UInt64, finished: Bool, settle: Bool) async throws {
         guard current else { throw NativeRequestError.stale }
-        try await files.save(key, item.permit, source, played, finished, settle)
+        try await files.save(step, item.permit, source, played, finished, settle)
     }
 }
 
@@ -116,7 +118,7 @@ final class DeviceDownloads {
     private(set) var player: CatalogPlayer?
     private(set) var selected: SavedSource?
     private(set) var switching = false
-    private var queue: [String] = []
+    private var queue: [CatalogLocalStep] = []
     private var index = 0
     private var login: SessionVault.SavedLogin?
     private weak var owner: NativeAuthorityOwner?
@@ -461,7 +463,7 @@ final class DeviceDownloads {
         Task {
             guard let order = try? await files.order(id, at, row.key),
                   self.files === files, id == self.list, !switching else { return }
-            advance(order.keys, Int(order.index))
+            advance(order.steps, Int(order.index))
         }
     }
 
@@ -471,7 +473,7 @@ final class DeviceDownloads {
         if queue.indices.contains(next) { advance(queue, next) }
     }
 
-    private func advance(_ order: [String], _ slot: Int) {
+    private func advance(_ order: [CatalogLocalStep], _ slot: Int) {
         guard let files, let owner, let login, owner.permitsSavedMedia(login), !switching else { return }
         switching = true
         let visit = stamp
@@ -485,7 +487,7 @@ final class DeviceDownloads {
             }
             do {
                 let item = try await files.item(order[slot])
-                let tracks = try await files.subtitles(order[slot], item.permit)
+                let tracks = try await files.subtitles(order[slot].key, item.permit)
                 let source = SavedSource(login, order[slot], item, owner, files, subtitles: tracks)
                 guard visit == self.stamp, source.current, self.files === files else { return }
                 let player = try CatalogPlayer(saved: source)

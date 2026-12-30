@@ -140,7 +140,7 @@ async fn resolve_source_on(
     let rows=sqlx::query!(r#"SELECT er.id,er.series_id,s.library_id,er.tmdb_series_id,s.tmdb_id,s.local_watch_id,er.season_number,er.episode_number,
         COALESCE(em.name,'Episode '||er.episode_number::text) AS "title!",em.runtime,
         COALESCE(es.position,wp.position,0)::real AS position,COALESCE(es.duration,wp.duration)::real AS duration,
-        COALESCE(es.is_completed,false) OR EXISTS(SELECT 1 FROM user_completed_media c
+        COALESCE(es.is_completed,false) OR EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c
             LEFT JOIN media_files af ON af.id=c.media_uuid
             JOIN episode_references ae ON ae.id=COALESCE(af.media_id,c.media_uuid)
             JOIN series ass ON ass.id=ae.series_id
@@ -151,7 +151,7 @@ async fn resolve_source_on(
             AND se.season_number=er.season_number AND se.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id
         JOIN media_files f ON f.id=er.file_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode' AND f.library_id=s.library_id
         LEFT JOIN episode_metadata em ON em.episode_id=er.id
-        LEFT JOIN user_episode_state es ON es.user_id=$4 AND es.tmdb_series_id=er.tmdb_series_id AND es.season_number=er.season_number AND es.episode_number=er.episode_number
+        LEFT JOIN ferrex.visible_episode_state es ON es.user_id=$4 AND es.tmdb_series_id=er.tmdb_series_id AND es.season_number=er.season_number AND es.episode_number=er.episode_number
         LEFT JOIN user_watch_progress wp ON wp.user_id=$4 AND wp.media_uuid=er.id AND wp.media_type=3
         WHERE (er.series_id=ANY($1) AND er.season_number>0 OR er.id=ANY($2)) AND s.library_id=ANY($3)
           AND f.is_available AND f.tombstoned_at IS NULL
@@ -201,7 +201,7 @@ async fn resolve_source_on(
             .push(item);
     }
     let rows=sqlx::query!(r#"SELECT mr.id,mr.tmdb_id,mr.local_watch_id,mr.library_id,COALESCE(mm.title,mr.title) AS "title!",mm.runtime,wp.position,wp.duration,
-        EXISTS(SELECT 1 FROM user_completed_media c LEFT JOIN media_files af ON af.id=c.media_uuid
+        EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c LEFT JOIN media_files af ON af.id=c.media_uuid
             JOIN movie_references am ON am.id=COALESCE(af.media_id,c.media_uuid)
             WHERE c.user_id=$3 AND c.media_type=0 AND (am.tmdb_id=mr.tmdb_id OR am.id=mr.id) AND am.library_id=ANY($2)) AS "completed!"
         FROM movie_references mr JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id AND f.library_id=mr.library_id AND f.media_type='movie'

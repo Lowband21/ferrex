@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, name, library_type, anime_profile, anime_lookup, paths, enabled, auto_scan,\n               scan_interval_minutes, watch_for_changes, analyze_on_scan,\n               max_retry_attempts, movie_ref_batch_size, created_at,\n               private_owner_id,\n               ARRAY(\n                   SELECT m.account_id FROM ferrex.private_library_members m\n                   WHERE m.library_id = l.id ORDER BY m.account_id\n               ) AS \"members!\"\n        FROM ferrex.libraries l\n        ORDER BY id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "library_type",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "anime_profile",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "anime_lookup",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "paths",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 6,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "auto_scan",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "scan_interval_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "watch_for_changes",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "analyze_on_scan",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "max_retry_attempts",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "movie_ref_batch_size",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "private_owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 15,
+        "name": "members!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "c75894eed9af1ec8c6a9de26ceaf7315e2f47006e13f5a266c633c723d91c682"
+}

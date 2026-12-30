@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_playlist_runs WHERE occurrence=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "61118a1a352c8cbb6f6e93705eb9b6b2a71bcc5c5a99acb4cdcef56a09c14bc3"
+}

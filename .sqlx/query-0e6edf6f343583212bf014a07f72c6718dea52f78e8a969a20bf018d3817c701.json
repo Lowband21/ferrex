@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_leases s\n                SET playlist_station=p.station,playlist_occurrence=r.occurrence,playlist_login=$8,\n                    playlist_listens=p.record_listens,continued_session=coalesce(r.prior_session,r.occurrence),\n                    played_before_ms=greatest(r.prior_ms,coalesce(h.played_ms,0))\n               FROM ferrex.listening_sources($1,$2) p\n               JOIN ferrex.catalog_playlist_runs r ON r.station=p.station\n                  AND r.shared=p.shared_progress AND r.record_listens=p.record_listens\n               LEFT JOIN ferrex.catalog_history h ON h.account_id=$1\n                  AND h.session_id=coalesce(r.prior_session,r.occurrence)\n              WHERE s.id=$3 AND p.station=$4 AND p.owner_id IS NOT NULL AND r.occurrence=$5\n                AND r.media=$6 AND r.current_item=$7 AND s.account_id=$1 RETURNING r.queue_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "queue_key",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0e6edf6f343583212bf014a07f72c6718dea52f78e8a969a20bf018d3817c701"
+}

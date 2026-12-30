@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.preview AS \"preview!\",s.generation FROM ferrex.catalog_audio_arrivals m\n                     JOIN ferrex.catalog_assets a ON a.library_id=m.library_id AND a.id=m.asset_id\n                     JOIN ferrex.catalog_scans s ON s.library_id=m.library_id\n                     WHERE m.library_id=$1 AND m.asset_id=$2 AND m.revision=$3 AND m.preview IS NOT NULL\n                       AND a.issue='audio_arrival' AND NOT a.available AND a.missing_since IS NULL\n                     FOR UPDATE OF m FOR SHARE OF s",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "preview!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "generation",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "44225d255467bdce47d0d5afae7ee5b26a5620f5effcb3ffaab3315f4675e062"
+}

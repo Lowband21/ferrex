@@ -9,7 +9,8 @@ use crate::{
     domain::scan::{
         actors::folder::ScannerFileFilterPolicy,
         catalog::{
-            MediaTools, consider, list_selected, m3u, path::safe_relative,
+            AnimeDirectory, MediaTools, consider, list_selected, m3u,
+            path::safe_relative,
         },
     },
     error::{MediaError, Result},
@@ -121,6 +122,7 @@ pub struct CatalogScanner {
     grace: Duration,
     queues: Arc<Mutex<HashMap<LibraryId, Weak<Mutex<()>>>>>,
     budget: Arc<Semaphore>,
+    anime: Option<Arc<dyn AnimeDirectory>>,
 }
 
 impl CatalogScanner {
@@ -137,7 +139,16 @@ impl CatalogScanner {
             grace,
             queues: Default::default(),
             budget: Arc::new(Semaphore::new(2)),
+            anime: None,
         }
+    }
+
+    pub fn with_anime_directory(
+        mut self,
+        directory: Arc<dyn AnimeDirectory>,
+    ) -> Self {
+        self.anime = Some(directory);
+        self
     }
 
     pub async fn full(&self, source: &CatalogSource) -> Result<ScanReport> {
@@ -183,6 +194,15 @@ impl CatalogScanner {
         control.checkpoint().await?;
         let mut report = ScanReport::default();
         let run = self.repository.start_inventory(source).await?;
+        let mut matcher = if source.family == LibraryFamily::MixedVideo
+            && run.anime_lookup.automatic()
+        {
+            self.anime.as_ref().and_then(|directory| {
+                directory.begin(source.id, run.anime_lookup, run.generation)
+            })
+        } else {
+            None
+        };
         let targeted = self.targeted(source, paths).await?;
         let full = targeted.is_none();
         let notifications: HashSet<_> = paths.iter().collect();
@@ -267,9 +287,32 @@ impl CatalogScanner {
             while let Some(inspected) =
                 control.inspecting(inspections.next()).await?
             {
-                let inspected = inspected?;
+                let mut inspected = inspected?;
                 control.checkpoint().await?;
-                self.repository.admit(&run, inspected, &mut report).await?;
+                // Neither a database connection nor a decoder permit is
+                // needed while waiting for a remote catalog. A stop drops
+                // the request. After a pause recheck what is on disk.
+                let mut decision = if let Some(matcher) = matcher.as_mut() {
+                    control
+                        .inspecting(inspected.identify(matcher.as_mut()))
+                        .await?
+                } else {
+                    None
+                };
+                if matches!(&decision, Some(Ok(_))) {
+                    control.checkpoint().await?;
+                    if !control
+                        .inspecting(inspected.confirm(&self.tools))
+                        .await??
+                    {
+                        decision = Some(Err(
+                            crate::api::types::catalog::TmdbIssue::Identity,
+                        ));
+                    }
+                }
+                self.repository
+                    .admit(&run, inspected, &mut report, decision)
+                    .await?;
                 progress.inspected = report.inspected;
                 progress.warnings = report.quarantined + report.warnings;
                 control.progress.send_replace(progress.clone());
@@ -305,6 +348,38 @@ impl CatalogScanner {
                     return Err(MediaError::InvalidMedia(
                         "catalog_root_offline".into(),
                     ));
+                }
+            }
+        }
+        // Only a complete listing can disambiguate copies from moves. An
+        // interruption leaves unbound resources for the next full scan.
+        if full && source.family == LibraryFamily::Music {
+            let mut after = None;
+            loop {
+                control.checkpoint().await?;
+                let page = self.repository.arrival_batch(&run, after).await?;
+                if page.is_empty() {
+                    break;
+                }
+                for (id, candidate) in page {
+                    control.checkpoint().await?;
+                    let _permit =
+                        self.budget.acquire().await.map_err(|_| {
+                            MediaError::Internal("catalog_stopped".into())
+                        })?;
+                    control
+                        .inspecting(self.repository.reconcile_arrival(
+                            &run,
+                            (id, candidate),
+                            source,
+                            &visited,
+                            &self.tools,
+                            &mut report,
+                        ))
+                        .await??;
+                    after = Some(id);
+                    progress.warnings = report.quarantined + report.warnings;
+                    control.progress.send_replace(progress.clone());
                 }
             }
         }

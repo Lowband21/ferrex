@@ -60,7 +60,8 @@ async fn stale_probe_and_stale_sweep_cannot_publish(pool: PgPool) {
                 result,
                 changed: false,
             },
-            &mut report
+            &mut report,
+            None
         )
         .await,
         Err(MediaError::Conflict(_))

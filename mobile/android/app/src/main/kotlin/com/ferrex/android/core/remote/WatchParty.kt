@@ -35,6 +35,40 @@ internal class WatchParty(
     private val mutable = MutableStateFlow(empty)
     private val offered = MutableStateFlow<PartyResult?>(null)
     val selection = offered.asStateFlow()
+    class PlaylistDecision(val room: Uuid, val occurrence: Uuid, val revision: ULong,
+                           val question: String, val command: PartyRequest)
+    private val pendingTrack = MutableStateFlow<PlaylistDecision?>(null)
+    val trackChoice = pendingTrack.asStateFlow()
+
+    fun cancelTrackChange() { pendingTrack.value = null }
+
+    fun confirmTrackChange(decision: PlaylistDecision) {
+        if (pendingTrack.value !== decision) return
+        pendingTrack.value = null
+        val room = current
+        if (room == null || room.room != decision.room || room.revision != decision.revision ||
+            room.programme?.occurrence != decision.occurrence || !room.controlsPlaylist() || mutable.value.reconnecting) {
+            notification.value = "Playback changed. Select the track again."
+            return
+        }
+        request(decision.command)
+    }
+
+    fun requestTrack(result: PartyResult, page: PartyPage) {
+        if (pendingTrack.value != null) return
+        val room = current ?: return
+        val programme = room.programme ?: return
+        val live = programme.live ?: return
+        val playlist = live.playlist ?: return
+        val occurrence = programme.occurrence ?: return
+        val entry = (result.choice as? PartyChoice.Queued)?.entry ?: return
+        if (mutable.value.reconnecting || mutable.value.searching || mutable.value.page != page ||
+            page.catalog != PartyCatalog.Playlist(live.channel, occurrence) || result !in page.results) return
+        if (playlist.entry == entry) { notification.value = "This track is playing now."; return }
+        if (!room.controlsPlaylist()) { notification.value = "Only the first listener can change this playlist."; return }
+        pendingTrack.value = PlaylistDecision(room.room, occurrence, room.revision, "Play “${result.title}” for everyone?",
+            PartyRequest.PlaylistPick(room.room, occurrence, room.revision, entry))
+    }
     val state = mutable.asStateFlow()
     // Only the open controller follows a completed action. Never restore an
     // old selection upon sign-in or when a picker opens for another title.
@@ -67,12 +101,49 @@ internal class WatchParty(
     private data class HostScene(val media: PartyTarget, val launch: Long,
         val generation: Long, val video: CatalogOutput?)
     var browser: com.ferrex.android.core.browse.CatalogBrowser? = null
+    var installListening: ((com.ferrex.android.core.browse.CatalogBrowser,
+        com.ferrex.android.core.browse.CatalogStream) -> Boolean)? = null
+    private var listeningDirectory: com.ferrex.android.core.browse.CatalogBrowser? = null
+
+    private fun releaseDirectory() {
+        listeningDirectory?.close()
+        listeningDirectory = null
+    }
     private var watchingVideo: CatalogOutput? = null
     private var readyToHost: HostScene? = null
     private var starting: HostScene? = null
     private var position = 0uL
-    private data class Tune(val id: Uuid, val valid: () -> Boolean, val start: (idle: Boolean) -> Unit)
+    private enum class Source { CHANNEL, PLAYLIST, QUEUE }
+    private data class Tune(
+        val id: Uuid,
+        val source: Source,
+        val valid: () -> Boolean,
+        val start: (idle: Boolean) -> Unit,
+    )
+    val connectingMusic: String? get() = when (tune?.source) {
+        Source.QUEUE -> "Connecting your queue to Devices. Playback will stay here until the group is ready."
+        Source.PLAYLIST -> "Checking playlist access and finding the current track."
+        else -> null
+    }
     private var tune: Tune? = null
+    private var onDevices: Tune? = null
+
+    fun playQueue(station: Uuid, positionMs: () -> Long, playing: Boolean, valid: () -> Boolean): Boolean {
+        val at = positionMs()
+        if (tune != null || mutable.value.joining || active ||
+            at < 0 || at > Long.MAX_VALUE / 1000 || !valid()) return false
+        val selection = Tune(station, Source.QUEUE, {
+            valid() && current?.timeline?.let { timeline ->
+                val observed = positionMs()
+                observed in 0..(Long.MAX_VALUE / 1000) &&
+                    remoteQueueStartMatches(timeline.positionUs, (observed * 1000).toULongUs(), playing)
+            } != false
+        }) {}
+        tune = selection
+        onDevices = selection
+        request(PartyRequest.PlayQueue(station, (at * 1000).toULongUs(), playing))
+        return mutable.value.joining
+    }
     val checkingChannel get() = tune != null && mutable.value.joining
     private var channelSample: ChannelOutput? = null
     private var channelClosedAt: Long? = null
@@ -148,6 +219,7 @@ internal class WatchParty(
     }
 
     fun dismiss() {
+        cancelTrackChange()
         if (!devices.value && (mutable.value.joining && !active || preparing.value || returning)) browse()
         offered.value = null
         visible.value = false
@@ -170,13 +242,33 @@ internal class WatchParty(
 
     /** Only an explicit server decision can start the saved local lineup.
      * A joined screen uses the normal party admission, including Begin. */
-    fun tune(id: Uuid, alone: Boolean, valid: () -> Boolean, start: (idle: Boolean) -> Unit): Boolean {
+    fun tune(id: Uuid, alone: Boolean, valid: () -> Boolean, start: (idle: Boolean) -> Unit): Boolean =
+        startTune(id, Source.CHANNEL, alone, valid, start)
+
+    fun tunePlaylist(id: Uuid, valid: () -> Boolean): Boolean =
+        startTune(id, Source.PLAYLIST, false, valid) { cancelChannelStart(id) }
+
+    private fun startTune(id: Uuid, source: Source, alone: Boolean, valid: () -> Boolean, start: (idle: Boolean) -> Unit): Boolean {
         if (tune != null || mutable.value.joining || !valid()) return false
         if (!alone && current?.programme?.live?.channel == id) { open(); return true }
+        if (active && source == Source.PLAYLIST) {
+            open()
+            notification.value = "Leave the current group before joining another playlist."
+            return true
+        }
         if (active) withdraw()
-        tune = Tune(id, valid, start)
+        tune = Tune(id, source, valid, start)
         request(PartyRequest.WatchChannel(id, alone))
         return true
+    }
+
+    private fun PartySnapshot.controlsPlaylist() = programme?.live?.playlist != null &&
+        (shared || members.any { it.yours && it.host })
+
+    fun canStepPlaylist(previous: Boolean): Boolean {
+        val room = current ?: return false
+        val live = room.programme?.live ?: return false
+        return room.controlsPlaylist() && !mutable.value.reconnecting && if (previous) live.previous else live.next
     }
 
     fun channelStep(previous: Boolean) =
@@ -187,7 +279,15 @@ internal class WatchParty(
     private fun navigate(step: LiveNavigation): Boolean {
         val room = current ?: return false
         if (mutable.value.reconnecting) return false
-        request(liveChannelCommand(room, step) ?: return false)
+        val action = liveChannelCommand(room, step) ?: return false
+        if (room.programme?.live?.playlist == null) request(action) else {
+            val occurrence = room.programme?.occurrence ?: return false
+            // Consume repeated transport keys without replacing a visible decision.
+            if (pendingTrack.value != null) return true
+            open()
+            pendingTrack.value = PlaylistDecision(room.room, occurrence, room.revision,
+                if (step == LiveNavigation.PREVIOUS) "Play the previous track for everyone?" else "Play the next track for everyone?", action)
+        }
         return true
     }
 
@@ -196,12 +296,16 @@ internal class WatchParty(
         if (mutable.value.publishing == channel) reduce(PartyInput.CancelChannelStart)
     }
     fun stop() {
-        current?.takeIf { it.programme != null && (it.code != null || it.programme?.live != null && it.shared) }
+        current?.takeIf { it.programme != null && (it.code != null || it.programme?.live != null && it.shared || it.controlsPlaylist()) }
             ?.let { request(PartyRequest.Stop(it.room, it.revision)) }
     }
     fun find(catalog: PartyCatalog, offset: UInt = 0u) {
-        if (!invitation) return
-        current?.let { request(PartyRequest.Find(it.room, catalog, offset)) }
+        val room = current ?: return
+        if (catalog is PartyCatalog.Playlist) {
+            if (room.programme?.live?.playlist == null || room.programme?.live?.channel != catalog.channel ||
+                room.programme?.occurrence != catalog.occurrence || mutable.value.reconnecting) return
+        } else if (!invitation) return
+        request(PartyRequest.Find(room.room, catalog, offset))
     }
     fun choose(choice: PartyChoice, play: Boolean) {
         if (!invitation) return
@@ -251,7 +355,7 @@ internal class WatchParty(
     fun resync() { follower?.resync() }
 
     private fun control(room: PartySnapshot, action: Action): Boolean {
-        if (mutable.value.reconnecting || room.code == null && (!room.shared || room.waiting)) {
+        if (mutable.value.reconnecting || room.code == null && !room.controlsPlaylist() && (!room.shared || room.waiting)) {
             open()
             return false
         }
@@ -319,6 +423,7 @@ internal class WatchParty(
     }
 
     fun withdraw() {
+        onDevices = null
         tune = null
         if (active || mutable.value.joining) reduce(PartyInput.Withdraw)
         readyToHost = null
@@ -367,11 +472,13 @@ internal class WatchParty(
     }
 
     fun reset() {
+        releaseDirectory()
         tune = null
         release(pause = true)
         clearTransition()
         client.close()
         client = PartyClientHandle(UUID.randomUUID().toString())
+        cancelTrackChange()
         mutable.value = empty
         host.channelControls = null
         devices.value = false
@@ -385,9 +492,12 @@ internal class WatchParty(
     }
 
     override fun close() {
+        releaseDirectory()
+        installListening = null
         tune = null
         release(pause = true)
         // The player may still announce source teardown during graph disposal.
+        cancelTrackChange()
         mutable.value = empty
         host.channelControls = null
         visible.value = false
@@ -443,11 +553,13 @@ internal class WatchParty(
             channelSample = null
             channelClosedAt = null
         }
+        if (previous.current?.programme?.occurrence != next.current?.programme?.occurrence || next.reconnecting) cancelTrackChange()
         mutable.value = next
         step.selectedDevice?.let { routed.tryEmit(it) }
         if (previous.choosing && !next.choosing && next.problem == null) offered.value = null
         step.outgoing.forEach { send(it) }
         val room = next.current
+        if (room?.programme?.live?.playlist == null || old?.room != room.room) releaseDirectory()
         if (previous.current?.programme?.live != room?.programme?.live ||
             previous.current?.programme?.occurrence != room?.programme?.occurrence ||
             previous.reconnecting != next.reconnecting || previous.current?.shared != room?.shared) {
@@ -455,28 +567,54 @@ internal class WatchParty(
             val live = programme?.live
             val occurrence = programme?.occurrence
             host.channelControls = if (live != null && occurrence != null)
-                ChannelControls(occurrence, room.shared && !next.reconnecting, live.previous, live.next) else null
+                ChannelControls(occurrence, (room.shared || room.controlsPlaylist()) && !next.reconnecting, live.previous, live.next) else null
         }
         val pending = tune
         if (pending != null && !next.joining &&
             (previous.joining || step.localChannel != null || room != null || input is PartyInput.Request && next.problem != null)) {
             tune = null
+            if (pending === onDevices && room?.programme?.live?.playlist?.personalQueue != true) onDevices = null
             if (!pending.valid()) {
                 if (step.localChannel == pending.id) cancelChannelStart(pending.id)
                 withdraw()
+                if (pending.source == Source.QUEUE) {
+                    notification.value = "The queue changed while connecting. Try Devices again from the current track."
+                    visible.value = true
+                }
                 return
             }
             when {
+                room != null && (room.programme?.live?.playlist != null) != (pending.source != Source.CHANNEL) -> {
+                    withdraw()
+                    notification.value = "Playback changed. Open the list again before joining."
+                    visible.value = true
+                    return
+                }
+                pending.source == Source.PLAYLIST && step.localChannel == pending.id -> {
+                    cancelChannelStart(pending.id)
+                    notification.value = "Update the server to use group listening. Choose Play on my own to listen here."
+                    visible.value = true
+                    return
+                }
                 step.localChannel == pending.id -> { pending.start(step.idleChannel); return }
                 room?.programme?.live?.channel != pending.id -> {
-                    notification.value = if (next.problem == null || next.problem == PartyProblem.UNAVAILABLE)
-                        "Couldn’t join the channel. Check your connection and access, then try again." else null
+                    notification.value = when {
+                        pending.source == Source.PLAYLIST && next.problem == PartyProblem.NO_PROGRAMME ->
+                            "This playlist has no available tracks."
+                        next.problem != null && next.problem != PartyProblem.UNAVAILABLE -> null
+                        pending.source == Source.QUEUE ->
+                            "Couldn’t connect this queue to Devices. Check your connection and Sync Play permissions."
+                        pending.source == Source.PLAYLIST ->
+                            "Couldn’t join the playlist. Check your connection, library access and Sync Play permissions."
+                        else -> "Couldn’t join the channel. Check your connection and access, then try again."
+                    }
                     visible.value = true
                     return
                 }
             }
         }
         if (room == null) {
+            if (!next.joining) onDevices = null
             if (old != null) {
                 val stop = step.effect == PartyEffect.Stop && ownsOutput()
                 release(step.effect == PartyEffect.Pause)
@@ -558,7 +696,10 @@ internal class WatchParty(
         offered.value = null
         bind(room)
         preparing.value = false
-        visible.value = false
+        val selection = onDevices
+        onDevices = null
+        if (selection != null && room.programme?.live?.channel == selection.id) openDevices()
+        else visible.value = false
     }
 
     fun detachedCatalog(output: CatalogOutput) {
@@ -608,7 +749,10 @@ internal class WatchParty(
 
     private fun prepare(room: PartySnapshot) {
         val media = room.media ?: return
-        val source = playback ?: return unavailable("This screen can’t open a party.")
+        val playlist = room.programme?.live?.playlist != null
+        if (playlist && listeningDirectory == null) listeningDirectory = browser?.listeningDirectory()
+        val source = playback
+        if (!playlist && source == null) return unavailable("This screen can’t open a party.")
         val original = host.launchId
         val token = Any()
         opening = token
@@ -634,6 +778,35 @@ internal class WatchParty(
         waitingSince = nowUs()
         load?.cancel()
         load = scope.launch {
+            if (playlist) {
+                // An occurrence uses a separate navigator and is drawn by the
+                // Music service. Composing the home screen is never required.
+                val library = listeningDirectory?.listeningDirectory()
+                val opened = try {
+                    library != null && withTimeoutOrNull(30_000) {
+                        if (onDevices?.valid?.invoke() == false) return@withTimeoutOrNull false
+                        if (!canInstall() || !com.ferrex.android.core.playback.service.MusicOutput.yieldForNewItem()) {
+                            return@withTimeoutOrNull false
+                        }
+                        val ready = library.openForParty(media.target(), token, {
+                            val live = latest()
+                            if (live == null) null else {
+                                val at = clock()?.estimate(nowUs())?.serverUs
+                                (at?.let { remoteTimelinePosition(live.timeline, it) }
+                                    ?: live.timeline.positionUs).toLongUs() / 1_000
+                            }
+                        }, { canInstall() && host.activeRoute == null }, room.programme)
+                        val stream = library.state.value.playback
+                        ready && stream != null && stream.partyVisit === token && canInstall() &&
+                            installListening?.invoke(library, stream) == true
+                    } == true
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { false }
+                finally { library?.close() }
+                if (!opened && canInstall()) unavailable("Couldn’t open this playlist track. Check your access and try again.")
+                return@launch
+            }
+            if (source == null) return@launch
             val route = try {
                 withTimeoutOrNull(15_000) { source.resolve(media) }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -659,7 +832,7 @@ internal class WatchParty(
                                     (at?.let { remoteTimelinePosition(live.timeline, it) }
                                         ?: live.timeline.positionUs).toLongUs() / 1_000
                                 }
-                            }, { canInstall() && library === browser && host.activeRoute == null })
+                            }, { canInstall() && library === browser && host.activeRoute == null }, latest.programme)
                         } == true
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { false }
@@ -716,7 +889,7 @@ internal class WatchParty(
         // Media3 can be prerolled before it draws the first frame. Allow the
         // running party to start it, without claiming a rendered position.
         val observation = if (native.paused && !native.rendered && !native.loading &&
-            (room.timeline.ratePpm > 0 || room.programme?.live != null && room.shared)) {
+            (room.timeline.ratePpm > 0 || room.programme?.live != null && (room.shared || room.controlsPlaylist()))) {
             sample?.copy(rendering = Rendering.PAUSED)
         } else sample
         val bufferingAt = mapped.requestedUs.takeIf {

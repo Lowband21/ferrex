@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item AS \"item!\" FROM ferrex.playlist_rule_matches($1,$2,$3,$4,$5,$6,$7,$8)\n                   ORDER BY priority,label,item",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int2",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6dd75fb56150211f23bc84f05afb08522c7d8a0569bc54b4d0fd9dab3d0a7242"
+}

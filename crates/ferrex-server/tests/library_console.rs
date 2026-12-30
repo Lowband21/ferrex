@@ -52,6 +52,7 @@ fn wanted(name: &str, folders: &[&Path]) -> Wanted {
         on: true,
         watches: false,
         anime: None,
+        lookup: None,
         regular: false,
         every_minutes: 60,
         seen: None,
@@ -641,6 +642,43 @@ async fn music_and_anime_follow_independent_operator_choices(
     let shelves: Libraries = data(body);
     assert_eq!(shelves.all.len(), 1);
     assert_eq!(shelves.all[0].kind, Kind::Anime);
+    assert!(shelves.anime_lookup);
+    let animation = &shelves.all[0];
+    assert_eq!(animation.lookup, Some(AnimeLookup::Local));
+    let endpoint = LIBRARY.replace("{id}", &animation.id.to_string());
+    let mut edit = Draft::of(animation);
+    edit.edit(Edit::Tmdb(true));
+    edit.edit(Edit::Verify(true));
+    edit.edit(Edit::Artwork(true));
+    let change = edit.wanted().unwrap();
+    let (status, body) =
+        console.send(Method::PUT, &endpoint, json!(change)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let refreshed: Libraries = data(body);
+    let saved = refreshed.library(animation.id).unwrap();
+    assert_eq!(saved.lookup, Some(AnimeLookup::AutomaticArtwork));
+    assert_eq!(
+        console.send(Method::PUT, &endpoint, json!(change)).await.0,
+        StatusCode::CONFLICT
+    );
+    // An older console can change the name without knowing the enrollment.
+    let mut legacy = json!(Draft::of(saved).wanted().unwrap());
+    legacy.as_object_mut().unwrap().remove("lookup");
+    legacy["seen"].as_object_mut().unwrap().remove("lookup");
+    legacy["name"] = json!("Stories");
+    assert_eq!(
+        console.send(Method::PUT, &endpoint, legacy).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        console
+            .libraries()
+            .await
+            .library(animation.id)
+            .unwrap()
+            .lookup,
+        Some(AnimeLookup::AutomaticArtwork)
+    );
     drop(console);
 
     let both = with_presets(&pool, &films, Some(&music), true).await?;
@@ -737,16 +775,33 @@ async fn anime_matching_preserves_existing_video_libraries(
 async fn catalog_music_key_is_read_only_scoped_and_revocable(
     pool: PgPool,
 ) -> Result<()> {
-    music_provider(pool, false).await
+    music_provider(pool, MusicCase::Key).await
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 #[ignore = "full scan and OpenSubsonic provider page boundary with 503 local tracks"]
 async fn catalog_music_provider_pages(pool: PgPool) -> Result<()> {
-    music_provider(pool, true).await
+    music_provider(pool, MusicCase::Pages).await
 }
 
-async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
+#[path = "fixtures/room_console.rs"]
+mod room_console;
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn catalog_music_room_play_transfer_and_revoke(
+    pool: PgPool,
+) -> Result<()> {
+    music_provider(pool, MusicCase::Rooms).await
+}
+
+enum MusicCase {
+    Key,
+    Pages,
+    Rooms,
+}
+
+async fn music_provider(pool: PgPool, case: MusicCase) -> Result<()> {
+    let page_boundary = matches!(case, MusicCase::Pages);
     use ferrex_console::connections::{KEY, KEYS, NewKey};
     use ferrex_core::{
         database::repositories::catalog::{
@@ -784,8 +839,8 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
     let app = common::build_test_app_with_presets(
         pool.clone(),
         &ferrex_server::infra::startup::NoopStartupHooks,
-        media,
-        settings,
+        media.clone(),
+        settings.clone(),
     )
     .await?;
     let console = Console::start(&pool, app).await?;
@@ -862,7 +917,51 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
             ])
             .status()?;
         assert!(art.success());
-        fs::write(folder.join("Set.m3u"), "Silent.flac\nSilent.flac\n")?;
+        let paired = page_boundary && name == "Here";
+        if paired {
+            let made = std::process::Command::new("ffmpeg")
+                .current_dir(folder)
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=128x72:rate=4:duration=4",
+                    "-i",
+                    "Silent.flac",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-c:v",
+                    "mpeg4",
+                    "-threads",
+                    "1",
+                    "-c:a",
+                    "copy",
+                    "-metadata",
+                    "title=Alternate video",
+                    "Screen.mkv",
+                ])
+                .status()?;
+            assert!(made.success());
+            for file in ["Silent.flac", "Screen.mkv"] {
+                fs::write(
+                    folder.join(format!("{file}.ferrex.json")),
+                    r#"{"recording":"local-signal","same_timeline":true}"#,
+                )?;
+            }
+        }
+        fs::write(
+            folder.join("Set.m3u"),
+            if paired {
+                "Silent.flac\nScreen.mkv\nSilent.flac\n"
+            } else {
+                "Silent.flac\nSilent.flac\n"
+            },
+        )?;
         fs::write(
             folder.join("Silent.lrc"),
             "[00:00.00]Signal\n[00:00.50]End\n",
@@ -875,7 +974,7 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
                 watch: false,
             })
             .await?;
-        assert_eq!(report.published, 1);
+        assert_eq!(report.published, if paired { 2 } else { 1 });
     }
     let (status, body) = console
         .send(
@@ -926,6 +1025,12 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
         assert_eq!(answer["status"], "ok", "{endpoint}");
     }
     let item = songs[0]["id"].as_str().unwrap();
+    if matches!(case, MusicCase::Rooms) {
+        return room_console::exercise(
+            pool, console, media, settings, &made, ids[0], &songs[0],
+        )
+        .await;
+    }
     let art_id = songs[0]["coverArt"].as_str().expect("scanned cover");
     let art = console
         .server
@@ -944,6 +1049,184 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
             .json(),
     );
     assert_eq!(order["playlist"]["entry"].as_array().unwrap().len(), 2);
+    let exported = {
+        use ferrex_core::api::{
+            routes::v1,
+            types::catalog::{
+                self as cat, CatalogReply, VERSION, VERSION_HEADER,
+            },
+        };
+        use uuid::Uuid;
+        let library = cat::LibraryId(ids[0]);
+        let song = cat::ItemId(Uuid::parse_str(item)?);
+        // A video in the middle neither stops the export nor becomes a
+        // second copy of its linked audio track. It stays in the native list.
+        let video = if page_boundary {
+            let clip: Uuid = sqlx::query_scalar(
+                "SELECT item_id FROM catalog_media_notes
+                WHERE library_id=$1 AND notes#>>'{music,video}'='true'",
+            )
+            .bind(ids[0])
+            .fetch_one(&pool)
+            .await?;
+            let local: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM catalog_playlist_entries
+                WHERE library_id=$1 AND item_id=$2",
+            )
+            .bind(ids[0])
+            .bind(clip)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(local, 1);
+            assert_eq!(
+                metadata(
+                    console
+                        .server
+                        .get(&path("getSong", &format!("id={clip}")))
+                        .await
+                        .json()
+                )["error"]["code"],
+                70
+            );
+            Some(cat::ItemId(clip))
+        } else {
+            None
+        };
+        let directory = console
+            .server
+            .get(v1::catalog::LIBRARIES)
+            .add_header("authorization", &console.bearer)
+            .add_header(VERSION_HEADER, VERSION)
+            .await;
+        directory.assert_status_ok();
+        let expected = data::<CatalogReply<Value>>(directory.json()).scope;
+        let create = async |name: &str, rule: Option<cat::PlaylistRule>| {
+            let mut items = if rule.is_some() {
+                vec![]
+            } else {
+                vec![song; if name.starts_with("Fixed") { 2001 } else { 2 }]
+            };
+            if let Some(video) = video
+                && name.starts_with("Fixed")
+            {
+                items.insert(1000, video);
+            }
+            let req = cat::PlaylistRequest {
+                library,
+                expected: expected.clone(),
+                action: cat::PlaylistAction::Create {
+                    name: name.into(),
+                    items,
+                    rule,
+                },
+            };
+            let made = console
+                .server
+                .post(v1::catalog::PLAYLISTS)
+                .add_header("authorization", &console.bearer)
+                .add_header(VERSION_HEADER, VERSION)
+                .json(&req)
+                .await;
+            made.assert_status_ok();
+            data::<CatalogReply<cat::PlaylistPage>>(made.json())
+                .value
+                .lists
+                .remove(0)
+                .key
+                .id
+        };
+        let plain = create("Fixed & repeated", None).await;
+        let live = create(
+            "Filtered",
+            Some(cat::PlaylistRule {
+                filter: cat::CatalogFilter {
+                    view: if page_boundary {
+                        "all".into()
+                    } else {
+                        "songs".into()
+                    },
+                    query: if page_boundary {
+                        String::new()
+                    } else {
+                        "Here".into()
+                    },
+                },
+                minimum_rating: 0,
+                favorites_only: false,
+                unplayed_only: false,
+            }),
+        )
+        .await;
+        let other = create("Inside Ferrex", None).await;
+        let set = async |id: Uuid,
+                         revision: u64,
+                         visibility: &str,
+                         choice: Option<bool>| {
+            let url = v1::sharing::PLAYLIST
+                .replace("{library}", &library.0.to_string())
+                .replace("{id}", &id.to_string());
+            let mut request = json!({"expected_revision":revision,"visibility":visibility,"shared_user_ids":[]});
+            if let Some(choice) = choice {
+                request["music_assistant"] = json!(choice);
+            }
+            let (status, body) = console.send(Method::PUT, &url, request).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            data::<Value>(body)["music_assistant"].as_bool().unwrap()
+        };
+        let fetch = async |id: Uuid| {
+            metadata(
+                console
+                    .server
+                    .get(&path("getPlaylist", &format!("id={id}")))
+                    .await
+                    .json(),
+            )
+        };
+        assert_eq!(fetch(plain).await["error"]["code"], 70);
+        for id in [plain, live, other] {
+            assert!(!set(id, 1, "public", None).await);
+            assert_eq!(fetch(id).await["error"]["code"], 70);
+        }
+        assert!(set(plain, 2, "public", Some(true)).await);
+        assert!(set(live, 2, "public", Some(true)).await);
+        let visible = metadata(
+            console.server.get(&path("getPlaylists", "")).await.json(),
+        );
+        let index = visible["playlists"]["playlist"].as_array().unwrap();
+        assert_eq!(index.len(), 3);
+        assert!(index.iter().any(|p| p["id"] == list));
+        assert!(index.iter().all(|p| p["name"] != "Inside Ferrex"));
+        assert_eq!(fetch(other).await["error"]["code"], 70);
+        for (id, count) in [(plain, 2001usize), (live, 1)] {
+            let detail = fetch(id).await;
+            let selected = &detail["playlist"];
+            assert_eq!(selected["owner"], "ferrex");
+            assert_eq!(selected["songCount"], count);
+            let rows = selected["entry"].as_array().unwrap();
+            assert_eq!(rows.len(), count);
+            assert!(rows.iter().all(|r| r["id"] == item));
+            assert!(!detail.to_string().contains("minimum_rating"));
+        }
+        let xml_path = path("getPlaylist", &format!("id={plain}"))
+            .replace("f=json", "f=xml");
+        let document = console.server.get(&xml_path).await.text();
+        assert!(document.contains("Fixed &amp; repeated"));
+        assert_eq!(document.matches("<entry ").count(), 2001);
+        assert!(document.ends_with("</playlist></subsonic-response>"));
+        if !page_boundary {
+            assert!(!set(plain, 3, "public", Some(false)).await);
+            assert!(!set(live, 3, "private", None).await);
+            assert!(!set(live, 4, "public", None).await);
+            for id in [plain, live] {
+                assert_eq!(fetch(id).await["error"]["code"], 70);
+            }
+            let returned = metadata(
+                console.server.get(&path("getPlaylists", "")).await.json(),
+            );
+            assert_eq!(returned["playlists"], lists["playlists"]);
+        }
+        json!({"import":list,"fixed":plain,"smart":live})
+    };
     let stream = path("stream", &format!("id={item}&format=raw"));
     let response = console
         .server
@@ -1143,8 +1426,7 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
                 .stdin(Stdio::piped())
                 .spawn()?;
             let mut pipe = check.stdin.take().unwrap();
-            let request =
-                json!({"url":url.as_str(),"key":made.key,"item":item});
+            let request = json!({"url":url.as_str(),"key":made.key,"item":item,"lists":exported});
             pipe.write_all(request.to_string().as_bytes()).await?;
             drop(pipe);
             let outcome = tokio::time::timeout(
@@ -1155,6 +1437,15 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
             assert!(
                 outcome.success(),
                 "Music Assistant connection exercise failed"
+            );
+            let usage:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM catalog_history WHERE library_id=$1),
+                        (SELECT count(*) FROM catalog_viewers WHERE library_id=$1)"
+            ).bind(ids[0]).fetch_one(&pool).await?;
+            assert_eq!(
+                usage,
+                (0, 0),
+                "provider playback and playlist reads must remain independent"
             );
         }
         assert!(!seen.contains(&elsewhere.to_string()));
@@ -1191,7 +1482,7 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
     assert!(revoked.status_code().is_success());
     let refused = metadata(console.server.get(&stream).await.json());
     assert_eq!(refused["error"]["code"], 40);
-    Ok(())
+    console::finish_server(console, pool).await
 }
 
 /// Exercise real API admission and the in-process desktop playback adapters.
@@ -1199,6 +1490,16 @@ async fn music_provider(pool: PgPool, page_boundary: bool) -> Result<()> {
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 #[ignore = "needs the ferrex-player-ui mpv unit test executable in FERREX_CATALOG_TRIAL"]
 async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
+    everyday_desktop(pool, false).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "needs FERREX_CATALOG_TRIAL and libmpv with FFmpeg audio filters"]
+async fn catalog_spectrum_desktop(pool: PgPool) -> Result<()> {
+    everyday_desktop(pool, true).await
+}
+
+async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
     use ferrex_core::{
         api::types::catalog::LibraryFamily,
         database::repositories::catalog::{
@@ -1411,7 +1712,11 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
         .args([
             "--ignored",
             "--exact",
-            "domains::ui::catalog::tests::catalog_regular_desktop",
+            if spectrum {
+                "domains::ui::catalog::tests::catalog_spectrum_desktop"
+            } else {
+                "domains::ui::catalog::tests::catalog_regular_desktop"
+            },
             "--nocapture",
         ])
         .env("FERREX_TEST_NULL_OUTPUT", "1")
@@ -1467,7 +1772,7 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
         assert_eq!(row.0, title);
         assert!(!row.1 && row.2 == 0 && row.3 > 0, "{row:?}");
     }
-    Ok(())
+    console::finish_server(console, pool).await
 }
 
 async fn listening_transfer_roundtrip(
@@ -1508,10 +1813,15 @@ async fn listening_transfer_roundtrip(
     };
     assert_eq!(archive.recordings.len(), 1);
     assert!(archive.recordings[0].path.is_none());
-    assert!(
-        archive.lists.is_empty(),
-        "folder playlists do not belong to one account"
-    );
+    // The provider exercise already created two fixed lists and a live rule.
+    // Only the owner's fixed lists belong in a personal archive. Publication
+    // revocation does not remove either and an imported M3U is never personal.
+    let original = std::mem::take(&mut archive.lists);
+    assert_eq!(original.len(), 2);
+    for (name, count) in [("Fixed & repeated", 2001), ("Inside Ferrex", 2)] {
+        let owned = original.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(owned.entries, vec![0; count]);
+    }
     let record = &mut archive.recordings[0];
     record.path = Some("Silent.flac".to_owned());
     record.favorite = true;
@@ -1569,8 +1879,10 @@ async fn listening_transfer_roundtrip(
         (saved.recordings[0].rating, saved.recordings[0].plays),
         (4, 21)
     );
-    assert_eq!(saved.lists.len(), 1);
-    assert_eq!(saved.lists[0].entries, [0, 0]);
+    assert_eq!(saved.lists.len(), original.len() + 1);
+    assert!(original.iter().all(|p| saved.lists.contains(p)));
+    let repeated = saved.lists.iter().find(|p| p.name == "Repeat").unwrap();
+    assert_eq!(repeated.entries, [0, 0]);
     sqlx::query("UPDATE catalog_viewers SET plays=plays+2, favorite=false, rating=5,edit_revision=edit_revision+1
         WHERE account_id=$1 AND library_id=$2")
         .bind(account).bind(library).execute(pool).await?;
@@ -1591,7 +1903,7 @@ async fn listening_transfer_roundtrip(
         (5, 2)
     );
     assert!(!after.recordings[0].favorite);
-    assert!(after.lists.is_empty());
+    assert!(after.lists == original, "undo changed an existing playlist");
     request(ListeningAction::Preview { archive })
         .await
         .assert_status(StatusCode::CONFLICT);
@@ -1671,17 +1983,7 @@ async fn catalog_local_video_profile_needs_review_before_publication(
             (SELECT count(*) FROM episode_references WHERE tmdb_series_id IS NULL)")
             .fetch_one(pool).await?)
     }
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                sqlx::query("SET ferrex.catalog_anime='on'")
-                    .execute(conn)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with(pool.connect_options().as_ref().clone())
-        .await?;
+    let pool = anime_connections(&pool).await?;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     let console = presets_with_downloads(&pool, &root, None, true, 7).await?;
@@ -1813,6 +2115,100 @@ async fn catalog_local_video_profile_needs_review_before_publication(
     let inspected: Review =
         console.get(&format!("{REVIEW}?group=decided")).await;
     assert_eq!(inspected.items.len(), 4);
+    // After the local scan, choose an exact title on the isolated test API.
+    {
+        use axum::{Json, Router, http::Uri};
+        use ferrex_core::infra::media::providers::tmdb_api_provider::MetadataChoice;
+        let routes=Router::new().fallback(axum::routing::get(|uri:Uri|async move{
+            if uri.path().ends_with("/tv/2834/season/1"){
+                return Json(json!({"season_number":1,"episodes":[
+                    {"id":283401,"season_number":1,"episode_number":1,"name":"Rain"},
+                    {"id":283402,"season_number":1,"episode_number":2,"name":"Ladder"}
+                ]}));
+            }
+            let show=uri.path().ends_with("/tv/2834");
+            if !show{assert!(uri.path().ends_with("/movie/1023"));}
+            Json(json!({"id":if show{2834}else{1023},"name":"Wind and Water","overview":"A voyage.",
+                "original_name":"Sea and Sky","first_air_date":"2016-08-21"}))
+        }));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = format!("http://{}", socket.local_addr()?);
+        let server =
+            tokio::spawn(async move { axum::serve(socket, routes).await });
+        let provider = console.state.metadata_provider();
+        provider.ask_at(&address);
+        provider.choose(MetadataChoice {
+            api_key: Some("local-fixture-key-for-a-test-only".into()),
+            ..Default::default()
+        });
+        for published in &enabled {
+            let route = CASE.replace("{id}", &published.id);
+            let before: Case = console.get(&route).await;
+            let link = before
+                .local_title
+                .expect("metadata action for a published title");
+            let tmdb = if published.library == episodes[0].library {
+                2834
+            } else {
+                1023
+            };
+            let action = Decision {
+                ids: vec![published.id.clone()],
+                verdict: Verdict::Attach {
+                    stamp: link.stamp,
+                    item: link.item,
+                    tmdb,
+                },
+            };
+            let (status, body) =
+                console.send(Method::POST, DECIDE, json!(action)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let done: Decided = data(body);
+            assert!(done.refused.is_empty(), "{:?}", done.refused);
+            let after: Case = console.get(&route).await;
+            let linked = after.local_title.as_ref().unwrap();
+            assert_eq!((linked.item, linked.tmdb), (link.item, Some(tmdb)));
+            assert!(after.story.contains("Wind and Water"));
+            assert!(!after.can.contains(&Verdict::Undo));
+            let source =
+                ferrex_core::api::types::catalog::ProgressSource::Profile {
+                    place: published.id.parse()?,
+                    stamp: linked.stamp,
+                    after: None,
+                };
+            verify_progress_preview(
+                &pool,
+                &console,
+                published.library,
+                source,
+                if tmdb == 2834 { 2 } else { 1 },
+            )
+            .await?;
+            let (_, body) =
+                console.send(Method::POST, DECIDE, json!(action)).await;
+            assert_eq!(data::<Decided>(body).refused.len(), 1);
+            let remove = Decision {
+                ids: action.ids,
+                verdict: Verdict::Detach {
+                    stamp: linked.stamp,
+                    item: linked.item,
+                },
+            };
+            let (_, body) =
+                console.send(Method::POST, DECIDE, json!(remove)).await;
+            assert!(data::<Decided>(body).refused.is_empty());
+            assert!(
+                console
+                    .get::<Case>(&route)
+                    .await
+                    .local_title
+                    .unwrap()
+                    .tmdb
+                    .is_none()
+            );
+        }
+        server.abort();
+    }
     exercise_profile_download(&console, &pool, &film).await?;
     exercise_profile_download(
         &console,
@@ -1820,7 +2216,31 @@ async fn catalog_local_video_profile_needs_review_before_publication(
         &series.join("Rain Ladder S01E01.mkv"),
     )
     .await?;
-    Ok(())
+    if let Some(player) = std::env::var_os("FERREX_PROFILE_TRIAL") {
+        let existing: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM profile_video_transfers")
+                .fetch_all(&pool)
+                .await?;
+        let receipts = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM profile_video_receipts",
+        );
+        let count = receipts.fetch_one(&pool).await?;
+        run_profile_desktop(&console, player, &root).await?;
+        let copies:(i64,i64)=sqlx::query_as("SELECT count(DISTINCT installation),count(DISTINCT library_id)
+            FROM profile_video_transfers WHERE permit IS NOT NULL AND NOT id=ANY($1::uuid[])")
+            .bind(&existing).fetch_one(&pool).await?;
+        assert_eq!(copies, (1, 2), "one desktop, two source libraries");
+        assert_eq!(
+            count,
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM profile_video_receipts"
+            )
+            .fetch_one(&pool)
+            .await?,
+            "outage did not send any receipts"
+        );
+    }
+    console::finish_server(console, pool).await
 }
 
 async fn approve_anime(console: &Console, library: uuid::Uuid) -> Result<()> {
@@ -2022,6 +2442,25 @@ async fn exercise_profile_download(
     Ok(())
 }
 
+// Match the server connection setup for both video library types.
+// SQLx creates a bare pool for each test and does not run server startup.
+async fn anime_connections(pool: &PgPool) -> Result<PgPool> {
+    let options = pool.connect_options().as_ref().clone();
+    pool.close().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ferrex.catalog_anime='on'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await?;
+    Ok(pool)
+}
+
 /// The reviewer approves exactly the returned subset. A third file with
 /// no provider coordinates must stay invisible, including on rescan.
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -2047,6 +2486,7 @@ async fn catalog_review_provider_preview_is_scoped_and_publishes_once(
         sync::{Arc, Mutex},
         time::Duration,
     };
+    let pool = anime_connections(&pool).await?;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     let folder = root.join("Unsorted");
@@ -2117,6 +2557,24 @@ async fn catalog_review_provider_preview_is_scoped_and_publishes_once(
     );
     let report = scanner.full(&source).await?;
     assert_eq!((report.published, report.awaiting_review), (0, 3));
+    let overview_path = ferrex_console::review::REVIEW;
+    let overview: ferrex_console::review::Review =
+        original.get(overview_path).await;
+    assert_eq!(
+        overview.releases,
+        vec![ferrex_console::review::ReleaseCount {
+            library,
+            name: "Screening".into(),
+            pending: 3,
+            repairs: 0,
+            moves: 0
+        }]
+    );
+    assert!(overview.items.is_empty() && overview.open() == 3);
+    let other: ferrex_console::review::Review = original
+        .get(&format!("{overview_path}?library={}", uuid::Uuid::new_v4()))
+        .await;
+    assert!(other.releases.is_empty());
     let pending = ReviewLocalRequest {
         library,
         action: ReviewLocal::Awaiting {
@@ -2150,6 +2608,12 @@ async fn catalog_review_provider_preview_is_scoped_and_publishes_once(
             .0
             .is_client_error()
     );
+    original
+        .state
+        .scan_control()
+        .orchestrator()
+        .shutdown()
+        .await?;
     drop(original);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = calls.clone();
@@ -2317,7 +2781,433 @@ async fn catalog_review_provider_preview_is_scoped_and_publishes_once(
     assert_eq!(name().fetch_one(&pool).await?, "Revised release 5");
     assert_eq!(published().fetch_one(&pool).await?, 3);
     assert_eq!(scanner.full(&source).await?.awaiting_review, 0);
+    let done: ferrex_console::review::Review = console.get(overview_path).await;
+    assert!(done.releases.is_empty());
     assert_eq!(calls.lock().unwrap().len(), 2);
+    let hits:Vec<(uuid::Uuid,i64)>=sqlx::query_as("SELECT r.item_id,r.revision
+          FROM catalog_review_sources r JOIN catalog_media_notes n ON n.library_id=r.library_id AND n.item_id=r.item_id
+         WHERE r.library_id=$1 AND n.notes#>'{anime,catalog_match}' IS NOT NULL
+             AND n.notes#>>'{anime,episode_key}' IS NULL").bind(library).fetch_all(&pool).await?;
+    assert_eq!(hits.len(), 2);
+    let selected = hits
+        .into_iter()
+        .map(|(id, revision)| ReviewVersion { id, revision })
+        .collect();
+    verify_progress_preview(
+        &pool,
+        &console,
+        library,
+        ProgressSource::Releases { selected },
+        2,
+    )
+    .await?;
+    // No provider request on confirmation or separation.
+    assert!(
+        calls.lock().unwrap()[2..]
+            .iter()
+            .all(|path| path == "/tv/91/season/2")
+    );
     listening.abort();
+    console::finish_server(console, pool).await
+}
+
+async fn verify_progress_preview(
+    pool: &PgPool,
+    console: &Console,
+    library: uuid::Uuid,
+    source: ferrex_core::api::types::catalog::ProgressSource,
+    count: usize,
+) -> Result<()> {
+    use ferrex_console::review::progress::PATH;
+    use ferrex_core::api::types::catalog::{
+        ProgressChange, ProgressPreview, ProgressReview, ProgressSource,
+    };
+    use uuid::Uuid;
+    let mixed = matches!(source, ProgressSource::Releases { .. });
+    let original = source.clone();
+    let operator: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE username='anna'")
+            .fetch_one(pool)
+            .await?;
+    let mut request = ProgressReview {
+        library,
+        source,
+        change: ProgressChange::Merge,
+        excluded: vec![],
+        confirm: None,
+    };
+    let send = |request: &ProgressReview| {
+        console.send(Method::POST, PATH, json!(request))
+    };
+    let checked = |status: StatusCode, body: serde_json::Value| {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            !body.to_string().contains(&operator.to_string()),
+            "accounts stay private"
+        );
+        data::<ProgressPreview>(body)
+    };
+    let (status, body) = send(&request).await;
+    let initial = checked(status, body);
+    assert_eq!(initial.rows.len(), count, "{initial:?}");
+    assert!(initial.ticket.is_some() && !initial.applied, "{initial:?}");
+    let changed = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM reviewed_watch_links WHERE library_id=$1",
+        )
+        .bind(library)
+    };
+    assert_eq!(changed().fetch_one(pool).await?, 0);
+    let item = initial.rows[0].item;
+    let key = if mixed {
+        let n:i32=sqlx::query_scalar("SELECT (notes#>>'{anime,catalog_match,number}')::int FROM catalog_media_notes WHERE library_id=$1 AND item_id=$2")
+            .bind(library).bind(item).fetch_one(pool).await?;
+        format!("v1:tmdb:episode:91:2:{n}")
+    } else if count == 1 {
+        "v1:tmdb:movie:1023".into()
+    } else {
+        "v1:tmdb:episode:2834:1:1".into()
+    };
+    let event = Uuid::now_v7();
+    // Progress can arrive while the operator reads a preview.
+    sqlx::query("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution)
+             VALUES($1,$2,$3,$4,'baseline',1,true)")
+        .bind(operator).bind(event).bind(&key).bind(json!({"movie":Uuid::now_v7()})).execute(pool).await?;
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,revision,latest_status_event_id)
+             VALUES ($1,$2,true,1,1,$3)").bind(operator).bind(&key).bind(event).execute(pool).await?;
+    request.confirm = initial.ticket;
+    assert_eq!(send(&request).await.0, StatusCode::CONFLICT);
+    assert_eq!(changed().fetch_one(pool).await?, 0);
+    request.confirm = None;
+    // Legacy accounts require an initialized ledger. Keep the status
+    // and raw bookmarks intact while still previewing unaffected titles.
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1")
+        .bind(operator).execute(pool).await?;
+    let (status, body) = send(&request).await;
+    let partial = checked(status, body);
+    assert!(
+        partial.rows[0]
+            .skipped
+            .as_deref()
+            .is_some_and(|s| s.contains("older watch history"))
+    );
+    assert_eq!(partial.ticket.is_some(), count > 1, "{partial:?}");
+    assert_eq!(changed().fetch_one(pool).await?, 0);
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=true WHERE account_id=$1")
+        .bind(operator).execute(pool).await?;
+    let (status, body) = send(&request).await;
+    let preview = checked(status, body);
+    assert_eq!(preview.viewers, 1);
+    assert_eq!(preview.rows[0].gained, 1, "{preview:?}");
+    assert_eq!(preview.rows[0].completed_there, 1);
+    assert_eq!(preview.rows[0].counts_before, [0, 1]);
+    assert_eq!(preview.rows[0].counts_after, [1, 1]);
+    if count > 1 {
+        request.excluded = vec![preview.rows[1].item];
+    }
+    request.confirm = preview.ticket;
+    if count > 1 {
+        assert_eq!(send(&request).await.0, StatusCode::CONFLICT);
+        request.confirm = None;
+        let (status, body) = send(&request).await;
+        let revised = checked(status, body);
+        assert!(revised.rows[1].excluded);
+        request.confirm = revised.ticket;
+    }
+    if !mixed {
+        let kind = if count == 1 { 0_i16 } else { 3_i16 };
+        sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at)
+            VALUES ($1,$2,$3,28,360,100,100)").bind(operator).bind(item).bind(kind).execute(pool).await?;
+        assert_eq!(send(&request).await.0, StatusCode::CONFLICT);
+        request.confirm = None;
+        let (status, body) = send(&request).await;
+        let with_bookmark = checked(status, body);
+        assert_eq!(with_bookmark.rows[0].bookmarks, 1);
+        request.confirm = with_bookmark.ticket;
+    } else {
+        // The viewer has already started saving a bookmark when the
+        // reviewer's confirm reaches the server. Wait for an actual lock
+        // conflict, not a fixed delay or an assumed order of execution.
+        let mut save = pool.begin().await?;
+        let writer: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *save)
+            .await?;
+        let insert=sqlx::query("INSERT INTO catalog_positions
+                (account_id,library_id,item_id,edition_id,revision,manifest_revision,location)
+              SELECT $1,library_id,item_id,id,1,revision,$4
+                FROM catalog_editions WHERE library_id=$2 AND item_id=$3 LIMIT 1")
+            .bind(operator).bind(library).bind(item)
+            .bind(json!({"kind":"time","part":0,"offset_ms":510}))
+            .execute(&mut *save).await?;
+        assert_eq!(insert.rows_affected(), 1);
+        sqlx::query("INSERT INTO catalog_viewers(account_id,library_id,item_id,position_ms,last_play)
+            VALUES($1,$2,$3,510,now())").bind(operator).bind(library).bind(item).execute(&mut *save).await?;
+        let competing = async {
+            tokio::time::timeout(std::time::Duration::from_secs(8),async{
+                loop{
+                    let waiting:bool=sqlx::query_scalar("SELECT EXISTS(
+                        SELECT FROM pg_stat_activity WHERE datname=current_database()
+                          AND wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)))")
+                        .bind(writer).fetch_one(pool).await?;
+                    if waiting{break;}
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+                Ok::<_,sqlx::Error>(())
+            }).await??;
+            save.commit().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (posted, wrote) = tokio::join!(send(&request), competing);
+        wrote?;
+        assert_eq!(posted.0, StatusCode::CONFLICT, "{}", posted.1);
+        assert_eq!(changed().fetch_one(pool).await?, 0);
+        assert_eq!(send(&request).await.0, StatusCode::CONFLICT);
+        request.confirm = None;
+        let (status, body) = send(&request).await;
+        let revised = checked(status, body);
+        assert_eq!(revised.rows[0].bookmarks, 1);
+        request.confirm = revised.ticket;
+    }
+    assert!(request.confirm.is_some());
+    let (status, body) = send(&request).await;
+    assert!(checked(status, body).applied);
+    assert_eq!(changed().fetch_one(pool).await?, 1);
+    assert_eq!(send(&request).await.0, StatusCode::CONFLICT);
+    let seen = || {
+        sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM shared_watch_titles WHERE owner_id=$1 AND media_uuid=$2 AND is_watched)
+         OR EXISTS(SELECT FROM shared_catalog_completions WHERE account_id=$1 AND item_id=$2 AND is_watched)").bind(operator).bind(item)
+    };
+    assert!(seen().fetch_one(pool).await?);
+    if mixed {
+        sqlx::query("INSERT INTO catalog_history(account_id,library_id,item_id,session_id,finished,played_ms,counted_at)
+            VALUES ($1,$2,$3,$4,true,120000,now())").bind(operator).bind(library).bind(item).bind(Uuid::now_v7()).execute(pool).await?;
+        sqlx::query("INSERT INTO catalog_viewers(account_id,library_id,item_id,plays,finished,last_play)
+            VALUES($1,$2,$3,1,true,now()) ON CONFLICT(account_id,library_id,item_id)
+            DO UPDATE SET plays=1,finished=true,position_ms=0,last_play=now()").bind(operator).bind(library).bind(item).execute(pool).await?;
+        let n:i64=sqlx::query_scalar("SELECT completion_count FROM user_global_watch_state WHERE owner_id=$1 AND canonical_media_key=$2")
+            .bind(operator).bind(&key).fetch_one(pool).await?;
+        assert_eq!(n, 2);
+    }
+    request.change = ProgressChange::Separate;
+    request.confirm = None;
+    request.excluded.clear();
+    let (status, body) = send(&request).await;
+    let previous = checked(status, body);
+    assert!(previous.ticket.is_some());
+    request.source = ProgressSource::Links {
+        after: None,
+        selected: vec![],
+    };
+    let (status, body) = send(&request).await;
+    let listed = checked(status, body);
+    assert!(listed.ticket.is_none());
+    assert!(listed.rows.iter().all(|s| s.excluded));
+    assert_eq!(listed.rows.len(), 1);
+    assert_eq!(listed.rows[0].name, previous.rows[0].name);
+    request.source = ProgressSource::Links {
+        after: None,
+        selected: vec![item],
+    };
+    let (status, body) = send(&request).await;
+    let split = checked(status, body);
+    assert_eq!(split.rows[0].lost, u64::from(!mixed));
+    assert_eq!(split.rows[0].counts_before, [if mixed { 2 } else { 1 }; 2]);
+    assert_eq!(split.rows[0].counts_after, [u64::from(mixed), 1]);
+    assert_eq!(changed().fetch_one(pool).await?, 1);
+    request.confirm = split.ticket;
+    let (status, body) = send(&request).await;
+    assert!(checked(status, body).applied);
+    assert_eq!(changed().fetch_one(pool).await?, 0);
+    assert!(!seen().fetch_one(pool).await?);
+    let n:i64=sqlx::query_scalar("SELECT completion_count FROM user_global_watch_state WHERE owner_id=$1 AND canonical_media_key=$2")
+        .bind(operator).bind(&key).fetch_one(pool).await?;
+    assert_eq!(n, 1);
+    if !mixed {
+        let n:f32=sqlx::query_scalar("SELECT position FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2")
+            .bind(operator).bind(item).fetch_one(pool).await?;
+        assert_eq!(n, 28.);
+        sqlx::query("DELETE FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2").bind(operator).bind(item).execute(pool).await?;
+    } else {
+        // Two approved versions, two different people. A reviewer selects
+        // one cut, but both are already a single completion group.
+        let peer = initial.rows[1].item;
+        let other = Uuid::now_v7();
+        sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,'peer','Peer')")
+            .bind(other).execute(pool).await?;
+        sqlx::query("UPDATE catalog_media_notes n
+              SET notes=jsonb_set(jsonb_set(n.notes,'{anime,catalog_match}',m.notes#>'{anime,catalog_match}'),
+                      '{anime,episode_key}',to_jsonb('tmdb:episode:'||(m.notes#>>'{anime,catalog_match,id}')))
+             FROM catalog_media_notes m
+             WHERE n.library_id=$1 AND m.library_id=$1 AND m.item_id=$2 AND n.item_id IN($2,$3)")
+            .bind(library).bind(item).bind(peer).execute(pool).await?;
+        // The first viewer finished the non-preferred copy.
+        sqlx::query("UPDATE catalog_media_notes SET notes=jsonb_set(notes,'{anime,preferred_cut}','true')
+            WHERE library_id=$1 AND item_id=$2").bind(library).bind(peer).execute(pool).await?;
+        request.source = original;
+        if let ProgressSource::Releases { selected } = &mut request.source {
+            selected.retain(|v| v.id == peer);
+        }
+        request.change = ProgressChange::Merge;
+        request.confirm = None;
+        let (status, body) = send(&request).await;
+        let one = checked(status, body);
+        assert_eq!(one.rows.len(), 1, "{one:?}");
+        assert_eq!(one.rows[0].additional.len(), 1);
+        assert!(one.ticket.is_some());
+        request.confirm = one.ticket;
+        sqlx::query("INSERT INTO catalog_history(account_id,library_id,item_id,session_id,finished,played_ms,counted_at)
+            VALUES ($1,$2,$3,$4,true,120000,now())").bind(other).bind(library).bind(peer).bind(Uuid::now_v7()).execute(pool).await?;
+        sqlx::query("INSERT INTO catalog_viewers(account_id,library_id,item_id,plays,finished,last_play)
+            VALUES($1,$2,$3,1,true,now())").bind(other).bind(library).bind(peer).execute(pool).await?;
+        assert_eq!(send(&request).await.0, StatusCode::CONFLICT);
+        request.confirm = None;
+        let (status, body) = send(&request).await;
+        assert!(!body.to_string().contains(&other.to_string()));
+        let both = checked(status, body);
+        assert_eq!(both.viewers, 2);
+        assert_eq!(both.rows[0].counts_before, [2, 1]);
+        assert_eq!(both.rows[0].counts_after, [3, 3]);
+        assert_eq!(both.rows[0].gained, 1);
+        request.confirm = both.ticket;
+        let (status, body) = send(&request).await;
+        assert!(checked(status, body).applied);
+        for (user, expected) in [(operator, 2), (other, 1)] {
+            let counts: Vec<i64> = sqlx::query_scalar(
+                "SELECT completion_count FROM shared_catalog_completions
+               WHERE library_id=$1 AND account_id=$2 AND is_watched",
+            )
+            .bind(library)
+            .bind(user)
+            .fetch_all(pool)
+            .await?;
+            assert_eq!(counts, vec![expected, expected]);
+        }
+        check_unwatched_cuts(pool, console, operator, library, peer, &key)
+            .await?;
+        request.confirm = None;
+        request.change = ProgressChange::Separate;
+        let (status, body) = send(&request).await;
+        let undo = checked(status, body);
+        assert_eq!(undo.rows[0].counts_after, [2, 1]);
+        request.confirm = undo.ticket;
+        let (status, body) = send(&request).await;
+        assert!(checked(status, body).applied);
+        assert_eq!(changed().fetch_one(pool).await?, 0);
+    }
+    Ok(())
+}
+
+/// Run the optional desktop half inside an isolated remembered sign-in.
+/// The film and first episode now have a local bookmark and a subtitle.
+async fn run_profile_desktop(
+    c: &Console,
+    player: std::ffi::OsString,
+    root: &Path,
+) -> Result<()> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::Instant,
+    };
+    let local = root.join("player");
+    let mut child=Command::new(player)
+        .args(["--ignored","--exact","domains::ui::catalog::tests::profiles::catalog_profile_downloads_on_desktop","--nocapture"])
+        .env("FERREX_TEST_NULL_OUTPUT","1")
+        .env_remove("DATABASE_URL").env_remove("DATABASE_URL_ADMIN")
+        .env("XDG_CONFIG_HOME",local.join("config")).env("XDG_DATA_HOME",local.join("data"))
+        .env("XDG_CACHE_HOME",local.join("cache")).env("XDG_STATE_HOME",local.join("state"))
+        .stdin(Stdio::piped()).spawn()?;
+    let address = c.server.server_address().unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        address.as_str().trim_end_matches('/')
+    )?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            anyhow::ensure!(
+                status.success(),
+                "desktop profile playback failed"
+            );
+            return Ok(());
+        }
+        if start.elapsed() > std::time::Duration::from_secs(80) {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("desktop profile timed out");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(70)).await;
+    }
+}
+
+/// A later explicit mark is authoritative for both cuts, even when the
+/// other cut still has completed plays. Separation restores local facts.
+async fn check_unwatched_cuts(
+    pool: &PgPool,
+    console: &Console,
+    operator: uuid::Uuid,
+    library: uuid::Uuid,
+    preferred: uuid::Uuid,
+    key: &str,
+) -> Result<()> {
+    use ferrex_core::api::{
+        routes::v1::catalog as routes,
+        types::{ApiResponse, catalog::*},
+    };
+    for unwatched in [false, true] {
+        let mut tx = pool.begin().await?;
+        // Both the channel and the request use the server connection settings.
+
+        if unwatched {
+            sqlx::query("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,command_id)
+                VALUES($1,uuidv7(),$2,$3,'manual_unwatched',0,false,uuidv7())")
+                .bind(operator).bind(key).bind(json!({"episode":preferred})).execute(&mut *tx).await?;
+            sqlx::query("SELECT refresh_reviewed_watch($1,ARRAY[$2::text])")
+                .bind(operator)
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let states:Vec<(bool,bool,i64)>=sqlx::query_as(
+            "SELECT account_id=$1,is_watched,completion_count FROM shared_catalog_completions
+              WHERE library_id=$2 AND item_id=$3 ORDER BY (account_id=$1)")
+            .bind(operator).bind(library).bind(preferred).fetch_all(&mut *tx).await?;
+        assert_eq!(states, vec![(false, true, 1), (true, !unwatched, 2)]);
+        let offered:bool=sqlx::query_scalar("SELECT EXISTS(
+           SELECT FROM catalog_channel_series($1,ARRAY(SELECT id FROM catalog_collection_media
+              WHERE library_id=$2 AND kind='series'),ARRAY[$2::uuid],10) s
+           JOIN catalog_collection_media c ON c.id=s.media WHERE c.library_id=$2 AND c.item_id=$3)")
+             .bind(operator).bind(library).bind(preferred).fetch_one(&mut *tx).await?;
+        assert_eq!(
+            offered, unwatched,
+            "channel selection disagrees with the shared mark"
+        );
+        tx.commit().await?;
+        let page = console
+            .server
+            .post(routes::PAGE)
+            .add_header("authorization", &console.bearer)
+            .add_header(VERSION_HEADER, VERSION)
+            .json(&PageRequest {
+                library: LibraryId(library),
+                filter: Some(CatalogFilter {
+                    view: "unplayed".into(),
+                    query: String::new(),
+                }),
+                limit: 10,
+                cursor: None,
+            })
+            .await
+            .json::<ApiResponse<CatalogReply<Page>>>()
+            .data
+            .unwrap()
+            .value;
+        assert_eq!(
+            page.entries.iter().any(|e| e.target.item.0 == preferred),
+            unwatched,
+            "Unplayed disagrees with the shared mark"
+        );
+    }
     Ok(())
 }

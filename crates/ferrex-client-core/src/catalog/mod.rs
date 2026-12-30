@@ -19,8 +19,8 @@ mod tests;
 mod view;
 pub use ferrex_api_types::api::types::catalog::{
     Credit, CueTrack, LyricLine, LyricTrack, LyricWord, Lyrics, Marker,
-    MarkerKind, MusicRoom, Outputs, Presentation, RoomAction, ScanReport,
-    UploadInfo, ViewerFacts,
+    MarkerKind, MusicRoom, Outputs, PersonalPlaylist, Presentation, RoomAction,
+    ScanReport, UploadInfo, ViewerFacts,
 };
 pub use opening::*;
 pub use view::*;
@@ -95,6 +95,8 @@ enum Subject {
     Selection(VideoSelection, Vec<LibraryId>),
     CollectionVideo(CollectionVideoId, Vec<LibraryId>),
     Open(OpenRequest, ItemKind),
+    Group(PlaylistOpen, ItemKind),
+    Personal(PersonalOpen, ItemKind),
     ProfileTransfer(OpenRequest, ItemKind),
     Position(SavePosition, Option<PlaybackEvidence>),
     Viewer(ViewerEdit),
@@ -150,9 +152,10 @@ impl CatalogCall {
     fn limit(&self) -> usize {
         match self.subject {
             Subject::Directory => MAX_DIRECTORY_BYTES,
-            Subject::Open(_, _) | Subject::ProfileTransfer(..) => {
-                MAX_MANIFEST_BYTES
-            }
+            Subject::Open(_, _)
+            | Subject::Group(..)
+            | Subject::Personal(..)
+            | Subject::ProfileTransfer(..) => MAX_MANIFEST_BYTES,
             _ => MAX_PAGE_BYTES,
         }
     }
@@ -200,6 +203,18 @@ impl CatalogCall {
                 self.limit(),
             )
             .with_body(p),
+            Subject::Personal(p, _) => FeatureRequest::new(
+                FeatureMethod::Post,
+                route::PERSONAL_OPEN,
+                self.limit(),
+            )
+            .with_body(p),
+            Subject::Group(p, _) => FeatureRequest::new(
+                FeatureMethod::Post,
+                route::PLAYLIST_OPEN,
+                self.limit(),
+            )
+            .with_body(p),
             Subject::Open(p, _) => FeatureRequest::new(
                 FeatureMethod::Post,
                 route::OPEN,
@@ -207,7 +222,8 @@ impl CatalogCall {
             )
             .with_body(p),
             Subject::Queue(intent) => {
-                let mut request = read(route::PLAY_QUEUE);
+                let mut request =
+                    read(route::PLAY_QUEUE).parameter("listening", 1);
                 request.read_only = matches!(
                     &intent.request.action,
                     QueueAction::Latest | QueueAction::More { .. }
@@ -215,7 +231,8 @@ impl CatalogCall {
                 request.with_body(&intent.request)
             }
             Subject::Playlists(library, action) => {
-                let mut request = read(route::PLAYLISTS);
+                let mut request =
+                    read(route::PLAYLISTS).parameter("listening", 1);
                 request.read_only = action.read_only();
                 request.with_body(&PlaylistRequest {
                     expected: self.authority.scope.clone(),
@@ -726,6 +743,9 @@ pub enum CatalogData {
     Managed(CatalogManaged),
     /// An account playlist page or edit result.
     Playlists(CatalogPlaylists),
+    /// A solo transfer cannot move a synchronized player. Choose a
+    /// destination in Devices or resume a new personal queue.
+    DeviceQueue,
     /// A save acknowledgement, an empty queue, or a complete restart point.
     Queue {
         /// Present only on the final, fully verified read.

@@ -38,6 +38,8 @@ Style: Test,Inter,58,&H000000FF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,0:00:08.50,Test,,0,0,0,,{\pos(32,28)}North
+Dialogue: 1,0:00:01.00,0:00:06.00,Test,,0,0,0,,{\pos(280,271)\1c&HFFFF00&\2c&HFF0000&\k180}Up{\k320}hill
+Dialogue: 2,0:00:02.00,0:00:07.00,Test,,0,0,0,,{\an7\pos(502,20)\1c&H00FF00&\p1}m 0 0 l 32 0 32 60 0 60
 "#,
     )?;
     let output = Command::new("ffmpeg")
@@ -328,6 +330,29 @@ async fn catalog_embedded_subtitles(pool: PgPool) -> Result<()> {
                 },
                 "ASS position lost"
             );
+
+            // Read the tail first as a seek would, then decode the sequence
+            // including the transitions across fragment boundaries.
+            let playlist = list.text();
+            let names = playlist
+                .lines()
+                .filter(|name| {
+                    name.starts_with("v0-") && name.ends_with(".m4s")
+                })
+                .collect::<Vec<_>>();
+            assert!(names.len() >= 2, "{playlist}");
+            let mut later = Vec::new();
+            for name in names.iter().skip(1).rev() {
+                let chunk = read(&format!("360/2/{index}/{name}")).await;
+                chunk.assert_status_ok();
+                later.push(chunk.as_bytes().to_vec());
+            }
+            let mut encoded = fs::read(&path)?;
+            for part in later.into_iter().rev() {
+                encoded.extend(part);
+            }
+            fs::write(&path, encoded)?;
+            check_layers(&path)?;
         }
     }
     let path = LIBRARY.replace("{id}", &id.to_string());
@@ -340,5 +365,79 @@ async fn catalog_embedded_subtitles(pool: PgPool) -> Result<()> {
     read("360/2/3/v0-0.m4s")
         .await
         .assert_status(StatusCode::NOT_FOUND);
+    super::console::finish_server(console, pool).await
+}
+
+/// Check both successive text colors, an independently positioned sign,
+/// and the clear frame after all three layers end.
+fn check_layers(path: &Path) -> Result<()> {
+    let sample = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-vf", "fps=2", "-threads", "1", "-f", "rawvideo", "-pix_fmt",
+            "rgb24", "pipe:1",
+        ])
+        .output()?;
+    assert!(
+        sample.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sample.stderr)
+    );
+    let frames = sample
+        .stdout
+        .chunks_exact(640 * 360 * 3)
+        .collect::<Vec<_>>();
+    assert_eq!(frames.len(), 18);
+    let layers = |n: usize| {
+        let mut count = [0_u32; 4];
+        for (i, rgb) in frames[n].chunks_exact(3).enumerate() {
+            let (x, y) = (i % 640, i / 640);
+            let (r, g, b) = (rgb[0], rgb[1], rgb[2]);
+            if r > 145 && g < 80 && b < 80 {
+                count[0] += 1
+            }
+            if r < 80 && g > 145 && b < 80 {
+                assert!(
+                    (498..539).contains(&x) && (16..85).contains(&y),
+                    "sign drift at {x},{y}"
+                );
+                count[1] += 1;
+            }
+            if y >= 266 && b > 135 && r < 80 {
+                if g > 135 {
+                    count[2] += 1
+                }
+                if g < 80 {
+                    count[3] += 1
+                }
+            }
+        }
+        count
+    };
+    let opening = layers(0);
+    let early = layers(4); // 2.25 s
+    let late = layers(8); // 4.25 s
+    let cleared = layers(12);
+    assert_eq!(&opening[1..], &[0, 0, 0]);
+    assert!(
+        early[0] > 500 && early[1] > 1000 && early[2] > 150 && early[3] > 150,
+        "{early:?}"
+    );
+    assert!(
+        late[0] > 500
+            && late[1] > 1000
+            && late[2] > early[2] + 100
+            && late[3] < 12,
+        "{late:?}"
+    );
+    assert!(
+        cleared[0] > 500 && cleared[1] > 1000 && cleared[2] + cleared[3] == 0,
+        "{cleared:?}"
+    );
+    assert_eq!(layers(17), [0, 0, 0, 0]);
+    println!(
+        "ASS sign and timed fill: early {early:?}, late {late:?}, cleared {cleared:?}"
+    );
     Ok(())
 }

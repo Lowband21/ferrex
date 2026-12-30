@@ -4,7 +4,7 @@
 WITH history AS MATERIALIZED (
     SELECT s.library_id, e.series_id, e.tmdb_series_id, e.id, e.file_id,
            e.season_number, e.episode_number, e.discovered_at,
-           w.last_watched, w.is_completed, w.position, w.duration,
+           w.last_watched, coalesce(shared.is_watched,w.is_completed) AS is_completed, w.position, w.duration,
            w.duration > 0 AND w.position/nullif(w.duration,0) >= $6::real AS at_end,
            NOT w.is_completed AND w.duration > 0
                AND w.position >= $3::real
@@ -14,6 +14,8 @@ WITH history AS MATERIALIZED (
     FROM ferrex.episode_resume_history w
     JOIN episode_references e ON e.id=w.episode_id
     JOIN series s ON s.id=e.series_id
+    LEFT JOIN ferrex.shared_ordinary_completions shared ON shared.owner_id=w.user_id
+      AND shared.canonical_media_key=ferrex.episode_watch_key(e.tmdb_series_id,s.local_watch_id,e.season_number,e.episode_number)
     WHERE w.user_id=$1 AND s.library_id=ANY($2::uuid[])
 ), activity AS (
     SELECT library_id,series_id,tmdb_series_id,max(last_watched) AS last_watched,
@@ -48,8 +50,9 @@ WITH history AS MATERIALIZED (
         LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=e.id
         WHERE r.id IS NULL AND a.completed AND e.series_id=a.series_id
           AND e.tmdb_series_id IS NOT DISTINCT FROM a.tmdb_series_id AND coalesce(ranked.included,e.season_number>0)
-          AND NOT EXISTS (SELECT 1 FROM ferrex.episode_resume_history w WHERE w.user_id=$1
-              AND w.episode_id=e.id AND w.is_completed)
+          AND NOT coalesce((SELECT g.is_watched FROM ferrex.shared_watch_titles g WHERE g.owner_id=$1 AND g.media_uuid=e.id),
+              EXISTS (SELECT 1 FROM ferrex.episode_resume_history w WHERE w.user_id=$1
+              AND w.episode_id=e.id AND w.is_completed))
         ORDER BY ranked.priority NULLS LAST,e.season_number,e.episode_number,e.discovered_at,e.id
         LIMIT 1
     ) n ON true

@@ -18,7 +18,7 @@ mod inventory;
 mod video_membership;
 mod video_selection;
 #[cfg(feature = "scan-runtime")]
-pub use inventory::ReviewInput;
+pub use inventory::{ProviderPicture, ReviewInput};
 #[cfg(feature = "scan-runtime")]
 mod sources;
 #[cfg(feature = "scan-runtime")]
@@ -36,9 +36,12 @@ mod offline;
 mod positions;
 mod profile_downloads;
 mod profiles;
+#[cfg(feature = "scan-runtime")]
+pub mod progress_links;
 mod spoilers;
-pub use music_index::{MusicIndexQuery, MusicRow};
+pub use music_index::{MusicImport, MusicIndexQuery, MusicRow};
 mod playlists;
+pub use playlists::group::{PlaylistChange, PlaylistProgramme, PlaylistSeat};
 mod queues;
 mod resources;
 mod soundtracks;
@@ -163,6 +166,50 @@ impl PostgresCatalogRepository {
         corpus: &AuthorizedCorpus,
         request: &OpenRequest,
     ) -> Result<OpenPlan> {
+        self.open_for(corpus, request, None, None).await
+    }
+
+    pub async fn open_playlist(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &PlaylistOpen,
+        seat: PlaylistSeat,
+    ) -> Result<OpenPlan> {
+        if seat.login.is_nil()
+            || seat.station != request.station
+            || seat.occurrence != request.occurrence
+        {
+            return Err(missing());
+        }
+        self.require_family(LibraryFamily::Music)?;
+        self.open_for(
+            corpus,
+            &request.request,
+            Some((request, seat.login)),
+            None,
+        )
+        .await
+    }
+
+    /// A local queue has its own delivery and saved place. Its authorization
+    /// never depends on a party or the publisher's current playhead.
+    pub async fn open_personal(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &PersonalOpen,
+    ) -> Result<OpenPlan> {
+        self.require_family(LibraryFamily::Music)?;
+        self.open_for(corpus, &request.request, None, Some(request.playlist))
+            .await
+    }
+
+    async fn open_for(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &OpenRequest,
+        group: Option<(&PlaylistOpen, uuid::Uuid)>,
+        personal: Option<PersonalPlaylist>,
+    ) -> Result<OpenPlan> {
         let target = request.target;
         let mut tx = self.authorized(corpus, target.library).await?;
         let choices = sqlx::query!(
@@ -208,18 +255,40 @@ impl PostgresCatalogRepository {
         let (manifest, delivery) =
             Self::manifest_on(&mut tx, target, edition, rendition).await?;
         let position = match delivery {
+            _ if group.is_some() || personal.is_some() => None,
             Delivery::FilmTicket => None,
             Delivery::CatalogResource => {
                 Self::position_on(&mut tx, corpus.account_id(), target, edition)
                     .await?
             }
         };
-        let lease = match delivery {
+        let mut lease = match delivery {
             Delivery::FilmTicket => None,
             Delivery::CatalogResource => {
                 Some(Self::lease_on(&mut tx, corpus, &manifest).await?)
             }
         };
+        if let Some(source) = personal {
+            Self::bind_personal(
+                &mut tx,
+                corpus,
+                source,
+                &manifest,
+                lease.as_ref().ok_or_else(missing)?,
+            )
+            .await?;
+        }
+        if let Some((group, login)) = group {
+            Self::bind_playlist(
+                &mut tx,
+                corpus,
+                group,
+                login,
+                &manifest,
+                lease.as_mut().ok_or_else(missing)?,
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(OpenPlan {
             manifest,

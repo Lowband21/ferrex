@@ -225,6 +225,16 @@ async fn samples(
 
 impl StreamFacts {
     pub(crate) fn same_recording(&self, incoming: &Self) -> bool {
+        self.same_audio(incoming)
+            && self
+                .notes
+                .music
+                .recording_id
+                .zip(incoming.notes.music.recording_id)
+                .is_none_or(|(first, last)| first == last)
+    }
+
+    pub(crate) fn same_audio(&self, incoming: &Self) -> bool {
         let (a, b) = (&self.notes.music, &incoming.notes.music);
         self.content == Content::Audio
             && incoming.content == Content::Audio
@@ -239,8 +249,8 @@ impl StreamFacts {
             && a.channels.is_some()
             && a.channels == b.channels
             && a.bits_per_sample == b.bits_per_sample
-            && a.recording_id
-                .zip(b.recording_id)
+            && a.aac_frames
+                .zip(b.aac_frames)
                 .is_none_or(|(first, last)| first == last)
     }
 }

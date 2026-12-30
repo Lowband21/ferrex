@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.id,card.details AS \"details!\" FROM ferrex.catalog_items i\n                    JOIN LATERAL (\n                         SELECT r.correction->'catalog_details' AS details\n                           FROM ferrex.catalog_placements p JOIN ferrex.catalog_review_sources r\n                             ON r.library_id=p.library_id AND r.item_id=p.child_id\n                          WHERE p.library_id=i.library_id AND p.parent_id=i.id AND p.local_sort IS NOT NULL\n                            AND r.correction#>>'{catalog_match,source}'='tmdb_episode'\n                            AND jsonb_typeof(r.correction->'catalog_details')='object'\n                          ORDER BY p.scheme,p.position,p.child_id LIMIT 1\n                    ) card ON true\n                  WHERE i.library_id=$1 AND i.id=ANY($2) AND i.kind='tv.series'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "details!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "4243ae32555b5f91c6a6596afde47c6cd863e21a8f91e37782157ec7b01f50b8"
+}

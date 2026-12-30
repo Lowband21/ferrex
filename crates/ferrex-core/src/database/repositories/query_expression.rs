@@ -106,10 +106,10 @@ async fn authorized_window(
         )
         SELECT v.id AS "id!",v.kind AS "kind!",v.title AS "title!",COALESCE(v.discovered,0) AS "discovered!",COALESCE(v.created,0) AS "created!",v.resolution AS "resolution?",
           snap.payload AS "payload?",
-          ARRAY[CASE WHEN EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=v.id)
-            OR (cardinality(v.watch_ids)>0 AND NOT EXISTS(SELECT 1 FROM unnest(v.watch_ids) wid WHERE NOT EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=wid))) THEN 'completed'
+          ARRAY[CASE WHEN EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c WHERE c.user_id=$2 AND c.media_uuid=v.id)
+            OR (cardinality(v.watch_ids)>0 AND NOT EXISTS(SELECT 1 FROM unnest(v.watch_ids) wid WHERE NOT EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c WHERE c.user_id=$2 AND c.media_uuid=wid))) THEN 'completed'
           WHEN EXISTS(SELECT 1 FROM user_watch_progress p WHERE p.user_id=$2 AND p.media_uuid=ANY(v.watch_ids) AND p.position>0)
-            OR EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=ANY(v.watch_ids)) THEN 'in_progress'
+            OR EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c WHERE c.user_id=$2 AND c.media_uuid=ANY(v.watch_ids)) THEN 'in_progress'
           ELSE 'unwatched' END] AS "watch_status!"
         FROM visible v LEFT JOIN media_metadata_snapshots snap ON snap.media_kind=v.kind AND snap.media_id=v.id
         WHERE ($4::text IS NULL OR (v.kind,v.id)>($4,$5::uuid)) ORDER BY v.kind,v.id LIMIT 256

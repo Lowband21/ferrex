@@ -54,7 +54,10 @@ impl PostgresCatalogRepository {
                  WHERE $3::text IS NULL AND v.account_id=$1 AND v.library_id=ANY($2) AND v.last_play IS NOT NULL
             ), contexts AS (
                 SELECT DISTINCT ON (p.library_id, p.child_id)
-                    p.library_id, p.parent_id, p.scheme, p.position, v.finished, v.last_play
+                    p.library_id, p.parent_id, p.scheme, p.position,
+                    v.finished AND coalesce((SELECT x.is_watched FROM ferrex.shared_catalog_completions x
+                       WHERE x.account_id=$1 AND x.library_id=v.library_id AND x.item_id=v.item_id),true) AS finished,
+                    v.last_play
                 FROM watched v JOIN ferrex.catalog_placements p
                   ON p.library_id=v.library_id AND p.child_id=v.chapter AND v.priority=1
                 JOIN ferrex.catalog_items parent ON parent.library_id=p.library_id AND parent.id=p.parent_id
@@ -91,6 +94,8 @@ impl PostgresCatalogRepository {
                        JOIN ferrex.catalog_entries e ON e.library_id=p.library_id AND e.id=p.child_id AND e.available
                       WHERE p.library_id=r.library_id AND p.parent_id=r.parent_id
                         AND p.scheme=r.scheme AND p.position>r.position
+                        AND NOT EXISTS (SELECT FROM ferrex.shared_catalog_completions g
+                             WHERE g.account_id=$1 AND g.library_id=p.library_id AND g.item_id=p.child_id AND g.is_watched)
                       ORDER BY p.position,p.id LIMIT 1
                   ) next_item ON r.finished
                  WHERE NOT EXISTS (

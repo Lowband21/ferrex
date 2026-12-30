@@ -13,10 +13,12 @@ pub const PRESENCE_VERSION: u16 = 5;
 /// Version 6 can start a private channel in a fully seated device group.
 /// Older screens can still join an existing programme through v4 Joined.
 pub const PRIVATE_CHANNEL_VERSION: u16 = 6;
+/// Version 7 routes Music through a verified catalog selection on every device.
+pub const LISTENING_VERSION: u16 = 7;
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn party_protocol() -> u16 {
-    PRIVATE_CHANNEL_VERSION
+    LISTENING_VERSION
 }
 pub const PARTY_QUEUE_LIMIT: usize = 32;
 pub const PARTY_PAGE_SIZE: usize = 12;
@@ -25,6 +27,13 @@ pub const MAX_SCREENS: usize = 10;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyRequest {
+    /// Move this screen's acknowledged Music order onto a group clock.
+    /// Invites and cross-account joins are unavailable on this route.
+    PlayQueue {
+        station: Uuid,
+        position_us: u64,
+        playing: bool,
+    },
     WatchChannel {
         channel: Uuid,
         alone: bool,
@@ -42,6 +51,14 @@ pub enum PartyRequest {
     /// This can never start playback, join as a guest or displace a host.
     ResumeChannel {
         output: ChannelOutput,
+    },
+    /// Explicit transport command, separate from opening a playlist or
+    /// browsing the active order. The confirmation is scoped to one play.
+    PlaylistPick {
+        room: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+        entry: Uuid,
     },
     ChannelStep {
         room: Uuid,
@@ -192,6 +209,24 @@ pub struct ChannelLink {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub next_turn: bool,
+    /// A direct Music group. These identifiers describe the same occurrence
+    /// to each renderer without distributing anyone else's stream authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature="uniffi",uniffi(default=None))]
+    pub playlist: Option<PlaylistLink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PlaylistLink {
+    pub library: Uuid,
+    pub entry: Uuid,
+    pub rendition: Uuid,
+    pub individual: bool,
+    pub record_listens: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub personal_queue: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +250,7 @@ impl ChannelLink {
         let available = match step {
             Previous => self.previous,
             Next => self.next,
-            NextTurn => self.next_turn,
+            NextTurn => self.playlist.is_none() && self.next_turn,
         };
         available.then_some(match step {
             Previous | Next => PartyRequest::ChannelStep {
@@ -238,11 +273,11 @@ pub fn live_channel_command(
     room: &PartySnapshot,
     step: LiveNavigation,
 ) -> Option<PartyRequest> {
-    if !room.shared {
+    let live = room.live()?;
+    if !room.shared && !(live.playlist.is_some() && room.host()) {
         return None;
     }
-    room.live()?
-        .command(room.room, room.occurrence()?, room.revision, step)
+    live.command(room.room, room.occurrence()?, room.revision, step)
 }
 
 /// Only the authenticated content resolver supplies these fields. The file
@@ -272,8 +307,18 @@ impl PartyMedia {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyCatalog {
-    Titles { query: Text },
-    Episodes { series: Uuid },
+    /// An admitted listener may page through the active order. MAX offset
+    /// opens the page containing the current occurrence.
+    Playlist {
+        channel: Uuid,
+        occurrence: Uuid,
+    },
+    Titles {
+        query: Text,
+    },
+    Episodes {
+        series: Uuid,
+    },
     Channels,
 }
 
@@ -382,7 +427,10 @@ impl PartySnapshot {
     pub fn can_stop(&self) -> bool {
         self.programme.is_some()
             && self.media.is_some()
-            && (self.code.is_some() || (self.live().is_some() && self.shared))
+            && (self.code.is_some()
+                || (self.live().is_some() && self.shared)
+                || (self.host()
+                    && self.live().is_some_and(|c| c.playlist.is_some())))
     }
     pub fn occurrence(&self) -> Option<Uuid> {
         self.programme.as_ref().and_then(|p| p.occurrence)

@@ -104,6 +104,7 @@ internal fun DownloadsButton(login: SignedInSession, network: CatalogNetwork?) {
                         }
                     } else item {
                         Text(selected.name, style = MaterialTheme.typography.titleLarge)
+                        if (!selected.recordListens) Text("Independent · Listening stays on this device.")
                         Row {
                             TextButton(onClick = { SavedMedia.page(0, null) }) { Text("All downloads") }
                             TextButton(enabled = !copies.transferring && current == null,
@@ -136,8 +137,8 @@ internal fun DownloadsButton(login: SignedInSession, network: CatalogNetwork?) {
                                     }
                                     val order = SavedMedia.order(copies, index, row.key)
                                     if (order == null) { problem = "Selection changed. Reopen Downloads."; return@launch }
-                                    val source = SavedMedia.open(row.key) ?: return@launch
-                                    val session = SavedMusicSession(context, source, order.keys, order.index.toInt())
+                                    val source = SavedMedia.open(order.steps[order.index.toInt()]) ?: return@launch
+                                    val session = SavedMusicSession(context, source, order.steps, order.index.toInt())
                                     if (!MusicOutput.playSaved(context, session)) {
                                         session.release()
                                         problem = "Stop the active player first."

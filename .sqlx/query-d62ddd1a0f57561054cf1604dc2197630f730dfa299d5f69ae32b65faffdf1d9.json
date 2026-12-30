@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.ord AS \"ordinal!\", e.id AS \"id!\",e.title AS \"title!\",\n                          p.edition_id AS \"edition!\",p.rendition_id AS \"rendition!\"\n                     FROM unnest($2::uuid[]) WITH ORDINALITY s(item,ord)\n                     JOIN ferrex.catalog_entries e ON e.library_id=$1 AND e.id=s.item\n                     JOIN ferrex.catalog_manifest_parts p ON p.library_id=$1 AND p.item_id=e.id\n                    WHERE e.kind='music.recording' AND e.available AND p.available AND NOT p.film_file AND p.position=0\n                    ORDER BY CASE WHEN $3::boolean THEN -s.ord ELSE s.ord END,p.preference,p.edition_id,p.rendition_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ordinal!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "edition!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "rendition!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d62ddd1a0f57561054cf1604dc2197630f730dfa299d5f69ae32b65faffdf1d9"
+}

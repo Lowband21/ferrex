@@ -86,6 +86,9 @@ pub struct MusicTags {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnimeTags {
+    /// Reference for a reviewed provider description. It never groups cuts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_match: Option<ReleaseMatch>,
     /// A description of this film or episode. Omitted for hidden titles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub synopsis: Option<String>,
@@ -492,5 +495,53 @@ impl AnimeTags {
             result.push_str(word);
         }
         (!result.is_empty()).then_some(result)
+    }
+}
+
+/// Where the reviewed description came from. A matching identifier
+/// by itself has no effect on history, delivery or edition grouping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReleaseMatch {
+    TmdbMovie {
+        id: u64,
+    },
+    TmdbEpisode {
+        series: u64,
+        id: u64,
+        season: u16,
+        number: u16,
+    },
+    AniDb {
+        anime: u32,
+        episode: u32,
+    },
+}
+
+impl ReleaseMatch {
+    pub fn valid(self) -> bool {
+        let id_ok = |id| (1..=i32::MAX as u64).contains(&id);
+        match self {
+            Self::TmdbMovie { id } => id_ok(id),
+            Self::TmdbEpisode {
+                series,
+                id,
+                season,
+                number,
+            } => {
+                id_ok(series)
+                    && id_ok(id)
+                    && season <= i16::MAX as u16
+                    && (1..=i16::MAX as u16).contains(&number)
+            }
+            Self::AniDb { anime, episode } => anime > 0 && episode > 0,
+        }
+    }
+    pub fn reference(self) -> String {
+        match self {
+            Self::TmdbMovie { id } => format!("tmdb:movie:{id}"),
+            Self::TmdbEpisode { id, .. } => format!("tmdb:episode:{id}"),
+            Self::AniDb { episode, .. } => format!("anidb:episode:{episode}"),
+        }
     }
 }

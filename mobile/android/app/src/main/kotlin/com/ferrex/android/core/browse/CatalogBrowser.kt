@@ -182,9 +182,13 @@ internal class CatalogStream(
     override val textTracks: List<CatalogText> = emptyList(),
     val partyVisit: Any? = null,
 ) : CatalogInput {
+    fun deviceStation(): String? {
+        if (!current() || partyVisit != null) return null
+        return playingOrder?.deviceStation(network.grant, plan)
+    }
     fun videoTarget(): com.ferrex.remote.core.PartyTarget? {
-        if (!current() || !playback.video) return null
-        val target = runCatching { plan.videoSelection(network.grant) }.getOrNull() ?: return null
+        if (!current() || !playback.video && partyVisit == null) return null
+        val target = runCatching { plan.partySelection(network.grant) }.getOrNull() ?: return null
         return com.ferrex.remote.core.PartyTarget(target.item, target.file, target.episode)
     }
     private val publication = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -273,6 +277,16 @@ internal class CatalogBrowser(
     private val ordinary: suspend (ContentId, String, String?, () -> Boolean) -> Boolean,
     private val dismiss: () -> Unit,
 ) {
+    var playlistParty: com.ferrex.android.core.remote.WatchParty? = null
+
+    fun tunePlaylist(visit: CatalogVisit, list: CatalogPlaylist): Boolean {
+        val party = playlistParty ?: return false
+        val access = list.access ?: return false
+        return party.tunePlaylist(access.station) {
+            playlistParty === party && current(visit.serial) && state.value.selected?.id == list.library
+        }
+    }
+
     /** An indexed Series episode plays through the regular watch owner. */
     var seriesPlayer: (suspend (ContentId, String, String, Boolean, () -> Boolean) -> Boolean)? = null
     private val nav = CatalogNavigationHandle()
@@ -447,27 +461,54 @@ internal class CatalogBrowser(
 
     /** A guest receives a cut identifier. Resolve it against our own directory,
      * open a separate lease and pin both the room occurrence and the UI visit. */
+    fun listeningDirectory(): CatalogBrowser? {
+        val snapshot = state.value
+        if (!current(snapshot.visit.serial)) return null
+        val session = directory ?: return null
+        return CatalogBrowser(network, {}, { _, _, _, _ -> false }, {}).also {
+            it.directory = session
+            it.mutable.value = CatalogScreen(it.nav.visit(), snapshot.controls, snapshot.libraries,
+                audioKbps = snapshot.audioKbps, leveling = snapshot.leveling)
+        }
+    }
+
     suspend fun openForParty(
         target: com.ferrex.remote.core.PartyTarget, ticket: Any,
         position: () -> Long?, wanted: () -> Boolean,
+        programme: com.ferrex.remote.core.PartyProgramme? = null,
     ): Boolean {
         val session = directory ?: return false
         val old = state.value
         val serial = old.visit.serial
         fun active() = current(serial) && wanted() && state.value.playback == null
         if (!active() || managing || old.busy) return false
-        val detail = (network.send(session.selectedVideo(target.item, target.file, target.episode)).value
+        val link = programme?.live
+        val group = link?.playlist
+        val lookup = if (group != null) session.detail(CatalogTarget(group.library, target.item))
+            else session.selectedVideo(target.item, target.file, target.episode)
+        val detail = (network.send(lookup).value
                 as? CatalogValue.Detail)?.detail ?: return false
         if (!active()) return false
         val found = detail.summary.target
-        if (old.browseLibraries.none { it.id == found.library && it.family == "mixed_video" }) return false
-        val plan = (network.send(session.play(detail, null)).value as? CatalogValue.Opened)?.plan ?: return false
+        val family = if (group != null) "music" else "mixed_video"
+        if (old.browseLibraries.none { it.id == found.library && it.family == family }) return false
+        val open = if (group != null) session.playInGroup(detail, requireNotNull(link).channel, programme?.occurrence ?: return false,
+            group.rendition, target.file) else session.play(detail, null)
+        val original = (network.send(open).value as? CatalogValue.Opened)?.plan ?: return false
+        if (!active()) return false
+        val plan = if (group != null && !original.playback(grant).video)
+            old.audioKbps?.let { original.listeningAt(grant, it) } ?: original
+        else original
         if (!active() || plan.summary(grant).target != found) return false
-        val selected = plan.videoSelection(grant)
+        val selected = plan.partySelection(grant)
         if (selected.item != target.item || selected.file != target.file || selected.episode != target.episode) return false
         val playback = plan.playback(grant)
-        if (!playback.video) return false
-        val tracks = network.textTracks(plan, playback.part)
+        if (!playback.video && group == null) return false
+        if (playback.audioKbps != null) {
+            network.warm(plan, playback.part)
+            if (!active()) return false
+        }
+        val tracks = if (playback.video) network.textTracks(plan, playback.part) else emptyList()
         if (!active()) return false
         val verified = android.os.SystemClock.elapsedRealtime()
         val check = network.check(plan, playback.part)
@@ -481,7 +522,8 @@ internal class CatalogBrowser(
         val info = titles?.let { nav.push(it.serial, CatalogRoute.Detail(found.library, found.item)) }
         val playing = info?.let { nav.push(it.serial, CatalogRoute.Playing(found.library, found.item)) }
         if (playing == null) { stream.stop(); deselect(); return false }
-        mutable.value = state.value.copy(visit = playing, detail = detail, playback = stream)
+        mutable.value = state.value.copy(visit = playing, detail = detail, playback = stream,
+            audioKbps = old.audioKbps, leveling = old.leveling)
         return true
     }
 
@@ -502,7 +544,7 @@ internal class CatalogBrowser(
         val tags = found.media ?: return null
         if (tags.video || found.summary.kind != "music.recording" || found.summary.target != next.title.target ||
             tags.sampleRate != media.sampleRate || tags.channels != media.channels) return null
-        val open = network.send(session.play(found, null))
+        val open = network.send(lineup.playFromQueue(session, found))
         if (!current(old.visit.serial)) return null
         val original = (open.value as? CatalogValue.Opened)?.plan ?: return null
         val plan = old.audioKbps?.let { original.listeningAt(grant, it) } ?: original
@@ -554,7 +596,7 @@ internal class CatalogBrowser(
         val old = state.value
         val detail = old.detail ?: return null
         if (!current(old.visit.serial) || old.playback !== stream || !stream.current() ||
-            old.selected?.family != "music" || stream.playback.video || detail.summary.kind != "music.recording") return null
+            old.selected?.family != "music" || (stream.playback.video && stream.partyVisit == null) || detail.summary.kind != "music.recording") return null
         val output = CatalogBrowser(network, {}, { _, _, _, _ -> false }, {})
         val target = detail.summary.target
         val root = output.nav.push(output.nav.visit().serial, CatalogRoute.Titles(target.library)) ?: return null
@@ -563,7 +605,7 @@ internal class CatalogBrowser(
         val parent = nav.back(old.visit.serial) ?: return null
         output.lineup = lineup
         output.directory = directory
-        output.mutable.value = old.copy(visit = playing, order = window())
+        output.mutable.value = old.copy(visit = playing, order = if (stream.partyVisit == null) window() else null)
         lineup = CatalogLineupHandle()
         mutable.value = old.copy(visit = parent, playback = null, order = null, busy = false)
         return output
@@ -722,6 +764,11 @@ internal class CatalogBrowser(
                 if (!current(visit.serial)) return
                 val next = result.next
                 if (next != null) { request = next; continue }
+                if (result.value is CatalogValue.DeviceQueue) {
+                    mutable.value = old.copy(visit = visit,
+                        notice = "Open Devices to move the group, or choose Resume queue for your own copy.")
+                    return
+                }
                 val response = result.value as? CatalogValue.Queue ?: throw CatalogFailure()
                 val order = response.lineup
                 if (order == null) {
@@ -761,6 +808,7 @@ internal class CatalogBrowser(
             } else if (playlist == null) {
                 session.children(requireNotNull(old.detail).summary.target, scheme)
             } else session.playlists(playlist.list.library, CatalogListAction.Read(playlist.list))
+            if (playlist != null) list.usePlaylist(playlist.list)
             var number = 0uL
             var start: ULong? = null
             while (cursor != null) {
@@ -987,7 +1035,7 @@ internal class CatalogBrowser(
                     requireNotNull(session).editViewer(detail.summary.target, viewer.revision,
                         command.favorite, command.rating, command.lyricOffsetMs, command.dialogue)
                 }
-                is CatalogCommand.Play -> requireNotNull(session).play(requireNotNull(model.detail), null)
+                is CatalogCommand.Play -> lineup.playFromQueue(requireNotNull(session), requireNotNull(model.detail))
                 CatalogCommand.Inspect -> null
                 // Detail reads sit above the picker. Back revalidates the
                 // exact grid page, including a non-initial cursor.

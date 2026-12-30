@@ -56,6 +56,8 @@ impl Room {
     fn device_version(&self, account: Uuid) -> Option<u16> {
         if self.live.is_none() {
             Some(DEVICES_VERSION)
+        } else if self.playlist() {
+            Some(LISTENING_VERSION)
         } else if self.private_account() == Some(account) {
             Some(PRIVATE_CHANNEL_VERSION)
         } else {
@@ -111,6 +113,14 @@ impl HubCore {
                                         s.key != key
                                             && s.can_host
                                             && s.link.is_some()
+                                            && (!room.playlist()
+                                                || (matches!(
+                                                s.health,
+                                                PartyHealth::Ready
+                                                    | PartyHealth::BestEffort
+                                            ) && (room.shared
+                                                    || s.key.account_id
+                                                        == key.account_id)))
                                     })),
                         })
                     });
@@ -128,6 +138,22 @@ impl HubCore {
             .routes
             .values()
             .any(|p| p.route.from == key || p.route.to == key)
+    }
+
+    /// An authorization response can race a song change, departure or
+    /// destination replacement. Recheck the exact action before admission.
+    pub(super) fn routing_into_playlist(
+        &self,
+        room: Uuid,
+        link: LinkId,
+        request: Uuid,
+        now: Now,
+    ) -> bool {
+        self.parties.routes.values().any(|p|{
+            p.to==link && p.admission==Some(request)
+                && matches!(p.route.source, DeviceSource::Group{room:id,..} if room==id)
+                && self.route_allowed(p.intent.controller,p.route,now)
+        })
     }
 
     fn route_allowed(
@@ -155,6 +181,14 @@ impl HubCore {
                 .is_some_and(|r| {
                     r.device_version(account)
                         .is_none_or(|min| c.party_version < min)
+                        || (r.playlist()
+                            && (from.party_version < LISTENING_VERSION
+                                || to.party_version < LISTENING_VERSION
+                                || self
+                                    .parties
+                                    .channels
+                                    .changes
+                                    .contains_key(&r.id)))
                 })
         }) {
             return false;
@@ -471,6 +505,7 @@ impl HubCore {
             pending.deadline = now.us.saturating_add(45 * SECOND);
         }
         if room != id
+            || (r.playlist() && self.parties.channels.changes.contains_key(&id))
             || occurrence != r.occurrence
             || !r.screens.iter().any(|s| {
                 s.key == route.from && s.id == member && s.link == Some(p.from)

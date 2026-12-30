@@ -269,6 +269,8 @@ impl PostgresWatchStatusRepository {
                 max((extract(epoch FROM e.created_at)*1000)::bigint) FILTER(WHERE e.count_contribution=1 AND e.undone_by IS NULL)
             FROM jsonb_to_recordset($2) t(key text) JOIN watch_events e ON e.owner_id=$1 AND e.canonical_media_key=t.key GROUP BY t.key
             ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET is_watched=EXCLUDED.is_watched,completion_count=EXCLUDED.completion_count,revision=user_global_watch_state.revision+1,latest_status_event_id=EXCLUDED.latest_status_event_id,last_completed_at=EXCLUDED.last_completed_at"#,owner,&data,request.watched).execute(&mut **tx).await?;
+        sqlx::query!("SELECT ferrex.refresh_reviewed_watch($1,ARRAY(SELECT key FROM jsonb_to_recordset($2) a(key text)))",owner,&data)
+            .execute(&mut **tx).await?;
         response.ordinary_watch_revision =
             ledger::watch_revision_on(tx, owner).await?;
         ledger::store_receipt_on(

@@ -8,6 +8,9 @@ mod lyrics;
 pub(crate) mod m3u;
 mod music;
 mod tag_reader;
+pub use anime::automatic::{
+    AnimeDirectory, AnimePass, AnimeQuery, EpisodeNumber,
+};
 pub(crate) use anime::release_revision;
 pub use anime::{EpisodeSlice, Theme};
 pub(super) use anime::{
@@ -90,7 +93,7 @@ pub(super) fn consider(path: &Path, filters: &ScannerFileFilterPolicy) -> bool {
         )
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Candidate {
     pub root: PathBuf,
     pub relative: PathBuf,
@@ -401,7 +404,15 @@ impl Candidate {
                     )
                     .await
                     {
-                        Ok((anime, markers, episodes, themes, revision)) => {
+                        Ok((
+                            anime,
+                            markers,
+                            episodes,
+                            themes,
+                            ids,
+                            revision,
+                        )) => {
+                            metadata.fields.references = ids;
                             release_revision = Some(revision);
                             metadata.fields.episodes = episodes;
                             metadata.fields.themes = themes;

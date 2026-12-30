@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.station FROM ferrex.catalog_playlists p WHERE p.library_id=$2 AND\n            p.station=coalesce((SELECT q.playlist_station FROM ferrex.catalog_play_queues q\n                                  WHERE q.listening_station=$1 AND q.library_id=$2),$1)\n            FOR SHARE OF p",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "station",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e5c93d5c6d68f831ae62e796b86afabe39e106344ffb55d5c3b65ecc79d66706"
+}

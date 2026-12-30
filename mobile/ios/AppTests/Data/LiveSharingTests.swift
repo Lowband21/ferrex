@@ -5,6 +5,27 @@ import FerrexConnectFfi
 @testable import FerrexClient
 
 final class LiveSharingTests: XCTestCase {
+    func testIndependentPlaylistsCanStayPrivateAndUseTheSameAudienceRevision() throws {
+        let library = UUID().uuidString.lowercased(), id = UUID().uuidString.lowercased()
+        XCTAssertEqual(try SharingTarget.playlist(library, id, 12).path(),
+                       "/api/v1/music/\(library)/playlists/\(id)/visibility")
+        XCTAssertThrowsError(try SharingTarget.playlist("../", id, 12).path())
+        var draft = SharingDraft(SharingSettings(visibility: .owner, revision: 12, isOwner: true,
+                                                canChoose: true, selected: nil, progress: .shared, recordListens: true))
+        XCTAssertNil(draft.change)
+        draft.recordListens = false
+        let change = try XCTUnwrap(draft.change)
+        XCTAssertNil(change.progress)
+        XCTAssertEqual(change.expectedRevision, 12)
+        XCTAssertTrue(change.selected.isEmpty)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Any])
+        XCTAssertEqual(payload["record_listens"] as? Bool, false)
+        XCTAssertEqual(payload["visibility"] as? String, "private")
+        draft.visibility = .everyone
+        XCTAssertEqual(draft.change?.progress, .shared)
+        XCTAssertEqual(draft.change?.recordListens, false)
+    }
+
     func testChangingOnlyChannelProgressUsesTheAudienceRevision() throws {
         let json = Data(#"{"visibility":"public","revision":12,"is_owner":true,"can_share_with_users":false,"channel_progress":"shared"}"#.utf8)
         var draft = SharingDraft(try JSONDecoder().decode(SharingSettings.self, from: json))
@@ -16,6 +37,21 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertEqual(payload["channel_progress"] as? String, "individual")
         draft.visibility = .owner
         XCTAssertNil(try XCTUnwrap(draft.change).progress)
+    }
+
+    func testPublicPlaylistNeedsAnExplicitMusicAssistantGrant() throws {
+        var draft = SharingDraft(SharingSettings(visibility: .owner, revision: 2, isOwner: true,
+            canChoose: true, selected: nil, recordListens: true, musicAssistant: false))
+        draft.visibility = .everyone
+        XCTAssertEqual(draft.change?.musicAssistant, false)
+        draft.musicAssistant = true
+        let request = try JSONEncoder().encode(XCTUnwrap(draft.change))
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request) as? [String: Any])
+        XCTAssertEqual(payload["music_assistant"] as? Bool, true)
+        draft.visibility = .owner
+        XCTAssertNil(draft.change)
+        draft.visibility = .everyone
+        XCTAssertEqual(draft.change?.musicAssistant, false)
     }
 
     func testSelectionIsBoundToPermissionAndReplacedByOtherVisibilities() throws {

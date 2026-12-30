@@ -121,6 +121,12 @@ final class CatalogPlayer {
     private var loader: CatalogResourceLoader
     let videoDecoder: LocalPlaybackEngine?
     @ObservationIgnored var playingOrder: CatalogLineupHandle?
+    @ObservationIgnored weak var queueParty: WatchParty?
+    @ObservationIgnored var playAcrossDevices: (@MainActor () -> Bool)?
+    var deviceStation: String? {
+        guard partyReady, rendered, let connection, let plan, let playingOrder else { return nil }
+        return playingOrder.deviceStation(current: connection.grant, plan: plan)
+    }
     @ObservationIgnored var sleepDue: (@MainActor () -> Bool)?
     @ObservationIgnored private var publishing: Task<Void, Never>?
     @ObservationIgnored private var lastQueueCheck: UInt64 = 0
@@ -131,6 +137,9 @@ final class CatalogPlayer {
     @ObservationIgnored private var upcoming: (@MainActor () async throws -> PreparedRecording?)?
     @ObservationIgnored private var attempted = false
     @ObservationIgnored private var itemNumber = 0
+    // Two consecutive entries can use the same file. Bind the visible
+    // clock, lyric cursor and output tap to the installed occurrence.
+    private(set) var playbackInstance = UUID()
     private let connection: CatalogConnection?
     private let saved: SavedSource?
     private let verifiedAt: UInt64
@@ -191,8 +200,8 @@ final class CatalogPlayer {
     @ObservationIgnored private var initialVolume: Float = 1
 
     var partyTarget: PartyTarget? {
-        guard !stopped, playback.video, let connection, let plan,
-              let target = try? plan.videoSelection(current: connection.grant) else { return nil }
+        guard !stopped, let connection, let plan, playback.video || plan.playlistGroup(),
+              let target = try? plan.partySelection(current: connection.grant) else { return nil }
         return PartyTarget(item: target.item, file: target.file, episode: target.episode)
     }
 
@@ -205,12 +214,23 @@ final class CatalogPlayer {
         party.catalog = self
     }
 
-    var partyReady: Bool { current && foreground && ready && !uncertain && !leaving && !ended && seeking == nil }
+    var partyReady: Bool { current && (foreground || listening) && ready && !uncertain && !leaving && !ended && seeking == nil }
 
+    @ObservationIgnored private var closingParty: Task<Bool, Never>?
+
+    /// A new occurrence can arrive during the last renderer receipt.
+    /// Join the existing flush so a late EOF cannot close the new screen.
     func closePartyVideo() async -> Bool {
-        guard let exitVideo, await finish() else { return false }
-        await exitVideo()
-        return true
+        if let closingParty { return await closingParty.value }
+        guard let exitVideo else { return false }
+        let close = Task { @MainActor [weak self] in
+            guard let self, await self.finish() else { return false }
+            await exitVideo()
+            return true
+        }
+        closingParty = close
+        defer { closingParty = nil }
+        return await close.value
     }
 
     func setPartyRate(_ rate: Float) {
@@ -339,6 +359,8 @@ final class CatalogPlayer {
     func stop() {
         publishing?.cancel()
         playingOrder = nil
+        playAcrossDevices = nil
+        queueParty = nil
         guard !stopped else { return }
         if let watchParty, watchParty.catalog === self {
             watchParty.detachVideo(self)
@@ -503,6 +525,7 @@ final class CatalogPlayer {
         preparing = nil
         attempted = false
         itemNumber += 1
+        playbackInstance = UUID()
         loader.retire()
         loader = resource
         plan = next.plan

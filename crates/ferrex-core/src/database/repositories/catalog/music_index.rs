@@ -195,11 +195,12 @@ impl PostgresCatalogRepository {
     }
 }
 
-/// Imported M3U lists have no account owner. The household connection must
-/// never enumerate a viewer's own lists or smart rules.
+/// Household connections may enumerate scanner imports and deliberately
+/// exported public lists. They never receive a user's ID or rule.
 #[derive(Debug)]
 pub struct MusicImport {
     pub id: Uuid,
+    pub revision: i64,
     pub created: DateTime<Utc>,
     pub changed: DateTime<Utc>,
     pub name: String,
@@ -216,25 +217,56 @@ impl PostgresCatalogRepository {
         id: Option<Uuid>,
     ) -> Result<Vec<MusicImport>> {
         let mut tx = self.authorized(corpus, library).await?;
+        if Self::snapshot_on(&mut tx, library).await?.1 != LibraryFamily::Music
+        {
+            return Err(missing());
+        }
         let rows = sqlx::query!(
-            r#"SELECT p.id AS "id!",p.name AS "name!",count(*) AS "count!",
-                      p.created_at AS "created!",p.changed_at AS "changed!",
-                      coalesce(sum(a.duration_ms),0)::bigint AS "duration!",
-                      CASE WHEN $2::uuid IS NOT NULL THEN array_agg(e.item_id ORDER BY e.position)
-                           ELSE '{}'::uuid[] END AS "ids!"
-                 FROM ferrex.catalog_playlists p
-                 JOIN ferrex.catalog_playlist_entries e ON e.library_id=p.library_id AND e.playlist_id=p.id
-                 JOIN ferrex.catalog_music_audio a ON a.library_id=e.library_id AND a.id=e.item_id
-                WHERE p.library_id=$1 AND p.source_key IS NOT NULL AND p.owner_id IS NULL
-                  AND ($2 IS NULL OR p.id=$2)
-                GROUP BY p.id,p.name,p.created_at,p.changed_at ORDER BY lower(p.name),p.id LIMIT 4096"#,
-            library.0, id
+            r#"WITH eligible AS MATERIALIZED (
+                  SELECT p.id,p.name,p.library_id,p.owner_id,p.created_at,p.revision,
+                         CASE WHEN p.rule IS NULL THEN p.changed_at ELSE statement_timestamp() END AS changed_at,
+                         p.rule, p.rule#>>'{filter,view}' AS mode
+                    FROM ferrex.readable_playlists($3,$1) p
+                   WHERE ($2::uuid IS NULL OR p.id=$2)
+                     AND ((p.source_key IS NOT NULL AND p.owner_id IS NULL)
+                       OR (p.visibility='public' AND p.music_assistant AND p.owner_id IS NOT NULL
+                           AND ferrex.content_account_can_read_library(p.owner_id,$1)))
+                   ORDER BY lower(p.name),p.id LIMIT 4096
+                ), ordered AS (
+                  SELECT p.id,e.item_id,e.position::bigint AS position
+                    FROM eligible p JOIN ferrex.catalog_playlist_entries e
+                      ON e.library_id=p.library_id AND e.playlist_id=p.id
+                   WHERE p.rule IS NULL
+                  UNION ALL
+                  SELECT p.id,m.item,CASE WHEN $2::uuid IS NOT NULL
+                        THEN row_number() OVER (ORDER BY
+                                CASE WHEN $2 IS NOT NULL THEN m.priority END,
+                                CASE WHEN $2 IS NOT NULL THEN m.label END,
+                                CASE WHEN $2 IS NOT NULL THEN m.item END) END
+                    FROM (SELECT * FROM eligible WHERE rule IS NOT NULL) p
+                    CROSS JOIN LATERAL ferrex.playlist_rule_matches(
+                        p.library_id,p.owner_id,p.mode,p.rule#>>'{filter,query}',
+                        (p.rule->>'minimum_rating')::smallint,(p.rule->>'favorites_only')::boolean,
+                        (p.rule->>'unplayed_only')::boolean,
+                        p.mode IN ('genres','studios','cast','staff','languages','subtitles','premieres','formats',
+                                   'composers','conductors','performers','works','labels','codecs','years')
+                    ) m
+                )
+                SELECT p.id AS "id!",p.name AS "name!",p.revision AS "revision!",count(*) AS "count!",
+                       p.created_at AS "created!",p.changed_at AS "changed!",
+                       coalesce(sum(a.duration_ms),0)::bigint AS "duration!",
+                       CASE WHEN $2 IS NOT NULL THEN array_agg(e.item_id ORDER BY e.position) FILTER(WHERE $2 IS NOT NULL) ELSE '{}'::uuid[] END AS "ids!"
+                  FROM eligible p JOIN ordered e ON e.id=p.id
+                  JOIN ferrex.catalog_music_audio a ON a.library_id=p.library_id AND a.id=e.item_id
+                 GROUP BY p.id,p.name,p.created_at,p.changed_at,p.revision ORDER BY lower(p.name),p.id"#,
+            library.0, id, corpus.account_id()
         ).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         Ok(rows
             .into_iter()
             .map(|row| MusicImport {
                 id: row.id,
+                revision: row.revision,
                 name: row.name,
                 created: row.created,
                 changed: row.changed,
@@ -321,5 +353,24 @@ impl PostgresCatalogRepository {
             page.entries.pop().ok_or_else(invalid)?;
         }
         Ok(page)
+    }
+}
+
+impl PostgresCatalogRepository {
+    pub async fn music_list_available(
+        &self,
+        corpus: &AuthorizedCorpus,
+        library: LibraryId,
+        id: Uuid,
+        revision: i64,
+    ) -> Result<bool> {
+        let mut tx = self.authorized(corpus, library).await?;
+        let found=sqlx::query_scalar!(r#"SELECT EXISTS(
+            SELECT FROM ferrex.readable_playlists($1,$2) p WHERE p.id=$3 AND p.revision=$4 AND ((p.source_key IS NOT NULL AND p.owner_id IS NULL)
+                    OR (p.visibility='public' AND p.music_assistant AND p.owner_id IS NOT NULL
+                        AND ferrex.content_account_can_read_library(p.owner_id,$2)))
+        ) AS "found!""#,corpus.account_id(),library.0,id,revision).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(found)
     }
 }

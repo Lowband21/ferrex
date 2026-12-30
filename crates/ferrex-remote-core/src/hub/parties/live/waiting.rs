@@ -70,7 +70,7 @@ impl HubCore {
             .pending
             .iter_mut()
             .filter_map(|(link, pending)| {
-                let Admission::Tune { channel, alone } = pending.admission
+                let Admission::Tune { channel, alone, .. } = pending.admission
                 else {
                     return None;
                 };

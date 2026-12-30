@@ -590,6 +590,8 @@ impl CatalogCall {
                 CatalogData::Detail(detail.into())
             }
             Subject::Open(request, kind)
+            | Subject::Group(PlaylistOpen { request, .. }, kind)
+            | Subject::Personal(PersonalOpen { request, .. }, kind)
             | Subject::ProfileTransfer(request, kind) => {
                 let transfer =
                     matches!(self.subject, Subject::ProfileTransfer(..));
@@ -642,7 +644,31 @@ impl CatalogCall {
                         }))?
                     }
                 }
+                if matches!(self.subject, Subject::Personal(..)) {
+                    ensure(
+                        plan.position.is_none()
+                            && self.family == Some(LibraryFamily::Music)
+                            && plan.delivery == Delivery::CatalogResource
+                            && plan.lease.is_some(),
+                    )?;
+                }
+                let group = if let Subject::Group(context, ..) = &self.subject {
+                    ensure(
+                        plan.position.is_none()
+                            && self.family == Some(LibraryFamily::Music)
+                            && plan.delivery == Delivery::CatalogResource
+                            && plan
+                                .lease
+                                .as_ref()
+                                .is_some_and(|l| !l.linked_listening)
+                            && playlist_file(m) == Some(context.file),
+                    )?;
+                    true
+                } else {
+                    false
+                };
                 CatalogData::Opened(OpenedCatalogItem {
+                    playlist_group: group,
                     profile_transfer: transfer,
                     audio_kbps: None,
                     authority: self.authority.clone(),

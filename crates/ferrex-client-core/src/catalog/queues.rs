@@ -223,6 +223,42 @@ impl CatalogLineup {
         Ok(self.resume.order.get_or_init(|| Arc::new(order)).clone())
     }
 
+    /// Only the acknowledged occurrence may become a device group.
+    /// A changed order, an in-flight edit or a transition revokes the
+    /// previous choice even if the same song appears twice in a row.
+    pub fn device_station(
+        &self,
+        current: &FeatureGrant,
+        plan: &OpenedCatalogItem,
+    ) -> Option<String> {
+        plan.authority.check(current).ok()?;
+        if plan.playlist_group()
+            || plan.plan.manifest.kind != ItemKind::Recording
+            || plan.plan.manifest.target
+                != self.current()?.title.target.reference().ok()?
+        {
+            return None;
+        }
+        let saved = (*self.resume.publication.lock().ok()?)?;
+        let repeat = match self.repeat {
+            CatalogRepeat::Off => QueueRepeat::Off,
+            CatalogRepeat::One => QueueRepeat::One,
+            CatalogRepeat::All => QueueRepeat::All,
+        };
+        if !saved.ready
+            || saved.lease != plan.plan.lease.as_ref()?.id
+            || saved.at as usize != self.index
+            || saved.repeat != repeat
+            || saved.sequence != self.resume.serial.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        Some(
+            listening_station(self.resume.id, saved.lease, saved.sequence)
+                .to_string(),
+        )
+    }
+
     /// Record a newly playing item or a live edit. Only an exact active
     /// item can publish. Prefetch, a separate video cut and private clips
     /// never change the last listening session.
@@ -232,6 +268,9 @@ impl CatalogLineup {
         plan: &OpenedCatalogItem,
     ) -> Result<Option<CatalogCall>, Refusal> {
         plan.authority.check(current)?;
+        if plan.playlist_group() {
+            return Ok(None);
+        }
         let row = self.current().ok_or(Refusal::Invalid)?;
         let target = row.title.target.reference()?;
         if plan.plan.manifest.target != target {
@@ -481,6 +520,8 @@ impl CatalogCall {
                         && window.sequence == *sequence
                         && window.start == *start
                         && window.revision == *revision
+                        && window.synchronized == first.synchronized
+                        && window.playlist == first.playlist
                         && window.total == first.total
                         && window.at == first.at
                         && window.repeat == first.repeat
@@ -515,6 +556,12 @@ impl CatalogCall {
         let bytes = intent.before.as_ref().map_or(0, |c| c.bytes)
             + window.titles.iter().map(|s| s.title.len()).sum::<usize>();
         ensure(bytes <= 16 * 1024 * 1024)?;
+        if window.synchronized {
+            ensure(self.family == Some(LibraryFamily::Music))?;
+            if intent.moving {
+                return Ok((CatalogData::DeviceQueue, None));
+            }
+        }
         let end = start + window.titles.len();
         if end < total {
             let action = QueueAction::More {
@@ -545,7 +592,11 @@ impl CatalogCall {
             parts.push(&piece.page);
             head = piece.before.as_deref();
         }
+        ensure(window.playlist.is_none_or(|p| {
+            !p.station.is_nil() && self.family == Some(LibraryFamily::Music)
+        }))?;
         let mut lineup = CatalogLineup::default();
+        lineup.publication = window.playlist;
         let mut original = vec![];
         let mut seen = HashSet::new();
         for page in parts.into_iter().rev() {

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH waiting AS (\n                SELECT library_id,false AS repair FROM ferrex.catalog_review_queue WHERE pending\n                UNION ALL\n                SELECT library_id,true FROM ferrex.catalog_anime_repairs WHERE missing_since IS NULL\n            )\n            SELECT l.id,l.name,count(*) FILTER(WHERE NOT w.repair) AS \"pending!\",\n                   count(*) FILTER(WHERE w.repair) AS \"repairs!\"\n            FROM waiting w JOIN ferrex.libraries l ON l.id=w.library_id\n            WHERE l.enabled AND l.library_type='mixed_video' AND l.private_owner_id IS NULL\n              AND ($2::uuid IS NULL OR l.id=$2)\n              AND ferrex.content_account_can_read_library($1,l.id)\n            GROUP BY l.id,l.name ORDER BY lower(l.name),l.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "pending!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "repairs!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "ae888abe686d64bb61794cdc67d09dd814a92bc87594e1d4ad4116a489152c2d"
+}

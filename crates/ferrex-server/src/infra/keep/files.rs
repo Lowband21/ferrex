@@ -169,6 +169,8 @@ pub(super) struct Library {
     pub library_type: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub anime_profile: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anime_lookup: Option<String>,
     pub paths: Vec<String>,
     pub enabled: bool,
     pub auto_scan: bool,
@@ -350,6 +352,8 @@ pub(super) struct LocalMatch {
     /// A positive anime review can leave all scanned fields unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_with_id: Option<bool>,
 }
 
 impl Document for Matches {

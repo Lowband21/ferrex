@@ -128,8 +128,30 @@ pub(in crate::remote) fn problem(reason: PartyProblem) -> &'static str {
     }
 }
 
+pub(super) fn panel_title(state: &State) -> &'static str {
+    if current(state)
+        .and_then(PartySnapshot::live)
+        .is_some_and(|l| l.playlist.is_some())
+        || pending_listener(state).is_some()
+    {
+        "Group listening"
+    } else {
+        "Watch party"
+    }
+}
+
+pub(super) fn source_name(room: &PartySnapshot, name: &str) -> String {
+    match room.live().and_then(|l| l.playlist) {
+        Some(list) if list.personal_queue => format!("My devices · {name}"),
+        Some(_) => format!("Playlist · {name}"),
+        None => format!("Channel · {name}"),
+    }
+}
+
 pub(super) fn leave_label(room: &PartySnapshot) -> &'static str {
-    if room.live().is_some() {
+    if room.live().is_some_and(|live| live.playlist.is_some()) {
+        "Leave group"
+    } else if room.live().is_some() {
         "Leave channel playback"
     } else {
         "Leave party"
@@ -137,6 +159,29 @@ pub(super) fn leave_label(room: &PartySnapshot) -> &'static str {
 }
 
 pub(super) fn controls_description(room: &PartySnapshot) -> &'static str {
+    if let Some(m) = room.live().and_then(|l| l.playlist) {
+        if m.personal_queue {
+            return if m.record_listens {
+                "My queue · One listening history across my devices."
+            } else {
+                "My queue · Independent · no library history."
+            };
+        }
+        return match (m.individual, m.record_listens) {
+            (true, true) => {
+                "First listener controls playback. Each account earns its own listens."
+            }
+            (true, false) => {
+                "First listener controls playback. Independent · no library history."
+            }
+            (false, true) => {
+                "Shared controls. Each account earns its own listens."
+            }
+            (false, false) => {
+                "Shared controls. Independent · no library history."
+            }
+        };
+    }
     match (room.live().is_some(), room.shared) {
         (true, true) => "Everyone watching can pause, seek or change titles.",
         (true, false) => {
@@ -370,7 +415,7 @@ impl<'s> Style<'s> {
             Input::Edit(_, PartyEdit::Remove) => Some(Icon::Minus),
             Input::Close => Some(Icon::X),
             Input::Find => Some(Icon::Search),
-            Input::Confirm => Some(Icon::Check),
+            Input::Confirm | Input::ConfirmTrack(_) => Some(Icon::Check),
             _ => None,
         };
         let tab = matches!(message, Input::People | Input::Queue);
@@ -561,7 +606,9 @@ fn in_room<'a>(
     let running = room.timeline.rate_ppm > 0;
     let disconnected = view(state).reconnecting;
     if let Some(programme) = &room.programme
-        && programme.live.is_none()
+        && (programme.live.is_none()
+            || (programme.live.is_some_and(|c| c.playlist.is_some())
+                && matches!(state.remote.party.page, Page::Results)))
         && !matches!(state.remote.party.page, Page::People | Page::Queue)
     {
         return choices(state, room, programme, style, body);
@@ -597,8 +644,7 @@ fn in_room<'a>(
             );
         }
         if let Some(name) = &p.channel {
-            body =
-                body.push(style.detail(format!("Channel · {}", name.as_str())));
+            body = body.push(style.detail(source_name(room, name.as_str())));
         }
     }
     let playing = column![
@@ -622,7 +668,11 @@ fn in_room<'a>(
     if !disconnected && room.media.is_some() {
         if view(state).browsing && room.programme.is_some() {
             transport.push(style.action(
-                "Watch here",
+                if room.live().is_some_and(|l| l.playlist.is_some()) {
+                    "Listen here"
+                } else {
+                    "Watch here"
+                },
                 Input::Watch,
                 "party-return",
                 Button::Secondary,
@@ -642,12 +692,32 @@ fn in_room<'a>(
                 Button::Primary,
             ));
         }
+        if let Some(live) = room.live().filter(|live| live.playlist.is_some())
+            && let Some(occurrence) = room.occurrence()
+        {
+            transport.push(style.action(
+                "Group playlist",
+                Input::Catalog(
+                    PartyCatalog::Playlist {
+                        channel: live.channel,
+                        occurrence,
+                    },
+                    u32::MAX,
+                ),
+                "party-playlist",
+                Button::Secondary,
+            ));
+        }
         if let Some(channel) = room.live()
-            && room.shared
+            && (room.shared || (room.host() && channel.playlist.is_some()))
         {
             if channel.previous {
                 transport.push(style.action(
-                    "Previous title",
+                    if channel.playlist.is_some() {
+                        "Previous track"
+                    } else {
+                        "Previous title"
+                    },
                     Input::ChannelStep(LiveNavigation::Previous),
                     "channel-previous",
                     Button::Secondary,
@@ -655,7 +725,11 @@ fn in_room<'a>(
             }
             if channel.next {
                 transport.push(style.action(
-                    "Next title",
+                    if channel.playlist.is_some() {
+                        "Next track"
+                    } else {
+                        "Next title"
+                    },
                     Input::ChannelStep(LiveNavigation::Next),
                     "channel-next",
                     Button::Secondary,
@@ -905,6 +979,9 @@ pub(in crate::remote) fn panel<'a>(
         row![].spacing(sizes.spacing.sm).align_y(Alignment::Center);
     if let Some(confirm) = &party.confirm {
         let (question, answer) = match confirm {
+            Confirm::Playlist { question, .. } => {
+                (question.clone(), "Play for everyone")
+            }
             Confirm::End(_) => (
                 "End the party and pause playback on every screen?".to_string(),
                 "End party",
@@ -933,7 +1010,10 @@ pub(in crate::remote) fn panel<'a>(
             ))
             .push(style.action(
                 answer,
-                Input::Confirm,
+                match confirm {
+                    Confirm::Playlist { id, .. } => Input::ConfirmTrack(*id),
+                    _ => Input::Confirm,
+                },
                 "party-confirm",
                 Button::Primary,
             ));
@@ -988,7 +1068,7 @@ pub(in crate::remote) fn panel<'a>(
     }
     let mut header = row![
         icon(Icon::Users, style.title).color(style.accent),
-        text("Watch party").size(style.title).font(semibold()),
+        text(panel_title(state)).size(style.title).font(semibold()),
         Space::new().width(Length::Fill)
     ]
     .align_y(Alignment::Center)
@@ -1038,6 +1118,15 @@ pub(in crate::remote) fn indicator<'a>(
     let v = view(state);
     let p = &state.domains.player.state;
     if v.joining
+        && let Some((token, label)) = pending_listener(state)
+    {
+        let sizes = surface::panel_sizes(state);
+        let cancel = ferrex_player_kit::action(&sizes.kit(), label)
+            .id("cancel-listening-check")
+            .on_press(msg(Input::CancelChannel(token)));
+        return with_line(state, content, cancel);
+    }
+    if v.joining
         && let Some(pending) = state.remote.party.tuning.as_ref()
     {
         let sizes = surface::panel_sizes(state);
@@ -1083,10 +1172,14 @@ pub(in crate::remote) fn indicator<'a>(
             .find(|m| m.yours)
             .map_or("Opening…", |m| health(m.health))
     };
-    let title = match (room.live().is_some(), room.shared) {
-        (true, true) => "Watching together",
-        (true, false) => "Following host",
-        (false, _) => "Watch party",
+    let title = match room.live().and_then(|l| l.playlist) {
+        Some(list) if list.personal_queue => "My devices",
+        Some(_) => "Group listening",
+        None => match (room.live().is_some(), room.shared) {
+            (true, true) => "Watching together",
+            (true, false) => "Following host",
+            (false, _) => "Watch party",
+        },
     };
     let words = format!("{title}  ·  {}  ·  {}", room.members.len(), status);
     let sizes = surface::panel_sizes(state);
@@ -1263,6 +1356,7 @@ fn choices<'a>(
                 return body;
             };
             let heading = match &page.catalog {
+                PartyCatalog::Playlist { .. } => "Group playlist".into(),
                 PartyCatalog::Channels => "Your channels".into(),
                 PartyCatalog::Episodes { .. } => "Choose an episode".into(),
                 PartyCatalog::Titles { query } => {
@@ -1274,6 +1368,11 @@ fn choices<'a>(
                 body = body.push(style.detail(
                     if matches!(page.catalog, PartyCatalog::Channels) {
                         "No saved channels are available on this account."
+                    } else if matches!(
+                        page.catalog,
+                        PartyCatalog::Playlist { .. }
+                    ) {
+                        "No tracks are available on this page."
                     } else {
                         "No playable titles found. Try another search."
                     },
@@ -1281,6 +1380,14 @@ fn choices<'a>(
             }
             for (index, item) in page.results.iter().enumerate() {
                 let label = match item.choice {
+                    PartyChoice::Queued { entry }
+                        if room
+                            .live()
+                            .and_then(|v| v.playlist)
+                            .is_some_and(|v| v.entry == entry) =>
+                    {
+                        format!("{}  ·  Now playing", item.title.as_str())
+                    }
                     PartyChoice::Series { .. } => {
                         format!("{}  ·  Episodes ›", item.title.as_str())
                     }

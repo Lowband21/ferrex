@@ -1,5 +1,6 @@
 //! A running order contains display hints only. The selected row always
 //! passes through the ordinary detail, open, lease and position workflow.
+mod spectrum;
 use super::*;
 use crate::domains::player::{messages::PlayerMessage, update::update_player};
 use iced::{
@@ -23,6 +24,8 @@ pub enum Transport {
     Panel,
     Minimize,
     Expand,
+    Group,
+    Devices,
     Pause,
     Stop,
     Offset(i32),
@@ -281,10 +284,47 @@ pub(super) fn clock(state: &State) -> Option<u64> {
     u64::try_from(sample.position.as_millis()).ok()
 }
 
+pub(super) fn cue_clock(state: &State) -> Option<u64> {
+    clock(state)?;
+    let snapshot = state.domains.player.state.playback_snapshot()?;
+    u64::try_from(
+        snapshot
+            .display_position(std::time::Instant::now())
+            .as_millis(),
+    )
+    .ok()
+}
+
 pub(super) fn transport(
     state: &mut State,
     control: Transport,
 ) -> DomainUpdateResult {
+    use crate::remote::party::{self, Input};
+    use ferrex_remote_core::party::LiveNavigation;
+    if state.catalog.output().is_some_and(|s| s.playlist_output) {
+        match &control {
+            Transport::Group => {
+                return done(party::playlist_control(state, Input::Open));
+            }
+            Transport::Stop => {
+                return done(party::playlist_control(state, Input::Leave));
+            }
+            Transport::Step(previous) => {
+                return done(party::playlist_control(
+                    state,
+                    Input::ChannelStep(if *previous {
+                        LiveNavigation::Previous
+                    } else {
+                        LiveNavigation::Next
+                    }),
+                ));
+            }
+            Transport::Pause => {
+                return done(party::playlist_control(state, Input::Toggle));
+            }
+            _ => {}
+        }
+    }
     let at = clock(state);
     let source = if matches!(
         control,
@@ -311,11 +351,17 @@ pub(super) fn transport(
     let list = &mut program.lineup;
     let seek = |state: &mut State, ms: Option<u64>| {
         let Some(ms) = ms else { return none() };
-        update_player(state, PlayerMessage::SeekTo(Duration::from_millis(ms)))
+        let request = PlayerMessage::SeekTo(Duration::from_millis(ms));
+        if let Some(task) = party::intercept(state, &request) {
+            return done(task);
+        }
+        update_player(state, request)
     };
     let target = match control {
         Transport::Minimize => return dock::minimize(state),
         Transport::Expand => return dock::expand(state),
+        Transport::Devices => return done(party::queue_devices(state)),
+        Transport::Group => return none(),
         Transport::Pause => {
             return update_player(state, PlayerMessage::PlayPause);
         }
@@ -430,7 +476,7 @@ pub(super) fn transport(
                     visible: if n.video {
                         program.show_lyrics
                     } else {
-                        !program.spectrum
+                        !program.spectrum || program.show_lyrics
                     },
                 }
             });
@@ -499,6 +545,57 @@ pub(super) fn skip_episode_marker(
     update_player(state, PlayerMessage::SeekTo(Duration::from_millis(end)))
 }
 
+/// Redraw only while the relevant surface is on screen. Audio sampling
+/// continues inside mpv when a meter is hidden so the filter never has to
+/// be reattached in the middle of a song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Display {
+    Spectrum,
+    Lyrics,
+}
+
+pub(super) fn display(state: &State) -> Option<Display> {
+    let player = &state.domains.player.state;
+    if !matches!(state.domains.ui.state.view, ViewState::Player)
+        || player.dragging
+        || player.seeking
+        || !player.playback_snapshot().is_some_and(|s| {
+            s.generation == player.playback_generation && s.is_playing()
+        })
+    {
+        return None;
+    }
+    if state.catalog.downloads.reader.is_some() {
+        return state
+            .catalog
+            .downloads
+            .timed_lyrics()
+            .then_some(Display::Lyrics);
+    }
+    let s = state.catalog.output()?;
+    let p = &s.sequence;
+    let detail = s.detail.as_ref()?;
+    if p.alternatives
+        || p.expanded
+        || detail.summary.kind != "music.recording"
+        || !s.current(state)
+        || !plays(state)
+    {
+        return None;
+    }
+    let notes = detail.media.as_ref()?;
+    if !notes.video && p.spectrum && !p.show_lyrics {
+        player
+            .video_opt
+            .as_ref()?
+            .spectrum()
+            .map(|_| Display::Spectrum)
+    } else {
+        ((!notes.video || p.show_lyrics) && p.lyrics.timed(notes))
+            .then_some(Display::Lyrics)
+    }
+}
+
 pub(crate) fn overlay<'a>(
     state: &'a State,
     base: Element<'a, DomainMessage>,
@@ -528,7 +625,7 @@ pub(crate) fn overlay<'a>(
     };
     let Some(detail) = &s.detail else { return base };
     let program = &s.sequence;
-    let at = clock(state);
+    let at = cue_clock(state);
     let now = detail
         .media
         .as_ref()
@@ -561,9 +658,33 @@ pub(crate) fn overlay<'a>(
     let cursor = program.lineup.window(0, 0);
     let mut buttons = row![].spacing(6);
     let mut shown = audio;
-    if audio {
+    if s.playlist_output
+        && let Some((previous, next)) =
+            crate::remote::party::playlist_buttons(state)
+    {
+        buttons =
+            buttons
+                .push(button("Previous").on_press_maybe(
+                    previous.then(|| send(Transport::Step(true))),
+                ))
+                .push(button("Group controls").on_press(send(Transport::Group)))
+                .push(button("Next").on_press_maybe(
+                    next.then(|| send(Transport::Step(false))),
+                ));
+        shown = true;
+    }
+    if audio && (s.playlist_output || !crate::remote::party::active(state)) {
         buttons = buttons
             .push(button("Keep listening").on_press(send(Transport::Minimize)));
+    }
+    if detail.summary.kind == "music.recording"
+        && !crate::remote::party::active(state)
+        && cursor.total > 0
+    {
+        buttons = buttons.push(button("Play on my devices").on_press_maybe(
+            playback::device_order(state).map(|_| send(Transport::Devices)),
+        ));
+        shown = true;
     }
     if cursor.total > 0 {
         shown = true;
@@ -619,6 +740,26 @@ pub(crate) fn overlay<'a>(
         buttons = buttons.push(button(label).on_press(send(Transport::Skip)));
     }
     let music_video = detail.summary.kind == "music.recording" && !audio;
+    if audio
+        && program.spectrum
+        && state
+            .domains
+            .player
+            .state
+            .video_opt
+            .as_ref()
+            .is_some_and(|p| p.spectrum().is_some())
+    {
+        let label = if program.show_lyrics {
+            "Spectrum"
+        } else if detail.media.as_ref().is_some_and(|n| n.lyrics.is_some()) {
+            "Lyrics"
+        } else {
+            "Hide spectrum"
+        };
+        buttons =
+            buttons.push(button(label).on_press(send(Transport::ShowLyrics)));
+    }
     if music_video && detail.media.as_ref().is_some_and(|n| n.lyrics.is_some())
     {
         shown = true;
@@ -803,6 +944,25 @@ pub(crate) fn overlay<'a>(
             list = list.push(line);
         }
         section = section.push(scrollable(list).height(210));
+    } else if audio
+        && program.spectrum
+        && !program.show_lyrics
+        && !program.alternatives
+        && let Some(levels) = state
+            .domains
+            .player
+            .state
+            .video_opt
+            .as_ref()
+            .and_then(|p| p.spectrum())
+    {
+        if !levels.is_empty() {
+            section =
+                section.push(spectrum::view(levels, state.window_size.height));
+        } else if at.is_some_and(|t| t > 1_500) {
+            section = section
+                .push(text("No spectrum data from this output").size(15));
+        }
     } else if music_video
         && program.show_lyrics
         && !program.alternatives
@@ -835,18 +995,14 @@ pub(crate) fn overlay<'a>(
         }
     } else if audio
         && !program.alternatives
-        && !program.spectrum
+        && (!program.spectrum || program.show_lyrics)
         && let Some(notes) = detail.media.as_ref()
         && let Some(lyrics) = program.lyrics.view(notes, &now, |action| {
             send(Transport::Lyrics(program.lyrics.sheet, action))
         })
     {
         section = section.push(lyrics);
-        if notes
-            .lyric_sheet(program.lyrics.sheet)
-            .and_then(|l| l.lines.first())
-            .is_some_and(|l| l.at_ms.is_some())
-        {
+        if program.lyrics.timed(notes) {
             section = section.push(
                 row![
                     button("Later").on_press(send(Transport::Offset(-100))),
@@ -878,7 +1034,7 @@ pub(crate) fn overlay<'a>(
     let inset = if audio { 66.0 } else { 18.0 };
     if audio
         && !program.expanded
-        && !program.spectrum
+        && (!program.spectrum || program.show_lyrics)
         && detail.media.as_ref().is_none_or(|m| m.lyrics.is_none())
         && let Some(cover) = detail
             .summary

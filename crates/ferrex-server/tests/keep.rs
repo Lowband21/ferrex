@@ -1625,10 +1625,40 @@ async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_d
         },
     )
     .await?;
+    // Seed a complete scanner audit row without making a network request.
+    use ferrex_core::api::types::catalog::ReleaseMatch;
+    let evidence = ReleaseMatch::TmdbEpisode {
+        series: 91,
+        id: 711,
+        season: 7,
+        number: 1,
+    };
+    let updated=sqlx::query("UPDATE catalog_review_sources r SET verified_with_id=false,
+        correction=jsonb_set(r.correction,'{catalog_match}',$2)
+        FROM catalog_local_bindings b JOIN catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
+        WHERE r.library_id=$1 AND r.library_id=b.library_id AND r.item_id=b.item_id
+          AND a.relative_path LIKE '%01.avi' AND approved_evidence IS NOT NULL")
+        .bind(library.0).bind(serde_json::to_value(evidence)?).execute(&pool).await?;
+    assert_eq!(updated.rows_affected(), 1);
+    sqlx::query(
+        "UPDATE libraries SET anime_lookup='review_artwork' WHERE id=$1",
+    )
+    .bind(library.0)
+    .execute(&pool)
+    .await?;
     let backup = TempDir::new()?;
     Keeper::start(&pool, backup.path()).await.write().await?;
     let saved: Value =
         serde_json::from_slice(&fs::read(backup.path().join(MATCHES))?)?;
+    assert_eq!(
+        saved["local"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["verified_with_id"] == false)
+            .count(),
+        1
+    );
     assert_eq!(
         saved["local"].as_array().context("local decisions")?.len(),
         5
@@ -1649,6 +1679,12 @@ async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_d
         .await?
     );
     assert_eq!(count(&pool, "catalog_deferred_matches").await?, 5);
+    let policy: String =
+        sqlx::query_scalar("SELECT anime_lookup FROM libraries WHERE id=$1")
+            .bind(library.0)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(policy, "review_artwork");
     keep.write().await?;
     let corpus = authorized(&pool).resolve_corpus(user).await?;
     let input = catalog(&pool).scan_source(&corpus, library).await?;
@@ -1657,6 +1693,10 @@ async fn catalog_keeps_the_anime_profile_and_only_reapplies_an_unchanged_local_d
     assert_eq!(rows.len(), 5);
     for row in rows {
         let feature = row.filename.ends_with("04.avi");
+        assert_eq!(
+            row.verified_with_id,
+            row.filename.ends_with("01.avi").then_some(false)
+        );
         assert_eq!(row.corrected, row.filename.ends_with("01.avi") || feature);
         assert_eq!(
             row.awaiting_review,

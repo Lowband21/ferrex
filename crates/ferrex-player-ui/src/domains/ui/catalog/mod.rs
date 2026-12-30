@@ -60,6 +60,9 @@ pub(crate) struct Controller {
     surface: Option<Surface>,
     pending: Option<playback::Session>,
     listening: Option<Surface>,
+    // Consent to replace a minimized player is scoped to its exact
+    // installation and this playlist visit, including the selected repeat.
+    after_listening: Option<(Visit, Uuid, Instant, ListInput)>,
     docked: bool,
     feed: feed::Feed,
     /// A library that was just added, until the server names it as one of
@@ -115,6 +118,7 @@ struct Surface {
     play_on_open: bool,
     sequence: sequence::Program,
     audio_kbps: Option<u16>,
+    playlist_output: bool,
     room_key: Option<String>,
     room_controls: bool,
     room_replacement: Option<(MusicRoom, Option<MusicRoom>)>,
@@ -166,6 +170,7 @@ impl Surface {
             play_on_open: false,
             sequence: Default::default(),
             audio_kbps: None,
+            playlist_output: false,
             room_key: None,
             room_controls: false,
             room_replacement: None,
@@ -911,6 +916,8 @@ impl Surface {
                     detail,
                     self.sequence.spectrum,
                 )?
+                .for_playlist(self.sequence.lineup.publication())
+                .ok()?
             }
             _ => return None,
         };
@@ -1067,6 +1074,7 @@ pub enum Action {
 #[derive(Clone)]
 pub enum Message {
     Tick,
+    ListeningFrame,
     SkipEpisodeMarker { attempt: u64, start: u64, end: u64 },
     Device(Uuid, downloads::Event),
     Transfer(Visit, Arc<exchange::Event>),
@@ -1154,7 +1162,22 @@ pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
                     )))
         })
     {
-        iced::time::every(Duration::from_secs(1)).map(|_| msg(Message::Tick))
+        let tick = iced::time::every(Duration::from_secs(1))
+            .map(|_| msg(Message::Tick));
+        if let Some(display) = sequence::display(state) {
+            Subscription::batch([
+                tick,
+                iced::time::every(match display {
+                    sequence::Display::Spectrum => {
+                        Duration::from_nanos(1_000_000_000 / 30)
+                    }
+                    sequence::Display::Lyrics => Duration::from_millis(40),
+                })
+                .map(|_| msg(Message::ListeningFrame)),
+            ])
+        } else {
+            tick
+        }
     } else {
         Subscription::none()
     }
@@ -1446,6 +1469,22 @@ fn synchronize_online(state: &mut State) -> Task<DomainMessage> {
     }
     let status = playback::synchronize(state);
     let play = Task::batch([status, dock::advance(state), feed::sync(state)]);
+    if let Some((visit, id, started, next)) =
+        state.catalog.after_listening.take()
+    {
+        let same = started.elapsed() < Duration::from_secs(15)
+            && playlist_station(state, visit).is_some()
+            && state.catalog.pending.as_ref().is_none_or(|p| p.id == id);
+        if same && playback::can_start(state) {
+            return Task::batch([
+                play,
+                Task::done(msg(Message::Click(visit, Action::Lists(next)))),
+            ]);
+        }
+        if same && !state.ordinary_playback.starting() {
+            state.catalog.after_listening = Some((visit, id, started, next));
+        }
+    }
     // ResetAfterStop clears the player before NavigateAfterPlayback restores
     // the caller. Keep its detail and viewport until that layer actually exits.
     let ui = &state.domains.ui.state;
@@ -1622,6 +1661,17 @@ pub(crate) fn update(
     state: &mut State,
     message: Message,
 ) -> DomainUpdateResult {
+    if matches!(message, Message::ListeningFrame) {
+        if let Some(display) = sequence::display(state)
+            && let Some(player) = state.domains.player.state.video_opt.as_mut()
+        {
+            player.request_position_sample();
+            if display == sequence::Display::Spectrum {
+                player.request_spectrum();
+            }
+        }
+        return none();
+    }
     if let Message::SkipEpisodeMarker {
         attempt,
         start,
@@ -1762,6 +1812,46 @@ pub(crate) fn update(
         }
         Message::Click(visit, command) if visit == token && !playing => {
             let s = state.catalog.surface.as_ref().expect("checked controller");
+            if let Action::Lists(
+                next @ (ListInput::Play(None) | ListInput::Solo),
+            ) = &command
+                && let Some(station) = playlist_station(state, visit)
+            {
+                use crate::remote::party;
+                if !playback::supported(state) {
+                    return none();
+                }
+                let together = matches!(next, ListInput::Play(None));
+                if !together && s.lists.picked.is_none() {
+                    return none();
+                }
+                if minimized(state) {
+                    if together && party::listening_here(state, station) {
+                        if let Some(s) = state.catalog.surface.as_mut() {
+                            s.lists.picked = None;
+                        }
+                        return dock::expand(state);
+                    }
+                    let Some(id) = state.catalog.pending.as_ref().map(|p| p.id)
+                    else {
+                        return none();
+                    };
+                    state.catalog.after_listening =
+                        Some((visit, id, Instant::now(), next.clone()));
+                    return sequence::transport(
+                        state,
+                        sequence::Transport::Stop,
+                    );
+                }
+                if !playback::can_start(state) {
+                    state.catalog.surface.as_mut().unwrap().notice=Some("Finish the current playback before opening this playlist.".into());
+                    return none();
+                }
+                if together {
+                    state.catalog.surface.as_mut().unwrap().lists.picked = None;
+                    return done(party::listen_together(state, station, visit));
+                }
+            }
             if let Action::Profile(library) = command {
                 if !s.profile_library(&library)
                     || s.managing
@@ -2009,6 +2099,10 @@ pub(crate) fn update(
                     return done(art);
                 }
                 CatalogData::Shelves(_) => return none(),
+                CatalogData::DeviceQueue => {
+                    s.notice=Some("Open Devices to move the group, or choose Resume queue for your own copy.".into());
+                    return none();
+                }
                 CatalogData::Queue {
                     lineup,
                     position_ms,
@@ -2227,3 +2321,63 @@ pub(crate) fn update(
 
 #[cfg(all(test, feature = "mpv"))]
 mod tests;
+
+pub(super) fn sharing_playlist(
+    state: &State,
+) -> Option<ferrex_player_api::sharing::SharingTarget> {
+    let s = active(state)?;
+    if !visible(state) || !s.lists.visible || s.busy {
+        return None;
+    }
+    let list = s.lists.selected.as_ref()?;
+    if !list.access.as_ref()?.owner {
+        return None;
+    }
+    Some(ferrex_player_api::sharing::SharingTarget::Playlist(
+        list.library.parse().ok()?,
+        list.id.parse().ok()?,
+        list.revision.try_into().ok()?,
+    ))
+}
+
+pub(super) fn playlist_changed(
+    state: &mut State,
+    revision: u64,
+) -> Task<DomainMessage> {
+    let Some(s) = state.catalog.surface.as_mut() else {
+        return Task::none();
+    };
+    let (Some(list), Ok(revision)) =
+        (s.lists.selected.as_mut(), i64::try_from(revision))
+    else {
+        return Task::none();
+    };
+    list.revision = revision;
+    let action = CatalogListAction::Read { list: list.clone() };
+    let Some(call) = s
+        .session()
+        .and_then(|session| session.playlists(&s.selected()?.id, action).ok())
+    else {
+        return Task::none();
+    };
+    s.lists.page = None;
+    s.lists.next = None;
+    s.request(call)
+}
+
+pub(crate) fn playlist_station(state: &State, visit: Visit) -> Option<Uuid> {
+    let s = active(state)?;
+    if !visible(state) || s.busy || s.token() != visit || !s.lists.visible {
+        return None;
+    }
+    let list = s
+        .lists
+        .selected
+        .as_ref()
+        .filter(|list| list.supports_group())?;
+    list.access.as_ref()?.station.parse().ok()
+}
+
+pub(crate) fn playlist_bitrate(state: &State) -> Option<u16> {
+    state.catalog.output()?.audio_kbps
+}

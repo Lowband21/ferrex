@@ -94,6 +94,7 @@ enum Sleep {
 /// the queue. Queue actions never change a saved playlist.
 #[derive(Clone, Default)]
 pub struct CatalogLineup {
+    pub(super) publication: Option<super::PersonalPlaylist>,
     pub(super) rows: Vec<CatalogSlot>,
     pub(super) index: usize,
     pub(super) serial: u64,

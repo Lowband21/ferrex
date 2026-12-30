@@ -20,6 +20,36 @@ pub(super) async fn page(
     let uow = state.unit_of_work();
     let offset = offset as usize;
     let mut ids = match catalog {
+        PartyCatalog::Playlist {
+            channel,
+            occurrence,
+        } => {
+            if !crate::infra::config::catalog_features(state.config()).music
+                || crate::infra::demo_mode::is_demo_mode(state)
+            {
+                return None;
+            }
+            let (first, more, rows) =
+                crate::handlers::catalog::repository(state)
+                    .playlist_order_page(
+                        corpus,
+                        *channel,
+                        *occurrence,
+                        page.offset,
+                        PARTY_PAGE_SIZE as u32,
+                    )
+                    .await
+                    .ok()?;
+            page.offset = first;
+            page.more = more;
+            for (entry, title) in rows {
+                page.results.push(PartyResult {
+                    choice: PartyChoice::Queued { entry },
+                    title: label(title)?,
+                });
+            }
+            return Some(page);
+        }
         PartyCatalog::Channels => {
             let choices = channels::list(state, corpus.account_id()).await?;
             page.more = choices.len() > offset + PARTY_PAGE_SIZE;

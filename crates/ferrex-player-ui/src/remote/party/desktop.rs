@@ -65,6 +65,17 @@ fn asking<'a>(
     confirm: &Confirm,
 ) -> Dialog<'a, DomainMessage> {
     let (title, words, answer) = match confirm {
+        Confirm::Playlist { question, id, .. } => (
+            question.clone(),
+            "Everyone will move to this track.",
+            step(
+                kit,
+                "Play for everyone",
+                Input::ConfirmTrack(*id),
+                "party-confirm",
+            )
+            .lead(),
+        ),
         Confirm::End(_) => (
             "End the party?".to_owned(),
             "Playback pauses on every screen.",
@@ -100,7 +111,7 @@ fn opening<'a>(state: &State, kit: &Kit) -> Dialog<'a, DomainMessage> {
     } else {
         "Checking access to this title…"
     };
-    dialog(kit, "Watch party", msg(Input::Back))
+    dialog(kit, super::view::panel_title(state), msg(Input::Back))
         .push(waiting(kit, words))
         .scrolls("party-body")
         .action(step(kit, "Cancel", Input::Back, "remote-close"))
@@ -125,7 +136,7 @@ fn page<'a>(state: &'a State, kit: &Kit) -> Dialog<'a, DomainMessage> {
     };
     let close = step(kit, "Close", Input::Close, "party-close");
     let wrong = party.notice.or_else(|| view(state).problem.map(problem));
-    dialog(kit, "Watch party", msg(Input::Back))
+    dialog(kit, super::view::panel_title(state), msg(Input::Back))
         .corner(close.only_icon(Icon::X))
         .problem(wrong)
         .flush()
@@ -218,6 +229,11 @@ fn in_room<'a>(
     room: &'a PartySnapshot,
 ) -> Dialog<'a, DomainMessage> {
     let page = page(state, kit);
+    if room.live().is_some_and(|l| l.playlist.is_some())
+        && matches!(state.remote.party.page, Page::Results)
+    {
+        return results(state, kit, page);
+    }
     if room.live().is_some() {
         return people(state, kit, room, page);
     }
@@ -283,7 +299,7 @@ fn playing<'a>(
         .map_or("Nothing playing", |media| media.title.as_str());
     let channel = room.programme.as_ref().and_then(|p| p.channel.as_ref());
     let channel = channel.map(|name| {
-        label(kit, format!("Channel · {}", name.as_str()))
+        label(kit, super::view::source_name(room, name.as_str()))
             .size(Type::Small)
             .ink(Ink::Dim)
             .fill()
@@ -309,15 +325,46 @@ fn playing<'a>(
         }
         if room.programme.is_some() {
             if view(state).browsing {
-                let watch =
-                    step(kit, "Watch here", Input::Watch, "party-return");
+                let watch = step(
+                    kit,
+                    if room.live().is_some_and(|l| l.playlist.is_some()) {
+                        "Listen here"
+                    } else {
+                        "Watch here"
+                    },
+                    Input::Watch,
+                    "party-return",
+                );
                 steps.push(watch.icon(Icon::MonitorPlay));
             }
-            if let Some(channel) = room.live().filter(|_| room.shared) {
+            if let Some(live) =
+                room.live().filter(|live| live.playlist.is_some())
+                && let Some(occurrence) = room.occurrence()
+            {
+                steps.push(step(
+                    kit,
+                    "Group playlist",
+                    Input::Catalog(
+                        PartyCatalog::Playlist {
+                            channel: live.channel,
+                            occurrence,
+                        },
+                        u32::MAX,
+                    ),
+                    "party-playlist",
+                ));
+            }
+            if let Some(channel) = room.live().filter(|l| {
+                room.shared || (room.host() && l.playlist.is_some())
+            }) {
                 if channel.previous {
                     steps.push(step(
                         kit,
-                        "Previous title",
+                        if channel.playlist.is_some() {
+                            "Previous track"
+                        } else {
+                            "Previous title"
+                        },
                         Input::ChannelStep(LiveNavigation::Previous),
                         "channel-previous",
                     ));
@@ -325,7 +372,11 @@ fn playing<'a>(
                 if channel.next {
                     steps.push(step(
                         kit,
-                        "Next title",
+                        if channel.playlist.is_some() {
+                            "Next track"
+                        } else {
+                            "Next title"
+                        },
                         Input::ChannelStep(LiveNavigation::Next),
                         "channel-next",
                     ));
@@ -610,6 +661,7 @@ fn results<'a>(
     };
     let channels = matches!(found.catalog, PartyCatalog::Channels);
     let heading = match &found.catalog {
+        PartyCatalog::Playlist { .. } => "Group playlist".to_owned(),
         PartyCatalog::Channels => "Your channels".to_owned(),
         PartyCatalog::Episodes { .. } => "Choose an episode".to_owned(),
         PartyCatalog::Titles { query } => {
@@ -620,6 +672,8 @@ fn results<'a>(
     if found.results.is_empty() {
         let words = if channels {
             "No saved channels are available on this account."
+        } else if matches!(found.catalog, PartyCatalog::Playlist { .. }) {
+            "No tracks are available on this page."
         } else {
             "No playable titles found. Try another search."
         };
@@ -632,6 +686,14 @@ fn results<'a>(
         let row = match item.choice {
             PartyChoice::Series { .. } => {
                 row.detail("Series · choose an episode", Ink::Dim)
+            }
+            PartyChoice::Queued { entry }
+                if current(state)
+                    .and_then(PartySnapshot::live)
+                    .and_then(|c| c.playlist)
+                    .is_some_and(|p| p.entry == entry) =>
+            {
+                row.detail("Now playing", Ink::Dim)
             }
             _ => row.height(48.0),
         };

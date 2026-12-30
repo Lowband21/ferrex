@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_playlist_places AS b(station,viewer,entry,media,position_ms,started_at)\n                 SELECT station,CASE WHEN shared THEN NULL ELSE starter END,current_entry,media,$3,started_at\n                   FROM ferrex.catalog_playlist_runs\n                  WHERE station=$1 AND occurrence=$2 AND queue_key IS NULL AND (shared OR starter=$4)\n                 ON CONFLICT(station,viewer) DO UPDATE SET entry=excluded.entry,media=excluded.media,\n                    position_ms=excluded.position_ms,started_at=excluded.started_at\n                  WHERE b.started_at<=excluded.started_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "97ba2789330ce85608c9a6997627f903f5e39c0f273c78fec9961a56c6d4cc20"
+}

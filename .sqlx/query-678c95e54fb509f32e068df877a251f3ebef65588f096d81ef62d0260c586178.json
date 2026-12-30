@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_playlist_runs\n                    WHERE touched_at<transaction_timestamp()-interval '2 days'\n                       OR (station=$1 AND touched_at<transaction_timestamp()-interval '1 minute')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "678c95e54fb509f32e068df877a251f3ebef65588f096d81ef62d0260c586178"
+}

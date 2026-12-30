@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.item_id AS \"item!\",p.subject AS \"kind!\",\n                     p.link->>'tmdb' AS \"provider?\",v.title AS \"title!\",w.watch_id AS \"number!\"\n                FROM ferrex.profile_local_titles p JOIN ferrex.match_verdicts v ON v.id=p.id\n                JOIN ferrex.local_watch_subjects w ON w.item_id=p.item_id\n                WHERE p.library_id=$1 AND p.id=$2 AND p.stamp=$3\n                FOR SHARE OF v",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "provider?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "number!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null,
+      true,
+      false
+    ]
+  },
+  "hash": "5f280f11f2c997f5a8311f4189248f6cd52938fdca9ba89434efce6d96ac54e8"
+}

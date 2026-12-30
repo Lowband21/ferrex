@@ -77,6 +77,7 @@ impl Person<'_> {
             on: true,
             watches: false,
             anime: None,
+            lookup: None,
             regular: false,
             every_minutes: 60,
             seen: None,

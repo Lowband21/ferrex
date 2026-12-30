@@ -12,7 +12,7 @@ enum class ItemVisibility(val label: String, val audience: String) {
     @SerialName("public") Public("Public", "Everyone on this server, including people who join later"),
 }
 
-enum class SharingKind { Collection, Channel }
+enum class SharingKind { Collection, Channel, Playlist }
 
 @Serializable
 enum class ChannelProgress(val label: String, val explanation: String) {
@@ -20,12 +20,16 @@ enum class ChannelProgress(val label: String, val explanation: String) {
     @SerialName("individual") Individual("Individual", "Play joins the first viewer, who controls playback. Guests keep their own place and can play separately."),
 }
 
-data class SharingTarget(val kind: SharingKind, val id: String) {
+data class SharingTarget(val kind: SharingKind, val id: String, val library: String? = null, val revision: Long? = null) {
     fun path(): String {
         require(UUID.fromString(id).toString() == id.lowercase())
         val group = when (kind) {
             SharingKind.Collection -> "collections"
             SharingKind.Channel -> "channels"
+            SharingKind.Playlist -> {
+                require(library != null && UUID.fromString(library).toString() == library.lowercase())
+                "music/$library/playlists"
+            }
         }
         return "/api/v1/$group/$id/visibility"
     }
@@ -39,6 +43,8 @@ data class SharingSettings(
     @SerialName("can_share_with_users") val canChoose: Boolean,
     @SerialName("shared_user_ids") val selected: List<String> = emptyList(),
     @SerialName("channel_progress") val progress: ChannelProgress? = null,
+    @SerialName("record_listens") val recordListens: Boolean? = null,
+    @SerialName("music_assistant") val musicAssistant: Boolean? = null,
 )
 
 @Serializable
@@ -54,6 +60,8 @@ data class SharingChange(
     @SerialName("expected_revision") val revision: Long,
     @SerialName("shared_user_ids") val selected: List<String>,
     @SerialName("channel_progress") val progress: ChannelProgress? = null,
+    @SerialName("record_listens") val recordListens: Boolean? = null,
+    @SerialName("music_assistant") val musicAssistant: Boolean? = null,
 )
 
 /** Only an open editor holds account names. No selection is part of the saved UI state. */
@@ -63,12 +71,15 @@ internal data class SharingDraft(
     val selected: Set<String> = saved.selected.toSet(),
     val people: List<SharingPerson>? = null,
     val progress: ChannelProgress? = saved.progress,
+    val recordListens: Boolean? = saved.recordListens,
+    val musicAssistant: Boolean? = saved.musicAssistant,
 ) {
     val needsPeople get() = saved.isOwner && saved.canChoose && visibility == ItemVisibility.Shared
 
     fun choose(next: ItemVisibility): SharingDraft {
         if (!saved.isOwner || (next == ItemVisibility.Shared && !saved.canChoose)) return this
-        return copy(visibility = next, people = people.takeIf { next == ItemVisibility.Shared })
+        return copy(visibility = next, people = people.takeIf { next == ItemVisibility.Shared },
+            musicAssistant = musicAssistant?.let { it && next == ItemVisibility.Public })
     }
 
     fun loaded(rows: List<SharingPerson>) = if (!needsPeople) this else
@@ -88,8 +99,10 @@ internal data class SharingDraft(
         } else emptyList()
         val mode = progress.takeIf { visibility != ItemVisibility.Private && saved.progress != null }
         if (visibility == saved.visibility && ids == saved.selected.sorted() &&
-            (mode == null || mode == saved.progress)) return null
-        return SharingChange(visibility, saved.revision, ids, mode)
+            (mode == null || mode == saved.progress) && recordListens == saved.recordListens &&
+            musicAssistant == saved.musicAssistant) return null
+        return SharingChange(visibility, saved.revision, ids, mode, recordListens,
+            musicAssistant.takeIf { visibility == ItemVisibility.Public })
     }
 }
 

@@ -100,3 +100,107 @@ pub async fn set_channel(
         .await;
     Ok(private(settings))
 }
+
+use ferrex_core::{
+    api::types::catalog::LibraryId,
+    domain::{
+        content_access::AuthorizedCorpus,
+        users::auth::domain::value_objects::SessionScope,
+    },
+};
+
+fn music_editor(
+    state: &AppState,
+    session: SessionScope,
+) -> Result<(), AppError> {
+    if !crate::infra::config::catalog_features(state.config()).music
+        || crate::infra::demo_mode::is_demo_mode(state)
+    {
+        return Err(AppError::not_found("Playlist unavailable"));
+    }
+    if session != SessionScope::Full {
+        return Err(AppError::forbidden("A full session is required"));
+    }
+    Ok(())
+}
+
+pub async fn playlist(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Extension(permissions): Extension<UserPermissions>,
+    Path((library, id)): Path<(Uuid, Uuid)>,
+) -> Result<PrivateJson<SharingSettings>, AppError> {
+    music_editor(&state, session)?;
+    let mut settings = super::catalog::repository(&state)
+        .playlist_sharing(&corpus, &permissions, LibraryId(library), id, None)
+        .await?;
+    if !super::catalog::subsonic::enabled(&state) {
+        settings.music_assistant = None;
+    }
+    Ok(private(settings))
+}
+
+pub async fn set_playlist(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Extension(permissions): Extension<UserPermissions>,
+    Path((library, id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<SetVisibilityRequest>,
+) -> Result<PrivateJson<SharingSettings>, AppError> {
+    music_editor(&state, session)?;
+    if request.visibility == SharingVisibility::Shared {
+        require_sharing(&permissions)?;
+    }
+    let bridge = super::catalog::subsonic::enabled(&state);
+    if !bridge && request.music_assistant == Some(true) {
+        return Err(AppError::forbidden("Music Assistant is disabled"));
+    }
+    let (mut settings, channel, reset, retired) =
+        super::catalog::repository(&state)
+            .playlist_audience(
+                &corpus,
+                &permissions,
+                LibraryId(library),
+                id,
+                Some(&request),
+            )
+            .await?;
+    if !bridge {
+        settings.music_assistant = None;
+    }
+    let audience = if reset || settings.visibility == SharingVisibility::Private
+    {
+        Some(vec![])
+    } else if settings.visibility == SharingVisibility::Shared {
+        let mut accounts = settings.shared_user_ids.clone();
+        accounts.push(corpus.account_id());
+        Some(accounts)
+    } else {
+        None
+    };
+    let shared = settings.visibility != SharingVisibility::Private
+        && settings.channel_progress == Some(ChannelProgress::Shared);
+    state
+        .context()
+        .remote()
+        .event(ferrex_remote_core::hub::Event::ChannelChanged {
+            channel,
+            shared,
+            audience,
+        })
+        .await;
+    for channel in retired {
+        state
+            .context()
+            .remote()
+            .event(ferrex_remote_core::hub::Event::ChannelChanged {
+                channel,
+                shared: false,
+                audience: Some(vec![]),
+            })
+            .await;
+    }
+    Ok(private(settings))
+}

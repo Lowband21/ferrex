@@ -8,10 +8,21 @@ import struct FerrexRemoteCoreFfi.PartyMember
 
 extension View {
     func watchPartySheet(_ party: WatchParty?, player: Bool) -> some View {
-        sheet(isPresented: Binding(get: {
-            party?.showing == true && party?.playingHere == player
-        }, set: { value in
-            if !value && party?.showing == true && party?.playingHere == player { party?.dismiss() }
+        overlay(alignment: .top) {
+            if let party, !party.showing, party.usesPlayerSheet == player, let pending = party.connectingMusic {
+                Button { party.cancelMusicCheck(pending.id) } label: {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(pending.label)
+                        Text("Cancel").bold()
+                    }
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }.padding().accessibilityIdentifier("cancel-listening-check")
+            }
+        }
+        .sheet(isPresented: Binding(get: { party?.showing == true && party?.usesPlayerSheet == player }, set: { value in
+            if !value && party?.showing == true && party?.usesPlayerSheet == player { party?.dismiss() }
         }), onDismiss: { party?.didDismiss() }) {
             if let party { WatchPartySheet(party: party) }
         }
@@ -78,7 +89,17 @@ private struct WatchPartySheet: View {
                         }
                     }
                 } else if let room = party.room {
-                    if let programme = room.programme, programme.live == nil {
+                    if let decision = party.playlistDecision {
+                        Section {
+                            Text(decision.question).font(.headline)
+                            Button("Cancel", action: party.cancelTrackChange)
+                            Button("Play for everyone") { party.confirmTrackChange(decision.id) }
+                                .disabled(!party.directsPlaylist || !party.canControl)
+                        }
+                    } else if let programme = room.programme, programme.live?.playlist != nil, party.panel == .results {
+                        WatchPartyProgramme(party: party, room: room, programme: programme)
+                            .disabled(party.state.reconnecting)
+                    } else if let programme = room.programme, programme.live == nil {
                         if party.panel == .people || party.panel == .queue {
                             Section {
                                 Picker("Watch party", selection: Binding(get: { party.panel == .queue },
@@ -113,7 +134,7 @@ private struct WatchPartySheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
-            .ferrexPageTitle(party.devicesOpen ? "Devices" : "Watch party")
+            .ferrexPageTitle(party.devicesOpen ? "Devices" : party.panelTitle)
             .toolbar {
                 if !party.devicesOpen && !party.checking && (party.panel == .people || party.panel == .queue) {
                     ToolbarItem(placement: .topBarLeading) {
@@ -142,14 +163,15 @@ private struct WatchPartySheet: View {
                             confirmation = .end(room.room)
                         } else { party.leave() }
                     } label: {
-                        footerLabel(room.programme?.live == nil ? "Leave party" : "Leave channel playback",
+                        footerLabel(room.programme?.live?.playlist != nil ? "Leave group" :
+                                    (room.programme?.live == nil ? "Leave party" : "Leave channel playback"),
                                     icon: "rectangle.portrait.and.arrow.right")
                     }
                     .background(.bar)
                 }
             }
             .ferrexFeedback((party.notice ?? party.state.problem?.label).map { detail in
-                FerrexFeedback("Watch party", detail, kind: party.playingHere || editing ? .warningToast : .alert)
+                FerrexFeedback(party.panelTitle, detail, kind: party.playingHere || editing ? .warningToast : .alert)
             })
             .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
                 get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
@@ -249,7 +271,7 @@ private struct WatchPartySheet: View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
                 if let channel = room.programme?.channel {
-                    Label(channel, systemImage: "tv").font(.subheadline).foregroundStyle(.secondary)
+                    Label(channel, systemImage: room.programme?.live?.playlist == nil ? "tv" : "music.note.list").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Text(room.media?.title ?? "Nothing playing").font(.headline)
                 Text(status(room)).font(.subheadline).foregroundStyle(.secondary)
@@ -258,13 +280,24 @@ private struct WatchPartySheet: View {
                 Button(action: party.watch) { Label("Return to playback", systemImage: "play.rectangle") }
                     .accessibilityIdentifier("party-watch")
             }
+            if let live = room.programme?.live, let playlist = live.playlist,
+               let occurrence = room.programme?.occurrence {
+                Text(playlist.personalQueue ? "My devices" : (playlist.individual ? "First listener controls playback" : "Shared controls"))
+                Text(playlist.recordListens
+                     ? (playlist.personalQueue ? "One listening history across my devices." : "Each account earns its own listens.")
+                     : "Independent · no library history")
+                    .font(.caption)
+                Button("Group playlist", systemImage: "music.note.list") {
+                    party.find(.playlist(channel: live.channel, occurrence: occurrence), offset: UInt32.max)
+                }
+            }
             if party.canControl {
                 Button(action: party.toggle) {
                     Label(room.waiting ? "Play anyway" : playing ? "Pause for all" : "Play for all",
                           systemImage: playing ? "pause.fill" : "play.fill")
                 }
                 .accessibilityIdentifier("party-toggle")
-                if let live = room.programme?.live, room.shared {
+                if let live = room.programme?.live, room.shared || party.directsPlaylist {
                     if live.previous { Button("Previous for all", systemImage: "back.end.fill") { party.channelStep(previous: true) } }
                     if live.next { Button("Next for all", systemImage: "forward.end.fill") { party.channelStep(previous: false) } }
                     if live.nextTurn { Button("Next turn for all", systemImage: "forward.fill") { party.nextTurn() } }
@@ -272,7 +305,8 @@ private struct WatchPartySheet: View {
             }
             if party.canStopForEveryone {
                 Button(action: party.stopForEveryone) { Label("Stop for everyone", systemImage: "stop.fill") }
-                    .accessibilityHint(room.programme?.live == nil ? "Keeps the party and its queue open" : "Closes this channel on every screen")
+                    .accessibilityHint(room.programme?.live?.playlist != nil ? "Stops listening on every screen" :
+                                        (room.programme?.live == nil ? "Keeps the party and its queue open" : "Closes this channel on every screen"))
                     .accessibilityIdentifier("party-stop")
             }
         }

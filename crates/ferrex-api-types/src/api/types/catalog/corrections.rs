@@ -29,6 +29,12 @@ pub struct LocalCorrection {
     pub recording: Option<String>,
     pub linked_timing: Option<bool>,
     pub prefer_cover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_match: Option<ReleaseMatch>,
+    /// Bounded catalog additions. An approved binding may fill gaps in
+    /// local evidence. No network address or playback identity is stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_details: Option<VideoDescription>,
     pub series_key: Option<String>,
     pub episode_key: Option<String>,
     pub cut: Option<String>,
@@ -47,6 +53,21 @@ impl LocalCorrection {
             ($($key:ident),*) => {
                 $(if other.$key.is_some() { self.$key.clone_from(&other.$key); })*
             };
+        }
+        if other.catalog_match.is_some() {
+            let mut next = other.catalog_details.clone();
+            if other.catalog_match == self.catalog_match
+                && let Some(previous) = self.catalog_details.as_ref()
+                && let Some(new) = &mut next
+            {
+                if new.cover.is_none() {
+                    new.cover.clone_from(&previous.cover);
+                }
+                if new.backdrop.is_none() {
+                    new.backdrop.clone_from(&previous.backdrop);
+                }
+            }
+            self.catalog_details = next;
         }
         replace!(
             title,
@@ -69,6 +90,7 @@ impl LocalCorrection {
             recording,
             linked_timing,
             prefer_cover,
+            catalog_match,
             series_key,
             episode_key,
             cut,
@@ -123,6 +145,28 @@ impl LocalCorrection {
             .as_ref()
             .is_some_and(|v| v.len() > 256 || v.chars().any(char::is_control))
         {
+            return false;
+        }
+        if self.catalog_details.as_ref().is_some_and(|d| {
+            !d.valid()
+                || !matches!(
+                    self.catalog_match,
+                    Some(
+                        ReleaseMatch::TmdbMovie { .. }
+                            | ReleaseMatch::TmdbEpisode { .. }
+                    )
+                )
+        }) {
+            return false;
+        }
+        if self.catalog_match.is_some_and(|m| {
+            family != LibraryFamily::MixedVideo
+                || !m.valid()
+                || self
+                    .episode_key
+                    .as_deref()
+                    .is_some_and(|key| key.trim() != m.reference())
+        }) {
             return false;
         }
         match family {
@@ -220,8 +264,29 @@ pub enum LocalRevision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReviewLocal {
+    Moves {
+        query: String,
+        after: Option<Uuid>,
+    },
+    DecideMove {
+        target: ReviewVersion,
+        decision: MoveDecision,
+    },
     /// Unpublished releases, with the same bounded search and pagination.
-    Awaiting { query: String, after: Option<Uuid> },
+    Awaiting {
+        query: String,
+        after: Option<Uuid>,
+    },
+    /// Files without usable local evidence. No revision or approval token.
+    Repairs {
+        query: String,
+        after: Option<Uuid>,
+    },
+    /// Published by the automatic catalog pass, with no subsequent manual edits.
+    Automatic {
+        query: String,
+        after: Option<Uuid>,
+    },
     Find {
         query: String,
         after: Option<Uuid>,
@@ -249,9 +314,21 @@ pub struct ReviewedLocal {
     pub current: String,
     pub proposed: Option<String>,
     pub corrected: bool,
+    /// Present when the scanner verified the current match. True if it used
+    /// an explicit TMDB title ID. False if it found one exact search result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_with_id: Option<bool>,
+    /// There is a published TMDB coordinate a reviewer can verify.
+    #[serde(default)]
+    pub progress_match: bool,
+    /// Remove a progress link separately before changing this assignment.
+    #[serde(default)]
+    pub joined: bool,
     /// The proposed assignment has not been published. The prior one, if any, stays in place.
     #[serde(default)]
     pub awaiting_review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup_issue: Option<TmdbIssue>,
     pub undo: bool,
     pub has_cover: bool,
     /// A proposed replacement, and whether a reviewer already confirmed it.
@@ -261,8 +338,18 @@ pub struct ReviewedLocal {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalReviewPage {
+    #[serde(default)]
+    pub has_moves: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<AudioMove>,
+    #[serde(default)]
+    pub has_repairs: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repairs: Vec<LocalRepair>,
     pub library: Uuid,
     pub entries: Vec<ReviewedLocal>,
+    #[serde(default)]
+    pub automatic_filter: bool,
     pub next: Option<Uuid>,
     pub applied: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,4 +447,166 @@ impl ReleaseCredits {
                             .all(|(id, name)| !id.is_nil() && text(name))
                 })
     }
+}
+
+/// Film credits apply to the film. For a show apply the cast, premiere
+/// and overview to the series, not to each individual episode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VideoDescription {
+    pub aliases: Vec<String>,
+    pub genres: Vec<String>,
+    pub studios: Vec<String>,
+    pub cast: Vec<String>,
+    pub directors: Vec<String>,
+    pub writers: Vec<String>,
+    pub premiered: Option<chrono::NaiveDate>,
+    pub overview: Option<String>,
+    pub cover: Option<String>,
+    pub backdrop: Option<String>,
+}
+impl VideoDescription {
+    pub fn valid(&self) -> bool {
+        let mut bytes = 0;
+        for names in [
+            &self.aliases,
+            &self.genres,
+            &self.studios,
+            &self.cast,
+            &self.writers,
+            &self.directors,
+        ] {
+            if names.len() > 24
+                || names.iter().any(|s| {
+                    bytes += s.len();
+                    s.trim().is_empty()
+                        || s.len() > 192
+                        || s.chars().any(char::is_control)
+                })
+            {
+                return false;
+            }
+        }
+        bytes <= 4096
+            && self.overview.as_ref().is_none_or(|s| {
+                s.len() <= 2048
+                    && !s.trim().is_empty()
+                    && !s.chars().any(char::is_control)
+            })
+            && [&self.cover, &self.backdrop]
+                .into_iter()
+                .flatten()
+                .all(|s| {
+                    s.strip_prefix("tmdb-jpeg-").is_some_and(|part| {
+                        part.len() == 64
+                            && part.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                })
+    }
+}
+
+/// An explicit choice on a mixed Anime library. A missing choice can
+/// inherit an older server setting that only allowed checks in Review.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimeLookup {
+    #[default]
+    Local,
+    Review,
+    ReviewArtwork,
+    Automatic,
+    AutomaticArtwork,
+}
+impl AnimeLookup {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Review => "review",
+            Self::ReviewArtwork => "review_artwork",
+            Self::Automatic => "automatic",
+            Self::AutomaticArtwork => "automatic_artwork",
+        }
+    }
+    pub fn from_code(value: &str) -> Option<Self> {
+        use AnimeLookup::*;
+        [Local, Review, ReviewArtwork, Automatic, AutomaticArtwork]
+            .into_iter()
+            .find(|v| v.code() == value)
+    }
+    pub fn automatic(self) -> bool {
+        matches!(self, Self::Automatic | Self::AutomaticArtwork)
+    }
+    pub fn artwork(self) -> bool {
+        matches!(self, Self::ReviewArtwork | Self::AutomaticArtwork)
+    }
+    pub fn enabled(self) -> bool {
+        self != Self::Local
+    }
+    pub fn tmdb(automatic: bool, artwork: bool) -> Self {
+        match (automatic, artwork) {
+            (false, false) => Self::Review,
+            (false, true) => Self::ReviewArtwork,
+            (true, false) => Self::Automatic,
+            (true, true) => Self::AutomaticArtwork,
+        }
+    }
+}
+
+/// Only relative names and sanitized reasons reach the operator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRepair {
+    pub filename: String,
+    pub reason: RepairReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepairReason {
+    Probe,
+    Metadata,
+    Format,
+    Replacement,
+}
+
+/// A decision applies to one complete scan of the exact proposed input.
+/// The server keeps local file identities and audio digests out of responses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MoveDecision {
+    Retain(Uuid),
+    Separate,
+    Clear,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioMove {
+    pub target: ReviewVersion,
+    pub preview: MovePreview,
+    pub decision: Option<MoveDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovePreview {
+    pub incoming: String,
+    pub earlier: Vec<EarlierRecording>,
+    pub reason: MoveReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierRecording {
+    pub item: Uuid,
+    pub label: String,
+    pub selectable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveReason {
+    Release,
+    Several,
+    Unavailable,
+    Incomplete,
+    Overflow,
 }

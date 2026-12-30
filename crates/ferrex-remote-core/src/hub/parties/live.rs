@@ -1,6 +1,8 @@
 //! Channel admission always verifies the programme and the viewer. Private
 //! screens and shared bookmarks use the room clock. Published individual
 //! progress keeps a native presenter, outside the seats that follow it.
+//! A Music destination joins through the same resolver as a local tune.
+//! Neither a copied lineup nor a device prompt grants access to a recording.
 use super::*;
 mod playback;
 mod publisher;
@@ -25,6 +27,10 @@ pub enum ChannelCheck {
     },
     Current {
         occurrence: Uuid,
+    },
+    Pick {
+        occurrence: Uuid,
+        entry: Uuid,
     },
     Step {
         occurrence: Uuid,
@@ -51,6 +57,7 @@ pub struct ChannelPresenter {
 pub enum ChannelAuthority {
     Private { account: Uuid },
     Shared,
+    Playlist,
     Presenter(ChannelPresenter),
 }
 
@@ -88,7 +95,8 @@ impl LiveChannel {
                 ChannelAuthority::Presenter(a),
                 ChannelAuthority::Presenter(b),
             ) => a.device == b.device,
-            (ChannelAuthority::Shared, ChannelAuthority::Shared) => true,
+            (ChannelAuthority::Shared, ChannelAuthority::Shared)
+            | (ChannelAuthority::Playlist, ChannelAuthority::Playlist) => true,
             _ => false,
         }
     }
@@ -121,6 +129,7 @@ pub enum ChannelGrant {
 pub struct ChannelParticipation {
     pub channel: Uuid,
     pub private_room: Option<Uuid>,
+    pub playlist: bool,
     pub shared: bool,
     pub record_history: bool,
     pub checkpoint: bool,
@@ -171,9 +180,26 @@ pub(super) struct Channels {
     pub(super) changes: BTreeMap<Uuid, PendingChange>,
 }
 
+impl LiveChannel {
+    fn shared_controls(&self) -> bool {
+        self.presenter().is_none()
+            && self.link.playlist.is_none_or(|p| !p.individual)
+    }
+}
+
 impl Room {
     pub(super) fn private_account(&self) -> Option<Uuid> {
         self.live.as_ref()?.private_account()
+    }
+
+    pub(super) fn playlist(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.link.playlist.is_some())
+    }
+
+    fn may_step(&self, key: DeviceKey) -> bool {
+        self.shared || (self.playlist() && key == self.host)
     }
 
     /// The host retains its seat during reconnect, but its player may be
@@ -254,6 +280,7 @@ impl HubCore {
             // screen deliveries only verify the engine observations.
             ChannelAuthority::Private { .. } => (false, false),
             ChannelAuthority::Shared => (true, live.record_history),
+            ChannelAuthority::Playlist => (room.shared, live.record_history),
             ChannelAuthority::Presenter(p) => (
                 false,
                 live.record_history && p.device.account_id != key.account_id,
@@ -264,8 +291,12 @@ impl HubCore {
             private_room: live.private_account().map(|_| room.id),
             shared,
             record_history,
-            checkpoint: live.presenter().is_none()
-                && room.bookmark_writer() == key,
+            checkpoint: if room.playlist() && !room.shared {
+                room.host == key
+            } else {
+                live.presenter().is_none() && room.bookmark_writer() == key
+            },
+            playlist: room.playlist(),
         })
     }
 
@@ -274,7 +305,7 @@ impl HubCore {
         admission: &Admission,
     ) -> Option<(Uuid, bool)> {
         match admission {
-            Admission::Tune { channel, alone } => Some((*channel, *alone)),
+            Admission::Tune { channel, alone, .. } => Some((*channel, *alone)),
             Admission::Restore(output) => Some((output.channel, false)),
             Admission::Refresh { room } | Admission::Join { room, .. } => {
                 let live = self.parties.rooms.get(room)?.live.as_ref()?;
@@ -329,6 +360,7 @@ impl HubCore {
             channel,
             action,
             private_run,
+            listening: self.devices[&key].party_version >= LISTENING_VERSION,
             viewers: Vec::new(),
         }
     }
@@ -460,6 +492,17 @@ impl HubCore {
             }
             return;
         };
+        let queued = match pending.admission {
+            Admission::Tune { queued, .. } => queued,
+            _ => None,
+        };
+        if queued.is_some()
+            && !matches!(grant.live.as_ref(),Some(ChannelGrant::Programme{live,..})
+            if live.link.playlist.is_some_and(|p|p.personal_queue))
+        {
+            self.refuse_party(link, request, PartyProblem::Unavailable, now);
+            return;
+        }
         let alone = matches!(action, ChannelCheck::Tune { alone: true });
         let actual = self.parties.channel_check(key, channel, alone);
         if actual != action {
@@ -524,6 +567,11 @@ impl HubCore {
                 media,
                 position_us,
             }) if live.link.channel == channel
+                && matches!(live.authority, ChannelAuthority::Playlist)
+                    == live.link.playlist.is_some()
+                && (live.link.playlist.is_none()
+                    || self.devices[&key].party_version
+                        >= LISTENING_VERSION)
                 && !alone
                 && !live.occurrence.is_nil() =>
             {
@@ -579,7 +627,13 @@ impl HubCore {
                         .is_some_and(|d| d.link.is_some())
             }
             ChannelCheck::Tune { alone: false } => {
-                grant.can_host && live.presenter().is_none()
+                grant.can_host
+                    && live.presenter().is_none()
+                    && queued.is_some()
+                        == live.link.playlist.is_some_and(|p| p.personal_queue)
+                    && queued.is_none_or(|(us, _)| {
+                        media.duration_us.is_none_or(|end| us < end)
+                    })
             }
             ChannelCheck::Current { occurrence } => {
                 live.presenter().is_none()
@@ -617,6 +671,9 @@ impl HubCore {
                     .is_some_and(|current| current.same_authority(live))
                 || (room.private_account().is_some()
                     && private_run != Some(room.id))
+                || room.shared != live.shared_controls()
+                || room.live.as_ref().and_then(|v| v.link.playlist)
+                    != live.link.playlist
                 || self.parties.channels.changes.contains_key(&room.id)
             {
                 if !request.is_nil() {
@@ -653,13 +710,18 @@ impl HubCore {
                     room: id,
                     via: Via::OwnScreen,
                 } if id == room.id
-                    && room.private_account() == Some(key.account_id)
+                    && (room.private_account() == Some(key.account_id)
+                        || (room.playlist()
+                            && self.routing_into_playlist(
+                                id, link, request, now,
+                            )))
                     && room.screens.len() < MAX_SCREENS
                     && !self.parties.membership.contains_key(&key) => {}
                 Admission::Tune { .. }
                     if !self.parties.membership.contains_key(&key) =>
                 {
-                    if room.screens.len() + usize::from(!room.shared)
+                    if room.screens.len()
+                        + usize::from(room.presenter().is_some())
                         >= MAX_SCREENS
                     {
                         self.refuse_party(
@@ -693,17 +755,26 @@ impl HubCore {
                 .get(&channel)
                 .and_then(|f| f.position(now))
                 .unwrap_or((false, position_us));
+            // Start a promoted queue only after the renderer is ready.
+            // A paused queue stays paused even on the first Ready.
+            let position_us =
+                queued.map_or(position_us, |(position, _)| position);
             let host = live.presenter().map_or(key, |p| p.device);
             self.parties.rooms.insert(
                 id,
                 Room {
-                    awaiting_output: live.presenter().is_none(),
+                    awaiting_output: live.presenter().is_none()
+                        && queued.is_none_or(|(_, playing)| playing),
                     id,
                     live: Some(live.clone()),
                     host,
                     code: grant.code.clone(),
-                    shared: live.presenter().is_none(),
-                    version: CHANNEL_VERSION,
+                    shared: live.shared_controls(),
+                    version: if live.link.playlist.is_some() {
+                        LISTENING_VERSION
+                    } else {
+                        CHANNEL_VERSION
+                    },
                     automatic: false,
                     occurrence: Some(live.occurrence),
                     channel: None,

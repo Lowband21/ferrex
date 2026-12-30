@@ -1,6 +1,8 @@
 //! Files whose match is missing or doubtful, and what to do about them.
 
 pub mod local;
+/// Preview, confirm and undo shared watch status.
+pub mod progress;
 
 use crate::{
     ask::{Ask, Method, Request, Trouble},
@@ -32,6 +34,10 @@ pub const ART: &str = "/api/v1/admin/review/art/{size}/{name}";
 /// What there is to look at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
+    /// Mixed-library files use the same review desk, with a different
+    /// decision and revision contract from ordinary match suggestions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub releases: Vec<ReleaseCount>,
     /// How many there are in each group, also where there are none.
     pub groups: Vec<Counted>,
     /// In how many libraries they are.
@@ -40,6 +46,44 @@ pub struct Review {
     pub items: Vec<Item>,
     /// Asks for those after these.
     pub next: Option<String>,
+}
+
+/// Files that need a decision or a repair in one visible library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseCount {
+    /// Scope for all three counters.
+    pub library: Uuid,
+    /// Library label displayed in Review.
+    pub name: String,
+    /// Local assignments that can be approved in Review.
+    pub pending: u64,
+    /// Files that need attention before matching can proceed.
+    pub repairs: u64,
+    /// Possible transfers from missing recordings, including decisions
+    /// waiting for verification on the next scan.
+    #[serde(default)]
+    pub moves: u64,
+}
+
+impl ReleaseCount {
+    /// Summarize only the outstanding kinds of work.
+    pub fn label(&self) -> String {
+        let mut counts = Vec::new();
+        if self.moves != 0 {
+            counts.push(many(
+                self.moves,
+                "possible recording move",
+                "possible recording moves",
+            ));
+        }
+        if self.pending != 0 {
+            counts.push(format!("{} awaiting review", self.pending));
+        }
+        if self.repairs != 0 {
+            counts.push(format!("{} for repair", self.repairs));
+        }
+        format!("{} · {}", self.name, counts.join(" · "))
+    }
 }
 
 /// How many there are in a group.
@@ -102,6 +146,17 @@ pub struct Item {
     pub local_episode_of: Option<Uuid>,
 }
 
+/// The accepted source stays identifiable across metadata changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalTitle {
+    /// Stable identity of the approved film or series.
+    pub item: Uuid,
+    /// Revision required for a new assignment or watch preview.
+    pub stamp: i64,
+    /// Attached catalog title, independent of watched status.
+    pub tmdb: Option<u64>,
+}
+
 /// Everything about one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Case {
@@ -114,6 +169,9 @@ pub struct Case {
     /// Comparing this file with Shoko requires an explicit request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shoko: Option<i64>,
+    /// Metadata and watch equivalence are independent decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_title: Option<LocalTitle>,
     /// What the file says about itself.
     pub file: File,
     /// Titles that it could be, the best one first.
@@ -223,6 +281,16 @@ pub enum Verdict {
     Choose {
         /// Its number at TMDB.
         tmdb: u64,
+    },
+    /// Add facts to a published local match without replacing the title.
+    Attach {
+        tmdb: u64,
+        item: Uuid,
+        stamp: i64,
+    },
+    Detach {
+        item: Uuid,
+        stamp: i64,
     },
     /// Each of them is the title that fits it best.
     ChooseBest,
@@ -356,13 +424,22 @@ impl Review {
     pub fn open(&self) -> u64 {
         let open = self.groups.iter();
         let open = open.filter(|one| one.group != Group::Decided);
-        open.map(|one| one.count).sum()
+        open.map(|one| one.count)
+            .chain(
+                self.releases
+                    .iter()
+                    .flat_map(|r| [r.pending, r.repairs, r.moves]),
+            )
+            .sum()
     }
 
     /// `19 files in 4 libraries`.
     pub fn summary(&self) -> String {
         match self.open() {
             0 => "Nothing waits for you".into(),
+            open if !self.releases.is_empty() => {
+                format!("{} to review", many(open, "file", "files"))
+            }
             open => format!(
                 "{} in {}",
                 many(open, "file", "files"),
@@ -572,7 +649,10 @@ impl Verdict {
     /// The word on its button.
     pub fn word(&self) -> Option<&'static str> {
         Some(match self {
-            Self::Choose { .. } | Self::Unknown => return None,
+            Self::Choose { .. } | Self::Attach { .. } | Self::Unknown => {
+                return None;
+            }
+            Self::Detach { .. } => "Remove TMDB metadata",
             Self::ChooseBest => "Use the best fits",
             Self::Confirm => "It is right",
             Self::PublishLocal { versions } if versions.len() > 1 => {
@@ -597,6 +677,12 @@ impl Verdict {
             Self::Choose { .. } | Self::ChooseBest => {
                 format!("{all}: corrected")
             }
+            Self::Attach { .. } => format!(
+                "Attached metadata to {all}. Watch histories are separate."
+            ),
+            Self::Detach { .. } => {
+                format!("Removed attached metadata from {all}")
+            }
             Self::Confirm => format!("{all}: confirmed"),
             Self::PublishLocal { .. } => {
                 format!("Approved {all} for the next scan")
@@ -615,6 +701,8 @@ impl Verdict {
 pub struct ReviewDesk {
     /// Local matches selected from this same library picker.
     pub local: local::Editor,
+    /// A single progress preview for the current selection.
+    pub progress: progress::Dialog,
     group: Group,
     /// Whether somebody chose the group.
     is_chosen: bool,
@@ -649,6 +737,8 @@ struct Waits {
 /// What a question of this page is about.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum About {
+    /// Accounts and progress affected by one optional watch merge.
+    Progress,
     /// An operator preview, commit or list of local metadata.
     Local,
     /// The list, or more of it.
@@ -670,6 +760,18 @@ impl ReviewDesk {
     /// What there is to look at, once the server has said it.
     pub fn known(&self) -> Option<&Review> {
         self.known.as_ref()
+    }
+
+    /// Distinguish an empty match queue from outstanding local work.
+    pub fn empty_message(&self) -> (&'static str, &'static str) {
+        if self.known.as_ref().is_some_and(|r| !r.releases.is_empty()) {
+            (
+                "Files to review",
+                "Choose a library to inspect the recordings or video releases waiting for review.",
+            )
+        } else {
+            self.group.nothing()
+        }
     }
 
     /// The group that is open.
@@ -765,6 +867,19 @@ impl ReviewDesk {
             && case.now != Some(title.tmdb)
         {
             let tmdb = title.tmdb;
+            if let Some(local) = &case.local_title {
+                if local.tmdb.is_some() {
+                    return None;
+                }
+                return Some((
+                    format!("Attach metadata for {}", title.name()),
+                    Verdict::Attach {
+                        tmdb,
+                        item: local.item,
+                        stamp: local.stamp,
+                    },
+                ));
+            }
             let words = format!("Use {}", title.name());
             return Some((words, Verdict::Choose { tmdb }));
         }
@@ -882,7 +997,26 @@ impl ReviewDesk {
         library: Option<Uuid>,
         kind: Option<crate::libraries::Kind>,
     ) -> Vec<Request> {
+        self.progress.close();
         self.local.close();
+        let releases = library.and_then(|id| {
+            self.known
+                .as_ref()?
+                .releases
+                .iter()
+                .find(|r| r.library == id)
+        });
+        let focus = releases.map(|r| r.pending > 0);
+        let moving = releases.is_some_and(|r| r.moves > 0);
+        let kind = kind.or_else(|| {
+            focus.map(|_| {
+                if moving {
+                    crate::libraries::Kind::Music
+                } else {
+                    crate::libraries::Kind::Anime
+                }
+            })
+        });
         if let (
             Some(id),
             Some(
@@ -895,6 +1029,15 @@ impl ReviewDesk {
             self.pick_nothing();
             self.lists += 1;
             self.waits.list = false;
+            if kind == crate::libraries::Kind::Music && moving {
+                self.local.moving = true;
+            }
+            if kind == crate::libraries::Kind::Anime
+                && let Some(awaiting) = focus
+            {
+                self.local.awaiting = awaiting;
+                self.local.repairing = !awaiting;
+            }
             return self.local.open(id, kind);
         }
         self.open_library(library)
@@ -922,6 +1065,7 @@ impl ReviewDesk {
         self.pick_nothing();
         if let Some(known) = &mut self.known {
             known.items.clear();
+            known.releases.clear();
             known.next = None;
         }
         vec![self.list(None)]
@@ -1007,6 +1151,7 @@ impl ReviewDesk {
     }
 
     fn pick_nothing(&mut self) {
+        self.progress.close();
         self.picked.clear();
         self.case = None;
         self.chosen = None;
@@ -1063,6 +1208,10 @@ impl ReviewDesk {
     }
 
     fn ask_effect(&mut self) -> Vec<Request> {
+        // The ordinary retitle preview describes a different operation.
+        if self.case().is_some_and(|case| case.local_title.is_some()) {
+            return Vec::new();
+        }
         let (Some(tmdb), [only]) = (self.chosen, self.picked.as_slice()) else {
             return Vec::new();
         };
@@ -1104,6 +1253,16 @@ impl ReviewDesk {
     /// Decides about everything that is picked.
     pub fn decide(&mut self, verdict: Verdict) -> Vec<Request> {
         if matches!(&verdict, Verdict::PublishLocal { .. })
+            && !self.can().contains(&verdict)
+        {
+            return Vec::new();
+        }
+        if matches!(&verdict, Verdict::Attach { .. })
+            && !self.lead().is_some_and(|(_, v)| v == verdict)
+        {
+            return Vec::new();
+        }
+        if matches!(&verdict, Verdict::Detach { .. })
             && !self.can().contains(&verdict)
         {
             return Vec::new();
@@ -1157,7 +1316,7 @@ impl ReviewDesk {
         match about {
             About::List { .. } => self.lists,
             About::Case | About::Search(_) | About::Effect(_) => self.cases,
-            About::Local | About::Decision => 0,
+            About::Local | About::Progress | About::Decision => 0,
         }
     }
 
@@ -1224,6 +1383,7 @@ impl ReviewDesk {
                 let more = about == About::List { more: true };
                 self.known = Some(match self.known.take() {
                     Some(mut known) if more => {
+                        known.releases = review.releases;
                         known.items.extend(review.items);
                         known.next = review.next;
                         known
@@ -1297,7 +1457,9 @@ impl ReviewDesk {
             About::Search(_) => self.waits.search = None,
             About::Decision => self.waits.decision = None,
             // The choice can still be made.
-            About::Local | About::Effect(_) => return (Vec::new(), None),
+            About::Local | About::Progress | About::Effect(_) => {
+                return (Vec::new(), None);
+            }
         }
         if matches!(about, About::Decision | About::Search(_)) {
             let text = format!("{}.", trouble.message);
@@ -1439,6 +1601,7 @@ mod tests {
             item: item(id, "The Fall"),
             hint: None,
             shoko: None,
+            local_title: None,
             story: "Both films fit equally well.".into(),
             file: File {
                 title: Some("The Fall".into()),
@@ -1459,6 +1622,7 @@ mod tests {
         let counted = |(group, count)| Counted { group, count };
         let groups = [(Group::Unmatched, 6), (Group::Decided, 40)];
         Review {
+            releases: Vec::new(),
             groups: groups.map(counted).into(),
             libraries: 1,
             items,
@@ -1544,6 +1708,51 @@ mod tests {
         let joins = "3 files join The Fall (2006), which is in the library. \
                      What 2 people watched moves along.";
         assert_eq!(effect.say(), joins);
+    }
+
+    #[test]
+    fn catalog_review_approved_title_attaches_without_an_ordinary_retitle_preview()
+     {
+        let mut desk = ReviewDesk::default();
+        let list = desk.open(Group::Unmatched).remove(0);
+        let id = Uuid::from_u128(1).to_string();
+        let (asked, _) = answer(
+            &mut desk,
+            &list,
+            Heard::List(review(vec![item(&id, "The Fall")])),
+        );
+        let mut approved = case(&id);
+        let release = Uuid::from_u128(246);
+        approved.item.group = Group::Decided;
+        approved.local_title = Some(LocalTitle {
+            item: release,
+            stamp: 100,
+            tmdb: None,
+        });
+        approved.can = vec![Verdict::Undo];
+        let (effects, _) =
+            answer(&mut desk, &asked[0], Heard::Case(Box::new(approved)));
+        assert!(effects.is_empty());
+        assert!(desk.progress_dialog().is_none());
+        let (label, action) = desk.lead().unwrap();
+        assert!(label.starts_with("Attach metadata"));
+        assert_eq!(
+            action,
+            Verdict::Attach {
+                item: release,
+                stamp: 100,
+                tmdb: 14784
+            }
+        );
+        assert!(
+            desk.decide(Verdict::Attach {
+                item: release,
+                stamp: 99,
+                tmdb: 14784
+            })
+            .is_empty()
+        );
+        assert_eq!(desk.decide(action).len(), 1);
     }
 
     #[test]
@@ -1834,6 +2043,87 @@ mod tests {
         };
         let (_, told) = answer(&mut desk, &sent, Heard::Decided(done));
         assert_eq!(told.unwrap().text, "a and one more: kept as trailers");
+    }
+
+    #[test]
+    fn catalog_audio_moves_open_the_music_review_queue() {
+        use ferrex_api_types::api::types::catalog::{
+            ReviewLocal, ReviewLocalRequest,
+        };
+        let library = Uuid::from_u128(5);
+        let mut desk = ReviewDesk::default();
+        let list = desk.open_library(None).remove(0);
+        let mut found = Review::default();
+        let release = ReleaseCount {
+            library,
+            name: "Records".into(),
+            pending: 0,
+            repairs: 0,
+            moves: 2,
+        };
+        assert!(release.label().contains("2 possible recording moves"));
+        found.releases.push(release);
+        assert_eq!(found.open(), 2);
+        answer(&mut desk, &list, Heard::List(found));
+        let start = desk.select_library(Some(library), None).remove(0);
+        let form: ReviewLocalRequest =
+            serde_json::from_str(start.body.as_deref().unwrap()).unwrap();
+        assert!(desk.local.music && desk.local.moving);
+        assert_eq!(
+            form.action,
+            ReviewLocal::Moves {
+                query: String::new(),
+                after: None
+            }
+        );
+    }
+    #[test]
+    fn catalog_review_surfaces_waiting_releases_without_file_names() {
+        use ferrex_api_types::api::types::catalog::{
+            ReviewLocal, ReviewLocalRequest,
+        };
+        let library = Uuid::from_u128(6);
+        for pending in [0, 3] {
+            let mut desk = ReviewDesk::default();
+            let list = desk.open_library(None).remove(0);
+            let mut found = Review::default();
+            let release = ReleaseCount {
+                library,
+                name: "Screening".into(),
+                pending,
+                repairs: 1,
+                moves: 0,
+            };
+            assert!(release.label().contains("1 for repair"));
+            found.releases.push(release);
+            assert_eq!(found.open(), pending + 1);
+            assert!(found.summary().contains("to review"));
+            answer(&mut desk, &list, Heard::List(found));
+            let start = desk.select_library(Some(library), None).remove(0);
+            let form: ReviewLocalRequest =
+                serde_json::from_str(start.body.as_deref().unwrap()).unwrap();
+            assert_eq!(form.library, library);
+            assert_eq!(
+                form.action,
+                if pending == 0 {
+                    ReviewLocal::Repairs {
+                        query: String::new(),
+                        after: None,
+                    }
+                } else {
+                    ReviewLocal::Awaiting {
+                        query: String::new(),
+                        after: None,
+                    }
+                }
+            );
+            assert!(
+                desk.select_library(None, None)
+                    .iter()
+                    .all(|r| r.path.starts_with(REVIEW))
+            );
+            assert!(!desk.local.visible());
+        }
     }
 
     #[test]

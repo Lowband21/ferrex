@@ -250,6 +250,8 @@ pub enum Message {
     ReviewLibrary(Option<Uuid>),
     /// A local metadata search, edit or preview.
     LocalReview(crate::review::local::Action),
+    /// Preview, filter, or explicitly confirm a watched-status change.
+    ReviewProgress(crate::review::progress::Action),
     /// Goes further back in them.
     OlderReview,
     /// Looks at one of them.
@@ -758,7 +760,11 @@ impl Desk {
                 self.console.viewing.look_for(person, title)
             }
             Message::OlderViewings => self.console.viewing.go_back(),
+            Message::ReviewProgress(action) => {
+                self.console.review.review_progress(action)
+            }
             Message::LocalReview(action) => {
+                self.console.review.progress.close();
                 self.console.review.local.act(action)
             }
             Message::ReviewGroup(group) => self.console.review.open(group),

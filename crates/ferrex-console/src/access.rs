@@ -185,7 +185,12 @@ const TABLE: &[Row] = &[
     ),
     (
         Post,
-        &[review::DECIDE, review::local::PATH, review::SHOKO],
+        &[
+            review::DECIDE,
+            review::local::PATH,
+            review::SHOKO,
+            review::progress::PATH,
+        ],
         &["libraries:update"],
     ),
     (Get, &[admin::dev::RESET_CHECK], &["server:reset_database"]),
@@ -437,6 +442,7 @@ impl Desk {
             | Message::Pick(_)
             | Message::ChooseTitle(_) => (Get, review::REVIEW),
             // Several are picked, and other titles searched for, to decide.
+            Message::ReviewProgress(_) => (Post, review::progress::PATH),
             Message::LocalReview(_)
             | Message::Also(_)
             | Message::PickRelated

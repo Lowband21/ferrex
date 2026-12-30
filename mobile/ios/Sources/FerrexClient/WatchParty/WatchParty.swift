@@ -31,6 +31,41 @@ final class WatchParty {
         case choice(PartyResult)
     }
     var panel: Panel = .people
+    struct PlaylistDecision {
+        let id = UUID()
+        let room: String
+        let occurrence: String
+        let revision: UInt64
+        let question: String
+        let command: PartyRequest
+    }
+    private(set) var playlistDecision: PlaylistDecision?
+
+    func cancelTrackChange() { playlistDecision = nil }
+
+    func confirmTrackChange(_ id: UUID) {
+        guard let change = playlistDecision, change.id == id else { return }
+        playlistDecision = nil
+        guard let room, change.room == room.room, change.revision == room.revision,
+              change.occurrence == room.programme?.occurrence, directsPlaylist, canControl else {
+            notice = "Playback changed. Select the track again."
+            return
+        }
+        panel = .people
+        request(change.command)
+    }
+
+    func requestTrack(_ result: PartyResult, from page: PartyPage) {
+        guard playlistDecision == nil, let room, let live = room.programme?.live, let playlist = live.playlist,
+              let occurrence = room.programme?.occurrence, canControl, directsPlaylist,
+              case .queued(let entry) = result.choice, playlist.entry != entry, !state.searching,
+              case .playlist(let channel, let requested) = page.catalog,
+              channel == live.channel, requested == occurrence, page == state.page, page.results.contains(result)
+        else { return }
+        playlistDecision = PlaylistDecision(room: room.room, occurrence: occurrence, revision: room.revision,
+            question: "Play “\(result.title)” for everyone?",
+            command: .playlistPick(room: room.room, occurrence: occurrence, revision: room.revision, entry: entry))
+    }
     var query = ""
     @ObservationIgnored private var reopenRoom = false
     @ObservationIgnored private var replacing = false
@@ -42,7 +77,9 @@ final class WatchParty {
         let started: UInt64
     }
     private struct Tune {
+        let id = UUID()
         let channel: String
+        let music: Bool
         let local: @MainActor (Bool) -> Bool
     }
     private var tuning: Tune?
@@ -105,13 +142,41 @@ final class WatchParty {
         guard let player, !player.story.showing, player.partySource != nil, player.engine != nil else { return false }
         return player.status == .playing || player.status == .paused
     }
+    var directsPlaylist: Bool {
+        guard let room, room.programme?.live?.playlist != nil else { return false }
+        return room.shared || room.members.contains { $0.yours && $0.host }
+    }
+
     var canControl: Bool {
         guard let room, room.media != nil, !state.reconnecting else { return false }
-        return room.code != nil || (room.shared && !room.waiting)
+        return room.code != nil || ((room.shared || directsPlaylist) && !room.waiting)
     }
-    var checkingChannel: Bool { tuning != nil }
+    var checkingChannel: Bool { tuning?.music == false }
+
+    var connectingMusic: (id: UUID, label: String)? {
+        guard let tuning, tuning.music, state.joining else { return nil }
+        return (tuning.id, adoptingQueue == nil ? "Joining playlist…" : "Connecting queue to Devices…")
+    }
+
+    var usesPlayerSheet: Bool {
+        if player?.presented == true { return true }
+        if let playing = catalogStore?.listening?.screen.playback,
+           playing.watchParty === self || playing.queueParty === self {
+            return catalogStore?.showingMusic == true
+        }
+        return playingHere
+    }
+
+    var panelTitle: String {
+        room?.programme?.live?.playlist != nil || connectingMusic != nil ? "Group listening" : "Watch party"
+    }
+
+    func cancelMusicCheck(_ id: UUID) {
+        if connectingMusic?.id == id { retire() }
+    }
+
     func cancelChannelCheck() {
-        if tuning != nil { retire() }
+        if checkingChannel { retire() }
     }
     var checking: Bool {
         if state.joining || resolving || tuning != nil { return true }
@@ -139,6 +204,7 @@ final class WatchParty {
     }
 
     func dismiss() {
+        playlistDecision = nil
         cancelReplacement()
         if room == nil && state.joining && state.routing == nil { retire() }
         if resolving || (state.joining && state.browsing && !state.reconnecting) { cancelLoad() }
@@ -175,9 +241,37 @@ final class WatchParty {
         panel = .choice(PartyResult(choice: .channel(channel: channel, revision: revision), title: title))
     }
 
-    func tune(_ id: String, alone: Bool, from token: CallerToken, local: @escaping @MainActor (Bool) -> Bool) -> Bool {
+    @ObservationIgnored private var listeningOptions: (station: String, kbps: UInt16?, leveling: Int)?
+
+    @ObservationIgnored private var adoptingQueue: (station: String, playing: Bool)?
+
+    func playQueue(_ source: CatalogPlayer, kbps: UInt16?, leveling: Int) -> Bool {
+        guard let token = caller(), let player, !checking, room == nil,
+              catalogStore?.listening?.screen.playback === source, let station = source.deviceStation,
+              let position = WatchPartyOutput.microseconds(source.seconds) else { return false }
+        origin = Origin(generation: player.playbackGeneration, caller: token, started: now())
+        listeningOptions = (station, kbps, leveling)
+        adoptingQueue = (station, source.playing)
+        tuning = Tune(channel: station, music: true, local: { _ in false })
+        startTicker()
+        request(.playQueue(station: station, positionUs: position, playing: source.playing))
+        return state.joining
+    }
+
+    func tunePlaylist(_ id: String, kbps: UInt16?, leveling: Int) -> Bool {
+        guard let token = caller(), !checking else { return false }
+        if room?.programme?.live?.channel == id, room?.programme?.live?.playlist != nil {
+            if state.browsing { watch() } else { catalogStore?.showingMusic = true }
+            return true
+        }
+        guard tune(id, alone: false, from: token, music: true, local: { _ in false }) else { return false }
+        listeningOptions = (id, kbps, leveling)
+        return true
+    }
+
+    func tune(_ id: String, alone: Bool, from token: CallerToken, music: Bool = false, local: @escaping @MainActor (Bool) -> Bool) -> Bool {
         guard let player, !checking, room == nil, caller() == token, let channel = DetailKey.canonical(id) else { return false }
-        tuning = Tune(channel: channel, local: local)
+        tuning = Tune(channel: channel, music: music, local: local)
         origin = Origin(generation: player.playbackGeneration, caller: token, started: now())
         notice = nil
         startTicker()
@@ -207,7 +301,13 @@ final class WatchParty {
 
     private func navigate(_ step: LiveNavigation) {
         guard let room, !state.reconnecting, let command = liveChannelCommand(room: room, step: step) else { return }
-        request(command)
+        guard room.programme?.live?.playlist != nil else { request(command); return }
+        guard let occurrence = room.programme?.occurrence, playlistDecision == nil, canControl else { return }
+        open()
+        catalogStore?.showingMusic = true
+        playlistDecision = PlaylistDecision(room: room.room, occurrence: occurrence, revision: room.revision,
+            question: step == .previous ? "Play the previous track for everyone?" : "Play the next track for everyone?",
+            command: command)
     }
 
     var hasQueue: Bool {
@@ -216,6 +316,7 @@ final class WatchParty {
     }
 
     func back() {
+        if playlistDecision != nil { playlistDecision = nil; return }
         guard hasQueue else { panel = .people; return }
         switch panel {
         case .choice(let value) where state.page?.results.contains(value) == true: panel = .results
@@ -228,7 +329,11 @@ final class WatchParty {
     }
 
     func find(_ catalog: PartyCatalog, offset: UInt32 = 0) {
-        guard let room, hasQueue, !state.reconnecting, !state.searching else { return }
+        guard let room, !state.reconnecting, !state.searching else { return }
+        if case .playlist(let channel, let occurrence) = catalog {
+            guard room.programme?.live?.playlist != nil, room.programme?.live?.channel == channel,
+                  room.programme?.occurrence == occurrence else { return }
+        } else if !hasQueue { return }
         panel = .results
         request(.find(room: room.room, catalog: catalog, offset: offset))
     }
@@ -246,7 +351,7 @@ final class WatchParty {
 
     var canStopForEveryone: Bool {
         guard let room, let programme = room.programme, room.media != nil, !state.reconnecting else { return false }
-        return room.code != nil || (programme.live != nil && room.shared)
+        return room.code != nil || (programme.live != nil && (room.shared || directsPlaylist))
     }
 
     func stopForEveryone() {
@@ -398,6 +503,8 @@ final class WatchParty {
     }
 
     private func clear() {
+        listeningOptions = nil
+        adoptingQueue = nil
         tuning = nil
         let close = replacing
         releasePlayer()
@@ -465,21 +572,47 @@ final class WatchParty {
         if let tuning, !state.joining {
             if result.localChannel == tuning.channel {
                 startLocal(tuning, idle: result.idleChannel)
+                if tuning.music {
+                    notice = "Update the server to use group listening. Choose Play on my own to listen here."
+                    showing = true
+                }
                 return
             }
             if old.joining || state.problem != nil {
                 self.tuning = nil
+                if let live = room?.programme?.live, (live.playlist != nil) != tuning.music {
+                    retire()
+                    notice = "Playback changed. Open the list again before joining."
+                    showing = true
+                    return
+                }
                 guard room?.programme?.live?.channel == tuning.channel else {
+                    let queue = adoptingQueue != nil
+                    adoptingQueue = nil
                     origin = nil
-                    notice = state.problem == nil || state.problem == .unavailable
-                        ? "Couldn’t join the channel. Check your connection and access, then try again." : nil
+                    if tuning.music && state.problem == .noProgramme {
+                        notice = "This playlist has no available tracks."
+                    } else if state.problem == nil || state.problem == .unavailable {
+                        if queue {
+                            notice = "Couldn’t connect this queue to Devices. Check your connection and Sync Play permissions."
+                        } else if tuning.music {
+                            notice = "Couldn’t join the playlist. Check your connection, library access and Sync Play permissions."
+                        } else {
+                            notice = "Couldn’t join the channel. Check your connection and access, then try again."
+                        }
+                    } else { notice = nil }
                     showing = true
                     return
                 }
             }
         }
-        if room?.programme?.live != nil {
-            if panel != .people { panel = .people }
+        if old.current?.programme?.occurrence != room?.programme?.occurrence || state.reconnecting {
+            playlistDecision = nil
+        }
+        if let live = room?.programme?.live {
+            if live.playlist == nil || old.current?.programme?.occurrence != room?.programme?.occurrence {
+                if panel != .people { panel = .people }
+            }
         } else if old.choosing && !state.choosing && state.problem == nil && hasQueue {
             panel = .queue
         }
@@ -553,10 +686,12 @@ final class WatchParty {
         let item = ItemKey(kind: media.episode ? .episode : .movie, media: media.item, series: nil, library: nil)
         load?.cancel()
         load = Task { @MainActor [weak self, records] in
-            let result = await records.record(for: item)
+            let result: DetailRecordLoad? = if room.programme?.live?.playlist != nil {
+                nil
+            } else { await records.record(for: item) }
             guard !Task.isCancelled, let self, self.room?.room == room.room, !self.state.reconnecting,
                   self.room?.programme?.occurrence == room.programme?.occurrence, !self.state.browsing else { return }
-            if let subject = Self.subject(result, media: media) {
+            if let result, let subject = Self.subject(result, media: media) {
                 if let catalog = self.catalog {
                     guard await catalog.closePartyVideo(), !Task.isCancelled, self.room?.media == media,
                           self.room?.programme?.occurrence == room.programme?.occurrence, !self.state.browsing else {
@@ -611,6 +746,11 @@ final class WatchParty {
               let session = store.features?.session, let browser = store.features?.libraryBrowser(permitted: { [weak store] in
                   store?.authority == session.scope.authority && store?.catalogPlayer?.presented != true
               }) else { failed(); return }
+        if let live = room.programme?.live, live.playlist != nil, let listeningOptions,
+           listeningOptions.station == live.channel {
+            browser.audioKbps = listeningOptions.kbps
+            browser.leveling = listeningOptions.leveling
+        }
         pendingCatalog = false
         resolving = true
         load = Task { @MainActor [weak self] in
@@ -623,6 +763,20 @@ final class WatchParty {
             }
             guard let self, joining() else { return }
             do {
+                if let selection = self.adoptingQueue {
+                    guard selection.station == room.programme?.live?.channel,
+                          room.programme?.live?.playlist?.personalQueue == true,
+                          let source = store.listening?.screen.playback,
+                          source.deviceStation == selection.station, source.playing == selection.playing,
+                          let observed = WatchPartyOutput.microseconds(source.seconds),
+                          remoteQueueStartMatches(acceptedUs: room.timeline.positionUs, observedUs: observed,
+                                                  playing: selection.playing) else {
+                        self.retire()
+                        self.notice = "The queue changed while connecting. Try Devices again from the current track."
+                        self.showing = true
+                        return
+                    }
+                }
                 if let current = self.catalog {
                     guard await current.closePartyVideo(), joining() else { throw NativeRequestError.stale }
                 } else if let other = store.listening?.screen.playback {
@@ -630,7 +784,7 @@ final class WatchParty {
                         else { throw NativeRequestError.stale }
                     store.stopListening()
                 }
-                try await browser.enterParty(store, target: media.partyTarget, position: {
+                try await browser.enterParty(store, target: media.partyTarget, programme: room.programme, position: {
                     let clock = self.room?.timeline ?? room.timeline
                     let us = self.link.estimate(self.now()).map { remoteTimelinePosition(timeline: clock, serverUs: $0.serverUs) }
                         ?? clock.positionUs
@@ -642,6 +796,10 @@ final class WatchParty {
                 self.replacing = false
                 self.panel = .people
                 self.bind(latest)
+                if let selection = self.adoptingQueue, selection.station == latest.programme?.live?.channel, self.controlling {
+                    self.adoptingQueue = nil
+                    self.openDevices()
+                }
             } catch {
                 browser.close()
                 if joining() { self.failed() }

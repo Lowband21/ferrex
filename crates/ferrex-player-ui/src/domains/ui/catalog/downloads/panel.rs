@@ -105,7 +105,13 @@ pub(crate) fn panel(state: &State) -> Option<Element<'_, DomainMessage>> {
             entries = entries.push(
                 row![
                     button("All downloads").on_press(send(Event::List(None))),
-                    text(&list.name).size(20).width(Length::Fill),
+                    text(if list.record_listens {
+                        list.name.clone()
+                    } else {
+                        format!("{} · Independent", list.name)
+                    })
+                    .size(20)
+                    .width(Length::Fill),
                     button("Remove list only").on_press_maybe(
                         available.then(|| send(Event::Forget(list.id.clone())))
                     )
@@ -228,7 +234,7 @@ pub(crate) fn overlay<'a>(
         );
     }
     if let Some(notes) = copy.media.as_ref()
-        && let Some(clock) = sequence::clock(state)
+        && let Some(clock) = sequence::cue_clock(state)
     {
         let offset = notes.viewer.as_ref().map_or(0, |v| v.lyric_offset_ms);
         let sheet = reader.lyrics.sheet;

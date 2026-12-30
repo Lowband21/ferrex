@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_playlist_runs\n                        SET slot=$2,occurrence=$3,media=$4,touched_at=clock_timestamp(),\n                        prior_session=NULL,prior_ms=0,launch_edition=$5,launch_rendition=$6 WHERE occurrence=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f59beb990330199ab2a302d0df14868d2421992255c8de9d0a423c58254bb78"
+}

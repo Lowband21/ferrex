@@ -12,10 +12,10 @@ Music and Anime are experimental. Each starts off. Enabling a type makes it avai
 | Your collection | What to choose | First check |
 | --- | --- | --- |
 | Albums, songs and optional music videos | [Music](#music) in Add Library | Open a complete album. Play past the end of a track, select a lyric line and return to the queue. |
-| Films or Series you already watch in Ferrex | Turn on anime matching in the existing library | Check [Review](#approve-a-local-title) for local proposals. In **Anime orders**, switch one series to a different order and confirm its bookmark. |
+| A whole Films or Series library dedicated to anime | Optionally enable anime matching on that library | Check [Review](#approve-a-local-title) for local proposals. In **Anime orders**, switch one series to a different order and confirm its bookmark. |
 | Films and episodes you want to browse together | [Anime](#films-and-series-together) in Add Library | In **Review**, approve one film and a couple of episodes. Check the order with a viewer account. |
 
-Keep each folder in one library. Turning on anime matching leaves existing video IDs and viewing history in place. A new Anime library starts with its own entries and watch history.
+**Upgrading an existing server?** Leave the current libraries and matching settings in place. After the upgrade, check a familiar film and the resume point of an episode. Add Music or Anime from **Libraries → Add library** when you have folders for them. There is no conversion step. Keep each folder in one library. A new Anime library starts with its own entries and watch history.
 
 You can start any of these trials without a provider key. [Metadata sources](#check-matches-with-a-metadata-source), [offline copies](#save-media-for-an-outage) and [Music Assistant](#connect-music-assistant) each have their own settings.
 
@@ -44,6 +44,8 @@ Start small. Scan a complete album and a few videos, check **Review**, and try p
 ## Back up the library
 
 Keep a matching backup of the database and server folder before upgrading. The server folder can restore the library configuration, including anime matching, and the last accepted local corrections. On a rescan a correction needs the original folder, path, file identity, size, modification time and source type. Recheck **Review** after a move or restore onto a different disk. The database backup also preserves account activity, playlists, queues, access and watch history. Folder recovery alone cannot restore them.
+
+After a restore, check **Libraries → Scanning** before running a scan. A mixed Anime library can recover its TMDB lookup and artwork choices along with its folders. Check the server’s metadata credentials separately. Compare one previously approved title and one pending file with **Review**. If you merged any watch histories, open **Preview separation** to check the affected releases and counts, then cancel. The link and its viewing events need the database backup.
 
 ## Browse by a tag
 
@@ -94,11 +96,15 @@ For a live Music queue, open **Sleep timer** from the queue. A timed pause works
 
 **Resume queue** on a library reopens the last unfinished playback order for your account, including repeat mode, duplicate songs and the original order before shuffling. The server refreshes availability when reopening. A full sign-in is required. Starting on a second device gives it an independent queue. Stop playback on the first device if you want to hear only one output. Keep playlists for orders you want to retain permanently.
 
-**Move playback here** stops the other device’s latest active stream in this library. Use the same full account and stop any current player on the destination first. Ferrex checks the new device’s access and reads the selected version before transferring the queue. It carries over the latest confirmed position, any repeat or shuffle setting, and elapsed listening time. A short overlap is possible until the old player checks its access. A changed queue or simultaneous checkpoint can require a retry. Disconnected copies and Music Assistant room queues are independent.
+To play a queue on several of your own devices, choose **Play on my devices** on the source player and use [Devices](/start/music-playlists/#use-another-device). Use **Add** to listen on another player at the same time. **Move** hands playback to a ready player. **Remove** releases a player. When there is no active group, **Resume queue** starts a personal copy.
+
+**Move playback here** transfers a solo stream from another device in this library. Use the same full account and stop any current player on the destination first. Ferrex checks the new device’s access and reads the selected version before transferring the queue. It carries over the latest confirmed position, any repeat or shuffle setting, and elapsed listening time. A short overlap is possible until the old player checks its access. A changed queue or simultaneous checkpoint can require a retry. Disconnected copies and Music Assistant room queues are independent.
 
 **Folders** follows the source hierarchy. **Start radio** builds up to 32 audio selections from a song, artist, genre or album and mixes in other library picks. The queue uses the current viewer’s favorites and recent plays. No listening data leaves the server for recommendations.
 
-Choose **Spectrum** in the listening screen to see the levels from decoded audio. Close the spectrum to return to the cover or lyrics. On phones and Android TV the visualization needs PCM samples from the local player. Some receivers and direct audio outputs keep those samples on the playback device. If the spectrum is unavailable, playback controls still work. The visualizer uses no microphone or separate network stream.
+On desktop, turn on **Spectrum** on the recording page before starting playback. For mono or stereo tracks with a known sample rate, switch between the bars and **Lyrics** or **Hide spectrum** while listening. The player keeps the same audio stream open. Surround sound and files with missing format details use a video display for the bars. Playback can pause briefly between those songs.
+
+On phones and Android TV, choose **Spectrum** in the listening screen. The visualizer needs samples from the local player. Some receivers and direct audio outputs keep those samples on the playback device. If the spectrum is unavailable, playback controls still work. Ferrex uses no microphone or second network stream for the visualizer.
 
 **ReplayGain** is optional. Track mode uses each recording’s adjustment. Album mode preserves the relative levels on a tagged release. Mobile playback applies attenuation with peak protection. Positive adjustments stop at the original volume. Untagged recordings play at the original level. On desktop, use Original for the embedded ReplayGain tags.
 
@@ -107,6 +113,14 @@ Choose **Spectrum** in the listening screen to see the levels from decoded audio
 To choose between translations, put language files such as `Recording.fr.lrc` and `Recording.ja-Latn.lrc` alongside `Recording.flac`. For two files with the same stem, use the full name, for example `Recording.flac.fr.lrc`. Select **Language** or the globe in the player. Each sheet keeps its own lines, word timings and offset. To display two lines together in a single sheet, give both the same timestamp. On desktop, choose **Browse lyrics** to read ahead while the music continues. **Follow along** returns to the current line. Choosing a timed line also resumes tracking. These controls work on downloaded music. During online playback, adjust the timing in 100 millisecond steps and choose **Save timing** to remember the offset for your account on this recording. The adjustment applies to all its languages. Renew an existing download to pick up saved changes.
 
 The primary sheet and up to six additional languages share a size limit with the other local tags. Ferrex reads UTF-8 files up to 64 KiB apiece. Use a short language tag and leave the default untagged. A recording without an untagged sheet or embedded lyrics uses the first available language. The [OpenSubsonic lyrics response](https://opensubsonic.github.io/docs/responses/structuredlyrics/) also carries the available sheets.
+
+### Publish a playlist
+
+[Music playlists](/start/music-playlists/) use the same visibility picker as channels. The library owner controls library access. The playlist owner chooses the audience, progress and listening history for that list. A shared list starts with a common bookmark. New personal playlists are private.
+
+Allow streaming and group creation for a listener who can start a group. Other participants need streaming and permission to join. Use a registered device signed in to Ferrex. Each screen opens the same recording and rendition with its own account. The server can send different audio bitrates to different listeners. An external OpenSubsonic player or room does not automatically join a Ferrex group.
+
+An active group keeps its own order. New groups evaluate the publisher's current filters. Back up the database to keep audience settings and saved places. After a server restart use **Play together** again. Existing list entries, duplicates and saved places retain their identities.
 
 ### Play a disc image as tracks
 
@@ -122,7 +136,20 @@ On first import, Ferrex reads each recording to recognize tag edits, including f
 
 When the complete audio matches and its format, duration and recording identifiers agree, editing tags at the same path keeps the track, history and playlist entries. A watch event for an audio file also triggers verification if an editor kept the original size and timestamp. A routine scan reuses the cached result for an unchanged file. If the share does not deliver watch events, make sure the editor updates modification times. Reopen active playback after a change.
 
-When a file moves, Ferrex checks the previous location and a unique filesystem identifier. An in-place tag edit followed by a rename can preserve history on a filesystem that keeps this identifier. The previous location must be gone and the complete recording must still match. Copies, hard links at a second path and moves to another drive are independent. To retag and move a recording using an editor that replaces files, scan after retagging, before moving it.
+### Move a recording to another disk
+
+Keep both folders in the same Music library. Move the file and its sidecars, update any paths in M3U lists and run a full scan. If the original is still present, Ferrex treats the incoming file as another copy, including a second hard link. A rename that preserves a unique file identifier can keep the original item after audio verification.
+
+For a new file identifier Ferrex checks all folders before deciding. It can carry over an item automatically when one earlier file disappeared, only one replacement was found, the complete audio and clock agree and both sets of tags identify the same release and track. MusicBrainz release and release-track IDs help. Without those IDs, supply the album, artist, track title and number. Check disc numbers, edition details and CUE entries too. A shared recording ID alone can refer to several editions.
+
+If a possible move needs attention, open **Review → Music → Possible moves**. Compare the incoming file with the earlier paths and catalog numbers. Folder numbers follow the library’s configured order.
+
+- **Keep this history** carries favorites, listening history and playlist entries forward with the earlier item.
+- **Import separately** creates another item. The earlier one keeps its history and playlist entries.
+- Confirm the choice, then run a full scan. **Withdraw choice** works until the scan applies it. Ferrex verifies the recording again. A changed file or a different set of candidates can require another decision.
+- If a drive looks empty, reconnect it and scan again. An empty mount cannot prove a recording moved. Removing a folder from the library also prevents an automatic transfer. Ferrex never opens the former folder to make this comparison.
+
+### Replace a recording at its current path
 
 If Ferrex cannot verify a change at the same path, it keeps the old track unavailable. For an audio replacement within 250 ms of the original duration, search for **changed file** in **Review**. Select one, choose **Preview keeping this recording’s history** and check the proposed file. Apply only if both files are the same recording. Scan the library again. Another change requires another review. You can withdraw confirmation before the scan. For a different recording, keep the new file at an unused path. Avoid reusing a previous track’s name for unrelated music.
 
@@ -177,13 +204,10 @@ Use **End Android Auto sharing** or stop the listening session to end browsing. 
 
 ## Check matches with a metadata source
 
-Local tags, sidecars and file names work without a metadata service. To add manual lookups, set **Metadata sources for Review** in Experimental to a JSON object and restart. Include only the sources you use. An Anime library may use TMDB and Shoko together. Keep MusicBrainz on Music libraries. For example, the first library below maps a Ferrex scan root to managed folder 3 on a Shoko server. Use the exact root as Ferrex sees it and the corresponding folder ID from Shoko. Their relative paths must agree.
+Local tags, sidecars and file names work without a metadata service. For TMDB, set the key under **Settings → Metadata** and choose **Use TMDB in Review** on the Anime library. No JSON is required. To add Shoko or MusicBrainz, set **Metadata sources for Review** in Experimental to a JSON object and restart. Include only the sources you use. An Anime library may use TMDB and Shoko together. Keep MusicBrainz on Music libraries. For example, the first library below maps a Ferrex scan root to managed folder 3 on a Shoko server. Use the exact root as Ferrex sees it and the corresponding folder ID from Shoko. Their relative paths must agree.
 
 ```json
 {
-  "tmdb": {
-    "libraries": ["018fbc3f-1462-7df3-806d-11646f3c8b24"]
-  },
   "shoko": {
     "endpoint": "http://127.0.0.1:8111",
     "key": "replace-with-a-dedicated-key",
@@ -200,11 +224,35 @@ Local tags, sidecars and file names work without a metadata service. To add manu
 
 In **Review**, select files and choose **Check TMDB**, **Check Shoko** or **Check MusicBrainz**. Compare the proposed rows, then apply them or cancel and narrow your selection. A batch saves only verified matches. Use **Preview undo** to roll back the last change to the selected files. A rescan may require another preview.
 
-- **TMDB.** Add a key under **Settings → Metadata**. Only the libraries listed in the TMDB section above can use this lookup in the mixed Anime editor. A refused key, throttling message or timeout leaves the files unchanged. Resolve the error before retrying. Enter one title, optionally with a year in parentheses, or an ID such as `movie/123` or `tv/456`. Use one film or a selection of episodes from one series. Choose **Find titles** to compare names, years and IDs. Select **Use** to fill the title field. With a TV ID, **Find episode orders** lists [groups supplied for that show](https://developer.themoviedb.org/reference/tv-series-episode-groups). Use the order that matches the files or leave the group blank for ordinary seasons. **Check TMDB** previews the actual matches before publication. Ferrex sends the lookup text or IDs and episode coordinates. It keeps the local filename filter, paths and watch history on the server.
+- **TMDB.** Earlier installations may have a TMDB list in **Metadata sources for Review**. Those libraries keep manual checks until you change their TMDB setting in the library form. A refused key, throttling message or timeout leaves the files unchanged. Resolve the error before retrying. Enter one title, optionally with a year in parentheses, or an ID such as `movie/123` or `tv/456`. Use one film or a selection of episodes from one series. Choose **Find titles** to compare names, years and IDs. Select **Use** to fill the title field. With a TV ID, **Find episode orders** lists [groups supplied for that show](https://developer.themoviedb.org/reference/tv-series-episode-groups). Use the order that matches the files or leave the group blank for ordinary seasons. **Check TMDB** previews the actual matches before publication. Ferrex sends the lookup text or IDs and episode coordinates. It keeps the local filename filter, paths and watch history on the server.
 - **Shoko for Films and Series.** Map the library and root as above for each library using the Anime profile. Open a pending local film or episode, choose **Check Shoko** and compare the title, type, number and AniDB references with the proposal. A series folder by itself cannot identify a release. This comparison leaves the proposed title and order unchanged. Correct a disagreement in the sidecar or choose an appropriate catalog match before approving. Only library editors can request the comparison.
 - **Shoko for both layouts.** Ferrex sends selected relative file names to the configured [Shoko v3 server](https://docs.shokoanime.com/api/use-the-api-with-swagger) using a [dedicated API key](https://docs.shokoanime.com/shoko-server/settings/api-keys). Use HTTPS or numeric loopback HTTP. File length, folder, relative path, local series and episode identifiers, and AniDB references must agree. Check Shoko requires [one complete episode](https://github.com/ShokoAnime/ShokoServer/blob/v6.0.1/Shoko.Server/API/v3/Models/Shoko/FileCrossReference.cs) per file. Multi-episode files, incomplete parts, missing coverage data and conflicting identifiers remain for manual review. Neither playback history nor files are sent.
   Shoko itself can contact AniDB. For local viewing history, check [Shoko’s AniDB settings](https://docs.shokoanime.com/shoko-server/settings/anidb) before scanning. The MyList options **Add Files**, **Read Watched / Read Unwatched** and **Set Watched / Set Unwatched** default to on in Shoko. Turn all three off to keep the list and watch history local. Leave rename and move actions off for a read-only share.
 - **Music.** Ferrex requests only release identifiers from the public [MusicBrainz metadata service](https://musicbrainz.org/doc/MusicBrainz_API). Supply a real operator contact in the profile. A tagged release also needs a matching release track ID or unambiguous recording ID. Ferrex limits a preview to five releases and spaces outgoing lookups [at least a second apart](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting). For larger selections, preview one album at a time.
+
+### Verify new releases during a scan
+
+For an existing **Films** or **Series** library with the Anime profile, the regular video scanner checks new titles with the configured catalog. A title, year or ID conflict needs a reviewer. A film without a year needs a matching catalog ID for an automatic match. Existing matches and explicit corrections take precedence. The regular matcher for libraries without the profile is unchanged.
+
+For a mixed **Anime** library, choose **Add Library** or edit the library. Under **Scanning**, choose **Use TMDB in Review**. Leave **Match during scans** off to check titles by hand. Enable it to let Ferrex check new files and pending proposals. Save, then scan. The choice applies to manual and scheduled scans and watched folders. Turn off **Match during scans** to stop automatic lookups. The library keeps its published titles.
+
+An automatic lookup sends the search title and year or a provider ID to TMDB and requests the relevant season. Folder names and filenames may supply the title. Ferrex does not send a path, file, listening record or account identifier.
+
+Enable **Download posters and backdrops** separately for both manual and automatic checks. Ferrex requests the title’s poster and backdrop from [TMDB’s image service](https://developer.themoviedb.org/docs/image-basics). The service sees the requested image paths and the server’s IP address. Ferrex keeps local and pinned images first, reuses downloaded pictures for the same title and leaves episode stills alone. An unavailable picture does not prevent a title match. Pictures from a manual lookup enter the catalog only when you apply the suggestion.
+
+For a film, give Ferrex the title and year, for example `Quiet Waters (2022).mkv`, or include the TMDB movie ID in its NFO. An episode needs a series match and a verified season and episode, for example `Harbor S02E01.mkv`. A title search must yield a single exact match, and its catalog details must agree. If the filename includes an episode title after the number, Ferrex compares it locally against the returned episode. A mismatch goes to **Review**. Ferrex can reuse a season answer for other episodes during the same scan.
+
+If the file is named `Harbor S02E01 [Part 1].mkv`, Ferrex keeps it in **Review** even if the catalog has exactly one episode at that number. Check whether another file completes the episode. Brackets can also identify an extra or a different cut. Keep those labels until you know which copy you have.
+
+A season folder alone cannot tell Ferrex whether a bare episode number uses broadcast or absolute numbering. Include the season and episode in the filename or give both in a matching sidecar. Absolute numbers, conflicting evidence, ambiguous names, specials, combined releases and manual version mappings stay in **Review**. A lookup failure leaves the file there too. Previously approved releases keep their identity during a provider outage.
+
+Review a changed assignment separately. A changed NFO identifier counts even if the episode number and title are unchanged. The last approved version stays available. Check the incoming file and provider references in the preview. Publishing the local version does not copy the previous provider’s title, plot or identity. Look up a new match before accepting if you want catalog details. Automatic matches never merge watched status with another library.
+
+To audit the results, open **Review**, choose the Anime library and select **Automatic only**. **Automatic · TMDB ID** means the scanner verified a supplied film or series ID. **Automatic · Exact title** means it found one exact result and checked the title details. Ferrex also checks the episode coordinates. When a sidecar supplies an episode title it has to agree with that episode. Mixed references that Ferrex cannot independently verify stay in Review.
+
+Compare the scanned and current details. Preview a correction or undo the automatic assignment before applying it. A manual change removes that file from **Automatic only**. **Edited only** finds saved overrides outside that list. Changing the metadata leaves watched status separate unless you explicitly link it.
+
+For a file that needs Review, look beside its filename and select it for an explanation. **Check title**, **Check order** and **Check evidence** call for a closer look at that match. **Rate limited** and **Provider unavailable** can often be resolved by scanning later. Batch approval publishes the selected local assignments. Compare the preview before applying it.
 
 ### Use TMDB for film and series metadata
 
@@ -222,7 +270,7 @@ On a phone or desktop, open a recording, album, playlist or playable item in an 
 
 For existing video libraries with anime matching enabled, open **Anime films** or **Anime orders**, select a film or episode and choose **Download**. Ferrex selects the same file as Play. A single file shared by multiple episodes is still available through the ordinary online player. Only a whole, unambiguous film or episode can be saved separately. The device needs to support the original container, audio and video. Ferrex also checks for matching subtitle files and saves them alongside the video within the download limits. Reconnecting updates the usual watch history. A newer watch, clear or undo on another device wins a conflict. **Standard view** returns to the normal film or series screen.
 
-**Download playlist** saves the order as it is now, including repeated tracks. Download again to refresh it. A partial transfer keeps the copies already saved. The previous playlist stays available until the replacement finishes. Removing a list keeps the individual copies. Removing a downloaded item removes it from each local list. Online playlists are unaffected.
+**Download playlist** saves the current order and history setting, including repeated tracks. Download again to refresh them. An Independent list keeps its own place on this device and never sends plays to the server. Opening an item from **All downloads** uses ordinary library history. A partial transfer keeps the copies already saved. The previous playlist stays available until the replacement finishes. Removing a list keeps the individual copies. Removing a downloaded item removes it from each local list. Online playlists are unaffected.
 
 The device keeps encrypted media, local timing data, playback positions and unsent listens. Desktop requires automatic sign-in. Signing out removes the local key. Someone who can use the signed-in device can play the copies. An offline player cannot see a permission change immediately. It checks again after reconnecting and stops at the local deadline even without a connection. Set the period to zero and reconnect each device to withdraw copies sooner.
 
@@ -232,7 +280,9 @@ If a source disappears or a disc is recut, its unsent plays can remain pending. 
 
 ## Anime
 
-For a collection that already uses **Films** and **Series**, turn on anime matching in each library you want to use. Provider lookup gains release-name evidence while existing library identities and watch state stay in place. Keep those folders where they are.
+For a new collection, choose [Anime in Add library](#films-and-series-together). A single Anime library can hold both films and episodes.
+
+An existing **Films** or **Series** library dedicated to anime can use **Anime matching** instead. That option applies to the entire library and adds release names to provider lookup. It keeps the existing library identities and watch history. You can leave the option off on all other libraries.
 
 ### Approve a local title
 
@@ -241,6 +291,27 @@ If a Films or Series library has anime matching on and no provider can identify 
 Open the unmatched item in the web or desktop console. Check the title and location. Choose **Publish local title** to keep that film or series in this library without an online identifier. First approve the series title. Each new local episode file then appears with its season and episode numbers. An extra with a local key needs review even when TMDB identified the rest of the series. A file containing a range of episodes has one decision for the whole range. Choose a release to see a shortcut for selecting up to 100 proposals already loaded from its series or library. Check the names and files together. Leave out any uncertain ones and choose **Publish selected local titles**. Ferrex checks every selection again before publication. If a proposal changed, reopen just that item. Conflicting provider IDs, multiple plausible titles and unclear episode ranges need correction. A changed proposal needs a fresh review. An unchanged one keeps its decision on rescan. Identically named local files in two different roots need separate approvals.
 
 The watch history of a local title belongs to this library copy. An online show with the same episode numbers stays separate. **Take back** withdraws permission for future local imports at this location. It preserves existing entries and viewing history.
+
+### Add metadata to an approved title
+
+Open **Review → Decided** on the desktop or web console and select the approved film or series. Search for its TMDB title. Compare the name, year and other details, then choose **Attach metadata**. Ferrex keeps the local title, adds the provider’s alternate names to search and saves the available synopsis, date and artwork references. Scanning again uses those saved details. **Remove TMDB metadata** drops the attachment and keeps the original approval. The film file and episode assignments stay where they are.
+
+For an Anime library, choose the published files in **Review**, use **Check TMDB**, then review and apply the proposed fields. Choose a numbering group when the collector’s numbering differs from the aired order. This can change the displayed titles and grouping. The provider reference alone leaves watch histories separate.
+
+### Preview shared watch history
+
+Reviewers with permission to update the library can choose **Preview merge** on the attached title or selected Anime releases. This checks TMDB using the title IDs and episode coordinates. Watch data stays on the server. The preview covers the provider identity across Ferrex, including any copies already linked to it.
+
+1. Compare each release with its destination. For a Series library, only individually approved, single, numbered episodes with an exact aired match qualify. In a mixed library Ferrex also verifies the reviewed TMDB episode ID. Skipped files stay separate. If you already grouped alternate cuts under the same exact TMDB episode key, the preview lists how many cuts share the decision and counts all their bookmarks. Every file must be approved, available and consistent with that episode. Separate a linked group before adding or changing a cut.
+2. Read the account counts. Each row shows watched marks on both sides, the completion counts before and after, how many people would gain or lose a mark, and the number of bookmarks that will stay in place. No viewer names or positions are shown. If two proposed cuts have the same destination, exclude one and preview the other first.
+3. Choose **Confirm merge** only for a verified selection. Each page covers at most 100 items. A merge preview checks up to 16 distinct films or seasons at once. Choose **Preview next page** to continue. Each page needs its own confirmation. An updated bookmark, another decision, an access change or ten minutes of elapsed time can invalidate the preview. Make a fresh one if the server refuses the change.
+4. To undo a link, choose **Preview separation**, inspect the affected marks, then **Confirm separation**. This works without contacting TMDB. Separate a linked title before removing its metadata.
+
+If a file has gone missing, choose its library in **Review** and open **Linked histories**. The list also includes files that are currently unavailable. Select **Include and preview** for the entries to separate. This list starts with nothing selected and uses the titles saved at the time of the merge.
+
+A merge only shares watched status and the completion count within each account. The latest watched or unwatched decision wins. Ferrex counts a single playback or repeated bulk operation once. Two imported baseline marks count as one. Each edit of the video keeps its own bookmark. Separate playback histories, channel positions and media files stay intact. Separating the copies recalculates each history from its own events, including plays made since the merge. The preview skips titles with incomplete legacy watch history. Other eligible titles can still be confirmed. Attaching metadata is safe while a title is skipped. If a viewer’s older records have no corresponding playback events, keep those histories separate. Ferrex never fills in missing plays from a title match.
+
+For example, a viewer finished a broadcast cut and paused halfway through a longer disc version. A merge can mark both watched while leaving the disc bookmark where the viewer stopped. A later separation restores independent watched marks. No time conversion between edits is needed.
 
 ### Order a series you already have
 
@@ -268,9 +339,13 @@ For an existing Films library, open **Anime films** to search that library and s
 
 For a new mixed collection choose **Anime**. Ferrex reads local release names, tags, chapters, `tvshow.nfo`, item NFO and optional JSON. Keep series in named folders. Use explicit seasons such as `Season 2` and `S02E01` where available. Check the classification of films, numbered specials and multi-episode files in **Review**. A file with multiple episodes and no verified boundaries plays as one file.
 
-New releases in **Anime** wait in **Review** until you approve them. Choose the library and select **Awaiting review**. Filter by name to handle one series at a time. Select one or more, then choose **Preview publication**. Check the titles, episode numbers and filenames. You can correct details before publishing or preview a match from TMDB or a configured Shoko server. Choose **Publish selection** to add the reviewed releases together. Ferrex checks the source files and the proposed versions again. After a change, scan the folder and reopen the selection.
+New releases in **Anime** need approval in **Review** unless [automatic TMDB matching](#verify-new-releases-during-a-scan) verifies the exact film or episode. Choose the library and select **Awaiting review**. Filter by name to handle one series at a time. Select one or more, then choose **Preview publication**. Check the titles, episode numbers and filenames. You can correct details before publishing or preview a match from TMDB or a configured Shoko server. Choose **Publish selection** to add the reviewed releases together. Ferrex checks the source files and the proposed versions again. After a change, scan the folder and reopen the selection.
 
 If you change the sidecar on a published release, Ferrex keeps the last approved match visible while a new assignment waits in **Review**. Check both titles and the proposed episode placement. Approval keeps the same file’s item ID and history. An alias, credit or theme marker alone can update without another decision. Replacing the actual media file is a separate operation.
+
+On the **All libraries** page in **Review**, choose the row showing your library’s waiting releases. The number includes proposed replacements. Files that need a repair have their own count.
+
+If a scan cannot prepare a proposal, open **Needs repair** in the same Review pane. Search by relative filename. Fix unreadable files, video streams or malformed sidecars on disk and rescan. A replacement at a known path stays unavailable to protect the original's progress. Restore the original and give the new release a different path. These files have no approval control and cannot join a batch.
 
 Until first publication, the files have no public catalog entries and cannot appear in Home, Search, episode orders, channels or downloads. Existing titles remain available. A matching server-folder backup can restore an approval for an unchanged release.
 
@@ -377,7 +452,7 @@ When two adjacent, whole-number episodes jump forward in a regular season, look 
 
 ### Keep alternate releases together
 
-Set the same `episode_key` on each version of **one episode within the library**. For example, two sidecars can use `"episode_key":"crossing-013"` with `"cut":"Broadcast"` and `"cut":"Disc"`. Use a different key for every other episode, even in another series. Review exposes the same fields. A confirmed Shoko match supplies an AniDB episode key. A number or similar name alone never groups two files.
+Set the same `episode_key` on each version of **one episode within the library**. For example, two sidecars can use `"episode_key":"crossing-013"` with `"cut":"Broadcast"` and `"cut":"Disc"`. Use a different key for every other episode, even in another series. Review exposes the same fields. Shoko and TMDB matches keep separate provider references. Neither assigns this grouping key automatically. A number or similar name alone never groups two files.
 
 Set `"preferred_cut":true` on one copy to choose it for generated watch orders. Available releases come first, then preference and release version. Open the details to see the other cuts. Finishing any version counts for the episode. Each version keeps its own resume point. Set a matching `timeline` string only for releases verified to share the exact clock. Even then, Ferrex requires the lengths to agree within 250 milliseconds before offering to switch in place. A different edit starts at its own beginning when switching. Very large groups of more than 17 files stay visible individually so you can repair them.
 
@@ -408,7 +483,7 @@ The read-only adapter is optional. It implements the OpenSubsonic requests for M
 3. In the [Music Assistant Subsonic provider](https://www.music-assistant.io/music-providers/subsonic/), enter the Ferrex server address and choose API token authentication. Use the key as the token. Leave legacy authentication, podcasts, radio stations and write-back off. Start with a test collection that does not duplicate a production source.
 4. Check the track count, one album, a cover, a repeated playlist entry and seeking. Revoke the key in Connections and confirm a new stream is refused. Use a fresh key for continued listening.
 
-The key exposes playable audio, metadata, artwork, local lyrics and imported playlists in its one library. Account playlists, personal history, ratings, music videos and administration stay outside that scope. Disabling the bridge and restarting removes the routes. Revoke unused keys separately. Music Assistant manages synchronization and queue playback. Its [Home Assistant integration](https://www.home-assistant.io/integrations/music_assistant/) can control the configured players.
+The key exposes playable audio, metadata, artwork, local lyrics and imported playlists in its one library. An owner can also [include an individual Public playlist](/start/music-playlists/#include-a-playlist-in-music-assistant). This allows every key for the library to read the playlist name and available audio entries in order. Smart lists reflect the owner’s current filters. Never enable this for a list whose selections should remain inside Ferrex. Personal history, filter definitions, ratings, music videos and administration stay outside the key’s scope. Disabling the bridge and restarting removes the routes. Revoke unused keys separately. Music Assistant manages synchronization and queue playback. Its [Home Assistant integration](https://www.home-assistant.io/integrations/music_assistant/) can control the configured players.
 
 
 ### Allow specific people to control selected rooms

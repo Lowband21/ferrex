@@ -6,12 +6,14 @@ SELECT id AS "id!",tmdb_series_id AS "tmdb_series_id?",season_number AS "season_
            er.id,er.tmdb_series_id,er.season_number,er.episode_number,ranked.priority,
            coalesce(ranked.included,er.season_number>0) AS included,
            coalesce(w.position,lp.position,0)::real AS position,coalesce(w.duration,lp.duration,0)::real AS duration,
-           coalesce(w.is_completed,lp.is_completed,false) AS is_completed
+           coalesce(shared.is_watched,w.is_completed,lp.is_completed,false) AS is_completed
       FROM episode_references er
       JOIN series s ON s.id=er.series_id
       JOIN media_files f ON f.id=er.file_id
       LEFT JOIN user_episode_state w ON w.user_id=$1 AND w.tmdb_series_id=er.tmdb_series_id
         AND w.season_number=er.season_number AND w.episode_number=er.episode_number
+      LEFT JOIN ferrex.shared_ordinary_completions shared ON shared.owner_id=$1
+        AND shared.canonical_media_key=ferrex.episode_watch_key(er.tmdb_series_id,s.local_watch_id,er.season_number,er.episode_number)
       LEFT JOIN ferrex.local_episode_progress lp ON $4::uuid IS NOT NULL AND lp.user_id=$1 AND lp.episode_id=er.id
       LEFT JOIN ferrex.profile_ranks($1) ranked ON ranked.id=er.id
      WHERE (($4::uuid IS NULL AND er.tmdb_series_id=$2 AND er.tmdb_series_id>0)

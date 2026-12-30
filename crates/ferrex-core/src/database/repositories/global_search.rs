@@ -538,7 +538,7 @@ impl PostgresQueryRepository {
                 FROM works v LEFT JOIN LATERAL (
                     SELECT BOOL_OR(COALESCE(p.position>0,false) OR c.media_uuid IS NOT NULL) started,BOOL_OR(c.media_uuid IS NULL AND p.position>0 AND p.duration>0 AND p.position/NULLIF(p.duration,0)<$5) in_progress,
                         COUNT(*) FILTER(WHERE c.media_uuid IS NOT NULL OR (p.duration>0 AND p.position/NULLIF(p.duration,0)>=$5)) completed_count,MAX(GREATEST(p.last_watched,c.completed_at))::bigint last_watched
-                    FROM unnest(v.watch_ids) watched_id LEFT JOIN user_watch_progress p ON p.user_id=$4 AND p.media_uuid=watched_id LEFT JOIN user_completed_media c ON c.user_id=$4 AND c.media_uuid=watched_id
+                    FROM unnest(v.watch_ids) watched_id LEFT JOIN user_watch_progress p ON p.user_id=$4 AND p.media_uuid=watched_id LEFT JOIN ferrex.completed_watch_titles c ON c.user_id=$4 AND c.media_uuid=watched_id
                 ) w ON TRUE
             "#,&movie_ids,&series_ids,&episode_ids,user,completion).fetch_all(&mut *tx).await?;
             let global_ready =

@@ -2889,6 +2889,8 @@ async fn public_personal_channel_uses_the_viewers_own_progress_and_live_source_a
         },
     );
     let set = |visibility, expected_revision| SetVisibilityRequest {
+        record_listens: None,
+        music_assistant: None,
         channel_progress: None,
         visibility,
         expected_revision,
@@ -3028,6 +3030,8 @@ async fn channel_screens_account_only_for_confirmed_library_viewings(
         .set_channel(
             def.id,
             SetVisibilityRequest {
+                record_listens: None,
+                music_assistant: None,
                 visibility: Public,
                 expected_revision: 1,
                 shared_user_ids: vec![],
@@ -3257,6 +3261,8 @@ async fn single_recipient_can_follow_a_personal_channel_without_moving_their_pla
         .await?;
         let access =
             |expected_revision, channel_progress| SetVisibilityRequest {
+                record_listens: None,
+                music_assistant: None,
                 channel_progress,
                 visibility: SharingVisibility::Shared,
                 expected_revision,

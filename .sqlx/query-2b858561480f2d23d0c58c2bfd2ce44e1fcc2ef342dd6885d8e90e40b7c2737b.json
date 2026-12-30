@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT before->'link' AS \"link!\" FROM ferrex.match_verdicts\n        WHERE library_id=$1 AND verdict='local' AND before #>> '{decision,said,local_item}'=$2::uuid::text\n          AND before ? 'link' AND before #>> '{decision,subject}'=$3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "link!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2b858561480f2d23d0c58c2bfd2ce44e1fcc2ef342dd6885d8e90e40b7c2737b"
+}

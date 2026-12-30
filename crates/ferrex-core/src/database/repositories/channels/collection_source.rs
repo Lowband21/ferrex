@@ -212,8 +212,8 @@ impl PostgresChannelRepository {
             LEFT JOIN user_watch_progress wp ON wp.user_id=$2 AND wp.media_uuid=er.id AND wp.media_type=3
             LEFT JOIN ferrex.profile_ranks($2) ranked ON ranked.id=er.id
             WHERE er.series_id=ANY($1) AND s.library_id=ANY($3) AND coalesce(ranked.included,er.season_number>0) AND mf.is_available AND mf.tombstoned_at IS NULL
-            AND NOT EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=er.id AND c.media_type=3)
-            AND NOT EXISTS(SELECT 1 FROM user_episode_state es WHERE es.user_id=$2 AND es.tmdb_series_id=er.tmdb_series_id
+            AND NOT EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c WHERE c.user_id=$2 AND c.media_uuid=er.id AND c.media_type=3)
+            AND NOT EXISTS(SELECT 1 FROM ferrex.visible_episode_state es WHERE es.user_id=$2 AND es.tmdb_series_id=er.tmdb_series_id
                 AND es.season_number=er.season_number AND es.episode_number=er.episode_number AND es.is_completed)
             ORDER BY er.series_id,(COALESCE(wp.position,0)>0) DESC,ranked.priority NULLS LAST,er.season_number,er.episode_number,er.id LIMIT $4"#,
             &series,corpus.account_id(),&authorized,sentinel).fetch_all(&mut *connection).await?;

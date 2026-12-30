@@ -15,6 +15,9 @@ const MAX_METADATA: usize = 512 * 1024;
     Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
 )]
 pub struct LocalFields {
+    /// Bounded NFO evidence for Review. Never a grouping or progress key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub episodes: Vec<super::EpisodeSlice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

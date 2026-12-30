@@ -39,6 +39,8 @@ pub mod v1 {
         pub const DISCOVERY: &str = v1_path!("/catalog/discovery");
         pub const PLAY_QUEUE: &str = v1_path!("/catalog/play-queue");
         pub const PLAYLISTS: &str = v1_path!("/catalog/playlists");
+        pub const PERSONAL_OPEN: &str = v1_path!("/catalog/playlists/personal");
+        pub const PLAYLIST_OPEN: &str = v1_path!("/catalog/playlists/open");
         pub const LISTENING_TRANSFER: &str =
             v1_path!("/catalog/listening-transfer");
         pub const PROFILE_OPEN: &str =
@@ -233,6 +235,8 @@ pub mod v1 {
         pub const COLLECTION: &str =
             v1_path!("/collections/{collection_id}/visibility");
         pub const CHANNEL: &str = v1_path!("/channels/{id}/visibility");
+        pub const PLAYLIST: &str =
+            v1_path!("/music/{library}/playlists/{id}/visibility");
     }
 
     pub mod collections {

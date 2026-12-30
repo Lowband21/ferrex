@@ -737,6 +737,7 @@ async fn wire_app_resources(
     let features = ferrex_server::infra::config::catalog_features(&config);
     if watch_catalog && features.anime {
         orchestrator.actors().enable_anime_profiles(&unit_of_work);
+        orchestrator.configure_anime_directory(tmdb_provider.clone());
     }
     if watch_catalog && features.any() {
         let tools = ferrex_core::domain::scan::catalog::MediaTools {

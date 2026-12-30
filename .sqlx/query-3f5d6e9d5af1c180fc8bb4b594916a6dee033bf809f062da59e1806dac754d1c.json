@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_artwork AS a\n              (library_id,item_id,slot,revision,provenance,fingerprint,width,height,picture)\n             SELECT c.library_id,c.item_id,c.slot,i.revision,'tmdb:catalog',c.picture,c.width,c.height,c.picture\n              FROM ferrex.catalog_description_images c JOIN ferrex.catalog_items i\n                ON i.library_id=c.library_id AND i.id=c.item_id\n             WHERE c.library_id=$1 AND c.item_id=$2\n             ON CONFLICT(library_id,item_id,slot) DO UPDATE SET\n                 revision=greatest(a.revision+1,excluded.revision),picture=excluded.picture,\n                 fingerprint=excluded.fingerprint,width=excluded.width,height=excluded.height\n             WHERE NOT a.pinned AND a.provenance='tmdb:catalog' AND a.fingerprint<>excluded.fingerprint",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3f5d6e9d5af1c180fc8bb4b594916a6dee033bf809f062da59e1806dac754d1c"
+}

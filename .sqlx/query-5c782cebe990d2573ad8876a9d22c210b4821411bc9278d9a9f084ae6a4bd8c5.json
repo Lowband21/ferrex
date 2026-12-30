@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n          INSERT INTO ferrex.catalog_anime_proposals AS p\n              (library_id,asset_id,item_id,replacing,input_kind,evidence,artwork,dependencies,metadata_revision,lookup_issue,stamp)\n          SELECT a.library_id,a.id,coalesce($8::uuid,gen_random_uuid()),$8 IS NOT NULL,$3,$4,$5,$6,$7,$9,jsonb_build_array(a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key)\n            FROM ferrex.catalog_assets a\n           WHERE a.library_id=$1 AND a.id=$2 AND a.available\n             AND (($8 IS NULL AND NOT EXISTS(SELECT FROM ferrex.catalog_parts t WHERE t.library_id=$1 AND t.asset_id=$2))\n                 OR EXISTS (SELECT FROM ferrex.catalog_local_bindings b\n                     WHERE b.library_id=$1 AND b.asset_id=$2 AND b.item_id=$8))\n          ON CONFLICT(library_id,asset_id) DO UPDATE SET\n              lookup_issue=excluded.lookup_issue,input_kind=excluded.input_kind,evidence=excluded.evidence,artwork=excluded.artwork,\n              dependencies=excluded.dependencies,metadata_revision=excluded.metadata_revision,stamp=excluded.stamp,revision=p.revision+1\n            WHERE p.replacing=excluded.replacing AND (NOT p.replacing OR p.item_id=excluded.item_id)\n              AND (p.input_kind,p.evidence,p.artwork,p.dependencies,p.metadata_revision,p.lookup_issue,p.stamp)\n              IS DISTINCT FROM (excluded.input_kind,excluded.evidence,excluded.artwork,excluded.dependencies,excluded.metadata_revision,excluded.lookup_issue,excluded.stamp)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "TextArray",
+        "Text",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5c782cebe990d2573ad8876a9d22c210b4821411bc9278d9a9f084ae6a4bd8c5"
+}

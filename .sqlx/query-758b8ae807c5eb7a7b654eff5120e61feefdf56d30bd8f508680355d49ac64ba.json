@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_play_queues AS q\n                          (account_id,library_id,id,sequence,content,lease_id,active_item,manifest_revision,\n                           items,original,cursor_index,repeat_mode,playlist_station,playlist_listens,listening_station)\n                         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15\n                         WHERE NOT EXISTS (SELECT FROM ferrex.catalog_queue_moves m\n                            WHERE m.account_id=$1 AND m.library_id=$2 AND m.queue_id=$3)\n                           AND NOT EXISTS (SELECT FROM unnest($9::uuid[]) r(id) LEFT JOIN ferrex.catalog_items i\n                           ON i.library_id=$2 AND i.id=r.id AND i.kind IN ('tv.episode','film.movie','music.recording')\n                           WHERE i.id IS NULL)\n                         ON CONFLICT(account_id,library_id,id) DO UPDATE SET\n                           sequence=excluded.sequence,content=excluded.content,lease_id=excluded.lease_id,\n                           active_item=excluded.active_item,manifest_revision=excluded.manifest_revision,\n                           items=excluded.items,original=excluded.original,cursor_index=excluded.cursor_index,\n                           repeat_mode=excluded.repeat_mode,playlist_station=excluded.playlist_station,\n                           listening_station=excluded.listening_station,\n                           playlist_listens=excluded.playlist_listens,updated_at=clock_timestamp(),\n                           position_ms=CASE WHEN q.lease_id=excluded.lease_id THEN q.position_ms END,\n                           finished=(q.lease_id=excluded.lease_id AND q.finished)\n                           WHERE q.sequence<excluded.sequence AND NOT q.synchronized",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "UuidArray",
+        "Int4Array",
+        "Int4",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "758b8ae807c5eb7a7b654eff5120e61feefdf56d30bd8f508680355d49ac64ba"
+}

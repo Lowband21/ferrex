@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ferrex.libraries WHERE id=$1 AND enabled AND library_type='mixed_video'\n               AND anime_lookup IN ('review_artwork','automatic_artwork') FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "bf8556569c1a6c0a66bd867301653bece97d1e2f50f0f2494c7b5272029271da"
+}

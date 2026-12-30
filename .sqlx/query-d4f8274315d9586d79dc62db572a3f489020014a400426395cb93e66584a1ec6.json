@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner_id, revision AS \"revision!\", name AS \"name!\", rule,visibility AS \"visibility!\",shared_progress AS \"shared_progress!\",record_listens AS \"record_listens!\", station AS \"station!\"\n                       FROM ferrex.readable_playlists($3,$1)\n                      WHERE id=$2 AND ($4 OR (visibility='private' AND record_listens))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "visibility!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "shared_progress!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "record_listens!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "station!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d4f8274315d9586d79dc62db572a3f489020014a400426395cb93e66584a1ec6"
+}

@@ -52,7 +52,7 @@ impl SharingRepository {
         .await?)
     }
 
-    fn settings(
+    pub(super) fn settings(
         &self,
         visibility: &str,
         revision: i64,
@@ -62,6 +62,8 @@ impl SharingRepository {
         let visibility = self::visibility(visibility)?;
         let can_share_with_users = is_owner && self.can_share;
         Ok(SharingSettings {
+            record_listens: None,
+            music_assistant: None,
             channel_progress: None,
             visibility,
             revision: revision.try_into().map_err(|_| missing())?,
@@ -79,7 +81,7 @@ impl SharingRepository {
 
     /// Called after the owner's row is locked. Validate the entire selection
     /// before replacing any grants. A failed request never partially applies.
-    async fn validate(
+    pub(super) async fn validate(
         &self,
         connection: &mut PgConnection,
         revision: i64,
@@ -140,6 +142,12 @@ impl SharingRepository {
         if request.channel_progress.is_some() {
             return Err(MediaError::InvalidMedia(
                 "Only channels have a saved place".into(),
+            ));
+        }
+        if request.record_listens.is_some() || request.music_assistant.is_some()
+        {
+            return Err(MediaError::InvalidMedia(
+                "Only playlists accept listening preferences".into(),
             ));
         }
         let mut tx = self.pool.begin().await?;
@@ -205,6 +213,12 @@ impl SharingRepository {
         request: SetVisibilityRequest,
     ) -> Result<SharingSettings> {
         use super::channels::publication;
+        if request.record_listens.is_some() || request.music_assistant.is_some()
+        {
+            return Err(MediaError::InvalidMedia(
+                "Only playlists accept listening preferences".into(),
+            ));
+        }
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query!(
             "SELECT sharing_revision,visibility,shared_progress,document,viewer_template FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE",

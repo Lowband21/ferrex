@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_artwork a WHERE library_id=$1 AND item_id=$2\n                AND NOT pinned AND provenance='tmdb:catalog' AND NOT EXISTS(\n                    SELECT FROM ferrex.catalog_description_images c\n                     WHERE c.library_id=$1 AND c.item_id=$2 AND c.slot=a.slot)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "be78b91db9bc0e33fae0aa1f02056cd307a831499ad2a6524e127bed8ed2b656"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_audio_arrivals WHERE library_id=$1 AND asset_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb337d7b6d75ea882a8bd8da96c861b4063ddf7d7f51a2f585d24c3002dd4a95"
+}

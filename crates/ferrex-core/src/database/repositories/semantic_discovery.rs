@@ -758,14 +758,14 @@ impl SemanticDiscoveryRepository {
             SELECT id AS "id!",library_id AS "library_id!",kind AS "kind!",tmdb_id,title AS "title!",year,summary,runtime_minutes,genres AS "genres!",watched AS "watched!" FROM (
                 SELECT mr.id,mr.library_id,'movie'::text AS kind,mr.tmdb_id,COALESCE(mm.title,mr.title) AS title,EXTRACT(YEAR FROM mm.release_date)::int AS year,mm.overview AS summary,mm.runtime AS runtime_minutes,
                     ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id ORDER BY name) AS genres,
-                    ($4 AND (EXISTS(SELECT 1 FROM user_watch_progress w WHERE w.user_id=$5 AND w.media_uuid=mr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$5 AND w.media_uuid=mr.id))) AS watched
+                    ($4 AND (EXISTS(SELECT 1 FROM user_watch_progress w WHERE w.user_id=$5 AND w.media_uuid=mr.id AND w.position>0) OR EXISTS(SELECT 1 FROM ferrex.completed_watch_titles w WHERE w.user_id=$5 AND w.media_uuid=mr.id))) AS watched
                 FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
                 LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
                 WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL
                 UNION ALL
                 SELECT sr.id,sr.library_id,'series',sr.tmdb_id,COALESCE(sm.name,sr.title),EXTRACT(YEAR FROM sm.first_air_date)::int,sm.overview,NULL::int,
                     ARRAY(SELECT name FROM series_genres WHERE series_id=sr.id ORDER BY name),
-                    ($4 AND (EXISTS(SELECT 1 FROM user_watch_progress w JOIN episode_references er ON er.id=w.media_uuid WHERE w.user_id=$5 AND er.series_id=sr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$5 AND (w.media_uuid=sr.id OR EXISTS(SELECT 1 FROM episode_references er WHERE er.id=w.media_uuid AND er.series_id=sr.id)))))
+                    ($4 AND (EXISTS(SELECT 1 FROM user_watch_progress w JOIN episode_references er ON er.id=w.media_uuid WHERE w.user_id=$5 AND er.series_id=sr.id AND w.position>0) OR EXISTS(SELECT 1 FROM ferrex.completed_watch_titles w WHERE w.user_id=$5 AND (w.media_uuid=sr.id OR EXISTS(SELECT 1 FROM episode_references er WHERE er.id=w.media_uuid AND er.series_id=sr.id)))))
                 FROM series sr LEFT JOIN series_metadata sm ON sm.series_id=sr.id
                 WHERE sr.library_id=ANY($1) AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=sr.library_id WHERE er.series_id=sr.id AND mf.is_available AND mf.tombstoned_at IS NULL)
             ) corpus WHERE ($2::text IS NULL OR (kind,id)>($2,$3::uuid)) ORDER BY kind,id LIMIT 256
@@ -961,14 +961,14 @@ impl SemanticDiscoveryRepository {
             SELECT id AS "id!",library_id AS "library_id!",kind AS "kind!",tmdb_id,title AS "title!",year,summary,runtime_minutes,genres AS "genres!",watched AS "watched!" FROM (
                 SELECT mr.id,mr.library_id,'movie'::text AS kind,mr.tmdb_id,COALESCE(mm.title,mr.title) AS title,EXTRACT(YEAR FROM mm.release_date)::int AS year,mm.overview AS summary,mm.runtime AS runtime_minutes,
                     ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id ORDER BY name) AS genres,
-                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w WHERE w.user_id=$4 AND w.media_uuid=mr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$4 AND w.media_uuid=mr.id))) AS watched
+                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w WHERE w.user_id=$4 AND w.media_uuid=mr.id AND w.position>0) OR EXISTS(SELECT 1 FROM ferrex.completed_watch_titles w WHERE w.user_id=$4 AND w.media_uuid=mr.id))) AS watched
                 FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
                 LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
                 WHERE mr.library_id=ANY($1) AND mr.id=ANY($2) AND mf.is_available AND mf.tombstoned_at IS NULL
                 UNION ALL
                 SELECT sr.id,sr.library_id,'series',sr.tmdb_id,COALESCE(sm.name,sr.title),EXTRACT(YEAR FROM sm.first_air_date)::int,sm.overview,NULL::int,
                     ARRAY(SELECT name FROM series_genres WHERE series_id=sr.id ORDER BY name),
-                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w JOIN episode_references er ON er.id=w.media_uuid WHERE w.user_id=$4 AND er.series_id=sr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$4 AND (w.media_uuid=sr.id OR EXISTS(SELECT 1 FROM episode_references er WHERE er.id=w.media_uuid AND er.series_id=sr.id)))))
+                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w JOIN episode_references er ON er.id=w.media_uuid WHERE w.user_id=$4 AND er.series_id=sr.id AND w.position>0) OR EXISTS(SELECT 1 FROM ferrex.completed_watch_titles w WHERE w.user_id=$4 AND (w.media_uuid=sr.id OR EXISTS(SELECT 1 FROM episode_references er WHERE er.id=w.media_uuid AND er.series_id=sr.id)))))
                 FROM series sr LEFT JOIN series_metadata sm ON sm.series_id=sr.id
                 WHERE sr.library_id=ANY($1) AND sr.id=ANY($2) AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=sr.library_id WHERE er.series_id=sr.id AND mf.is_available AND mf.tombstoned_at IS NULL)
             ) selected

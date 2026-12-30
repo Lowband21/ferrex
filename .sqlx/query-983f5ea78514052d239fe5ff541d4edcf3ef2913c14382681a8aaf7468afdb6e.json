@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_index_watch_sequence SET sequence=sequence+1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "983f5ea78514052d239fe5ff541d4edcf3ef2913c14382681a8aaf7468afdb6e"
+}

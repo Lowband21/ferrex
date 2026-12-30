@@ -367,3 +367,276 @@ pub(crate) fn enter_party(
     state.remote.party.page = Page::People;
     task
 }
+
+/// Drive the desktop picker to the actual websocket boundary. Hold the
+/// renderer back so no decoder or handoff traffic can mask a stray command.
+#[tokio::test]
+async fn playlist_selection_and_next_require_a_current_confirmation() {
+    let (mut state, _server) =
+        Box::pin(fixture_transport(|_| {}, vec![])).await;
+    let (boot, room, channel, occurrence, entry) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let mut snapshot = PartySnapshot {
+        room,
+        code: None,
+        shared: true,
+        waiting: false,
+        revision: 3,
+        sequence: 6,
+        programme: Some(PartyProgramme {
+            occurrence: Some(occurrence),
+            channel: Some(Text::new("Mix").unwrap()),
+            queue_revision: 1,
+            queue: vec![],
+            blocked: false,
+            live: Some(ChannelLink {
+                channel,
+                previous: true,
+                next: true,
+                next_turn: false,
+                playlist: Some(PlaylistLink {
+                    personal_queue: false,
+                    library: Uuid::new_v4(),
+                    entry: Uuid::new_v4(),
+                    rendition: Uuid::new_v4(),
+                    individual: false,
+                    record_listens: true,
+                }),
+            }),
+        }),
+        media: Some(PartyMedia {
+            item: Uuid::new_v4(),
+            file: Uuid::new_v4(),
+            episode: false,
+            title: Text::new("Opening").unwrap(),
+            duration_us: None,
+        }),
+        timeline: PlaybackTimeline {
+            clock_id: boot,
+            anchor_us: 0,
+            position_us: 0,
+            rate_ppm: 0,
+        },
+        members: [true, false]
+            .into_iter()
+            .map(|host| PartyMember {
+                id: Uuid::new_v4(),
+                host,
+                yours: !host,
+                can_host: false,
+                name: Text::new("Listener").unwrap(),
+                platform: Text::new("Desktop").unwrap(),
+                health: PartyHealth::Ready,
+            })
+            .collect(),
+    };
+    state.remote.linked = true;
+    let client = &mut state.remote.party.client;
+    // A channel-only welcome must not authorize a playlist payload.
+    client.step(
+        PartyInput::Welcome {
+            boot,
+            version: Some(CHANNEL_VERSION),
+        },
+        0,
+    );
+    let incompatible = client.step(
+        PartyInput::Request {
+            request: PartyRequest::WatchChannel {
+                channel,
+                alone: false,
+            },
+        },
+        1,
+    );
+    let ClientFrame::Intent { id: request, .. } = incompatible.outgoing[0]
+    else {
+        panic!()
+    };
+    let discarded = client.step(
+        PartyInput::Received {
+            event: PartyEvent::Joined {
+                request,
+                snapshot: snapshot.clone(),
+            },
+        },
+        2,
+    );
+    assert!(discarded.view.current.is_none());
+    let client = &mut state.remote.party.client;
+    *client = PartyClient::new(Uuid::new_v4());
+    client.step(
+        PartyInput::Welcome {
+            boot,
+            version: Some(LISTENING_VERSION),
+        },
+        0,
+    );
+    let admission = client.step(
+        PartyInput::Request {
+            request: PartyRequest::WatchChannel {
+                channel,
+                alone: false,
+            },
+        },
+        1,
+    );
+    let ClientFrame::Intent { id: request, .. } = admission.outgoing[0] else {
+        panic!()
+    };
+    client.step(
+        PartyInput::Received {
+            event: PartyEvent::Joined {
+                request,
+                snapshot: snapshot.clone(),
+            },
+        },
+        2,
+    );
+    assert!(listening_here(&state, channel));
+    let frames = crate::remote::test_protocol_frames(&state);
+    let mut messages = frames.lock().await;
+    while messages.try_recv().is_ok() {}
+    drop(update(&mut state, Input::ChannelStep(LiveNavigation::Next)));
+    fn prompt(state: &State) -> Uuid {
+        let Some(Confirm::Playlist { id, .. }) = &state.remote.party.confirm
+        else {
+            panic!("no track prompt")
+        };
+        *id
+    }
+    let cancelled = prompt(&state);
+    drop(update(&mut state, Input::Back));
+    drop(update(&mut state, Input::ConfirmTrack(cancelled)));
+    assert!(messages.try_recv().is_err());
+    let catalog = PartyCatalog::Playlist {
+        channel,
+        occurrence,
+    };
+    drop(update(&mut state, Input::Catalog(catalog.clone(), 0)));
+    let ClientFrame::Intent {
+        id: request,
+        intent:
+            Intent::Party {
+                request: PartyRequest::Find { .. },
+            },
+        ..
+    } = messages.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    let choice = PartyResult {
+        choice: PartyChoice::Queued { entry },
+        title: Text::new("Second").unwrap(),
+    };
+    let page = PartyPage {
+        catalog,
+        offset: 0,
+        more: false,
+        results: vec![choice.clone()],
+    };
+    drop(receive(&mut state, PartyEvent::Results { request, page }));
+    drop(update(&mut state, Input::Select(choice.clone())));
+    assert!(matches!(
+        &state.remote.party.confirm,
+        Some(Confirm::Playlist {
+            request: PartyRequest::PlaylistPick { .. },
+            ..
+        })
+    ));
+    drop(update(
+        &mut state,
+        Input::ChannelStep(LiveNavigation::Previous),
+    ));
+    assert!(matches!(
+        &state.remote.party.confirm,
+        Some(Confirm::Playlist {
+            request: PartyRequest::PlaylistPick { .. },
+            ..
+        })
+    ));
+    let stale = prompt(&state);
+    snapshot.revision += 1;
+    snapshot.sequence += 1;
+    drop(receive(&mut state, PartyEvent::Changed { snapshot }));
+    drop(update(&mut state, Input::ConfirmTrack(stale)));
+    assert!(messages.try_recv().is_err());
+    drop(update(&mut state, Input::Select(choice)));
+    let selected = prompt(&state);
+    drop(update(&mut state, Input::ConfirmTrack(stale)));
+    drop(update(&mut state, Input::ConfirmTrack(cancelled)));
+    drop(update(&mut state, Input::Confirm));
+    assert!(messages.try_recv().is_err());
+    assert_eq!(prompt(&state), selected);
+    drop(update(&mut state, Input::ConfirmTrack(selected)));
+    let ClientFrame::Intent {
+        intent: Intent::Party { request },
+        ..
+    } = messages.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        request,
+        PartyRequest::PlaylistPick {
+            room,
+            occurrence,
+            revision: 4,
+            entry
+        }
+    );
+    drop(update(&mut state, Input::ConfirmTrack(selected)));
+    assert!(messages.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn playlist_slow_device_action_cancels_only_the_selected_request() {
+    let (mut state, _server) =
+        Box::pin(fixture_transport(|_| {}, vec![])).await;
+    state.remote.party.client = PartyClient::new(Uuid::new_v4());
+    let station = Uuid::new_v4();
+    let mut last = None;
+    for _ in 0..2 {
+        let ticket = Uuid::new_v4();
+        state.remote.party.starting_queue = Some((station, false, ticket));
+        drop(request(
+            &mut state,
+            PartyRequest::PlayQueue {
+                station,
+                position_us: 600_000,
+                playing: false,
+            },
+        ));
+        assert!(view(&state).joining);
+        assert_eq!(pending_listener(&state).unwrap().0, ticket);
+        assert_eq!(super::view::panel_title(&state), "Group listening");
+        if let Some(old) = last {
+            drop(update(&mut state, Input::CancelChannel(old)));
+            assert!(view(&state).joining);
+            assert_eq!(pending_listener(&state).unwrap().0, ticket);
+        }
+        drop(update(&mut state, Input::CancelChannel(ticket)));
+        assert!(!view(&state).joining && pending_listener(&state).is_none());
+        assert!(state.remote.party.notice.is_none());
+        last = Some(ticket);
+    }
+    drop(welcome(&mut state, Uuid::new_v4(), Some(LISTENING_VERSION)));
+    let frames = crate::remote::test_protocol_frames(&state);
+    let mut messages = frames.lock().await;
+    while let Ok(frame) = messages.try_recv() {
+        assert!(!matches!(
+            frame,
+            ClientFrame::Intent {
+                intent: Intent::Party {
+                    request: PartyRequest::PlayQueue { .. }
+                },
+                ..
+            }
+        ));
+    }
+}

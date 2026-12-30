@@ -94,10 +94,8 @@ fn explain(film: bool, result: &LocalCorrection) -> Option<String> {
         }
     }
     let series = result.series_key.as_deref()?.strip_prefix("anidb:anime:")?;
-    let part = result
-        .episode_key
-        .as_deref()?
-        .strip_prefix("anidb:episode:")?;
+    let value = result.catalog_match?.reference();
+    let part = value.strip_prefix("anidb:episode:")?;
     let advice = if same {
         "Compare the local title and order. Approval keeps the local proposal."
     } else {

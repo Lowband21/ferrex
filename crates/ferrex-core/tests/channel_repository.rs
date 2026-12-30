@@ -1162,6 +1162,8 @@ async fn collection_dynamic_watch_changes_and_foreign_owner_are_fenced(
         .set_collection(
             source.0,
             ferrex_core::api::types::sharing::SetVisibilityRequest {
+                record_listens: None,
+                music_assistant: None,
                 channel_progress: None,
                 expected_revision: settings.revision,
                 visibility:
@@ -2364,6 +2366,8 @@ async fn published_channels_isolate_playback_and_revoke_access_including_replays
     };
     let set =
         |visibility, expected_revision, shared_user_ids| SetVisibilityRequest {
+            record_listens: None,
+            music_assistant: None,
             channel_progress: None,
             visibility,
             expected_revision,
@@ -2538,6 +2542,8 @@ async fn group_position_and_individual_device_authority_do_not_leak_across_modes
     );
     let set = |visibility, expected_revision, channel_progress| {
         SetVisibilityRequest {
+            record_listens: None,
+            music_assistant: None,
             channel_progress,
             visibility,
             expected_revision,

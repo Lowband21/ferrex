@@ -185,6 +185,41 @@ impl PostgresCatalogRepository {
                 }
             }
         }
+        // Read at most one verified show description for each parent.
+        // Avoid repeating the cast and series plot on every episode.
+        if summaries.values().any(|s| s.notes.anime.is_some()) {
+            let cards=sqlx::query!(
+                r#"SELECT i.id,card.details AS "details!" FROM ferrex.catalog_items i
+                    JOIN LATERAL (
+                         SELECT r.correction->'catalog_details' AS details
+                           FROM ferrex.catalog_placements p JOIN ferrex.catalog_review_sources r
+                             ON r.library_id=p.library_id AND r.item_id=p.child_id
+                          WHERE p.library_id=i.library_id AND p.parent_id=i.id AND p.local_sort IS NOT NULL
+                            AND r.correction#>>'{catalog_match,source}'='tmdb_episode'
+                            AND jsonb_typeof(r.correction->'catalog_details')='object'
+                          ORDER BY p.scheme,p.position,p.child_id LIMIT 1
+                    ) card ON true
+                  WHERE i.library_id=$1 AND i.id=ANY($2) AND i.kind='tv.series'"#,
+                library.0,&ids
+            ).fetch_all(&mut *tx).await?;
+            for card in cards {
+                let data: VideoDescription =
+                    serde_json::from_value(card.details)?;
+                if let Some(show) = summaries
+                    .get_mut(&card.id)
+                    .and_then(|s| s.notes.anime.as_mut())
+                {
+                    show.synopsis = data.overview;
+                    merge(&mut show.cast, data.cast, 48);
+                    if let Some(premiere) = data.premiered {
+                        show.released = Some(premiere);
+                        show.year =
+                            u16::try_from(chrono::Datelike::year(&premiere))
+                                .ok();
+                    }
+                }
+            }
+        }
         for (id, summary) in summaries {
             let target = ItemRef {
                 library,

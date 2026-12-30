@@ -1,5 +1,8 @@
 //! Library-qualified playlist editing and validated page continuations.
 use super::*;
+use ferrex_api_types::api::types::sharing::{
+    ChannelProgress, SharingVisibility,
+};
 
 /// A saved search over playable titles. Dynamic lists reevaluate at open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +34,37 @@ pub struct CatalogPlaylist {
     pub rule: Option<CatalogRule>,
     /// Imported lists are managed by the scanner.
     pub imported: bool,
+    /// None for imported lists, legacy servers and mixed video.
+    pub access: Option<CatalogPlaylistAccess>,
+}
+
+/// The same audience and group controls as a channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogPlaylistAccess {
+    /// Only the author may edit the order or publication.
+    pub owner: bool,
+    /// Private, shared with selected accounts, or public on this server.
+    pub visibility: String,
+    /// Shared controls and saved place, or a single presenter.
+    pub shared_progress: bool,
+    /// Whether playback contributes to each listener's library.
+    pub record_listens: bool,
+    /// Smart orders are evaluated for the publisher.
+    pub smart: bool,
+    /// Channel identity used to join a group without a code.
+    pub station: String,
+}
+
+impl CatalogPlaylist {
+    /// Recipients and scanner imports are read-only.
+    pub fn editable(&self) -> bool {
+        !self.imported && self.access.as_ref().is_none_or(|a| a.owner)
+    }
+
+    /// Owner playlists, including private ones, support synchronized playback.
+    pub fn supports_group(&self) -> bool {
+        self.access.is_some()
+    }
 }
 
 /// A row can occur more than once, with its own persistent identifier.
@@ -118,7 +152,7 @@ impl CatalogSession {
     ) -> Result<CatalogCall, Refusal> {
         let library = LibraryId(id(library)?);
         let key = |list: CatalogPlaylist, edit: bool| {
-            if id(&list.library)? != library.0 || edit && list.imported {
+            if id(&list.library)? != library.0 || edit && !list.editable() {
                 return Err(Refusal::Invalid);
             }
             Ok(PlaylistKey {
@@ -216,6 +250,15 @@ impl CatalogCall {
                 !row.key.id.is_nil()
                     && row.key.revision > 0
                     && keys.insert(row.key.id)
+                    && row.access.as_ref().is_none_or(|a| {
+                        self.family == Some(LibraryFamily::Music)
+                            && !row.imported
+                            && !a.station.is_nil()
+                            && (!a.is_owner || a.smart == row.rule.is_some())
+                            && (a.is_owner
+                                || (a.visibility != SharingVisibility::Private
+                                    && row.rule.is_none()))
+                    })
                     && !row.name.trim().is_empty()
                     && row.name.len() <= 256
                     && !row.name.chars().any(char::is_control)
@@ -334,6 +377,15 @@ impl CatalogCall {
                         revision: p.key.revision,
                         name: p.name,
                         imported: p.imported,
+                        access: p.access.map(|a| CatalogPlaylistAccess {
+                            owner: a.is_owner,
+                            visibility: a.visibility.as_str().into(),
+                            shared_progress: a.progress
+                                == ChannelProgress::Shared,
+                            record_listens: a.record_listens,
+                            smart: a.smart,
+                            station: a.station.to_string(),
+                        }),
                         rule: p.rule.map(|r| CatalogRule {
                             view: r.filter.view,
                             query: r.filter.query,
@@ -354,5 +406,62 @@ impl CatalogCall {
             },
             next,
         ))
+    }
+}
+
+impl CatalogLineup {
+    /// Pin the listening policy on the private copy before adding the
+    /// first occurrence. Edits, preloads and linked video switches inherit it.
+    pub fn from_playlist(
+        &mut self,
+        list: &CatalogPlaylist,
+    ) -> Result<(), Refusal> {
+        if !self.rows.is_empty() {
+            return Err(Refusal::Invalid);
+        }
+        self.publication = if let Some(access) = list
+            .access
+            .as_ref()
+            .filter(|a| a.visibility != "private" || !a.record_listens)
+        {
+            Some(PersonalPlaylist {
+                station: id(&access.station)?,
+                record_listens: access.record_listens,
+            })
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    /// Captured by a preload so a newer queue cannot change its policy.
+    pub fn publication(&self) -> Option<PersonalPlaylist> {
+        self.publication
+    }
+}
+
+impl CatalogCall {
+    /// Scope an ordinary Music request to an authorized personal queue.
+    /// This includes spectrum and audio-only requests.
+    pub fn for_playlist(
+        mut self,
+        publication: Option<PersonalPlaylist>,
+    ) -> Result<Self, Refusal> {
+        let Some(playlist) = publication else {
+            return Ok(self);
+        };
+        let Subject::Open(request, ItemKind::Recording) = self.subject else {
+            return Err(Refusal::Invalid);
+        };
+        if self.family != Some(LibraryFamily::Music)
+            || playlist.station.is_nil()
+        {
+            return Err(Refusal::Unsupported);
+        }
+        self.subject = Subject::Personal(
+            PersonalOpen { playlist, request },
+            ItemKind::Recording,
+        );
+        Ok(self)
     }
 }

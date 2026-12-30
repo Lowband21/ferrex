@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_audio_arrivals AS m(library_id,asset_id,candidate)\n                VALUES($1,$2,$3) ON CONFLICT(library_id,asset_id) DO UPDATE SET\n                candidate=excluded.candidate,revision=m.revision+1,evidence_key=NULL,preview=NULL,decision=NULL,decision_generation=NULL\n                WHERE m.candidate IS DISTINCT FROM excluded.candidate",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb67609484fb51953f180cab620c98d837b85423348a7b5bbac2d1a797f56ad2"
+}

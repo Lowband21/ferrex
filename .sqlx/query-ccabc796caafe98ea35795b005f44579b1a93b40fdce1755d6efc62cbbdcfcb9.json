@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_leases s SET playlist_station=p.station,playlist_listens=p.record_listens\n               FROM ferrex.readable_playlists($1,$2) p\n              WHERE s.id=$3 AND p.station=$4 AND p.record_listens=$5 AND p.owner_id IS NOT NULL\n                AND s.account_id=$1 AND s.library_id=$2 AND s.playlist_occurrence IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ccabc796caafe98ea35795b005f44579b1a93b40fdce1755d6efc62cbbdcfcb9"
+}

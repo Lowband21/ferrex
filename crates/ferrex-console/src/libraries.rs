@@ -6,6 +6,7 @@ use crate::{
     machine::scaled,
     meanwhile::{follow, merged},
 };
+use ferrex_api_types::api::types::catalog::AnimeLookup;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, mem};
 use uuid::Uuid;
@@ -30,6 +31,9 @@ pub struct Libraries {
     /// Additional choices advertised by the server at startup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presets: Vec<Kind>,
+    /// The server accepts per-library TMDB settings on a new Anime library.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anime_lookup: bool,
     /// The libraries, by name.
     pub all: Vec<Library>,
     /// The disks with their files.
@@ -52,6 +56,9 @@ pub struct Library {
     /// Anime matching on an existing film or series library, if offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anime: Option<bool>,
+    /// Only shown for an Anime library on servers offering this choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<AnimeLookup>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes, if it is.
@@ -221,6 +228,9 @@ pub struct Wanted {
     /// Anime matching on an existing film or series library, if offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anime: Option<bool>,
+    /// Only shown for an Anime library on servers offering this choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<AnimeLookup>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes.
@@ -261,6 +271,9 @@ pub struct Seen {
     /// Anime matching on an existing film or series library, if offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anime: Option<bool>,
+    /// Only shown for an Anime library on servers offering this choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<AnimeLookup>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes.
@@ -462,6 +475,7 @@ impl Library {
             on: self.on,
             watches: self.watches,
             anime: self.anime,
+            lookup: self.lookup,
             regular: self.regular,
             every_minutes: self.every_minutes,
         }
@@ -754,6 +768,8 @@ pub struct Draft {
     pub watches: bool,
     /// A present value lets the operator change this profile.
     pub anime: Option<bool>,
+    /// Only shown for an Anime library on servers offering this choice.
+    pub lookup: Option<AnimeLookup>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes, as somebody types it.
@@ -789,6 +805,12 @@ pub enum Edit {
     Watches(bool),
     /// Choose how to interpret new anime releases.
     Anime(bool),
+    /// Enable TMDB in Review for this Anime library.
+    Tmdb(bool),
+    /// Verify new Anime releases with TMDB during scans.
+    Verify(bool),
+    /// Fetch posters and backdrops for a verified title.
+    Artwork(bool),
     /// Whether it is looked through again and again.
     Regular(bool),
     /// How often, in minutes.
@@ -797,7 +819,47 @@ pub enum Edit {
     Now(bool),
 }
 
+/// A provider choice displayed in the normal library form.
+pub struct LookupControl {
+    /// Label beside the toggle.
+    pub name: &'static str,
+    /// What is shared with the provider when enabled.
+    pub help: &'static str,
+    /// Current value in this draft.
+    pub on: bool,
+    /// Apply a change through the same editor on both consoles.
+    pub edit: fn(bool) -> Edit,
+}
+
 impl Draft {
+    /// Available TMDB settings. Turning off lookups also hides the
+    /// scan and image options so they cannot be enabled in isolation.
+    pub fn lookup_controls(&self) -> Vec<LookupControl> {
+        let Some(choice) = self.lookup.filter(|_| self.kind == Kind::Anime)
+        else {
+            return Vec::new();
+        };
+        let mut options = vec![LookupControl {
+            name: "Use TMDB in Review",
+            help: "Check titles and episode orders with the server’s key from Settings → Metadata. A manual check sends the title or ID you choose.",
+            on: choice.enabled(),
+            edit: Edit::Tmdb,
+        }];
+        if choice.enabled() {
+            options.push(LookupControl{
+                name:"Match during scans",
+                help:"Send titles, years and IDs from this library to TMDB. Publish only a verified match. Other releases wait in Review.",
+                on:choice.automatic(),edit:Edit::Verify,
+            });
+            options.push(LookupControl{
+                name:"Download posters and backdrops",
+                help:"Request missing pictures from TMDB’s image service during lookups. Local and pinned pictures take priority.",
+                on:choice.artwork(),edit:Edit::Artwork,
+            });
+        }
+        options
+    }
+
     /// A new library.
     pub fn new() -> Self {
         let kind = Kind::Films;
@@ -807,6 +869,7 @@ impl Draft {
             on: true,
             watches: true,
             anime: None,
+            lookup: None,
             regular: true,
             every_minutes: 60,
         };
@@ -820,6 +883,12 @@ impl Draft {
             && all.is_some_and(|list| list.presets.contains(&Kind::Anime))
         {
             self.began.anime = Some(false);
+            if all.is_some_and(|list| list.anime_lookup) {
+                self.began.lookup = Some(AnimeLookup::Local);
+                if self.kind == Kind::Anime {
+                    self.lookup = self.began.lookup;
+                }
+            }
             if matches!(self.kind, Kind::Films | Kind::Series) {
                 self.anime = Some(false);
             }
@@ -858,6 +927,7 @@ impl Draft {
             on: began.on,
             watches: began.watches,
             anime: began.anime,
+            lookup: began.lookup,
             regular: began.regular,
             every_minutes: began.every_minutes.to_string(),
             now: true,
@@ -889,6 +959,7 @@ impl Draft {
             || self.on != was.on
             || self.watches != was.watches
             || self.anime != was.anime
+            || self.kind == Kind::Anime && self.lookup != was.lookup
             || self.regular != was.regular
             || self.every_minutes != was.every_minutes.to_string()
             || self.may_wait() && !self.now;
@@ -927,6 +998,11 @@ impl Draft {
         } else {
             follow(&mut self.anime, &was.anime, now.anime);
         }
+        if now.lookup.is_none() {
+            self.lookup = None;
+        } else {
+            follow(&mut self.lookup, &was.lookup, now.lookup);
+        }
         follow(&mut self.regular, &was.regular, now.regular);
         let mine = mem::take(&mut self.folders);
         self.folders = merged(mine, &was.folders, &now.folders);
@@ -948,6 +1024,11 @@ impl Draft {
             Edit::Kind(kind) => {
                 if self.id.is_none() {
                     self.kind = kind;
+                    self.lookup = if kind == Kind::Anime {
+                        self.lookup.or(self.began.lookup)
+                    } else {
+                        None
+                    };
                     self.anime = match kind {
                         Kind::Films | Kind::Series => {
                             self.anime.or(self.began.anime)
@@ -965,6 +1046,23 @@ impl Draft {
             Edit::On(on) => self.on = on,
             Edit::Watches(watches) => self.watches = watches,
             Edit::Anime(on) => self.anime = self.anime.map(|_| on),
+            Edit::Tmdb(on) => {
+                self.lookup = self.lookup.map(|v| match (on, v.enabled()) {
+                    (false, _) => AnimeLookup::Local,
+                    (true, false) => AnimeLookup::Review,
+                    _ => v,
+                })
+            }
+            Edit::Verify(on) => {
+                if let Some(v) = self.lookup.filter(|v| v.enabled()) {
+                    self.lookup = Some(AnimeLookup::tmdb(on, v.artwork()));
+                }
+            }
+            Edit::Artwork(on) => {
+                if let Some(v) = self.lookup.filter(|v| v.enabled()) {
+                    self.lookup = Some(AnimeLookup::tmdb(v.automatic(), on));
+                }
+            }
             Edit::Regular(regular) => self.regular = regular,
             Edit::Every(minutes) => self.every_minutes = minutes,
             Edit::Now(now) => self.now = now,
@@ -1044,6 +1142,7 @@ impl Draft {
             on: self.on,
             watches: self.watches,
             anime: self.anime.filter(|&on| self.id.is_some() || on),
+            lookup: self.lookup.filter(|_| self.kind == Kind::Anime),
             regular: self.regular,
             every_minutes,
             seen: self.id.map(|_| self.began.clone()),
@@ -1077,6 +1176,7 @@ mod tests {
             on: true,
             watches: true,
             anime: None,
+            lookup: None,
             regular: true,
             every_minutes: 60,
             folders: vec![Folder {
@@ -1189,6 +1289,48 @@ mod tests {
     }
 
     #[test]
+    fn catalog_review_lookup_is_an_explicit_choice_per_library() {
+        let mut shelves = Libraries {
+            presets: vec![Kind::Anime],
+            ..Default::default()
+        };
+        let mut older = Draft::new().presets(Some(&shelves));
+        older.edit(Edit::Kind(Kind::Anime));
+        older.edit(Edit::Verify(true));
+        assert!(older.lookup_controls().is_empty());
+        shelves.anime_lookup = true;
+        let mut form = Draft::new().presets(Some(&shelves));
+        assert!(form.lookup_controls().is_empty());
+        form.edit(Edit::Take("/animation".into()));
+        form.edit(Edit::Kind(Kind::Anime));
+        assert_eq!(form.lookup_controls().len(), 1);
+        form.edit(Edit::Verify(true));
+        assert_eq!(form.wanted().unwrap().lookup, Some(AnimeLookup::Local));
+        let open = form.lookup_controls()[0].edit;
+        form.edit(open(true));
+        assert_eq!(form.wanted().unwrap().lookup, Some(AnimeLookup::Review));
+        assert_eq!(form.lookup_controls().len(), 3);
+        form.edit(Edit::Artwork(true));
+        assert_eq!(
+            form.wanted().unwrap().lookup,
+            Some(AnimeLookup::ReviewArtwork)
+        );
+        form.edit(Edit::Verify(true));
+        assert_eq!(
+            form.wanted().unwrap().lookup,
+            Some(AnimeLookup::AutomaticArtwork)
+        );
+        form.edit(Edit::Tmdb(false));
+        form.edit(Edit::Tmdb(true));
+        assert_eq!(form.wanted().unwrap().lookup, Some(AnimeLookup::Review));
+        form.edit(Edit::Kind(Kind::Music));
+        assert!(form.lookup_controls().is_empty());
+        assert!(form.wanted().unwrap().lookup.is_none());
+        form.edit(Edit::Kind(Kind::Anime));
+        assert_eq!(form.wanted().unwrap().lookup, Some(AnimeLookup::Local));
+    }
+
+    #[test]
     fn a_disk_says_what_is_on_it() {
         let mut series = library();
         series.name = "Series".into();
@@ -1200,6 +1342,7 @@ mod tests {
         };
         let all = Libraries {
             presets: Vec::new(),
+            anime_lookup: false,
             all: vec![library(), series],
             disks: vec![disk],
         };
@@ -1220,6 +1363,7 @@ mod tests {
     fn a_form_goes_on_from_what_somebody_else_saved() {
         let mut all = Libraries {
             presets: Vec::new(),
+            anime_lookup: false,
             all: vec![library()],
             disks: Vec::new(),
         };
@@ -1242,6 +1386,7 @@ mod tests {
             on: true,
             watches: false,
             anime: None,
+            lookup: None,
             regular: true,
             every_minutes: 90,
             seen: Some(all.all[0].seen()),

@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** The service owns both the local decoder and permission checks while
  * the UI is minimized. Ranges are independently checked on the loader. */
 internal class SavedMusicSession(
-    context: Context, first: SavedInput, private val queue: List<String>, firstIndex: Int,
+    context: Context, first: SavedInput, private val queue: List<com.ferrex.connectivity.CatalogLocalStep>, firstIndex: Int,
 ) : DeviceMusic {
     val input = MutableStateFlow(first)
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
