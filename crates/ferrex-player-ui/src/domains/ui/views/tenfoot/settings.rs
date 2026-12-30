@@ -477,7 +477,8 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         let control =
             control.id(crate::common::input_focus::reveal_id(&action_key));
         if action.key == "back" {
-            content = content.push(ferrex_player_kit::credits::metadata(1.35 * scale));
+            content = content
+                .push(ferrex_player_kit::credits::metadata(1.35 * scale));
         }
         content = content.push(control);
     }

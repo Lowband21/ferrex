@@ -49,6 +49,11 @@ fn routes() -> Routes {
     Routes::new(Tools::new("ffmpeg", "ffprobe"))
 }
 
+/// One picture is made at a time in the whole process, and a request waits
+/// only half a second for its turn. Tests run side by side, so each one that
+/// decodes takes this first. Otherwise a loaded machine makes the other Busy.
+static DECODING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[test]
 fn chapters_follow_the_presentation_clock() {
     let rows = b"9.5009\n6.900\nbogus\n7.750\n9.500\n12.0\nNaN\ninf\n";
@@ -127,6 +132,7 @@ async fn pixel(routes: &Routes, path: &Path, image: Bytes) -> [u8; 3] {
 
 #[tokio::test]
 async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
+    let _turn = DECODING.lock().await;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("film.mkv");
@@ -193,6 +199,7 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
 // fallback. Use a short clip so this runs in the regular suite.
 #[tokio::test]
 async fn indexed_hevc_enters_a_new_sequence_without_full_preroll() {
+    let _turn = DECODING.lock().await;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     let part = dir.path().join("part.mkv");
