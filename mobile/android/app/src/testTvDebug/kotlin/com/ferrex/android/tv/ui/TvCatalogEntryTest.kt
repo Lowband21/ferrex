@@ -21,7 +21,6 @@ import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.navigation.RouteRestoreBinding
 import com.ferrex.android.navigation.RouteRestoreIdentity
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
-import com.ferrex.android.ui.home.PersonalLibraries
 import com.ferrex.android.ui.home.rememberPersonalLibraries
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.library.LibraryFreshness
@@ -69,7 +68,7 @@ class TvCatalogEntryTest {
             val route = RouteRestoreBinding(RouteRestoreIdentity(url, account, "login", host), "session", "scope", 7, setOf(library))
             var binding by mutableStateOf<LibraryIndexBinding?>(LibraryIndexBinding(route, 2, 3))
             val transport = OkHttpLibraryIndexTransport { captured -> LibraryIndexCredentials("tester") { binding == captured } }
-            var libraryState: PersonalLibraries? = null
+            var rendered: CatalogScreen? = null
             var privateFocus: TvFocusRestorer? = null
             val cacheScope = ServerCacheScope.from(url, account)
             // Use the Leanback window and layout clock from TvRowViewportTest.
@@ -124,9 +123,12 @@ class TvCatalogEntryTest {
                 activity.get().setContent(parent = composer) {
                     FerrexTheme {
                         val libraries = rememberPersonalLibraries(binding, transport) { fail("Unexpected re-verification") }
-                        val selected = libraries?.screen?.selected
+                        // The response can update the live state during the last
+                        // frame. Check the snapshot applied with these controls.
+                        val screen = libraries?.screen
+                        val selected = screen?.selected
                         val localFocus = remember(selected) { TvFocusRestorer("personal") }
-                        SideEffect { libraryState = libraries; privateFocus = localFocus }
+                        SideEffect { rendered = screen; privateFocus = localFocus }
                         // TvHomeScreen supplies a shared background over the entire Browse destination.
                         CompositionLocalProvider(LocalSelectedBackground provides true) {
                             TvLibraryGridScreen(
@@ -162,7 +164,7 @@ class TvCatalogEntryTest {
                     } while (System.nanoTime() < end)
                     error("The requested library state did not appear. Last focus ${focus.state.lastTarget("browse")}")
                 }
-                until { libraryState?.screen?.personalLibraries?.size == 1 }
+                until { rendered?.personalLibraries?.size == 1 }
                 assertEquals("library", focus.state.lastTarget("browse")?.item)
                 assertFalse(hasText(root, "Sort & filter"))
                 press(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -179,7 +181,7 @@ class TvCatalogEntryTest {
                 dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
                 until { !dialog.isShowing && hasText(root, "Lake") }
                 assertEquals("/api/v1/catalog/page", server.takeRequest().path)
-                assertEquals(library, libraryState?.screen?.selected?.id)
+                assertEquals(library, rendered?.selected?.id)
                 assertFalse(hasText(root, "Scan folders"))
                 assertFalse(hasText(root, "Sort & filter"))
                 press(KeyEvent.KEYCODE_DPAD_UP)
@@ -192,14 +194,14 @@ class TvCatalogEntryTest {
                 // Retire the old choice, actions and artwork immediately.
                 server.enqueue(MockResponse().setResponseCode(426))
                 binding = LibraryIndexBinding(route.copy(epoch = 8), 2, 3)
-                until { server.requestCount == 3 && libraryState?.screen?.busy == false }
+                until { server.requestCount == 3 && rendered?.busy == false }
                 assertFalse(hasText(root, "Lake"))
                 assertFalse(hasText(root, "Journeys"))
                 assertFalse(hasText(root, "Catalog"))
-                assertNull(libraryState?.screen?.selected)
+                assertNull(rendered?.selected)
                 binding = null
                 draw()
-                assertNull(libraryState)
+                assertNull(rendered)
                 assertEquals(0, activity.get().window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
             } finally {
                 // Dispose the grid and finish its posted frame work while the
