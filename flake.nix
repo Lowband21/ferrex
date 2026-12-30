@@ -114,13 +114,32 @@
               # nixpkgs skips `mpv --version` on macOS (it can hang without a window server).
               test -e "$out/lib/libmpv.2.dylib"
 
-              ffmpeg_license="$(${ffmpegLgpl.bin}/bin/ffmpeg -hide_banner -L 2>&1)"
-              printf '%s\n' "$ffmpeg_license" | grep -q 'GNU Lesser General Public'
-              ffmpeg_build="$(${ffmpegLgpl.bin}/bin/ffmpeg -hide_banner -buildconf 2>&1)"
-              if printf '%s\n' "$ffmpeg_build" | grep -Eq -- '--enable-(gpl|nonfree|version3)'; then
-                echo "Ferrex libmpv profile unexpectedly linked restricted FFmpeg options" >&2
-                exit 1
-              fi
+              # Check the FFmpeg libraries supplied to mpv directly. A
+              # headless Mac builder can kill the separate CLI at startup.
+              ${prev.python3}/bin/python3 - "${ffmpegLgpl.lib}/lib" <<'PY'
+              import ctypes
+              from pathlib import Path
+              import sys
+
+              def query(library, symbol):
+                  fn = getattr(library, symbol)
+                  fn.argtypes = []
+                  fn.restype = ctypes.c_char_p
+                  return fn()
+
+              forbidden = (b"--enable-gpl", b"--enable-nonfree", b"--enable-version3")
+              libraries = (
+                  "avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale"
+              )
+              for name in libraries:
+                  library = ctypes.CDLL(str(Path(sys.argv[1]) / f"lib{name}.dylib"))
+                  license_text = query(library, f"{name}_license")
+                  if license_text != b"LGPL version 2.1 or later":
+                      raise SystemExit(f"Unexpected license for lib{name} ({license_text!r})")
+                  config = query(library, f"{name}_configuration") or b""
+                  if not config.strip() or any(flag in config for flag in forbidden):
+                      raise SystemExit(f"Missing or restricted FFmpeg configuration for lib{name}")
+              PY
               echo "validated Ferrex LGPL-only mpv/FFmpeg profile (macOS)"
             '';
             passthru = (old.passthru or { }) // {
