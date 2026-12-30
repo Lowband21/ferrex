@@ -176,6 +176,8 @@ public struct BrowseCard: Hashable, Sendable, Identifiable {
     public let backdrop: BrowseImageKey?
     public let facts: BrowseCardFacts?
     public let watch: BrowseWatchCounts?
+    /// Populated only for titles joined to a prepared library order.
+    var libraryMetadata: LibraryCardMetadata?
 
     public init(key: String, title: String, subtitle: String, route: BrowseDetailRoute?,
                 poster: BrowseImageKey? = nil, backdrop: BrowseImageKey? = nil,

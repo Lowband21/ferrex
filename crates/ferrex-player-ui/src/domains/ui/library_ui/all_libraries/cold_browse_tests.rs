@@ -472,6 +472,7 @@ impl HttpFixture {
                         media_id: id,
                         library_id: Some(owner(media)),
                         summary: Some(MediaCardSummary {
+                            facts: Default::default(),
                             title: format!("Distinct summary {id}"),
                             year: Some(2026),
                             synopsis: Some(format!(
@@ -557,6 +558,7 @@ impl HttpFixture {
                                 members: selected.into_iter().skip(window.start as usize).take(window.limit as usize).map(|media| HomeRowMember {
                                     media_id: media.media_id(), library_id: owner(media),
                                     summary: (!omit_home_summaries.load(Ordering::SeqCst)).then(|| MediaCardSummary {
+                                        facts: Default::default(),
                                         title: match media {
                                             Media::Movie(movie) => movie.title.as_str(),
                                             Media::Series(series) => series.title.as_str(),
@@ -604,6 +606,7 @@ impl HttpFixture {
                         let observation = BrowseCollectionObservation { query_hash: ferrex_core::application::lab_selection::canonical_hash(&query).unwrap(), ordered_membership_hash: ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(), member_count: items.len(), authority: ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority { server_id: grant.server_id, policy_revision: grant.policy_revision, corpus_revision: grant.corpus_revision } };
                         let index = AllLibraryIndicesResponse {
                             sort_groups: vec![],
+                            sort_values: vec![],
                             schema_version: 1,
                             request_id: req.request_id,
                             stamp,

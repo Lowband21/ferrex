@@ -54,7 +54,7 @@ final class LiveLibraryIndexTests: XCTestCase {
     /// One library's index answer: `keys` of `kind` in `library`, in order.
     private func scoped(_ keys: [String], kind: String = "Movie", library: String = CorpusSession.movies,
                         requestID: String? = nil, policy: Int = 7, total: Int? = nil, other: (Int, Int) = (0, 0),
-                        groups: String = "[]", normalized query: String? = nil) -> NativeResponse {
+                        groups: String = "[]", sortValues: String = "[]", normalized query: String? = nil) -> NativeResponse {
         let items = keys.map { #"{"library_id":"\#(library)","media_id":{"\#(kind)":"\#($0)"}}"# }
         let positions = keys.indices.map(String.init).joined(separator: ",")
         let own = #"{"matched":\#(keys.count),"total":\#(total ?? keys.count)}"#
@@ -62,7 +62,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         let counts = kind == "Movie" ? #"{"movies":\#(own),"series":\#(rest)}"# : #"{"movies":\#(rest),"series":\#(own)}"#
         let partitions = kind == "Movie" ? #""movies":[\#(positions)],"series":[]"# : #""movies":[],"series":[\#(positions)]"#
         let body = #"{"status":"success","data":{"complete":true,"counts":\#(counts),"items":[\#(items.joined(separator: ","))],"#
-            + #"\#(partitions),"sort_groups":\#(groups),"normalized_query":\#(query ?? normalized(library, kind: kind.lowercased())),"#
+            + #"\#(partitions),"sort_groups":\#(groups),"sort_values":\#(sortValues),"normalized_query":\#(query ?? normalized(library, kind: kind.lowercased())),"#
             + #""observation":{"authority":{"corpus_revision":11,"policy_revision":\#(policy),"server_id":"\#(CorpusSession.server)"},"#
             + #""member_count":\#(keys.count),"ordered_membership_hash":"lab-v1:members","query_hash":"lab-v1:query"},"#
             + #""request_id":"\#(requestID ?? self.requestID)","schema_version":1,"#
@@ -171,11 +171,16 @@ final class LiveLibraryIndexTests: XCTestCase {
             + #""year_range":{"max":2020,"min":2010}},"#
             + #""search":{"fields":["title","overview"],"fuzzy":false,"text":"visitors"},"#
             + #""sort":{"order":"descending","primary":"rating","secondary":null}}"#
-        fixture.json.answer(indexPath, scoped([id(0x101)], total: 2, normalized: echoed))
+        fixture.json.answer(indexPath, scoped([id(0x101)], total: 2, sortValues: "[8750]", normalized: echoed))
         let response = await catalog.query(query, in: movies)
         let page = try XCTUnwrap(page(response.outcome))
         XCTAssertEqual(page.counts, LibraryIndexCounts(total: 2, matched: 1), "A narrowing query matches part of the library")
         XCTAssertEqual(page.cards.map(\.title), ["Arrival"])
+        let facts = try XCTUnwrap(page.cards.first?.libraryMetadata)
+        XCTAssertEqual(facts.caption(wide: false, genres: [])?.primary, "8.8/10")
+        let wide = try XCTUnwrap(facts.caption(wide: true, genres: ["Drama"]))
+        XCTAssertTrue(wide.primary.hasPrefix("8.8/10 · 1h 41m"), wide.primary)
+        XCTAssertTrue(wide.secondary.hasSuffix("Drama"))
         XCTAssertEqual(try json(body(fixture.json.requests.last)), try json(Data((#"{"schema_version":1,"#
             + #""request_id":"\#(requestID)","library_id":"\#(CorpusSession.movies)","filters":{"media_type":"movie","#
             + #""genres":["drama","science fiction"],"year_range":{"min":2010,"max":2020},"rating_range":null,"#

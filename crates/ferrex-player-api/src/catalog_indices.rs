@@ -391,6 +391,7 @@ mod tests {
                     let count = 20_000;
                     let response = AllLibraryIndicesResponse {
                         sort_groups: vec![],
+                        sort_values: vec![],
                         schema_version: 1,
                         request_id,
                         stamp: AllLibraryIndexStamp {
@@ -548,6 +549,7 @@ mod tests {
                         serde_json::from_slice(&body).unwrap();
                     let response = AllLibraryIndicesResponse {
                         sort_groups: vec![],
+                        sort_values: vec![],
                         schema_version: 1,
                         request_id: request.request_id,
                         stamp: AllLibraryIndexStamp {

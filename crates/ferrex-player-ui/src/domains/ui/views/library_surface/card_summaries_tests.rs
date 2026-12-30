@@ -116,6 +116,7 @@ fn response(flight: &Flight) -> CardSummaryResponse {
                     media_id: *id,
                     library_id: *library,
                     summary: Some(MediaCardSummary {
+                        facts: Default::default(),
                         title: format!("Title {id:?}"),
                         year: Some(2026),
                         synopsis: Some("Distinct Unicode synopsis 界".into()),
@@ -542,6 +543,7 @@ async fn collection_capability_completion_and_retry_admit_summaries_without_scro
                     media_id: *id,
                     library_id: Some(grant.permitted_library_ids[0]),
                     summary: Some(MediaCardSummary {
+                        facts: Default::default(),
                         title: format!("Summary {id}"),
                         year: Some(2026),
                         synopsis: Some("Visible summary".into()),

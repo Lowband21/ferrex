@@ -13,6 +13,7 @@ workspace = true
 # No transport, runtime, store or UniFFI: hosts pass response bytes in, and
 # ferrex-connect-ffi declares the projections for Swift and Kotlin.
 [dependencies]
+chrono.workspace = true
 ferrex-api-types.workspace = true
 regex.workspace = true
 unicode-normalization.workspace = true

@@ -988,7 +988,7 @@ pub(crate) fn card_http_fixture(
                 let stamp = ferrex_core::api::types::catalog_indices::AllLibraryIndexStamp { account_id:grant.account_id, server_id:grant.server_id, policy_revision:grant.policy_revision, corpus_revision:grant.corpus_revision, catalog_sequence:1, watch_sequence:1 };
                 let items: Vec<_> = request.media_ids.iter().enumerate().map(|(i, id)| ferrex_core::api::types::media_cards::ResolvedMediaCard {
                     media_id:*id, library_id: (i != 1).then_some(grant.permitted_library_ids[0]),
-                    summary:(i != 1).then(|| ferrex_core::api::types::media_cards::MediaCardSummary { title:"Server card title".into(), year:None, synopsis:Some("Bounded source synopsis 界".into()), poster_iid:None, backdrop_iid:None, theme_color: None, available_seasons: None, number_of_seasons: None, }),
+                    summary:(i != 1).then(|| ferrex_core::api::types::media_cards::MediaCardSummary { facts: Default::default(), title:"Server card title".into(), year:None, synopsis:Some("Bounded source synopsis 界".into()), poster_iid:None, backdrop_iid:None, theme_color: None, available_seasons: None, number_of_seasons: None, }),
                 }).collect();
                 serde_json::to_value(ferrex_core::api::types::media_cards::ResolveMediaCardsResponse { schema_version:1, request_id:request.request_id, stamp, items }).unwrap()
             } else {

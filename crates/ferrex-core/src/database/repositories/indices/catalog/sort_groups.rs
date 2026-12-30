@@ -1,5 +1,5 @@
-//! One pass over the filtered order. Only the occupied boundaries go on
-//! the wire. There is no per-card text formatting or second catalog read.
+//! One pass over the filtered order. Derive the broader cursor groups from
+//! the card scalars without formatting every card or reading the catalog twice.
 use crate::{
     api::types::{
         catalog_indices::CatalogSortGroup, filters::PARENTAL_RATINGS,
@@ -48,19 +48,23 @@ impl Unit {
                     .filter(|d| (1..=9999).contains(&d.year()))
                     .map_or(missing, |d| Self::Month(d.year(), d.month0()))
             }
-            ReleaseDate if (1..=9999).contains(&value) => Self::Year(value),
-            Rating if (0..=20).contains(&value) => Self::HalfStar(value),
+            ReleaseDate => DateTime::from_timestamp_millis(value)
+                .filter(|d| (1..=9999).contains(&d.year()))
+                .map_or(missing, |d| Self::Year(i64::from(d.year()))),
+            Rating if (0..=10_000).contains(&value) => {
+                Self::HalfStar(value / 500)
+            }
             Runtime if value > 0 => Self::Minutes((value / 15 * 15).min(240)),
             Popularity if value >= 0 => band(
                 &[
-                    (5, "<5"),
-                    (10, "5–10"),
-                    (20, "10–20"),
-                    (50, "20–50"),
-                    (100, "50–100"),
-                    (250, "100–250"),
-                    (500, "250–500"),
-                    (1000, "500–1k"),
+                    (5_000, "<5"),
+                    (10_000, "5–10"),
+                    (20_000, "10–20"),
+                    (50_000, "20–50"),
+                    (100_000, "50–100"),
+                    (250_000, "100–250"),
+                    (500_000, "250–500"),
+                    (1_000_000, "500–1k"),
                 ],
                 "1k+",
             ),
@@ -160,7 +164,14 @@ mod tests {
     fn filtered_descending_runs_keep_their_first_member_and_skip_gaps() {
         let groups = runs(
             ReleaseDate,
-            [Some(2026), Some(2026), Some(2010), None, None].into_iter(),
+            [
+                Some(1_767_225_600_000),
+                Some(1_767_312_000_000),
+                Some(1_262_304_000_000),
+                None,
+                None,
+            ]
+            .into_iter(),
         );
         assert_eq!(
             groups
@@ -190,11 +201,11 @@ mod tests {
             (DateAdded, 1_704_067_199_999, "Dec 2023"),
             (CreatedAt, 1_704_067_200_000, "Jan 2024"),
             (LastWatched, 1_704_067_200_000, "Jan 2024"),
-            (Rating, 15, "7.5–8.0"),
-            (Rating, 20, "10"),
+            (Rating, 7_852, "7.5–8.0"),
+            (Rating, 10_000, "10"),
             (Runtime, 89, "75–89 min"),
             (Runtime, 90, "90–104 min"),
-            (Popularity, 1000, "1k+"),
+            (Popularity, 1_234_567, "1k+"),
             (Bitrate, 5_000_000, "5–10 Mbps"),
             (FileSize, 9_999_999_999, "5–10 GB"),
             (FileSize, 10_000_000_000, "10–20 GB"),

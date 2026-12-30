@@ -201,6 +201,7 @@ pub(super) fn library_answer() -> AllLibraryIndicesResponse {
     };
     AllLibraryIndicesResponse {
         sort_groups: vec![],
+        sort_values: vec![],
         schema_version: ALL_LIBRARY_INDEX_VERSION,
         request_id: id(0xbef1),
         stamp,
@@ -314,6 +315,7 @@ fn fixtures() -> Vec<Fixture> {
     };
     let all_libraries = AllLibraryIndicesResponse {
         sort_groups: vec![],
+        sort_values: vec![],
         schema_version: ALL_LIBRARY_INDEX_VERSION,
         request_id: id(0xbeef),
         stamp: stamp.clone(),
@@ -338,6 +340,7 @@ fn fixtures() -> Vec<Fixture> {
     // A session that may read no library: no query and no observation.
     let no_library = AllLibraryIndicesResponse {
         sort_groups: vec![],
+        sort_values: vec![],
         schema_version: ALL_LIBRARY_INDEX_VERSION,
         request_id: id(0xbef0),
         stamp,

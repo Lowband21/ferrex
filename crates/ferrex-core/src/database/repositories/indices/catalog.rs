@@ -450,6 +450,20 @@ pub(super) async fn all_prepared_on(
         query.sort.primary,
         rows.iter().map(|e| e.sort_value),
     );
+    // Keep the title index as small as before. For other sorts send one
+    // scalar per position from the same authorized read. A day is sufficient
+    // for a caption, including for the account's watch history.
+    let sort_values = match query.sort.primary {
+        SortBy::Title => Vec::new(),
+        SortBy::DateAdded
+        | SortBy::CreatedAt
+        | SortBy::ReleaseDate
+        | SortBy::LastWatched => rows
+            .iter()
+            .map(|row| row.sort_value.map(|ms| ms.div_euclid(86_400_000)))
+            .collect(),
+        _ => rows.iter().map(|row| row.sort_value).collect(),
+    };
     let items: Vec<_> = rows.into_iter().map(Entry::item).collect();
     let mut movies = vec![];
     let mut series = vec![];
@@ -476,6 +490,7 @@ pub(super) async fn all_prepared_on(
     };
     Ok(AllLibraryIndicesResponse {
         sort_groups,
+        sort_values,
         schema_version: 1,
         request_id: request.request_id,
         stamp,
@@ -578,6 +593,13 @@ struct CardRow {
     theme_color: Option<String>,
     available_seasons: Option<i32>,
     number_of_seasons: Option<i32>,
+    runtime: Option<i64>,
+    rating: Option<f64>,
+    content_rating: Option<String>,
+    resolution: Option<i32>,
+    bitrate: Option<i64>,
+    file_size: Option<i64>,
+    genres: Vec<String>,
 }
 
 pub(super) async fn cards_prepared_on(
@@ -644,6 +666,18 @@ pub(super) async fn cards_prepared_on(
             number_of_seasons: row
                 .number_of_seasons
                 .and_then(|n| n.try_into().ok()),
+            facts: MediaCardFacts {
+                runtime_minutes: row.runtime.and_then(|v| v.try_into().ok()),
+                rating_tenths: row
+                    .rating
+                    .filter(|v| (0.0..=10.0).contains(v))
+                    .map(|v| (v * 10.0).round() as u8),
+                content_rating: row.content_rating,
+                resolution: row.resolution.and_then(|v| v.try_into().ok()),
+                bitrate: row.bitrate.and_then(|v| v.try_into().ok()),
+                file_size: row.file_size.and_then(|v| v.try_into().ok()),
+                genres: row.genres,
+            },
         });
         items.push(ResolvedMediaCard {
             media_id,

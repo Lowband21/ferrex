@@ -324,6 +324,7 @@ mod tests {
                             request.authority.permitted_library_ids[0],
                         ),
                         summary: Some(MediaCardSummary {
+                            facts: Default::default(),
                             title: "A Unicode title 東京".into(),
                             year: None,
                             synopsis: Some("界".repeat(200)),

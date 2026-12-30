@@ -206,6 +206,7 @@ struct BrowsePosterCard: View {
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
+        let caption = card.libraryMetadata?.caption(wide: false, genres: [])
         Button { open?() } label: {
             VStack(alignment: .leading, spacing: 6) {
                 BrowseArtwork(key: card.poster, images: images, symbol: square ? "music.note" : "film")
@@ -226,17 +227,21 @@ struct BrowsePosterCard: View {
                     .foregroundStyle(BrowsePalette.text)
                     .lineLimit(2...(type.isAccessibilitySize ? 4 : 2))
                     .multilineTextAlignment(.leading)
-                Text(card.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(BrowsePalette.muted)
-                    .lineLimit(1)
+                if card.libraryMetadata != nil {
+                    LibraryFactLine(value: caption?.primary ?? card.subtitle.replacingOccurrences(of: " • ", with: " · "))
+                } else {
+                    Text(card.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(BrowsePalette.muted)
+                        .lineLimit(1)
+                }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(open == nil)
         .opacity(open == nil ? 0.55 : 1)
-        .browseCardAccessibility(card, opens: open != nil)
+        .browseCardAccessibility(card, opens: open != nil, metadata: caption?.primary)
     }
 }
 
@@ -276,22 +281,31 @@ struct BrowseWideCard: View {
     }
 
     private var openButton: some View {
-        Button { open?() } label: {
+        let caption = card.libraryMetadata?.caption(wide: true, genres: card.facts?.genres ?? [])
+        return Button { open?() } label: {
             HStack(alignment: .top, spacing: 12) {
                 BrowseArtwork(key: card.poster, images: images)
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
                     .modifier(LibrarySweep(start: sweep))
                     .frame(width: min(artWidth, 168))
-                VStack(alignment: .leading, spacing: 4) {
+                let reading = caption == nil ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(LibraryReadingLayout(artHeight: min(artWidth, 168) * 1.5))
+                reading {
                     Text(card.title)
                         .font(.headline)
                         .foregroundStyle(BrowsePalette.text)
                         .lineLimit(2)
                         .modifier(LibrarySweep(start: sweep, underline: true))
-                    Text(card.facts?.line ?? card.subtitle)
+                    let original = Text(card.facts?.line ?? card.subtitle)
                         .font(.caption)
                         .foregroundStyle(BrowsePalette.muted)
                         .lineLimit(2)
+                    if let caption {
+                        original.hidden().accessibilityHidden(true)
+                        LibraryWideFacts(caption: caption)
+                    } else {
+                        original
+                    }
                     if let synopsis = card.facts?.synopsis {
                         Text(synopsis)
                             .font(.footnote)
@@ -318,15 +332,15 @@ struct BrowseWideCard: View {
         .buttonStyle(.plain)
         .disabled(open == nil)
         .opacity(open == nil ? 0.55 : 1)
-        .browseCardAccessibility(card, opens: open != nil)
+        .browseCardAccessibility(card, opens: open != nil, metadata: caption?.full)
     }
 }
 
 extension View {
     /// One VoiceOver element per card: its title, its detail line and badge,
     /// and whether it opens.
-    func browseCardAccessibility(_ card: BrowseCard, opens: Bool) -> some View {
-        let value = [card.subtitle, card.watch?.badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    func browseCardAccessibility(_ card: BrowseCard, opens: Bool, metadata: String? = nil) -> some View {
+        let value = [metadata ?? card.subtitle, card.watch?.badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         return accessibilityElement(children: .ignore)
             .accessibilityLabel(card.title)
             .accessibilityValue(value)

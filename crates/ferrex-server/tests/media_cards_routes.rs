@@ -465,6 +465,7 @@ async fn card_summaries_with_poster_scalars_preserve_scale_artwork_bounds_and_di
                     "theme_color",
                     "available_seasons",
                     "number_of_seasons",
+                    "facts",
                 ]
                 .into_iter()
                 .collect()
@@ -498,6 +499,23 @@ async fn card_summaries_with_poster_scalars_preserve_scale_artwork_bounds_and_di
     );
     assert_eq!(resolved.items[0].library_id, Some(LibraryId(series)));
     assert_eq!(resolved.items[1].library_id, Some(LibraryId(movies)));
+    let series_facts = &resolved.items[0].summary.as_ref().unwrap().facts;
+    assert_eq!(series_facts.runtime_minutes, None);
+    assert_eq!(series_facts.bitrate, None);
+    assert_eq!(series_facts.file_size, Some(12_797));
+    assert_eq!(series_facts.resolution, Some(1080));
+    assert_eq!(
+        resolved.items[1].summary.as_ref().unwrap().facts,
+        MediaCardFacts {
+            runtime_minutes: Some(1),
+            rating_tenths: Some(10),
+            content_rating: Some("PG".into()),
+            resolution: Some(1080),
+            bitrate: Some(1_001),
+            file_size: Some(10_001),
+            genres: vec!["Action".into()],
+        }
+    );
     assert_eq!(
         resolved.items[0].summary.as_ref().unwrap().title,
         "Catalogue 2797"

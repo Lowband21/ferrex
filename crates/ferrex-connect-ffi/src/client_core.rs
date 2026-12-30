@@ -19,6 +19,7 @@ use std::sync::Arc;
 use ferrex_client_core::{
     ResponseError,
     catalog_index::{
+        CatalogCardCaption, CatalogCardFacts, CatalogCardSort,
         CatalogFilterMode, CatalogIndex, CatalogIndexAnswerError,
         CatalogIndexCapabilities, CatalogIndexCount, CatalogIndexItem,
         CatalogIndexQuery, CatalogIndexRequest as Request,
@@ -154,6 +155,42 @@ pub fn decode_catalog_index_capabilities(
     body: Vec<u8>,
 ) -> Result<CatalogIndexCapabilities, ResponseError> {
     CatalogIndexCapabilities::decode(status, retry_after.as_deref(), &body)
+}
+
+#[uniffi::remote(Record)]
+pub struct CatalogCardSort {
+    pub field: CatalogSort,
+    pub value: Option<i64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CatalogCardFacts {
+    pub series: bool,
+    pub year: Option<i32>,
+    pub available_seasons: Option<u16>,
+    pub number_of_seasons: Option<u16>,
+    pub runtime_minutes: Option<u32>,
+    pub rating_tenths: Option<u8>,
+    pub content_rating: Option<String>,
+    pub resolution: Option<u32>,
+    pub file_size: Option<u64>,
+    pub bitrate: Option<u64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CatalogCardCaption {
+    pub primary: String,
+    pub technical: Option<String>,
+}
+
+/// Project the selected sort value and cached facts for a visible card.
+#[uniffi::export]
+pub fn catalog_card_caption(
+    sort: Option<CatalogCardSort>,
+    facts: CatalogCardFacts,
+    wide: bool,
+) -> CatalogCardCaption {
+    ferrex_client_core::catalog_index::catalog_card_caption(sort, facts, wide)
 }
 
 /// One group in a prepared order, identified by its first member.
@@ -317,6 +354,11 @@ impl CatalogIndexHandle {
     /// Read once with the order. Older servers have no boundaries.
     pub fn sort_groups(&self) -> Vec<CatalogSortGroup> {
         self.0.sort_groups().to_vec()
+    }
+
+    /// Optional card sort values for the same bounded window of admitted keys.
+    pub fn card_sorts(&self, offset: u32, limit: u32) -> Vec<CatalogCardSort> {
+        self.0.card_sorts(offset, limit)
     }
 
     /// Identity, stamp and totals for this order.

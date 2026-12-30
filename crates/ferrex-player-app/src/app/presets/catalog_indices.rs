@@ -51,6 +51,7 @@ pub(super) fn movie_choices(
                 library_id: movie.library_id,
                 media_id: MediaID::Movie(movie.id),
                 summary: Some(MediaCardSummary {
+                    facts: Default::default(),
                     title: movie.title.to_string(),
                     year: details
                         .release_date
@@ -158,6 +159,7 @@ fn index(
     };
     AllLibraryIndicesResponse {
         sort_groups: vec![],
+        sort_values: vec![],
         schema_version: 1,
         request_id: Uuid::new_v4(),
         stamp: AllLibraryIndexStamp {

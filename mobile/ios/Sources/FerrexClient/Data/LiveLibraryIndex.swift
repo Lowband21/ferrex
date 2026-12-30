@@ -375,14 +375,16 @@ enum LibraryIndexReading {
             return .unchecked(.failure(LiveLibraryIndex.mismatch))
         }
         var items: [CatalogIndexItem] = []
+        var sorts: [CatalogCardSort] = []
         items.reserveCapacity(Int(summary.total))
         while items.count < Int(summary.total) {
             let window = handle.window(offset: UInt32(items.count), limit: 256)
             guard !window.items.isEmpty else { break }
+            sorts += handle.cardSorts(offset: window.offset, limit: 256)
             items += window.items
         }
         let counts = target.kind == .movie ? summary.movies : summary.series
-        let outcome = join(items, target, counts: counts, cache: cache)
+        let outcome = join(items, target, counts: counts, cache: cache, sorts: sorts)
         guard case .success(var page) = outcome else { return .joined(outcome) }
         if !page.cards.isEmpty {
             page.groupIndex = LibraryGroupIndex(requestID: summary.requestId, field: target.query.sort,
@@ -421,7 +423,7 @@ enum LibraryIndexReading {
     /// movie cache that repeats an identity: a sync does not change that, so
     /// its positions are all shown as not cached.
     static func join(_ items: [CatalogIndexItem], _ target: IndexTarget, counts: CatalogIndexCount,
-                     cache: IndexCache) -> LibraryQueryOutcome {
+                     cache: IndexCache, sorts: [CatalogCardSort] = []) -> LibraryQueryOutcome {
         let cached: [BrowseCard?]
         var ambiguous = false
         switch cache {
@@ -444,7 +446,12 @@ enum LibraryIndexReading {
         var cards: [BrowseCard] = []
         if ambiguous || cached.contains(where: { $0 != nil }) {
             cards.reserveCapacity(items.count)
-            for (item, card) in zip(items, cached) { cards.append(card ?? IndexCards.uncached(item, target)) }
+            for (position, item) in items.enumerated() {
+                var card = cached[position] ?? IndexCards.uncached(item, target)
+                // Never let a missing reference move another title's value.
+                if sorts.count == items.count { card.libraryMetadata?.sort = sorts[position] }
+                cards.append(card)
+            }
         }
         return .success(LibraryQueryPage(query: target.query,
                                          counts: LibraryIndexCounts(total: Int(clamping: counts.total),
@@ -462,7 +469,7 @@ enum IndexCards {
         let details = value.details
         let year = year(details?.releaseDate)
         let runtime = positive(details?.runtime)
-        return BrowseCard(
+        var card = BrowseCard(
             key: "movie:\(library):\(id)", title: LibraryWire.text(value.titleSegmentArray) ?? "",
             subtitle: subtitle([year, runtime.map { "\($0) min" }], fallback: "Movie"),
             route: BrowseDetailRoute(kind: .movie, media: media, library: owner),
@@ -471,6 +478,14 @@ enum IndexCards {
             facts: BrowseCardFacts(year: year, runtimeMinutes: runtime,
                                    genres: details.map { info in info.genres.compactMap { clean($0.name) } } ?? [],
                                    synopsis: clean(details?.overview)))
+        let file = value.file
+        let video = file?.metadata
+        card.libraryMetadata = LibraryCardMetadata(facts: CatalogCardFacts(
+            series: false, year: year.flatMap(Int32.init), availableSeasons: nil, numberOfSeasons: nil,
+            runtimeMinutes: runtime.flatMap(UInt32.init(exactly:)), ratingTenths: score(details?.voteAverage),
+            contentRating: clean(details?.contentRating), resolution: video?.height,
+            fileSize: file?.size, bitrate: video?.bitrate))
+        return card
     }
 
     static func series(_ value: ferrex_media_SeriesReference) -> BrowseCard? {
@@ -479,7 +494,7 @@ enum IndexCards {
         let details = value.details
         let year = year(details?.firstAirDate)
         let episodes = positive(details?.availableEpisodes)
-        return BrowseCard(
+        var card = BrowseCard(
             key: "series:\(library):\(id)", title: LibraryWire.text(value.titleSegmentArray) ?? "",
             subtitle: subtitle([year, episodes.map { "\($0) episode(s)" }], fallback: "Series"),
             route: BrowseDetailRoute(kind: .series, media: media, library: owner),
@@ -488,6 +503,19 @@ enum IndexCards {
             facts: BrowseCardFacts(year: year,
                                    genres: details.map { info in info.genres.compactMap { clean($0.name) } } ?? [],
                                    synopsis: clean(details?.overview)))
+        card.libraryMetadata = LibraryCardMetadata(facts: CatalogCardFacts(
+            series: true, year: year.flatMap(Int32.init),
+            availableSeasons: details.flatMap { $0.availableSeasons > 0 ? $0.availableSeasons : nil },
+            numberOfSeasons: details?.numberOfSeasons, runtimeMinutes: nil,
+            ratingTenths: score(details?.voteAverage), contentRating: clean(details?.contentRating),
+            resolution: nil, fileSize: nil, bitrate: nil))
+        return card
+    }
+
+    // These cache scalars read as zero when the FlatBuffer omitted them.
+    private static func score(_ value: Float?) -> UInt8? {
+        guard let value, value > 0, value <= 10 else { return nil }
+        return UInt8((value * 10).rounded())
     }
 
     /// A position the cache does not hold for this library (Android's

@@ -20,6 +20,34 @@ pub struct ResolveMediaCardsRequest {
     pub expected: Option<AllLibraryIndexStamp>,
 }
 
+/// Extra facts for the visible card window only. Resolution is the stored
+/// height, file size is in bytes. For series these are the maximum height
+/// and the sum of the available episodes' sizes, as in the catalog order.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MediaCardFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_minutes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating_tenths: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_rating: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<u64>,
+    /// Up to two short names to fill remaining space in Wide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genres: Vec<String>,
+}
+
+impl MediaCardFacts {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Optional metadata is unknown when absent. This is never a partial `Media`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MediaCardSummary {
@@ -38,6 +66,8 @@ pub struct MediaCardSummary {
     /// Snapshot presence, including null, takes precedence over normalized data.
     #[serde(default)]
     pub number_of_seasons: Option<u16>,
+    #[serde(default, skip_serializing_if = "MediaCardFacts::is_empty")]
+    pub facts: MediaCardFacts,
 }
 
 impl MediaCardSummary {
@@ -48,6 +78,18 @@ impl MediaCardSummary {
             + self.title.capacity()
             + self.synopsis.as_ref().map_or(0, String::capacity)
             + self.theme_color.as_ref().map_or(0, String::capacity)
+            + self
+                .facts
+                .content_rating
+                .as_ref()
+                .map_or(0, String::capacity)
+            + self.facts.genres.capacity() * std::mem::size_of::<String>()
+            + self
+                .facts
+                .genres
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
     }
 }
 

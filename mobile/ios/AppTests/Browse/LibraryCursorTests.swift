@@ -2,9 +2,47 @@ import SwiftUI
 import UIKit
 import XCTest
 import FerrexDesign
+import FerrexConnectFfi
 @testable import FerrexClient
 
 final class LibraryCursorTests: XCTestCase {
+    @MainActor
+    func testContextualCardFactsLeaveThePosterAndWideHeightsAlone() throws {
+        let original = BrowseCard(key: "title", title: "A long title with more than one line", subtitle: "2022",
+                                  route: BrowseFixture.movieCards.first?.route,
+                                  facts: BrowseCardFacts(year: "2022", runtimeMinutes: 103, genres: ["Drama"],
+                                                         synopsis: "A story with enough words for a long description that takes several lines."))
+        var changed = original
+        changed.libraryMetadata = LibraryCardMetadata(
+            sort: CatalogCardSort(field: .fileSize, value: 6_250_000_000),
+            facts: CatalogCardFacts(series: false, year: 2022, availableSeasons: nil, numberOfSeasons: nil,
+                                    runtimeMinutes: 103, ratingTenths: 84, contentRating: "PG-13",
+                                    resolution: 1080, fileSize: 5_640_000_000, bitrate: 7_310_000))
+        let data = try XCTUnwrap(changed.libraryMetadata)
+        XCTAssertEqual(data.caption(wide: false, genres: [])?.primary, "6.25 GB · 2022")
+        let wide = try XCTUnwrap(data.caption(wide: true, genres: ["Drama"]))
+        XCTAssertEqual(wide.secondary, "1080p · 7.31 Mbps · Drama")
+        XCTAssertEqual(LibraryCaption.variants(wide.primary).last, "6.25 GB")
+        for size in [DynamicTypeSize.large, .xxxLarge, .accessibility1] {
+            func image(_ card: BrowseCard, _ width: CGFloat, wide: Bool) throws -> UIImage {
+                let rendered = Group {
+                    if wide {
+                        BrowseWideCard(card: card, images: BrowseFixtureImages(), open: {}, play: {})
+                    } else {
+                        BrowsePosterCard(card: card, images: BrowseFixtureImages(), open: {})
+                    }
+                }.environment(\.dynamicTypeSize, size).frame(width: width)
+                return try XCTUnwrap(ImageRenderer(content: rendered).uiImage)
+            }
+            for (width, wide) in [(CGFloat(104), false), (160, false), (310, true), (414, true)] {
+                let before = try image(original, width, wide: wide)
+                let after = try image(changed, width, wide: wide)
+                XCTAssertEqual(before.size.height, after.size.height, accuracy: 1, "\(size) \(width)")
+                XCTAssertNotEqual(before.pngData(), after.pngData())
+            }
+        }
+    }
+
     @MainActor
     func testSameRowAndBottomJumpsKeepTheChosenGroupUntilManualMovement() throws {
         let cards = BrowseFixture.movieCards

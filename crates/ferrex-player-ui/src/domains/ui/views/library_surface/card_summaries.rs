@@ -343,6 +343,7 @@ fn from_full(
         media_id: id,
         library_id: Some(record.key.library_id),
         summary: Some(MediaCardSummary {
+            facts: Default::default(),
             title,
             year,
             synopsis,

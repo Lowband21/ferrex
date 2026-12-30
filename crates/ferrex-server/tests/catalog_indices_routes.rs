@@ -94,6 +94,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     let initial = browse(&pool, &server, &auth, &request()).await;
     let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
     assert!(initial.complete);
+    assert!(initial.sort_values.is_empty());
     assert_eq!(initial.items.len(), 3210);
     // Only "Catalogue …" is visible, never the hidden title's initial.
     assert_eq!(
@@ -148,6 +149,39 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
             assert!(!runs.is_empty(), "{sort:?} {order}");
             let ascending = order == "ascending";
             use ferrex_core::query::types::SortBy;
+            // Locate the same movie in both directions and in the combined
+            // order. The display value must come from its own row, even if
+            // the UUID also belongs to a series.
+            if *sort != SortBy::Title {
+                let position = result
+                    .items
+                    .iter()
+                    .position(|item| {
+                        item.media_id == MediaID::Movie(MovieID(id(1)))
+                    })
+                    .unwrap();
+                assert_eq!(
+                    result.valid_sort_values().len(),
+                    result.items.len()
+                );
+                assert_eq!(
+                    result.sort_values[position],
+                    match sort {
+                        SortBy::DateAdded => Some(18_263),
+                        SortBy::CreatedAt => Some(18_629),
+                        SortBy::ReleaseDate => Some(11_323),
+                        SortBy::LastWatched => None,
+                        SortBy::Runtime => Some(1),
+                        SortBy::Rating | SortBy::Popularity => Some(1_000),
+                        SortBy::Bitrate => Some(1_001),
+                        SortBy::FileSize => Some(10_001),
+                        SortBy::ContentRating => Some(6),
+                        SortBy::Resolution => Some(1080),
+                        _ => panic!("unexpected sort {sort:?}"),
+                    },
+                    "{sort:?} {order}"
+                );
+            }
             match sort {
                 SortBy::ContentRating | SortBy::Resolution => {
                     let labels = match sort {
@@ -169,6 +203,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
                 }
                 SortBy::Runtime => {
                     let series = runs.last().unwrap();
+                    assert_eq!(result.sort_values[series.start as usize], None);
                     assert_eq!(
                         (series.start, series.label.as_str()),
                         (2796, "Unknown")
@@ -307,16 +342,19 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     // The opt-in viewport and the ordinary index must also agree for an
     // account using global state. Switch the completion to a different movie
     // so an accidental legacy read cannot produce a passing result.
+    // The last millisecond of 2023 must stay on its UTC calendar day.
     sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,last_completed_at) VALUES($1,'v1:tmdb:movie:2',true,1,$2)")
-        .bind(owner).bind(chrono::Utc::now().timestamp_millis()).execute(&pool).await?;
+        .bind(owner).bind(1_704_067_199_999_i64).execute(&pool).await?;
     sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=true,sequence=sequence+1 WHERE account_id=$1")
         .bind(owner).execute(&pool).await?;
     watched["filters"]["watch_status"] = serde_json::to_value(
         ferrex_core::domain::watch::WatchStatusFilter::Completed,
     )?;
+    watched["filters"]["sort"] = json!("last_watched");
     let global = browse(&pool, &server, &auth, &watched).await;
     assert_eq!(global.items.len(), 1);
     assert_eq!(global.items[0].media_id, MediaID::Movie(MovieID(id(2))));
+    assert_eq!(global.sort_values, [Some(19_722)]);
     let combined = server
         .post(v1::libraries::ALL_INDICES)
         .add_header("authorization", &auth)
@@ -327,6 +365,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     let page: BrowsePageV1 =
         serde_json::from_value(combined.json::<Value>()["data"].clone())?;
     assert_eq!(page.index.items, global.items);
+    assert_eq!(page.index.sort_values, global.sort_values);
     assert_eq!(page.first_cards.stamp, global.stamp);
     assert_eq!(page.first_cards.items.len(), 1);
     assert_eq!(page.first_cards.items[0].media_id, global.items[0].media_id);

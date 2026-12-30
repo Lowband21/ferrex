@@ -1,0 +1,121 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Warm presentation demand reads only the maintained scalar projection.\nWITH requested AS (\n    SELECT kind,media_id,position\n    FROM unnest($1::text[],$2::uuid[]) WITH ORDINALITY AS r(kind,media_id,position)\n)\nSELECT r.position::bigint AS \"position!\",e.library_id AS \"library_id?\",\n    e.title AS \"title?\",e.release_year AS \"year?\",\n    left(e.overview,$4::integer) AS \"synopsis?\",\n    e.poster_iid AS \"poster_iid?\",e.backdrop_iid AS \"backdrop_iid?\",\n    e.theme_color AS \"theme_color?\",\n    e.available_seasons AS \"available_seasons?\",\n    e.number_of_seasons AS \"number_of_seasons?\",\n    e.runtime AS \"runtime?\",e.rating AS \"rating?\",\n    CASE WHEN length(e.content_rating) <= 16 THEN e.content_rating END AS \"content_rating?\",\n    e.resolution AS \"resolution?\",e.bitrate AS \"bitrate?\",e.file_size AS \"file_size?\",\n    -- The filter projection stores lowercase names. Use only the first two\n    -- bounded names in the same point lookup, without reading a snapshot.\n    ARRAY(SELECT CASE g WHEN 'tv movie' THEN 'TV Movie' ELSE initcap(g) END\n          FROM unnest(e.genres[1:2]) g WHERE octet_length(g) BETWEEN 1 AND 48) AS \"genres!\"\nFROM requested r\n-- Keep each demand item a typed point lookup even before refresh statistics\n-- catch up. The published (kind,media_id,generation) identifies one row;\n-- LIMIT prevents flattening this into a scan of the authorized library scope.\nLEFT JOIN LATERAL (\n    SELECT e.* FROM catalog_index_entries e\n    JOIN catalog_index_ready ready ON ready.library_id=e.library_id AND ready.storage_generation=e.generation\n    WHERE e.kind=r.kind AND e.media_id=r.media_id\n        AND e.library_id=ANY($3::uuid[])\n    LIMIT 1\n) e ON true\nORDER BY r.position\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "position!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "title?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "year?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "synopsis?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "poster_iid?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "backdrop_iid?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "theme_color?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "available_seasons?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "number_of_seasons?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "runtime?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "rating?",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 12,
+        "name": "content_rating?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "resolution?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
+        "name": "bitrate?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 15,
+        "name": "file_size?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "genres!",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "UuidArray",
+        "UuidArray",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "e3dabb674e53030f4144348544a1332ed1b29d19e29c5069382938a5ede11568"
+}

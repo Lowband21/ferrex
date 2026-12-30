@@ -252,6 +252,27 @@ the request with `CatalogIndexRequest` and calls
 `CatalogIndexHandle.decodeAnswer`. Check the account, server, policy, corpus
 revision and library against the active grant before using a response.
 
+Browse joins two optional presentation fields. The catalog index may include
+`sort_values`, one scalar or null per entry in `items` order. The active
+sort determines the units, as documented on
+[`AllLibraryIndicesResponse`](../crates/ferrex-api-types/src/api/types/catalog_indices.rs).
+Dates use UTC calendar days, including last watched. The field is omitted for
+title order. Ignore a column with the wrong length. A null in a complete column
+stays at its position. When separating movies and series, apply the same
+permutation to the values as to the keys.
+
+The bounded card response can include `summary.facts` for the visible titles.
+Runtime is in minutes, score in tenths out of ten, resolution in pixels of
+height, bitrate in bits per second and file size in bytes. Series resolution
+and size describe the highest resolution and total size of available episodes.
+The optional genre list contains up to two short names for the Wide layout.
+Hosts can also use their local references. On mobile, read `cardSorts` with
+the same offset and limit as `window`, then use `catalogCardCaption` for
+visible cards. The selected scalar takes priority over cached facts and
+is scoped to the admitted order. Older responses still supply the original
+keys and card fields. Neither presentation field participates in membership
+or playback authorization.
+
 | Family | Wire | Decoded by |
 | --- | --- | --- |
 | Libraries, batches, bundles, detail records, images and negotiated authentication responses | FlatBuffers | Platform readers using the [shared schemas](../mobile/shared/schemas/) |
@@ -287,8 +308,7 @@ from "could not be read", as both apps do today. `CatalogIndexHandle.decode`
 knows no request: its caller checks the request ID, stamp, totals and
 libraries. It decodes the normalized query and the proof and drops them, so
 its caller can check the query only from the raw bytes, and the proof goes
-unchecked. No production code calls it: iOS's Browse read uses
-`decode_answer`, and Android still reads the index in Kotlin. A
+unchecked. Both mobile Browse readers use `decode_answer`. A
 refusal is a typed `ResponseError`: its code is the server's reason token from
 `error.code`, or from `error.message` when that is a token, and prose never
 crosses. Text bodies, such as the watch handlers' refusals, are classified by

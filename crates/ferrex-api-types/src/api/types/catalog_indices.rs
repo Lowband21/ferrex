@@ -73,6 +73,15 @@ pub struct AllLibraryIndicesResponse {
     /// Contiguous runs in `items` order. Older servers omit this presentation hint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sort_groups: Vec<CatalogSortGroup>,
+    /// Primary sort scalars aligned with `items`. An empty vector means
+    /// title order or an older server. A null in a complete vector means
+    /// the individual title has no value (e.g. never watched).
+    ///
+    /// Dates are UTC days from the Unix epoch. Rating and popularity use
+    /// thousandths, certifications are one-based PARENTAL_RATINGS ordinals
+    /// (0 other, -1 unrated). Other fields use minutes, bps, bytes or pixels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort_values: Vec<Option<i64>>,
     pub schema_version: u16,
     pub request_id: Uuid,
     pub stamp: AllLibraryIndexStamp,
@@ -95,6 +104,15 @@ pub struct CatalogSortGroup {
 }
 
 impl AllLibraryIndicesResponse {
+    /// An incomplete hint must not shift another title's value onto this one.
+    pub fn valid_sort_values(&self) -> &[Option<i64>] {
+        if self.sort_values.len() == self.items.len() {
+            &self.sort_values
+        } else {
+            &[]
+        }
+    }
+
     /// A bad presentation hint must never change membership or open a card.
     /// Validate once at admission, before deriving partition-local ranges.
     pub fn valid_sort_groups(&self) -> &[CatalogSortGroup] {

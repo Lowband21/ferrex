@@ -6,6 +6,11 @@
 //! The whole index stays in Rust. Hosts read it in windows of at most
 //! [`WINDOW_MAX`] items and join each key to the cards of their own
 //! FlatBuffers cache.
+mod caption;
+pub use caption::{
+    CatalogCardCaption, CatalogCardFacts, CatalogCardSort, catalog_card_caption,
+};
+
 use crate::{
     WINDOW_MAX,
     collections::browse::CollectionBrowseCapture,
@@ -949,6 +954,7 @@ pub struct CatalogIndex {
     summary: CatalogIndexSummary,
     keys: Vec<Key>,
     sort_groups: Vec<CatalogSortGroup>,
+    card_values: Option<(CatalogSort, Vec<Option<i64>>)>,
     capture: Option<Box<CollectionBrowseCapture>>,
 }
 
@@ -1092,6 +1098,16 @@ impl CatalogIndex {
             total: count.total as u64,
             matched: count.matched as u64,
         };
+        let caption_sort = response
+            .normalized_query
+            .as_ref()
+            .map(|query| query.sort.primary)
+            .and_then(CatalogSort::of)
+            .filter(|sort| {
+                *sort != CatalogSort::Title
+                    && !response.valid_sort_values().is_empty()
+            });
+        let has_groups = !response.valid_sort_groups().is_empty();
         Some(Self {
             summary: CatalogIndexSummary {
                 request_id: response.request_id.to_string(),
@@ -1109,11 +1125,12 @@ impl CatalogIndex {
                 series: count(&response.counts.series),
             },
             keys,
-            sort_groups: if response.valid_sort_groups().is_empty() {
-                Vec::new()
-            } else {
+            sort_groups: if has_groups {
                 response.sort_groups
+            } else {
+                Vec::new()
             },
+            card_values: caption_sort.map(|sort| (sort, response.sort_values)),
             capture: None,
         })
     }
@@ -1126,6 +1143,23 @@ impl CatalogIndex {
     /// Boundaries for the admitted order, independent of card cache coverage.
     pub fn sort_groups(&self) -> &[CatalogSortGroup] {
         &self.sort_groups
+    }
+
+    /// Matches `window`'s offsets, including uncached titles. No column for
+    /// title order or for a server without this presentation hint.
+    pub fn card_sorts(&self, offset: u32, limit: u32) -> Vec<CatalogCardSort> {
+        let Some((field, values)) = &self.card_values else {
+            return Vec::new();
+        };
+        values
+            .iter()
+            .skip(offset as usize)
+            .take((limit as usize).min(WINDOW_MAX))
+            .map(|&value| CatalogCardSort {
+                field: *field,
+                value,
+            })
+            .collect()
     }
 
     /// Identity, stamp and totals for this order.
@@ -1190,6 +1224,7 @@ mod tests {
         };
         AllLibraryIndicesResponse {
             sort_groups: vec![],
+            sort_values: vec![],
             schema_version: ALL_LIBRARY_INDEX_VERSION,
             request_id: Uuid::from_u128(0xBEEF),
             stamp: AllLibraryIndexStamp {
@@ -1608,6 +1643,7 @@ mod tests {
             });
         AllLibraryIndicesResponse {
             sort_groups: vec![],
+            sort_values: vec![],
             schema_version: ALL_LIBRARY_INDEX_VERSION,
             request_id: request.wire.request_id,
             stamp,
@@ -1901,6 +1937,33 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn captions_stay_with_the_checked_order_across_windows_and_gaps() {
+        let mut query = default_query();
+        query.sort = CatalogSort::Runtime;
+        let scoped = request(library_scope(), query);
+        let mut answer =
+            answer_to(&scoped, (0..258).map(|n| movie(n, LIBRARY)).collect());
+        let original = answers(&scoped, &answer).unwrap();
+        assert!(original.card_sorts(0, 256).is_empty());
+        answer.sort_values = (1..=258).map(Some).collect();
+        answer.sort_values[256] = None;
+        let admitted = answers(&scoped, &answer).unwrap();
+        assert_eq!(admitted.card_sorts(0, 500).len(), 256);
+        assert_eq!(
+            admitted.card_sorts(255, 256),
+            [Some(256), None, Some(258)].map(|value| CatalogCardSort {
+                field: CatalogSort::Runtime,
+                value
+            })
+        );
+        assert!(admitted.card_sorts(258, 256).is_empty());
+        answer.sort_values.pop();
+        let partial = answers(&scoped, &answer).unwrap();
+        assert!(partial.card_sorts(1, 1).is_empty());
+        assert_eq!(partial.window(255, 10), original.window(255, 10));
     }
 
     #[test]

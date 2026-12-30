@@ -486,6 +486,7 @@ fn seed_http_fixture_scoped(
                         media_id: *id,
                         library_id: Some(grant.permitted_library_ids[0]),
                         summary: Some(MediaCardSummary {
+                            facts: Default::default(),
                             title: match id {
                                 MediaID::Series(id)
                                     if id.0 == Uuid::from_u128(700) =>
@@ -542,6 +543,7 @@ fn seed_http_fixture_scoped(
                 let observation = BrowseCollectionObservation { authority:ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority { server_id:grant.server_id, policy_revision:grant.policy_revision, corpus_revision:grant.corpus_revision }, query_hash:ferrex_core::application::lab_selection::canonical_hash(&query).unwrap(), ordered_membership_hash:ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(), member_count:items.len() };
                 serde_json::to_value(AllLibraryIndicesResponse {
                     sort_groups: vec![],
+                    sort_values: vec![],
                     schema_version: 1,
                     request_id: request.request_id,
                     stamp: stamp.clone(),

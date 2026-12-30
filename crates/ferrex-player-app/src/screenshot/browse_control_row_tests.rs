@@ -116,6 +116,7 @@ pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
     };
     let response = AllLibraryIndicesResponse {
         sort_groups: vec![],
+        sort_values: vec![],
         schema_version: 1,
         request_id: request,
         stamp,
