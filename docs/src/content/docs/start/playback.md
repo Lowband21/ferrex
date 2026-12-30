@@ -37,6 +37,14 @@ When you jump, look for the brief outline on matching covers. In **Wide**, the t
 
 On desktop and phones, the group label unfolds from the grip. A ripple crosses a strip of your [account background](/start/players/#colors-and-background). To keep the ripple and highlights still, turn on **Reduce poster motion** on desktop or use your phone’s setting to reduce motion. To hide the background, set **How much it shows** to **0%** under **Appearance → Background** on desktop.
 
+### Compare titles in a group
+
+Sort by **Bitrate** and jump to **5–10 Mbps**. Look under each title for its own rate, such as **8.27 Mbps**. Change the sort to **Resolution** to see the picture height instead. Posters keep the year when it fits. **Wide** shows more details together, with the selected value first.
+
+For a series, **Best** is the highest resolution and **Max** is the highest bitrate among available episodes. Those values can come from different episodes. The file size marked **total** covers all available episodes.
+
+The server checks video files in the background and reuses earlier inspections when the file still matches. A title can appear under **Unknown** while it waits for inspection or if the server can’t read the file.
+
 ## Play or resume
 
 Open a movie, or choose a season and episode. Choose **Play** for a new title, **Resume** to continue or **Start over** to watch from the beginning.
