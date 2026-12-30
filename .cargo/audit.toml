@@ -1,14 +1,15 @@
 [advisories]
 ignore = [
-  # `rsa` and SQLite are in the lock file only as options of sqlx. Ferrex builds
-  # sqlx for PostgreSQL alone.
+  # The timing leak of `rsa` concerns private keys. The server only checks a
+  # sign-in provider's signatures, with the provider's public key.
   "RUSTSEC-2023-0071",
+  # SQLite is in the lock file only as an option of sqlx. Ferrex builds sqlx for
+  # PostgreSQL alone.
   "RUSTSEC-2026-0459",
   # Only curve25519-dalek's AVX-512 code, which version 4 builds with a nightly
   # compiler. Ferrex builds with stable Rust.
   "RUSTSEC-2026-0620",
-  # The player asks the desktop about the network and for file dialogs over the
-  # session bus, where only the user's own programs can send it such a message.
-  # The fix is in zbus 6.9, a later major version than `ashpd` 0.11 accepts.
-  "RUSTSEC-2026-0724",
+  # The player reads events only from the Ferrex server it is connected to, which
+  # never starts them with a byte order mark. No release has the fix.
+  "RUSTSEC-2026-0733",
 ]

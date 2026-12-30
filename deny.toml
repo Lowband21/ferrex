@@ -78,7 +78,7 @@ ignore = [
     #{ crate = "a-crate-that-is-yanked@0.1.1", reason = "you can specify why you are ignoring the yanked crate" },
     { id = "RUSTSEC-2023-0071", reason = "the timing leak of `rsa` concerns private keys; the server only checks a sign-in provider's signatures, with the provider's public key" },
     { id = "RUSTSEC-2026-0620", reason = "only the AVX-512 code of `curve25519-dalek` 4, which needs a nightly compiler; Ferrex builds with stable Rust" },
-    { id = "RUSTSEC-2026-0724", reason = "the player uses `zbus` on the session bus, where only the user's own programs can send it such a message; fixed in zbus 6.9, a later major version than `ashpd` 0.11 accepts" },
+    { id = "RUSTSEC-2026-0733", reason = "the player reads events only from the Ferrex server it is connected to, which never starts them with a byte order mark; no release of `eventsource-stream` has the fix" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
