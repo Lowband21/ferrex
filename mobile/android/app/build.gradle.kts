@@ -111,6 +111,17 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
+            // The queue runs short, filtered suites in fresh JDK 17 workers. Stop at C1
+            // but keep the usual 240 MiB code cache. Its smaller C1 default fills up
+            // during Robolectric tests and disables compilation.
+            if (JavaVersion.current() == JavaVersion.VERSION_17 &&
+                providers.environmentVariable("FERREX_DEV_COMMIT").isPresent &&
+                gradle.startParameter.taskNames.zipWithNext().any { (task, option) ->
+                    task == test.path && (option == "--tests" || option.startsWith("--tests="))
+                }
+            ) {
+                test.jvmArgs("-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=240m")
+            }
             // Reuse the local ten-second color chart for the Media3 range and container test.
             val film = rootProject.file("../../crates/ferrex-transcode/src/hardware/films/hd.mkv")
             test.inputs.file(film).withPathSensitivity(PathSensitivity.RELATIVE)
