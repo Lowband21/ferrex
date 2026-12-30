@@ -178,11 +178,7 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     /** Compose dropdowns attach a popup window, separate from both the activity and its dialogs. */
     fun popupNodes(capture: String? = null): List<SemanticsNode> {
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        @Suppress("UNCHECKED_CAST")
-        val windows = global.getDeclaredField("mViews").apply { isAccessible = true }
-            .get(global.getMethod("getInstance").invoke(null)) as List<View>
-        val panel = windows.last()
+        val panel = windowRoots().last()
         check(panel !== root) { "No popup is open" }
         panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST))

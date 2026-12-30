@@ -1,20 +1,15 @@
 package com.ferrex.android.ui.companion
 
 import android.app.Application
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.*
 import com.ferrex.android.core.companion.*
-import java.time.Duration
+import com.ferrex.android.ui.composeOwners
+import com.ferrex.android.ui.preorder
+import com.ferrex.android.ui.renderSheet
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -183,33 +178,13 @@ class PhoneOperationRecoveryTest {
     private fun render(pending: CompanionPendingOperation?, check: (String?) -> Unit, choose: () -> Unit,
         place: () -> Unit, separate: (CompanionPendingOperation) -> Unit = {}, receiverChanged: Boolean = false,
         readOnlyProblem: CompanionProblem? = null, inspect: (List<SemanticsNode>) -> Unit) {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val activity = controller.get()
-        activity.setContent {
+        renderSheet(1080, 2400, {
             if (readOnlyProblem != null) CompanionTheme { CompanionOperationNotice(null, null, check, readOnlyProblem, choose) }
             else PhonePlayChoiceSheet(null, pending, false, false, { _, _ -> place() }, check, {}, choose, separate, receiverChanged)
+        }) { sheet ->
+            sheet.advance(8, 64)
+            inspect(sheet.roots.flatMap { view -> view.composeOwners().flatMap { it.rootSemanticsNode.preorder() } })
         }
-        controller.visible()
-        try {
-            repeat(8) {
-                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
-                val root = activity.window.decorView
-                root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY))
-                root.layout(0, 0, 1080, 2400)
-            }
-            fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
-                (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
-            fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::nodes)
-            val globalClass = Class.forName("android.view.WindowManagerGlobal")
-            val global = globalClass.getMethod("getInstance").invoke(null)
-            @Suppress("UNCHECKED_CAST")
-            val windows = globalClass.getDeclaredField("mViews").apply { isAccessible = true }.get(global) as List<View>
-            val owners = windows.flatMap(::views).mapNotNull { view ->
-                view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
-                    ?.let { it.invoke(view) as? SemanticsOwner }
-            }
-            inspect(owners.flatMap { nodes(it.rootSemanticsNode) })
-        } finally { controller.pause().stop().destroy() }
     }
     private fun SemanticsNode.text() = config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }.orEmpty()
 }

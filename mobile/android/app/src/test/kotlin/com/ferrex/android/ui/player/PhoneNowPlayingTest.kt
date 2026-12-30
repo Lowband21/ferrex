@@ -7,11 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Density
@@ -19,7 +15,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import com.ferrex.android.core.companion.CompanionDisplay
+import com.ferrex.android.ui.SheetWindows
 import com.ferrex.android.ui.companion.*
+import com.ferrex.android.ui.composeOwners
+import com.ferrex.android.ui.preorder
+import com.ferrex.android.ui.renderSheet
 import com.ferrex.presentation.core.QueueFacts
 import com.ferrex.presentation.core.QueueItem
 import com.ferrex.presentation.core.QueueSource
@@ -43,17 +43,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import com.ferrex.remote.core.Rendering
 import java.io.File
-import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -256,35 +252,14 @@ class PhoneNowPlayingTest {
         }
     }
 
-    private fun render(width: Int, height: Int, content: @Composable () -> Unit, inspect: Window.() -> Unit) {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        // Each test must advance its own Compose frames, even after Robolectric resets Choreographer.
-        val frames = BroadcastFrameClock()
-        val scope = CoroutineScope(Dispatchers.Main.immediate)
-        val recomposer = Recomposer(scope.coroutineContext)
-        try {
-            scope.launch(frames) { recomposer.runRecomposeAndApplyChanges() }
-            controller.get().setContent(parent = recomposer, content = content)
-            controller.visible()
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
-            val global = Class.forName("android.view.WindowManagerGlobal")
-            @Suppress("UNCHECKED_CAST")
-            val windows = global.getDeclaredField("mViews").apply { isAccessible = true }
-                .get(global.getMethod("getInstance").invoke(null)) as List<View>
-            // A pending move creates its own feedback window after the sheet opens.
-            Window(windows, width, height, frames).apply { settle() }.inspect()
-        } finally {
-            controller.pause().stop().destroy()
-            recomposer.cancel()
-            scope.cancel()
-        }
-    }
+    private fun render(width: Int, height: Int, content: @Composable () -> Unit, inspect: Window.() -> Unit) =
+        renderSheet(width, height, content) { sheet -> Window(sheet).apply { settle() }.inspect() }
 
     private fun SemanticsNode.text() = config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }.orEmpty()
     private fun SemanticsNode.click() = assertTrue(config[SemanticsActions.OnClick].action!!.invoke())
 
-    private class Window(private val windows: List<View>, private val width: Int, private val height: Int,
-        private val frames: BroadcastFrameClock) {
+    private class Window(private val sheet: SheetWindows) {
+        private val windows = sheet.roots
         // A transient feedback popup can sit above the sheet. Target the
         // actual Devices content after layout, or the standalone dialog.
         private val root by lazy {
@@ -292,40 +267,18 @@ class PhoneNowPlayingTest {
                 nodes(window).any { it.config.getOrNull(SemanticsProperties.TestTag) == "remote-devices" }
             } ?: windows.last()
         }
-        private var frame = 0L
-        private val surface = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        private val surface = Bitmap.createBitmap(sheet.width, sheet.height, Bitmap.Config.ARGB_8888)
 
-        // The Material sheet owns a second window. Lay out both through its opening animation.
-        fun settle() {
-            repeat(24) {
-                Snapshot.sendApplyNotifications()
-                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
-                frames.sendFrame(++frame * 32_000_000L)
-                windows.toList().forEach { view ->
-                    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                    view.layout(0, 0, width, height)
-                }
-                // Dispatch draw also measures descendants subcomposed while scrolling.
-                root.draw(Canvas(surface))
-            }
-        }
+        // Dispatch draw also measures descendants subcomposed while scrolling.
+        fun settle() = sheet.advance(24, 32) { root.draw(Canvas(surface)) }
 
         // The popup has its own scroll container. Keep layout assertions in the sheet.
         fun nodes(): List<SemanticsNode> = nodes(root)
         fun feedbackActions(): List<SemanticsNode> = windows.toList().flatMap { nodes(it) }.filter {
             it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("feedback.action.") == true
         }
-        private fun nodes(window: View): List<SemanticsNode> {
-            fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
-                (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
-            fun descendants(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::descendants)
-            val owner = views(window).firstNotNullOfOrNull { view ->
-                view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
-                    ?.invoke(view) as? SemanticsOwner
-            } ?: return emptyList()
-            return descendants(owner.rootSemanticsNode)
-        }
+        private fun nodes(window: View): List<SemanticsNode> =
+            window.composeOwners().firstOrNull()?.rootSemanticsNode?.preorder().orEmpty()
         fun tagged(tag: String): SemanticsNode {
             val nodes = nodes()
             return nodes.singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }

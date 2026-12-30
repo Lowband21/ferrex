@@ -7,6 +7,14 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.core.view.allViews
 
+/** Robolectric's live window list, including dialogs and feedback popups opened after a click. */
+@Suppress("UNCHECKED_CAST")
+internal fun windowRoots(): List<View> {
+    val global = Class.forName("android.view.WindowManagerGlobal")
+    return global.getDeclaredField("mViews").apply { isAccessible = true }
+        .get(global.getMethod("getInstance").invoke(null)) as List<View>
+}
+
 /** Force the same top-down layout on every frame without a list per ViewGroup. */
 internal fun View.forceLayoutTree() {
     forceLayout()
