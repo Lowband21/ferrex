@@ -270,7 +270,11 @@
           rustToolchain = pkgs.rust-bin.stable."1.92.0".default;
           rustToolchainPlayer = pkgsPlayer.rust-bin.stable."1.92.0".default;
           craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
-          craneLibPlayer = (crane.mkLib pkgsPlayer).overrideToolchain rustToolchainPlayer;
+          craneLibPlayer =
+            let base = (crane.mkLib pkgsPlayer).overrideToolchain rustToolchainPlayer;
+            in if pkgsPlayer.stdenv.hostPlatform.isDarwin
+              then base.overrideScope darwinCrane
+              else base;
           mpvVulkanRenderPrototype = import ./nix/prototypes/mpv-vulkan-render {
             inherit pkgs pkgsPlayer;
           };
@@ -380,9 +384,10 @@
           # the workstation still has it. The remote builder only accepts
           # authenticated inputs. Give it the Cargo.lock-verified archives
           # directly and keep the patched Git checkouts in Crane.
-          darwinRegistry =
+          darwinRegistry = lockedRegistry ./Cargo.lock;
+          lockedRegistry = lockFile:
             let
-              lock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
+              lock = builtins.fromTOML (builtins.readFile lockFile);
               crates = builtins.partition
                 (package: (package.source or "") == "registry+https://github.com/rust-lang/crates.io-index")
                 lock.package;
@@ -401,6 +406,33 @@
               manifest = nixpkgs.lib.concatMapStrings entry crates.right;
               otherSources = lock // { package = crates.wrong; };
             };
+
+          unpackRegistry = ''
+            mkdir -p "$registry"
+            while read -r name checksum archive; do
+              dir="$registry/$name"
+              mkdir "$dir"
+              tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
+              test -s "$dir/Cargo.toml"
+              printf '{"files":{},"package":"%s"}\n' "$checksum" > "$dir/.cargo-checksum.json"
+            done < "$crateManifestPath"
+          '';
+
+          # Crane's Git checkout helper has its own Cargo.lock. Unpack its
+          # verified archives inside the helper build too, so an evicted
+          # crate never needs an unsigned transfer from the workstation.
+          darwinCrane = _final: prev: {
+            craneUtils = prev.craneUtils.overrideAttrs (old: {
+              cargoDeps = null;
+              cargoVendorDir = "ferrex-crates";
+              passAsFile = (old.passAsFile or [ ]) ++ [ "crateManifest" ];
+              crateManifest = (lockedRegistry old.cargoDeps.lockFile).manifest;
+              cargoDepsHook = ''
+                registry="$sourceRoot/$cargoVendorDir"
+                ${unpackRegistry}
+              '';
+            });
+          };
 
           vulkanMpv = mpvVulkanRenderPrototype.mpv;
           vulkanPlayerRuntime = makePlayerRuntimeEnv {
@@ -827,14 +859,8 @@
             crateManifest = darwinRegistry.manifest;
             preConfigure = ''
               registry="$NIX_BUILD_TOP/ferrex-crates"
-              mkdir -p "$registry" .cargo
-              while read -r name checksum archive; do
-                dir="$registry/$name"
-                mkdir "$dir"
-                tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
-                test -s "$dir/Cargo.toml"
-                printf '{"files":{},"package":"%s"}\n' "$checksum" > "$dir/.cargo-checksum.json"
-              done < "$crateManifestPath"
+              ${unpackRegistry}
+              mkdir -p .cargo
               cat >>.cargo/config.toml <<EOF
 
               [source.crates-io]
