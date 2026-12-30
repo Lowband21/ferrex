@@ -1390,6 +1390,12 @@
               export LIBCLANG_PATH="${libclangPlayer.lib}/lib"
               export FERREX_MPV_X11="disabled"
 
+              # Legion starts Gradle directly. Make the pinned launcher
+              # available in the build slot before the gate tries a download.
+              if [[ "''${USER:-}" == ferrex-dev && -f mobile/android/gradle/test-cache/prepare.py ]]; then
+                python3 mobile/android/gradle/test-cache/prepare.py --seed-gate
+              fi
+
               # Helps native media bindings when building outside Nix's build sandbox.
               export PKG_CONFIG_PATH="${playerMpv.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/share/pkgconfig:''${PKG_CONFIG_PATH:-}"
 

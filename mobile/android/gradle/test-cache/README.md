@@ -33,6 +33,11 @@ The launcher supplies Gradle from the snapshot before the wrapper would download
 
 The channel rendering tests write images to `FERREX_CHANNEL_CAPTURE_DIR`. For a full comparison, use the same test JVM heap limit in both runs. The Ferrex checks used 3 GiB per worker to allow both suites to finish writing their XML reports.
 
+Legion calls Gradle directly. In a managed build slot the dev shell uses `prepare.py --seed-gate`
+to link the pinned Gradle distribution into the slot's private `ferrex-gate` directory. This saves
+a ZIP download and extraction after the slot is reclaimed. It leaves an existing unpacked copy
+alone and never links an override or staging directory.
+
 ## Refresh and rollback
 
 Refresh the lock when Gradle, the Android plugin, dependencies or SDK coverage change. Use the wrapper's pinned Gradle version in a disposable checkout with the snapshot disabled. Generate [verification metadata](https://docs.gradle.org/current/userguide/dependency_verification.html) with `gradle --write-verification-metadata sha256 help` and the same Android environment. This resolves available configurations, which can be incomplete in a partially populated offline home. Review the diff for missing files as well as new checksums.

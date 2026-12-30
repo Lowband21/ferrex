@@ -71,6 +71,31 @@ def store_path():
     return Path(PIN.read_text().split()[1])
 
 
+def seed_gate():
+    """Give Legion's direct Gradle launcher the same pinned distribution as gradlew."""
+    if not PIN.is_file() or not (GRADLE / "wrapper/gradle-wrapper.properties").is_file():
+        return
+    snapshot = store_path()
+    if snapshot.parent != Path("/nix/store") or not snapshot.name.endswith("-" + NAME):
+        return
+    archive = wrapper()[0].rsplit("/", 1)[1]
+    if not archive.startswith("gradle-") or not archive.endswith("-bin.zip"):
+        return
+    distribution = snapshot / archive.removesuffix("-bin.zip")
+    if not os.access(distribution / "bin/gradle", os.X_OK):
+        return
+    # Only update the link in the slot. Preserve any existing unpacked copy.
+    target = GRADLE_HOME / "ferrex-gate" / archive.removesuffix(".zip") / distribution.name
+    if target.is_symlink():
+        if target.readlink() == distribution:
+            return
+        target.unlink()
+    elif target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.symlink_to(distribution, target_is_directory=True)
+
+
 def snapshot_pin(root):
     """Record both the full digest and its Nix path so Gradle needs no Nix CLI at runtime."""
     verify(root, hashes=True)
@@ -220,11 +245,14 @@ if __name__ == "__main__":
     action.add_argument("--stage", type=Path, metavar="DIRECTORY")
     action.add_argument("--pin", type=Path, metavar="DIRECTORY")
     action.add_argument("--publish", type=Path, metavar="DIRECTORY")
+    action.add_argument("--seed-gate", action="store_true", help="link the pinned Gradle distribution in a Legion slot")
     parser.add_argument("--fetch", action="store_true", help="download missing, pinned files")
     args = parser.parse_args()
     if args.fetch and not args.stage:
         parser.error("--fetch requires --stage")
-    if args.lock:
+    if args.seed_gate:
+        seed_gate()
+    elif args.lock:
         lock(args.lock)
     elif args.pin:
         PIN.write_text(snapshot_pin(args.pin.resolve()))
