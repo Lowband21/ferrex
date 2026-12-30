@@ -661,6 +661,7 @@ pub(crate) fn summary_poster<'a>(
     state: &'a State,
     media: crate::domains::ui::views::library_surface::MediaKey,
     summary: ferrex_core::api::types::media_cards::MediaCardSummary,
+    caption: String,
     priority: Priority,
     sweep: Option<super::super::library_surface::cursor::Sweep>,
 ) -> Element<'a, UiMessage> {
@@ -684,7 +685,7 @@ pub(crate) fn summary_poster<'a>(
             play: action(Action::Play),
             details: action(Action::Details),
             selected: is_selected(state, media.media_id),
-            subtitle: None,
+            subtitle: Some(caption),
         },
     )
 }
@@ -708,16 +709,18 @@ pub(crate) fn bound_summary_poster<'a>(
     actions: SummaryActions,
 ) -> Element<'a, UiMessage> {
     let key = actions.instance;
-    let (icon, metadata) = match media {
-        MediaID::Movie(_) => (
-            lucide_icons::Icon::Film,
+    let icon = match media {
+        MediaID::Movie(_) => lucide_icons::Icon::Film,
+        MediaID::Series(_) => lucide_icons::Icon::Tv,
+        _ => return iced::widget::text("Title unavailable").into(),
+    };
+    let metadata = actions.subtitle.unwrap_or_else(|| {
+        if matches!(media, MediaID::Movie(_)) {
             summary
                 .year
                 .map(|year| year.to_string())
-                .unwrap_or_default(),
-        ),
-        MediaID::Series(_) => (
-            lucide_icons::Icon::Tv,
+                .unwrap_or_default()
+        } else {
             match (summary.available_seasons, summary.number_of_seasons) {
                 (Some(available), Some(total)) if available != total => {
                     format!("{available} of {total} seasons")
@@ -725,10 +728,9 @@ pub(crate) fn bound_summary_poster<'a>(
                 (_, Some(1)) => "1 season".into(),
                 (_, Some(total)) if total > 0 => format!("{total} seasons"),
                 _ => "Series".into(),
-            },
-        ),
-        _ => return iced::widget::text("Title unavailable").into(),
-    };
+            }
+        }
+    });
     let ui = &state.domains.ui.state;
     let grid = ui.scaled_layout;
     let mut image = ImageFor::for_instance(key.clone())
@@ -777,7 +779,7 @@ pub(crate) fn bound_summary_poster<'a>(
         },
         image,
         actions.details,
-        || (summary.title, actions.subtitle.unwrap_or(metadata)),
+        || (summary.title, metadata),
     )
 }
 
@@ -847,6 +849,11 @@ fn poster_card<'a>(
         title,
         metadata,
         grid.scale,
+        if instance.owner == PosterOwner::Browse {
+            card_text::Treatment::Facts
+        } else {
+            card_text::Treatment::Label
+        },
     );
     let ring = Ring::Around {
         corner: ferrex_player_kit::picture::corner(iced::Size::new(

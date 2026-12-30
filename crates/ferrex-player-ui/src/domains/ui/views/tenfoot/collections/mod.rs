@@ -795,6 +795,7 @@ fn member_card<'a>(
     };
     let body = if mode == ViewMode::Wide {
         let card = LibraryCard {
+            technical: None,
             key: occurrence_key(id, member),
             media: media.filter(|_| actionable(member)),
             title: member.title.clone(),

@@ -1509,6 +1509,7 @@ fn review_wide(state: &State) -> iced::Element<'_, DomainMessage> {
             media_id: MediaID::Movie(MovieID(Uuid::from_u128(n))),
         };
         let card = LibraryCard {
+            technical: None,
             key: ItemKey(format!("review{n}")),
             media: Some(media),
             title: title.into(),

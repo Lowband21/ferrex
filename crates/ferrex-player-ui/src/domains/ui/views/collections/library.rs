@@ -657,6 +657,7 @@ impl<'a> Page<'a> {
             .flatten();
         let without = record.as_ref().is_some_and(|r| r.summary.is_none());
         let mut card = LibraryCard {
+            technical: None,
             key: ItemKey(format!("collection:{id}:{}", member.item_key)),
             media: None,
             title: member.title.clone(),
@@ -1095,6 +1096,7 @@ impl<'a> Page<'a> {
                 remark(member)
             },
             grid.scale,
+            card_text::Treatment::Label,
         );
         let content = card_text::poster(
             framed(

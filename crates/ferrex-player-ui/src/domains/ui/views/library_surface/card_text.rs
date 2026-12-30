@@ -30,6 +30,8 @@ const MAX_CONTENT_BYTES: usize = 1024;
 pub(crate) enum Treatment {
     #[default]
     Label,
+    /// Factual metadata is shortened between facts, preserving units.
+    Facts,
     Heading,
     /// A heading that stays in Inter. The app ships one variable Inter, which
     /// the text stack matches by its nominal weight: asked for Semibold it
@@ -183,14 +185,24 @@ pub(crate) fn caption<'a, Message: 'a>(
     title: String,
     metadata: String,
     scale: f32,
+    treatment: Treatment,
 ) -> Element<'a, Message> {
     column![
         bounded_text(cache, title, 15. * scale, 2, word::text()),
-        bounded_text(cache, metadata, 13. * scale, 1, word::soft()),
+        styled(cache, metadata, 13. * scale, 1, word::soft(), treatment),
     ]
     .spacing(2. * scale)
     .width(Length::Fill)
     .into()
+}
+
+pub(crate) fn facts<'a, Message: 'a>(
+    cache: Option<&'a Cache>,
+    content: String,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    styled(cache, content, size, 1, color, Treatment::Facts)
 }
 
 pub(crate) fn bounded_text<'a, Message: 'a>(
@@ -238,6 +250,7 @@ struct BoundedText<'a> {
 struct Shaped {
     full: Label,
     shortened: Option<Label>,
+    treatment: Treatment,
 }
 
 impl Shaped {
@@ -248,7 +261,7 @@ impl Shaped {
     fn update(&mut self, label: &BoundedText<'_>, width: f32) -> bool {
         // One extra line detects overflow without laying out an entire synopsis.
         let (weight, leading) = match label.treatment {
-            Treatment::Label | Treatment::PersonRole => {
+            Treatment::Label | Treatment::PersonRole | Treatment::Facts => {
                 (iced::font::Weight::Normal, 1.2)
             }
             Treatment::Heading => (iced::font::Weight::Semibold, 1.2),
@@ -277,9 +290,10 @@ impl Shaped {
             shaping: Shaping::Advanced,
             wrapping: Wrapping::WordOrGlyph,
         };
-        if !self.full.update(text) {
+        if !self.full.update(text) && self.treatment == label.treatment {
             return false;
         }
+        self.treatment = label.treatment;
         self.shortened = None;
         let mut runs = self.full.raw().buffer().layout_runs();
         let Some(last) = runs.nth(label.lines - 1) else {
@@ -287,6 +301,20 @@ impl Shaped {
         };
         if runs.next().is_none() {
             return true;
+        }
+        if label.treatment == Treatment::Facts {
+            // Measure again after dropping each complete low-priority fact.
+            // The full text remains available to accessibility operations.
+            let mut shortened = Label::default();
+            let mut candidate = label.content.as_str();
+            while let Some((head, _)) = candidate.rsplit_once(" · ") {
+                candidate = head;
+                shortened.update(text.with_content(head));
+                if shortened.raw().buffer().layout_runs().nth(1).is_none() {
+                    self.shortened = Some(shortened);
+                    return true;
+                }
+            }
         }
         // Cosmic Text returns byte ranges of the shaped clusters. Keep the
         // logical prefix (also for RTL) and leave room for the ellipsis.
@@ -426,6 +454,32 @@ mod tests {
             color: Color::WHITE,
         }
     }
+    #[test]
+    fn facts_fit_as_whole_values_and_recover_when_widened() {
+        let mut shape = Shaped::default();
+        let fact = BoundedText {
+            treatment: Treatment::Facts,
+            lines: 1,
+            ..label("2h 14m · 2022 · PG-13 · 8.7/10")
+        };
+        for width in [110., 76., 152., 210., 500.] {
+            assert!(shape.update(&fact, width));
+            let visible = shape.visible().content();
+            assert!(
+                matches!(
+                    visible,
+                    "2h 14m"
+                        | "2h 14m · 2022"
+                        | "2h 14m · 2022 · PG-13"
+                        | "2h 14m · 2022 · PG-13 · 8.7/10"
+                ),
+                "{visible}"
+            );
+            assert_eq!(shape.visible().raw().buffer().layout_runs().count(), 1);
+        }
+        assert_eq!(shape.visible().content(), fact.content);
+    }
+
     #[test]
     fn overflowing_titles_reflow_by_width_and_recover_the_full_name() {
         let mut shape = Shaped::default();

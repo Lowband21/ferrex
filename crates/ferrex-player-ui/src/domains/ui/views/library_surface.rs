@@ -1,4 +1,5 @@
 //! Shared library/collection presentation. No membership or playback decisions.
+pub(crate) mod captions;
 pub mod card_summaries;
 pub(crate) mod card_text;
 pub mod catalogue;

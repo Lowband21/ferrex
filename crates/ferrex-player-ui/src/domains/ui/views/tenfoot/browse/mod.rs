@@ -694,8 +694,9 @@ fn media_card<'a>(
     media: MediaKey,
     mut geometry: SurfaceGeometry,
     mode: ViewMode,
-    sweep: Option<cursor::Sweep>,
+    position: library_surface::captions::Position,
 ) -> Element<'a, UiMessage> {
+    let sweep = position.sweep;
     let scale = state.domains.ui.state.size_provider.scale;
     geometry.card_width = (geometry.card_width - 8.0 * scale).max(1.0);
     geometry.card_height = (geometry.card_height - 8.0 * scale).max(1.0);
@@ -719,16 +720,11 @@ fn media_card<'a>(
         },
         |s| s.title.clone(),
     );
-    let metadata = summary.as_ref().map_or_else(String::new, |s| {
-        if matches!(media.media_id, MediaID::Series(_)) {
-            crate::domains::ui::home_rows::presentation::series_caption(
-                s.available_seasons,
-                s.number_of_seasons,
-            )
-        } else {
-            s.year.map_or_else(String::new, |y| y.to_string())
-        }
-    });
+    let caption = summary
+        .as_ref()
+        .map(|s| position.caption(media.media_id, s, mode))
+        .unwrap_or_default();
+    let metadata = caption.primary;
     let iid = summary.as_ref().and_then(|s| s.poster_iid);
     let key = poster_key(media);
     let primary_key = media_focus(media, "details");
@@ -795,15 +791,31 @@ fn media_card<'a>(
         // have separate native bounds that each fit the short viewport.
         let primary_height =
             (compact_primary_height(state) - 16.0 * scale).max(1.0);
-        let title = container(
-            label(title.clone(), 22.0 * scale)
-                .line_height(1.2)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                .width(Length::Fill),
-        )
-        .height(52.8 * scale)
-        .clip(true)
-        .width(Length::Fill);
+        let with_facts = !metadata.is_empty() && primary_height >= 58.0 * scale;
+        // The usual 72px inner slot can still hold two title lines and a
+        // complete fact line. Reserve one title line only on shorter screens.
+        let two = with_facts && primary_height >= 79. * scale;
+        let cache = Some(library_surface::card_text::cache(state));
+        let title = library_surface::card_text::bounded_text(
+            cache,
+            title.clone(),
+            if two { 20. } else { 22. } * scale,
+            if with_facts && !two { 1 } else { 2 },
+            word::text(),
+        );
+        let mut lines = column![cursor::title(
+            title,
+            sweep.filter(|_| mode == ViewMode::Wide)
+        )]
+        .spacing(2. * scale);
+        if with_facts {
+            lines = lines.push(library_surface::card_text::facts(
+                cache,
+                metadata.clone(),
+                17. * scale,
+                word::soft(),
+            ));
+        }
         let primary = container(
             row![
                 cursor::artwork(
@@ -815,10 +827,7 @@ fn media_card<'a>(
                     sweep,
                     library_surface::view::corner(state)
                 ),
-                cursor::title(
-                    title.into(),
-                    sweep.filter(|_| mode == ViewMode::Wide)
-                ),
+                lines,
             ]
             .spacing(12.0 * scale)
             .align_y(iced::Alignment::Center),
@@ -866,6 +875,7 @@ fn media_card<'a>(
             media: Some(media),
             title: title.clone(),
             metadata: metadata.clone(),
+            technical: caption.technical,
             synopsis: None,
             backdrop: summary.as_ref().and_then(|s| s.backdrop_iid),
         };
@@ -1235,6 +1245,7 @@ fn content(state: &State) -> Element<'_, UiMessage> {
                 retained.viewport_height,
                 whole_rows,
             );
+            let order = scoped_indices::applied(state, id).map(AsRef::as_ref);
             let content = library_surface::view::surface_indexed_window(
                 count,
                 &retained,
@@ -1253,7 +1264,9 @@ fn content(state: &State) -> Element<'_, UiMessage> {
                                 media,
                                 geometry,
                                 mode,
-                                cursor.map(|c| c.sweep(index)),
+                                library_surface::captions::Position::new(
+                                    order, cursor, index,
+                                ),
                             )
                         },
                     )
@@ -1819,6 +1832,7 @@ mod scene_tests {
         let count = keys.len();
         let applied = AppliedIndex {
             sort_groups: vec![],
+            sort_values: vec![],
             authority,
             request: uuid::Uuid::new_v4(),
             filters: all_libraries::draft_spec(state),

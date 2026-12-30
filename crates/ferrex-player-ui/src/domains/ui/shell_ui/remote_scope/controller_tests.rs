@@ -1027,6 +1027,7 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
     };
     let applied = all_libraries::AppliedIndex {
         sort_groups: vec![],
+        sort_values: vec![],
         authority,
         request: uuid::Uuid::new_v4(),
         filters: all_libraries::draft_spec(&state),

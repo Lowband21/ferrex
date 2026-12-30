@@ -30,6 +30,7 @@ fn runtime_grid(mode: ViewMode) -> State {
     applied.filters.order = Some(ui.sort_order);
     let movie_count = applied.index.movies.len();
     let mut groups = Vec::new();
+    applied.sort_values.clear();
     for (series, len, base) in [
         (false, movie_count, 0),
         (true, applied.index.series.len(), movie_count),
@@ -37,6 +38,10 @@ fn runtime_grid(mode: ViewMode) -> State {
         let step = len.div_ceil(9);
         for (i, start) in (0..len).step_by(step).enumerate() {
             let min = 180 - 15 * i;
+            applied.sort_values.extend(
+                (0..step.min(len - start))
+                    .map(|n| Some((min + 14 - n.min(14)) as i64)),
+            );
             groups.push(Group {
                 label: format!("{min}–{} min", min + 14),
                 start: base + start,
@@ -328,9 +333,14 @@ fn native_sort_cursor_selects_a_neighbor_over_loaded_artwork() {
     fs::create_dir_all(&output).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let size = Size::new(1440., 900.);
-    for (mode, name) in
-        [(ViewMode::Posters, "posters"), (ViewMode::Wide, "wide")]
-    {
+    use ferrex_core::player_prelude::{SortBy, SortOrder};
+    for (mode, name, sort) in [
+        (ViewMode::Posters, "posters", SortBy::Title),
+        (ViewMode::Wide, "wide", SortBy::Title),
+        (ViewMode::Posters, "posters", SortBy::Bitrate),
+        (ViewMode::Wide, "wide", SortBy::Bitrate),
+        (ViewMode::Wide, "wide", SortBy::DateAdded),
+    ] {
         let mut state = PlayerScenario::DesktopAtmosphereLibrary.build(&config);
         state.window_size = size;
         let grant = state.content_access.as_ref().unwrap().snapshot().clone();
@@ -401,11 +411,46 @@ fn native_sort_cursor_selects_a_neighbor_over_loaded_artwork() {
             authority,
             Ok(response),
         ));
+        if sort != SortBy::Title {
+            // Also exercise a short admitted list without cursor stops. The
+            // visible cards keep their archive facts on a new scalar order.
+            let ui = &mut state.domains.ui.state;
+            ui.sort_by = sort;
+            ui.sort_order = SortOrder::Descending;
+            let all = &mut ui.library_surfaces.browse_all;
+            all.sort = sort;
+            all.order = ui.sort_order;
+            let applied =
+                std::sync::Arc::get_mut(all.applied.as_mut().unwrap()).unwrap();
+            applied.filters.sort = Some(sort);
+            applied.filters.order = Some(ui.sort_order);
+            applied.sort_groups.clear();
+            let movies = applied.index.movies.len();
+            applied.sort_values = (0..movies + applied.index.series.len())
+                .map(|i| {
+                    if sort == SortBy::DateAdded {
+                        Some(20_196 - i as i64 * 51)
+                    } else {
+                        (i < movies)
+                            .then_some(19_820_000 - i as i64 * 1_425_000)
+                    }
+                })
+                .collect();
+            let output = output.join(format!("facts-{sort:?}-{name}.png"));
+            let first = if sort == SortBy::DateAdded {
+                "Added "
+            } else {
+                "19.8 Mbps"
+            };
+            select_over_artwork(&mut state, &output, Some(first));
+            continue;
+        }
         let order = all_libraries::applied(&state).unwrap();
         let expected = BrowseIndex::key(order.index.movies[3]);
         select_over_artwork(
             &mut state,
             &output.join(format!("cursor-title-{name}.png")),
+            None,
         );
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
         assert_eq!(
@@ -417,7 +462,23 @@ fn native_sort_cursor_selects_a_neighbor_over_loaded_artwork() {
 
 /// Use one renderer across uploads and both clicks. The emulator's single
 /// screenshot consumes its private UI cache before the atlas is ready.
-fn select_over_artwork(state: &mut State, output: &Path) {
+fn select_over_artwork(
+    state: &mut State,
+    output: &Path,
+    expected: Option<&str>,
+) {
+    use iced::advanced::widget::{Id, Operation};
+    #[derive(Default)]
+    struct Labels(Vec<String>);
+    impl Operation for Labels {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+    }
+    let interact = expected.is_none();
     use ferrex_player_ui::{
         domains::ui::windows::WindowKind, infra::wallpaper,
     };
@@ -453,11 +514,17 @@ fn select_over_artwork(state: &mut State, output: &Path) {
     let style = Program::style(&program, state, &theme);
     let mut cache = user_interface::Cache::default();
 
-    for next in [
+    let steps = [
         Some(Point::new(1432., 514.)),
         Some(Point::new(1392., 457.)),
         None,
-    ] {
+    ];
+    for (step, next) in
+        steps
+            .into_iter()
+            .enumerate()
+            .skip(if interact { 0 } else { 2 })
+    {
         let mut ui = UserInterface::build(
             crate::view::view(state, window),
             size,
@@ -486,7 +553,7 @@ fn select_over_artwork(state: &mut State, output: &Path) {
         }
 
         let mut rgba = vec![];
-        let frames = if next.is_some() { 3 } else { 1 };
+        let frames = if next.is_some() || !interact { 3 } else { 1 };
         for frame in 0..frames {
             if frame > 0 || next.is_none() {
                 thread::sleep(Duration::from_millis(260));
@@ -515,7 +582,34 @@ fn select_over_artwork(state: &mut State, output: &Path) {
                 style.background_color,
             );
         }
+        if interact && step == 0 && output.ends_with("cursor-title-wide.png") {
+            write_png(
+                &output.with_file_name("facts-Title-wide.png"),
+                &window::Screenshot {
+                    rgba: rgba.clone().into(),
+                    size: pixels,
+                    scale_factor: 1.,
+                },
+            )
+            .unwrap();
+        }
         let Some(position) = next else {
+            if let Some(expected) = expected {
+                let mut labels = Labels::default();
+                ui.operate(&renderer, &mut labels);
+                assert!(
+                    labels.0.iter().any(|line| line.starts_with(expected)),
+                    "{:?}",
+                    labels.0
+                );
+                assert!(
+                    labels.0.iter().any(|line| line.contains(" GB"))
+                        || labels
+                            .0
+                            .iter()
+                            .any(|line| line.starts_with("18.4 Mbps"))
+                );
+            }
             write_png(
                 output,
                 &window::Screenshot {

@@ -39,6 +39,9 @@ pub struct AppliedIndex {
     pub observation: Option<BrowseCollectionObservation>,
     pub index: BrowseIndex,
     pub sort_groups: Vec<library_surface::cursor::Group>,
+    /// Same display positions as the grid (movies then series). May be
+    /// absent independently of whether the library needs a scrollbar.
+    pub sort_values: Vec<Option<i64>>,
 }
 #[derive(Debug)]
 pub struct BrowseAllState {
@@ -481,8 +484,20 @@ pub(crate) fn validate(
         _ => return Err(invalid()),
     }
     let [movies, series] = partitions;
+    let values = response.valid_sort_values();
+    let sort_values = if values.is_empty() {
+        Vec::new()
+    } else {
+        response
+            .movies
+            .iter()
+            .chain(&response.series)
+            .map(|&position| values[position as usize])
+            .collect()
+    };
     Ok(AppliedIndex {
         sort_groups: library_surface::cursor::project(&response),
+        sort_values,
         authority: authority.clone(),
         request: response.request_id,
         filters: filters.clone(),

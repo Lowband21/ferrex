@@ -205,6 +205,7 @@ pub fn catalogue_cards(state: &State) -> Result<Vec<LibraryCard>, String> {
             }
             match record.media {
                 Media::Movie(m) => Some(LibraryCard {
+                    technical: None,
                     key,
                     media: Some(media),
                     title: m.title.to_string(),
@@ -218,6 +219,7 @@ pub fn catalogue_cards(state: &State) -> Result<Vec<LibraryCard>, String> {
                     backdrop: m.details.primary_backdrop_iid,
                 }),
                 Media::Series(m) => Some(LibraryCard {
+                    technical: None,
                     key,
                     media: Some(media),
                     title: m.title.to_string(),
@@ -467,6 +469,12 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
                 .unwrap_or(&default);
             let geometry = geometry(state, mode, size.width);
             let cursor = Cursor::new(state, id, geometry, size.height, false);
+            let order =
+                crate::domains::ui::library_ui::scoped_indices::applied(
+                    state,
+                    tab.library_id,
+                )
+                .map(AsRef::as_ref);
             let grid = library_surface::view::surface_indexed_window(
                 count,
                 retained,
@@ -513,7 +521,9 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
                             index / g.columns,
                             0.0,
                         ),
-                        cursor.map(|c| (c, index)),
+                        library_surface::captions::Position::new(
+                            order, cursor, index,
+                        ),
                     )
                 },
                 Cursor::listener(cursor, id),
@@ -661,13 +671,11 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                                 }
                         },
                     ),
-                    cursor.map(|c| {
-                        (
-                            c,
-                            index
-                                + if group == 0 { 0 } else { groups[0].len() },
-                        )
-                    }),
+                    library_surface::captions::Position::new(
+                        Some(applied),
+                        cursor,
+                        index + if group == 0 { 0 } else { groups[0].len() },
+                    ),
                 )
             },
             Cursor::listener(cursor, id),

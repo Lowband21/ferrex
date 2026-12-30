@@ -39,6 +39,7 @@ fn occurrence_anchors_survive_presentation_change_without_collapsing_duplicate_m
     let cards: Vec<_> = ["first-copy", "second-copy", "third"]
         .into_iter()
         .map(|id| LibraryCard {
+            technical: None,
             key: ItemKey(id.into()),
             media: None,
             title: "Unavailable title".into(),
@@ -114,6 +115,7 @@ async fn desktop_wide_browse_has_only_inline_actions() {
             media_id,
         };
         let card = LibraryCard {
+            technical: None,
             key: ItemKey("example".into()),
             media: Some(media),
             title: "Example".into(),

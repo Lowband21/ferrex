@@ -20,8 +20,8 @@ use ferrex_core::{
             CollectionMemberKey,
         },
         media_cards::{
-            MEDIA_CARDS_LIMIT, MEDIA_CARDS_VERSION, MediaCardSummary,
-            ResolveMediaCardsRequest, ResolvedMediaCard,
+            MEDIA_CARDS_LIMIT, MEDIA_CARDS_VERSION, MediaCardFacts,
+            MediaCardSummary, ResolveMediaCardsRequest, ResolvedMediaCard,
         },
     },
     player_prelude::{LibraryId, MediaID, MediaOps},
@@ -293,6 +293,9 @@ fn from_full(
         .records
         .pop()
         .flatten()?;
+    let rating =
+        |v: f32| (0.0..=10.0).contains(&v).then(|| (v * 10.).round() as u8);
+    let certification = |s: &str| (s.len() <= 16).then(|| s.to_owned());
     let (
         title,
         year,
@@ -302,10 +305,12 @@ fn from_full(
         theme_color,
         available_seasons,
         number_of_seasons,
+        facts,
     ) = match record.media {
         QualifiedMedia::Movie(y) => {
             let m = y.get();
             let d = &m.details;
+            let video = m.file.media_file_metadata.as_ref();
             (
                 m.title.to_string(),
                 d.release_date
@@ -319,6 +324,32 @@ fn from_full(
                 m.theme_color().map(str::to_owned),
                 None,
                 None,
+                MediaCardFacts {
+                    runtime_minutes: d.runtime.as_ref().map(|v| v.to_native()),
+                    rating_tenths: d
+                        .vote_average
+                        .as_ref()
+                        .and_then(|v| rating(v.to_native())),
+                    content_rating: d
+                        .content_rating
+                        .as_ref()
+                        .and_then(|s| certification(s.as_str())),
+                    resolution: video
+                        .and_then(|v| v.height.as_ref())
+                        .map(|v| v.to_native()),
+                    bitrate: video
+                        .and_then(|v| v.bitrate.as_ref())
+                        .map(|v| v.to_native()),
+                    file_size: Some(m.file.size.to_native()),
+                    genres: d
+                        .genres
+                        .iter()
+                        .take(2)
+                        .map(|g| g.name.as_str())
+                        .filter(|name| name.len() <= 48)
+                        .map(str::to_owned)
+                        .collect(),
+                },
             )
         }
         QualifiedMedia::Series(y) => {
@@ -326,7 +357,9 @@ fn from_full(
             let d = &s.details;
             (
                 s.title.to_string(),
-                None,
+                d.first_air_date
+                    .as_ref()
+                    .and_then(|date| date.as_str().get(..4)?.parse().ok()),
                 d.overview
                     .as_ref()
                     .map(|s| s.as_str().chars().take(200).collect()),
@@ -335,6 +368,25 @@ fn from_full(
                 s.theme_color().map(str::to_owned),
                 d.available_seasons.as_ref().map(|v| v.to_native()),
                 d.number_of_seasons.as_ref().map(|v| v.to_native()),
+                MediaCardFacts {
+                    rating_tenths: d
+                        .vote_average
+                        .as_ref()
+                        .and_then(|v| rating(v.to_native())),
+                    content_rating: d
+                        .content_rating
+                        .as_ref()
+                        .and_then(|s| certification(s.as_str())),
+                    genres: d
+                        .genres
+                        .iter()
+                        .take(2)
+                        .map(|g| g.name.as_str())
+                        .filter(|name| name.len() <= 48)
+                        .map(str::to_owned)
+                        .collect(),
+                    ..Default::default()
+                },
             )
         }
         _ => return None,
@@ -343,7 +395,7 @@ fn from_full(
         media_id: id,
         library_id: Some(record.key.library_id),
         summary: Some(MediaCardSummary {
-            facts: Default::default(),
+            facts,
             title,
             year,
             synopsis,
@@ -1148,6 +1200,7 @@ mod tail_tests {
         super::super::retained_mut(&mut state).browse_all.applied =
             Some(Arc::new(all_libraries::AppliedIndex {
                 sort_groups: vec![],
+                sort_values: vec![],
                 authority,
                 request: Uuid::new_v4(),
                 filters: all_libraries::draft_spec(&state),

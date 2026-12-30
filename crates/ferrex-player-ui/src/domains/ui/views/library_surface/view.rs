@@ -314,6 +314,7 @@ pub(crate) fn wide_card_with_art<'a>(
             media_id: card.media.map(|media| media.media_id),
             title: card.title,
             metadata: card.metadata,
+            technical: card.technical,
             synopsis: card.synopsis,
             backdrop: card.backdrop,
             still: pictures.still,
@@ -361,6 +362,7 @@ pub(crate) fn wide_discovery_card<'a>(
                 continue_metadata(item)
             },
             synopsis: item.reason.clone(),
+            technical: None,
             backdrop: item.backdrop_iid,
             still: None,
         },
@@ -415,6 +417,7 @@ struct WideCardContent {
     media_id: Option<MediaID>,
     title: String,
     metadata: String,
+    technical: Option<String>,
     synopsis: Option<String>,
     backdrop: Option<uuid::Uuid>,
     still: Option<uuid::Uuid>,
@@ -546,29 +549,54 @@ fn wide_card_content<'a>(
                 .into()
             },
         );
-    let heading = container(row![
-        // What follows a short title stays clear of the poster.
-        Space::new().height(poster_height - above - inner),
-        column![
-            cursor::title(
-                card_text(
-                    card.title.clone(),
-                    22.0 * scale,
-                    2,
-                    primary,
-                    Treatment::Heading
-                ),
-                card.sweep
+    // Keep the existing 90px heading, including two complete title lines.
+    // 2 × 22 × 1.2 + 2 × 13 × 1.2 + two 2.5px gaps = 89px.
+    let expanded = card.technical.is_some();
+    let browse = matches!(
+        super::current_surface(state),
+        Some(super::SurfaceId::Library(_) | super::SurfaceId::BrowseAll)
+    );
+    let mut labels = column![
+        cursor::title(
+            card_text(
+                card.title.clone(),
+                22.0 * scale,
+                2,
+                primary,
+                Treatment::Heading
             ),
+            card.sweep
+        ),
+        if expanded || browse {
+            super::card_text::facts(
+                Some(text_cache),
+                card.metadata.clone(),
+                if expanded { 13.0 } else { 14.0 } * scale,
+                if expanded { primary } else { muted },
+            )
+        } else {
             card_text(
                 card.metadata.clone(),
                 14.0 * scale,
                 1,
                 muted,
-                Treatment::Label
+                Treatment::Label,
             )
-        ]
-        .spacing(6.0 * scale),
+        }
+    ]
+    .spacing(if expanded { 2.5 } else { 6.0 } * scale);
+    if let Some(technical) = card.technical {
+        labels = labels.push(super::card_text::facts(
+            Some(text_cache),
+            technical,
+            13.0 * scale,
+            muted,
+        ));
+    }
+    let heading = container(row![
+        // What follows a short title stays clear of the poster.
+        Space::new().height(poster_height - above - inner),
+        labels,
     ])
     .padding(iced::Padding::ZERO.left(poster_width + 14.0 * scale))
     .height(if card.natural_height {

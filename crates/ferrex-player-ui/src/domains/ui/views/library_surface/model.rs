@@ -41,6 +41,8 @@ pub struct LibraryCard {
     pub title: String,
     /// Caller-owned metadata/status, including availability when relevant.
     pub metadata: String,
+    /// Optional second row of technical facts in the fixed Wide heading.
+    pub technical: Option<String>,
     pub synopsis: Option<String>,
     pub backdrop: Option<uuid::Uuid>,
 }

@@ -14,7 +14,7 @@ use crate::{
             keyboard_action::{couch_action, couch_cover},
         },
     },
-    infra::shader_widgets::poster::PosterInstanceKey,
+    infra::shader_widgets::poster::{PosterInstanceKey, PosterOwner},
     state::State,
 };
 use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
@@ -59,7 +59,22 @@ fn poster_caption<'a>(
     metadata: String,
     width: f32,
     scale: f32,
+    browse: bool,
 ) -> Element<'a, UiMessage> {
+    let subtitle: Element<'a, UiMessage> = if browse {
+        crate::domains::ui::views::library_surface::card_text::facts(
+            None,
+            metadata,
+            18.0 * scale,
+            word::soft(),
+        )
+    } else {
+        label(metadata, 18.0 * scale)
+            .line_height(1.2)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .color(word::soft())
+            .into()
+    };
     column![
         container(
             label(title, 22.0 * scale)
@@ -69,15 +84,10 @@ fn poster_caption<'a>(
         .width(width)
         .height(54.0 * scale)
         .clip(true),
-        container(
-            label(metadata, 18.0 * scale)
-                .line_height(1.2)
-                .wrapping(iced::widget::text::Wrapping::None)
-                .color(word::soft())
-        )
-        .width(width)
-        .height(22.0 * scale)
-        .clip(true),
+        container(subtitle)
+            .width(width)
+            .height(22.0 * scale)
+            .clip(true),
     ]
     .spacing(2.0 * scale)
     .width(width)
@@ -419,7 +429,13 @@ fn poster_presentation<'a>(
                 scale,
             )
         } else {
-            poster_caption(card.title, card.metadata, card.width, scale)
+            poster_caption(
+                card.title,
+                card.metadata,
+                card.width,
+                scale,
+                card.key.owner == PosterOwner::Browse,
+            )
         })
     } else {
         None

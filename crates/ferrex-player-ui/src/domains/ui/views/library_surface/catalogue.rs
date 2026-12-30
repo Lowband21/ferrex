@@ -56,10 +56,10 @@ pub(crate) fn visible_card<'a>(
     geometry: SurfaceGeometry,
     mode: ViewMode,
     priority: ferrex_core::player_prelude::Priority,
-    cursor: Option<(super::cursor::View<'_>, usize)>,
+    position: super::captions::Position,
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::library_ui::LibraryUiMessage;
-    let sweep = cursor.map(|(c, position)| c.sweep(position));
+    let sweep = position.sweep;
     let decorate = |placeholder| {
         super::cursor::artwork(placeholder, sweep, super::view::corner(state))
     };
@@ -75,7 +75,8 @@ pub(crate) fn visible_card<'a>(
     // Qualified summaries can also be projected from a local record. Keep
     // the same card identity throughout the pulse, including during warmup.
     if mode == ViewMode::Wide
-        || cursor.is_some()
+        || position.sort.is_some()
+        || sweep.is_some()
         || super::card_summaries::indexed_browse(state)
     {
         if let Some(card) = super::card_summaries::lookup(
@@ -89,9 +90,15 @@ pub(crate) fn visible_card<'a>(
             else {
                 return missing();
             };
+            let caption = position.caption(media.media_id, &summary, mode);
             if mode == ViewMode::Posters {
                 return super::super::grid::summary_poster(
-                    state, media, summary, priority, sweep,
+                    state,
+                    media,
+                    summary,
+                    caption.primary,
+                    priority,
+                    sweep,
                 );
             }
             return super::super::library::card_with_priority(
@@ -100,14 +107,8 @@ pub(crate) fn visible_card<'a>(
                     key: BrowseIndex::key(media),
                     media: Some(media),
                     title: summary.title,
-                    metadata: match (summary.year, media.media_id) {
-                        (Some(year), MediaID::Movie(_)) => {
-                            format!("{year} · Movie")
-                        }
-                        (Some(year), _) => format!("{year} · Series"),
-                        (None, MediaID::Movie(_)) => "Movie".into(),
-                        _ => "Series".into(),
-                    },
+                    metadata: caption.primary,
+                    technical: caption.technical,
                     synopsis: summary.synopsis,
                     backdrop: summary.backdrop_iid,
                 },
@@ -180,6 +181,7 @@ pub(crate) fn visible_card<'a>(
         media: Some(media),
         title: String::new(),
         metadata: String::new(),
+        technical: None,
         synopsis: None,
         backdrop: None,
     };

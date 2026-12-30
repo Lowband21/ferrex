@@ -124,6 +124,21 @@ pub(super) fn response(state: &State) -> AllLibraryIndicesResponse {
     }
 }
 #[tokio::test]
+async fn captions_follow_typed_occurrences_through_both_partitions() {
+    let mut state = state().await;
+    drop(reconcile(&mut state));
+    let mut answer = response(&state);
+    // Two libraries share a movie ID. A series shares its raw UUID too.
+    // The returned positions are [2, 0] for movies and [1] for series.
+    answer.sort_values = vec![Some(720), None, Some(2160)];
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    drop(loaded(&mut state, answer.request_id, authority, Ok(answer)));
+    let index = applied(&state).unwrap();
+    assert_eq!(index.sort_values, [Some(2160), Some(720), None]);
+    assert!(index.sort_groups.is_empty());
+}
+
+#[tokio::test]
 async fn cursor_keeps_the_same_initial_distinct_across_partition_boundaries() {
     let mut state = state().await;
     drop(reconcile(&mut state));

@@ -528,6 +528,7 @@ fn poster_card<'a>(
         item.title.clone(),
         metadata,
         layout.scale,
+        library_surface::card_text::Treatment::Label,
     );
     container(library_surface::card_text::poster(
         artwork,
