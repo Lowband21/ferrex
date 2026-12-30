@@ -495,6 +495,9 @@ class PhoneRouteStateTest {
                     }
                     assertEquals(if (replacementAt == "exit") 0 else 1, begins.get())
                     if (replacementAt == "begin") {
+                        // The result callback runs inside the admission job. A second Play
+                        // is refused until that job returns, even after it reports the result.
+                        withTimeout(5000) { root.awaitAdmission() }
                         val retry = CompletableDeferred<OrdinaryLaunchResult>()
                         withContext(main) { assertTrue(root.request(route, callerCurrent = { true }, complete = { retry.complete(it) })) }
                         assertEquals(OrdinaryLaunchResult.Started, withTimeout(5000) { retry.await() }); assertEquals(1, begins.get())
