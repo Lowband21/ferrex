@@ -124,13 +124,13 @@ impl Widget<UiMessage, iced::Theme, iced::Renderer> for Drawer<'_> {
         );
         let size = child.size();
         let slide = tree.state.downcast_mut::<Slide>();
-        slide.aim(self.motion, size.height, self.loading);
-        let height = if slide.height == size.height {
-            size.height
-        } else {
-            slide.height.round()
-        };
-        let hidden = 1. - (height / size.height.max(1.)).min(1.);
+        // Scrolling uses whole logical pixels. Reserve a whole number even
+        // at rest so removing this drawer can leave the next portrait still.
+        // Round up to fit the entire lower edge at fractional UI scales.
+        let natural = size.height.ceil();
+        slide.aim(self.motion, natural, self.loading);
+        let height = slide.height.round();
+        let hidden = 1. - (height / natural.max(1.)).min(1.);
         let lift = (12. * self.scale * hidden).round();
         Node::with_children(
             Size::new(size.width, height),
@@ -239,7 +239,7 @@ impl Widget<UiMessage, iced::Theme, iced::Renderer> for Drawer<'_> {
                 &clip,
             );
         };
-        if bounds == child.bounds() {
+        if bounds.height == child.bounds().height.ceil() {
             draw(renderer);
             return;
         }

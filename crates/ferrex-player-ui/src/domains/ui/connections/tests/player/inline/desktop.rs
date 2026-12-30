@@ -284,16 +284,22 @@ async fn wrapped_titles_and_episode_stills_share_the_cover_and_caption_lines() {
 #[tokio::test]
 async fn switching_from_cast_to_crew_anchors_the_pressed_portrait_at_the_end_of_the_page()
  {
-    switch_at_page_end(false).await;
+    switch_at_page_end(Size::new(1120., 770.), 1., false).await;
 }
 
 #[tokio::test]
 async fn switching_to_crew_midway_through_the_cast_drawer_keeps_the_clicked_job_still()
  {
-    switch_at_page_end(true).await;
+    switch_at_page_end(Size::new(1120., 770.), 1., true).await;
 }
 
-async fn switch_at_page_end(animate: bool) {
+#[tokio::test]
+async fn switching_to_crew_at_fractional_scale_keeps_the_row_still() {
+    // At 125% a half logical pixel moves the text a full pixel at 2x.
+    switch_at_page_end(Size::new(1600., 1000.), 1.25, false).await;
+}
+
+async fn switch_at_page_end(size: Size, scale: f32, animate: bool) {
     let mut director = titles(true);
     director.title = "Wes Anderson".into();
     director.groups[0].items.truncate(2);
@@ -307,8 +313,9 @@ async fn switch_at_page_end(animate: bool) {
         ],
     )
     .await;
-    let size = Size::new(1120., 770.);
     setup(&mut state, InterfaceMode::Desktop, size);
+    state.domains.ui.state.scaling_context.set_user_scale(scale);
+    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
     state.domains.settings.display.reduce_poster_motion = !animate;
     let ready = read(&mut state).await;
     drop(update(&mut state, ready));
@@ -370,7 +377,7 @@ async fn switch_at_page_end(animate: bool) {
         let stationary = |after: iced::Rectangle| {
             assert_eq!(before.x, after.x);
             assert!(
-                (before.y - after.y).abs() <= 1.,
+                (before.y - after.y).abs() < 0.01,
                 "{id} {before:?} → {after:?}"
             );
         };
