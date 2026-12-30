@@ -42,6 +42,17 @@ and files in both the library's and the generator's local Cargo dependencies. A 
 a file outside these packages belongs in [native_inputs.py](scripts/native_inputs.py).
 Both JVM variants track the libraries that JNA loads. The landing gate runs the tests on cache hits.
 
+Fresh queue slots can also share the [UniFFI generator](../../nix/android-bindgen.nix) in the
+Linux Nix store. To prepare it or refresh it after a generator or dependency change, run
+`nix build --no-link .#ferrex-android-bindgen` from the repository root. Use a persistent
+`--out-link` in place of `--no-link` to retain the tool through Nix garbage collection.
+
+The queue looks up the current package offline and checks its dependency versions and features
+against Cargo's locked workspace. Each slot asks Nix to keep the last verified package while
+the slot's cache exists. The slots share one copy in the store. Gradle keys both host tasks on
+the selected tool. If the package is missing or the dependencies differ, Cargo builds the
+generator in the slot as usual. Local and release builds keep using Cargo.
+
 Run `python3 -m unittest discover -s scripts -p 'test_*.py'` from this directory to check dependency
 discovery, compiler options and library changes across checkouts. The tests use a small local Cargo
 workspace and need no SDK or network.

@@ -22,8 +22,13 @@ if (providers.environmentVariable("FERREX_DEV_COMMIT").isPresent &&
     !providers.gradleProperty("ferrex.heavyRoot").isPresent &&
     providers.gradleProperty("ferrex.rustBuild").orNull == "direct"
 ) {
-    extra["rustHostIdentity"] = providers.exec {
+    fun hostInput(option: String) = providers.exec {
         workingDir(rootDir.resolve("../.."))
-        commandLine("python3", rootDir.resolve("scripts/native_inputs.py"), "--host-identity")
-    }.standardOutput.asText
+        commandLine("python3", rootDir.resolve("scripts/native_inputs.py"), option)
+    }.standardOutput.asText.map { it.trim() }
+
+    extra["rustHostIdentity"] = hostInput("--host-identity")
+    // Resolve once for both libraries. The path keyed by Gradle is the one
+    // used by the generators, even if a cache is warmed during the build.
+    extra["rustHostGenerator"] = hostInput("--cached-bindgen")
 }

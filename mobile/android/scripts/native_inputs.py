@@ -93,6 +93,56 @@ def fingerprint(files, repo=REPO):
     return digest.hexdigest()
 
 
+def retain_bindgen(package):
+    """Keep the last verified package alive until the queue reclaims this slot."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    if not cache.is_absolute():
+        return
+    link = cache / "ferrex/android-bindgen"
+    try:
+        if link.is_symlink() and link.readlink() == package:
+            return
+        link.parent.mkdir(parents=True, exist_ok=True)
+        # Register an existing output, without a derivation or substitutes.
+        # A plain symlink does not protect it from Nix garbage collection.
+        subprocess.run(["nix-store", "--option", "substitute", "false", "--realise",
+                        "--indirect", "--add-root", link, package],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        pass  # Retention is optional. Recheck the executable before selecting it.
+
+
+def cached_bindgen(repo):
+    """Look up this checkout's generator without starting a Nix build during a gate."""
+    if (not os.environ.get("FERREX_DEV_COMMIT") or os.environ.get("FERREX_SOURCES_DATED")
+            or not (repo / ".git").exists() or not (repo / "nix/android-bindgen.nix").is_file()):
+        return None
+    try:
+        # Git flakes omit untracked sources. Build those edits with Cargo.
+        if subprocess.check_output(["git", "ls-files", "--others", "--", "crates/" + GENERATOR],
+                                   cwd=repo, timeout=10):
+            return None
+        path = Path(subprocess.check_output(
+            ["nix", "--extra-experimental-features", "nix-command flakes", "eval", "--offline",
+             "--no-update-lock-file", "--raw", ".#ferrex-android-bindgen.outPath"],
+            cwd=repo, text=True, timeout=15, stderr=subprocess.DEVNULL).strip())
+        tool = path / "bin/uniffi-bindgen"
+        if path.parent != Path("/nix/store") or not os.access(tool, os.X_OK):
+            return None
+        # The package is built in isolation. Compare effective versions and
+        # features, ignoring only the workspace path on the first line.
+        current = subprocess.check_output(
+            ["cargo", "tree", "--frozen", "--color", "never", "-p", GENERATOR, "-e", "normal,build",
+             "--prefix", "none", "--format", "{p}|{f}"], cwd=repo, text=True, timeout=15)
+        dependencies = current.splitlines()[1:]
+        if dependencies and dependencies == (path / "tree.txt").read_text().splitlines()[1:]:
+            retain_bindgen(path)
+            return tool if os.access(tool, os.X_OK) else None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def host_identity(repo=REPO):
     """Identity of the queue's host toolchain. Keep variable values out of Gradle reports."""
     tools = {}
@@ -114,6 +164,9 @@ def host_identity(repo=REPO):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--cached-bindgen":
+        print(cached_bindgen(REPO) or "")
+        sys.exit(0)
     if sys.argv[1] == "--host-identity":
         print(host_identity())
         sys.exit(0)

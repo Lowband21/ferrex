@@ -74,8 +74,13 @@ def build_host(module, out):
     with host_target(REPO, module, target):
         # Keep CLI features out of the library, and skip unused staticlibs and rlibs.
         cargo("rustc", "-p", crate, "--lib", "--crate-type", "cdylib")
-        cargo("build", "-p", GENERATOR, "--bin", "uniffi-bindgen")
         debug = target / triple / "debug"
+        generator = env.get("FERREX_HOST_BINDGEN")
+        if not generator or not env.get("FERREX_DEV_COMMIT") or env.get("FERREX_SOURCES_DATED"):
+            cargo("build", "-p", GENERATOR, "--bin", "uniffi-bindgen")
+            generator = debug / "uniffi-bindgen"
+        else:
+            print(f"{module} host: using {generator}", flush=True)
         library = out / "hostLib" / ("lib" + crate.replace("-", "_") + ".so")
         library.parent.mkdir(parents=True, exist_ok=True)
         temporary = library.with_suffix(".so.tmp")
@@ -85,7 +90,7 @@ def build_host(module, out):
         if kotlin.exists():
             shutil.rmtree(kotlin)
         kotlin.mkdir(parents=True)
-        subprocess.run([debug / "uniffi-bindgen", "generate", "--library", library, "--language", "kotlin",
+        subprocess.run([generator, "generate", "--library", library, "--language", "kotlin",
                         "--out-dir", kotlin, "--no-format", "--metadata-no-deps"], cwd=REPO, env=env, check=True)
         if not any(kotlin.rglob("*.kt")):
             raise SystemExit("uniffi-bindgen produced no Kotlin bindings")

@@ -1097,6 +1097,8 @@
           regular-wayland-acceptance-contract =
             mpvVulkanRenderPrototype.regularWaylandAcceptanceCheck;
 
+          ferrex-android-bindgen = import ./nix/android-bindgen.nix { inherit pkgs craneLib; };
+
           ferrex-player-bin = ferrexPlayerVulkanBin;
           ferrex-player-default-check = ferrexPlayerDefaultCheck;
           ferrex-player-vulkan-composited-bin = ferrexPlayerVulkanBin;

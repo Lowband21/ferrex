@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import host_ffi
-from native_inputs import fingerprint, host_identity, input_files
+from native_inputs import cached_bindgen, fingerprint, host_identity, input_files, retain_bindgen
 
 
 class NativeInputsTest(unittest.TestCase):
@@ -130,6 +130,53 @@ platform = { path = "../platform" }
                 self.assertNotEqual(before, host_identity(self.repo))
             self.write("cargo/config.toml", "[profile.dev]\ndebug = false\n")
             self.assertNotEqual(before, host_identity(self.repo))
+
+    def test_prebuilt_generator_requires_the_same_locked_features(self):
+        (self.repo / ".git").mkdir()
+        self.write("nix/android-bindgen.nix", "# package")
+        path = Path("/nix/store/example-ferrex-uniffi-bindgen")
+        tree = "ferrex-uniffi-bindgen (/checkout)|\nuniffi v1|cli\n"
+        with patch.dict(os.environ, FERREX_DEV_COMMIT="snapshot", FERREX_SOURCES_DATED=""), \
+                patch("subprocess.check_output") as lookup, patch("os.access", return_value=True), \
+                patch.object(Path, "read_text", return_value=tree.replace("/checkout", "/build")), \
+                patch("native_inputs.retain_bindgen") as keep:
+            lookup.side_effect = [b"", str(path), tree]
+            self.assertEqual(cached_bindgen(self.repo), path / "bin/uniffi-bindgen")
+            lookup.side_effect = [b"", str(path), tree.replace("cli", "other")]
+            self.assertIsNone(cached_bindgen(self.repo))
+            lookup.side_effect = [b"crates/ferrex-uniffi-bindgen/new.rs"]
+            self.assertIsNone(cached_bindgen(self.repo))
+            lookup.side_effect = [b"", FileNotFoundError("nix")]
+            self.assertIsNone(cached_bindgen(self.repo))
+            with patch.dict(os.environ, FERREX_SOURCES_DATED="1"):
+                self.assertIsNone(cached_bindgen(self.repo))
+            with patch.dict(os.environ, FERREX_DEV_COMMIT=""):
+                self.assertIsNone(cached_bindgen(self.repo))
+            keep.assert_called_once_with(path)
+            lookup.side_effect = [b"", str(path), tree]
+            with patch("os.access", side_effect=[True, False]):
+                self.assertIsNone(cached_bindgen(self.repo))
+
+    def test_generator_retention_is_optional_and_scoped_to_one_slot(self):
+        cache = self.repo / "cache"
+        link = cache / "ferrex/android-bindgen"
+        package = Path("/nix/store/example-ferrex-uniffi-bindgen")
+        with patch("subprocess.run") as root, patch.dict(os.environ, XDG_CACHE_HOME=""):
+            retain_bindgen(package)
+            root.assert_not_called()
+            os.environ["XDG_CACHE_HOME"] = str(cache)
+            retain_bindgen(package)
+            root.assert_called_once_with(
+                ["nix-store", "--option", "substitute", "false", "--realise", "--indirect",
+                 "--add-root", link, package],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
+            link.symlink_to(package)
+            root.reset_mock()
+            retain_bindgen(package)
+            root.assert_not_called()
+            root.side_effect = subprocess.TimeoutExpired("nix-store", 5)
+            retain_bindgen(Path("/nix/store/new-ferrex-uniffi-bindgen"))
+            self.assertEqual(root.call_args.args[0][-2], link)
 
     def test_partial_build_discards_stamps_and_reuses_unchanged_packages_only(self):
         target = self.repo / "target"

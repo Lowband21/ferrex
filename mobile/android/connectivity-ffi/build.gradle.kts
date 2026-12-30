@@ -43,7 +43,11 @@ val buildConnectivityHost by tasks.registering(Exec::class) {
     outputs.dir(hostLib)
     outputs.dir(kotlinBindings)
     if (rootProject.extra.has("rustHostIdentity")) {
+        val rustHostGenerator: Provider<String> by rootProject.extra
         inputs.property("hostToolchain", rootProject.extra["rustHostIdentity"])
+        // Resolve Cargo metadata before the generator's offline dependency check.
+        inputs.property("hostGenerator", rustSourceInputs.flatMap { rustHostGenerator })
+        doFirst { environment("FERREX_HOST_BINDGEN", rustHostGenerator.get()) }
         outputs.cacheIf { true }
     }
     doFirst { commandLine(rustCommand("host")) }
