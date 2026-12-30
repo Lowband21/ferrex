@@ -51,6 +51,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import com.ferrex.android.ui.connections.DetailRead
+import com.ferrex.android.ui.connections.ConnectionArtwork
+import com.ferrex.android.ui.connections.DetailCreditGrid
 import com.ferrex.android.ui.connections.rememberDetailCredits
 import com.ferrex.android.tv.ui.detail.TvCreditRow
 import com.ferrex.android.tv.ui.detail.tvOffset
@@ -290,6 +292,7 @@ internal fun TvMediaDetailScreen(
             val rails = remember(page?.rails, selector) { page?.rails.orEmpty().filter { it.items.isNotEmpty() && it.kind in TvRails } }
             val discovery = rememberDetailCredits(page)
             val credits = discovery?.takeIf { it.visible }
+            if (credits != null) DetailCreditGrid(credits, ConnectionArtwork(imageResolutions, imageLoader), tv = true)
             val suggestions = section(SectionKind.RECOMMENDATIONS)
             val opening = rails.takeWhile {
                 it.kind == DetailRailKind.Episodes || it.kind == DetailRailKind.SiblingEpisodes

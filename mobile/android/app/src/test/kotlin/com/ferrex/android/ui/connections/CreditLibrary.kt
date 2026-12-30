@@ -21,7 +21,7 @@ internal class CreditLibrary : MediaSearchTransport {
     private val library = "00000000-0000-4000-8000-000000000002"
     private val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
     private val grant = ContentAccessAuthority.snapshot(scope)!!.connectionAuthority()
-    private val art = ConnectionPosters(library)
+    private val art = ConnectionPosters(library, episodeStills = true)
     private val trails = mutableStateMapOf<ULong, ConnectionTrail>()
     private val choices = mutableStateMapOf<ULong, DetailChoice>()
     private val hotel = art.libraryCards[4]
@@ -35,6 +35,8 @@ internal class CreditLibrary : MediaSearchTransport {
     var pending: CompletableDeferred<Unit>? = null
     var linked by mutableStateOf(true)
     var many = false
+    var paged = false
+    var failMore = false
     var suggestions = 0
     var titleReads = 0
     var titleWait: CompletableDeferred<Unit>? = null
@@ -114,7 +116,12 @@ internal class CreditLibrary : MediaSearchTransport {
             15L -> "Wes Anderson"
             else -> "Willem Dafoe"
         }
+        val catalog = paged && person == 13L && "topic" !in request
+        val later = catalog && request["page"] == JsonPrimitive(1)
+        if (later && failMore) return ApiResult.HttpError(502, "Unavailable")
         val posters = when {
+            later -> listOf(hotel, fox, art.libraryCards.last())
+            catalog -> art.libraryCards.dropLast(1)
             request["topic"] == JsonPrimitive("cast:13") -> listOf(light, fox)
             person == 11L -> listOf(hotel)
             person == 15L -> listOf(hotel, fox)
@@ -137,7 +144,22 @@ internal class CreditLibrary : MediaSearchTransport {
             ConnectionCard(card.title, "Film · ${card.subtitle} · $minutes min", listOf(evidence),
                 ConnectionLink(id, library, poster = card.imageKey?.iid), listOf(explore))
         }
-        val credit = if (many) ConnectionGroup("similarity", "Journey", "A theme suggested by keywords or the synopsis", films, emptyList())
+        val credit = if (catalog && !later) {
+            val episodes = List(8) { index ->
+                val id = SearchMediaId(SearchMediaType.Episode, "00000000-0000-4000-8000-00000000010$index")
+                ConnectionCard("Chapter ${index + 1}", "S1 E${index + 1} · 45 min", listOf("Guest star"),
+                    ConnectionLink(id, library, "00000000-0000-4000-8000-000000000210",
+                        "00000000-0000-4000-8000-000000000211",
+                        poster = art.libraryCards[index].backdropKey?.iid.takeUnless { index == 2 }), emptyList())
+            }
+            val more = ConnectionAction("Next", buildJsonObject {
+                put("source", source)
+                put("page", 1)
+                put("view", "explore")
+                put("filters", buildJsonObject { put("hide_watched", false); put("first_role", JsonNull) })
+            })
+            ConnectionGroup("credits", "In your library", "", films + episodes, listOf(more))
+        } else if (many) ConnectionGroup("similarity", "Journey", "A theme suggested by keywords or the synopsis", films, emptyList())
         else if (request["topic"] == JsonPrimitive("cast:13"))
             ConnectionGroup("credits", "Willem Dafoe · Cast", "Other titles with this connection", films, emptyList())
         else if (person == null)

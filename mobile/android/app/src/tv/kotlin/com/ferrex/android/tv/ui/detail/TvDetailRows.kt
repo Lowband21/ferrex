@@ -20,6 +20,7 @@ import com.ferrex.android.ui.connections.creditDrawer
 import com.ferrex.android.ui.connections.creditRim
 import com.ferrex.android.ui.connections.CreditRailHeading
 import com.ferrex.android.ui.connections.DetailCredits
+import com.ferrex.android.ui.connections.CreditPosterSlot
 import com.ferrex.android.ui.connections.DetailFilmPoster
 import com.ferrex.android.ui.connections.DetailRead
 import com.ferrex.android.ui.connections.PosterShape
@@ -76,6 +77,7 @@ import com.ferrex.android.tv.ui.TvCompactButton
 import com.ferrex.android.tv.ui.TvCompactGeometry
 import com.ferrex.android.tv.ui.TvCompactText
 import com.ferrex.android.tv.ui.TvCompactTextRole
+import com.ferrex.android.tv.ui.TvSeeAllCard
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 import com.ferrex.android.tv.ui.foundation.TvControlPresentation
 import com.ferrex.android.tv.ui.foundation.TvFocusableSurface
@@ -238,7 +240,8 @@ internal fun TvPeopleRail(row: CouchRow, people: List<DetailRailItem>, couch: Tv
 
 /** The same row key is registered with the shared couch controller. Only
  * explicit selection exposes an empty state or a way to clear the credit. */
-internal fun DetailCredits.tvOffset(): Int = if (profile?.about == null) 0 else 1
+internal fun DetailCredits.tvOffset(): Int =
+    (if (profile?.about == null) 0 else 1) + (if (matches?.all != null) 1 else 0)
 internal fun DetailCredits.tvStart(): Int = if (matches == null) 0 else startIndex + tvOffset()
 
 internal fun DetailCredits.tvSlots(): Int = tvOffset() + matches?.films.orEmpty().size +
@@ -260,7 +263,10 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val across = maxWidth >= 610.dp
             val coverWidth = if (maxWidth >= 740.dp) 124.dp else 106.dp
-            val single = across && films.size == 1
+            val batch = credits.matches?.all
+            val all = batch != null
+            val single = !all && across && films.size == 1
+            val posterSlots = all || films.any { it.route.mediaType != BrowseMediaType.Episode }
             val headingWidth = if (first > 0 || credits.matches?.team != null) 202.dp else 148.dp
             val captionWidth = (maxWidth - headingWidth - 366.dp).coerceIn(142.dp, 292.dp)
             val heading: @Composable () -> Unit = {
@@ -273,7 +279,7 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
                         else Facts(team, primary = true, showScope = false)
                     }
                     if (person != null && item != null) {
-                        val focus = CouchFocus(row, 0u)
+                        val focus = CouchFocus(row, if (all) 1u else 0u)
                         ConnectionAbout(credits.entry, true, item.title, person, { credits.current() && !credits.retiring },
                             credit = credits.credit, stacked = true,
                             titleButton = { open ->
@@ -290,6 +296,7 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
                             }
                         }
                     }
+                    if (all) TvCreditAction(couch, 0, "Clear selection", "tv-clear-credit", credits::clear)
                 }
             }
             val rail: @Composable () -> Unit = {
@@ -304,13 +311,15 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
                         itemsIndexed(films, key = { _, film -> film.key }) { index, film ->
                             val focus = CouchFocus(row, (index + first).toUInt())
                             val still = film.route.mediaType == BrowseMediaType.Episode
-                            val width = if (still) 166.dp else coverWidth
+                            val wide = still && !posterSlots
+                            val width = if (wide) 166.dp else coverWidth
                             val open = { credits.open(film) }
                             val poster: @Composable () -> Unit = {
                                 TurnablePoster(film.title, { credits.explore(film) }, open, film,
-                                    if (still) PosterShape.Landscape else PosterShape.Portrait) {
+                                    if (wide) PosterShape.Landscape else PosterShape.Portrait) {
                                     TvCard(focus, couch, film.label, Modifier.width(width), "tv-credit-film-$index", open) { focused ->
-                                        DetailFilmPoster(film, art, Modifier.fillMaxWidth().cardEdge(focused, false))
+                                        if (still && posterSlots) CreditPosterSlot(film, art, Modifier.fillMaxWidth(), focused)
+                                        else DetailFilmPoster(film, art, Modifier.fillMaxWidth().cardEdge(focused, false))
                                     }
                                 }
                             }
@@ -340,7 +349,13 @@ internal fun TvCreditRow(credits: DetailCredits, couch: TvCouchPage, state: Lazy
                         if (credits.read == DetailRead.Failed) item(key = "retry") {
                             TvCreditAction(couch, first, "Try again", "tv-retry-credit") { credits.retry() }
                         }
-                        if (selected != null) item(key = "clear") {
+                        if (batch != null) item(key = "all") {
+                            val end = CouchFocus(row, (first + films.size).toUInt())
+                            TvSeeAllCard("credits for ${credits.title}", { credits.seeAll(batch) }, couch.requester(end),
+                                coverWidth, null, "tv-credit-see-all", enabled = LocalTvFocusAllowed.current) {
+                                couch.focused(end)
+                            }
+                        } else if (selected != null) item(key = "clear") {
                             TvCreditAction(couch, credits.tvSlots() - 1, "Clear selection", "tv-clear-credit") {
                                 credits.clear()
                             }

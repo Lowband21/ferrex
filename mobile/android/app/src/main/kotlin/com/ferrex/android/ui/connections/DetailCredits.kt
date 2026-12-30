@@ -34,6 +34,7 @@ internal data class DetailChoice(
     val position: DetailPosition? = null,
     val portrait: DetailPortrait? = null,
     val related: Boolean = false,
+    val gridPage: Int? = null,
 )
 
 /** Only identifies the occurrence on this title. A provider ID identifies the person. */
@@ -75,6 +76,7 @@ internal data class DetailMatches(
     val title: String,
     val films: List<DetailFilm>,
     val team: ConnectionEvidence? = null,
+    val all: CreditBatch? = null,
 )
 
 /** Keep the evidence with the group it describes. In a person's results each
@@ -92,25 +94,15 @@ internal fun ConnectionPage.forDetails(origin: JsonObject, person: Long?): Detai
                 else -> "In common"
             } to group.title)
         if (name.isBlank()) continue
-        val films = group.items.mapNotNull { card ->
-            val link = card.open ?: return@mapNotNull null
-            val route = link.route() ?: return@mapNotNull null
-            if (card.title.isBlank() || connectionOrigin(route, null)?.get("source") == origin["source"]) return@mapNotNull null
-            // Only an unscoped role belongs to this person on this film.
-            val role = if (person == null) null else if (card.evidence.isEmpty() && group.shared.isEmpty()) {
-                card.reasons.firstOrNull(String::isNotBlank)
-            } else {
-                card.evidence.asSequence().filter { it.scope.isEmpty() }.flatMap { it.facts.asSequence() }
-                    .firstOrNull { it.value == title && it.label.isNotBlank() }?.label
-            }
-            DetailFilm(link.id, route, link.art(), card.title, card.subtitle.removePrefix("Film · "), role)
-        }.distinctBy { it.id }.take(8)
+        val unique = group.films(origin, person, title)
+        val films = unique.take(8)
         if (films.isEmpty()) continue
+        val all = person?.let { group.batch(unique, it, 0) }?.takeIf { unique.size > films.size || it.next != null }
         if (person != null && films.all { it.credit == "Cast" }) {
-            return DetailMatches("Also featuring", name, films.map { with(it) { DetailFilm(id, route, art, title, timing, null) } })
+            return DetailMatches("Also featuring", name, films.map { with(it) { DetailFilm(id, route, art, title, timing, null) } }, all = all)
         }
         val team = group.shared.firstOrNull()?.takeIf { person == null && it.facts.size > 1 }
-        return DetailMatches(lead, name, films, team)
+        return DetailMatches(lead, name, films, team, all)
     }
     return null
 }
@@ -185,6 +177,9 @@ internal class DetailCredits(
         private set
     var request by mutableIntStateOf(0)
         private set
+    var listing by mutableStateOf<DetailCreditListing?>(null)
+        private set
+    private var gridImages = emptySet<ImageRequestKey>()
     private var featured: DetailMatches? = null
     private var titleRead = DetailRead.Loading
     var related by mutableStateOf(emptyList<DetailFilm>())
@@ -213,8 +208,11 @@ internal class DetailCredits(
         return saved
     }
 
-    val startIndex get() = if (request != 0 || restored?.related == true) 0 else
-        matches?.films?.indexOfFirst { it.id == restored?.returnTo }?.coerceAtLeast(0) ?: 0
+    val startIndex get() = when {
+        request != 0 || restored?.related == true -> 0
+        restored?.gridPage != null && matches?.all != null -> matches?.films.orEmpty().size
+        else -> matches?.films?.indexOfFirst { it.id == restored?.returnTo }?.coerceAtLeast(0) ?: 0
+    }
     val relatedIndex get() = if (request != 0 || restored?.related != true) 0 else
         related.indexOfFirst { it.id == restored.returnTo }.coerceAtLeast(0)
 
@@ -239,7 +237,7 @@ internal class DetailCredits(
     }
 
     private fun choose(next: DetailPortrait?) {
-        if (!current() || entry.visible) return
+        if (!current() || entry.visible || listing != null) return
         entry.rememberChoice(DetailChoice(origin, next?.person, portrait = next))
         choice = next
         returnRelated = false
@@ -337,6 +335,7 @@ internal class DetailCredits(
         matches = result
         read = status(page, result)
         refreshImages()
+        if (ticket == 0 && restored?.gridPage != null && restored.person == id) showAll(restored)
     }
 
     fun showImages(covers: List<DetailFilm>) {
@@ -346,10 +345,43 @@ internal class DetailCredits(
     }
 
     private fun refreshImages() {
-        entry.detailImages = relatedImages + matches?.films.orEmpty().mapNotNull { it.art }
+        entry.detailImages = gridImages + relatedImages + matches?.films.orEmpty().mapNotNull { it.art }
     }
 
-    fun permits(film: DetailFilm) = current() && !retiring && !entry.visible &&
+    fun seeAll(expected: CreditBatch) {
+        if (matches?.all === expected) showAll(null)
+    }
+
+    private fun showAll(target: DetailChoice?) {
+        val batch = matches?.all ?: return
+        val id = person ?: return
+        if (current() && !entry.visible && !retiring && listing == null) {
+            listing = DetailCreditListing(this, origin, id, title, batch, target)
+        }
+    }
+
+    fun closeGrid(grid: DetailCreditListing) {
+        if (grid !== listing) return
+        listing = null
+        gridImages = emptySet()
+        if (current()) refreshImages()
+    }
+
+    fun showGridImages(grid: DetailCreditListing, visible: List<DetailFilm>) {
+        if (!grid.current()) return
+        gridImages = visible.mapNotNullTo(mutableSetOf()) { it.art }
+        refreshImages()
+    }
+
+    fun openFromGrid(grid: DetailCreditListing, film: DetailFilm) {
+        if (!grid.current() || film.route.libraryId?.let { ContentAccessAuthority.permits(entry.scope, it) } != true) return
+        val page = grid.pageOf(film) ?: return
+        if (host().open(film.route)) {
+            entry.rememberChoice(DetailChoice(origin, person, film.id, portrait = portrait, gridPage = page))
+        }
+    }
+
+    fun permits(film: DetailFilm) = current() && !retiring && !entry.visible && listing == null &&
         (matches?.films?.contains(film) == true || film in related) &&
         film.route.libraryId?.let { ContentAccessAuthority.permits(entry.scope, it) } == true
 

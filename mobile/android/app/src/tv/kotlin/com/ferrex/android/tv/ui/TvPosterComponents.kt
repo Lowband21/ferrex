@@ -209,18 +209,20 @@ internal const val TvRailSeeAllKey = "see all"
  * every caption tier, and no outline until focused, like a poster.
  */
 @Composable
-private fun TvSeeAllCard(
+internal fun TvSeeAllCard(
     rowTitle: String,
     onClick: () -> Unit,
     focusRequester: FocusRequester?,
     width: Dp,
     m: TvRowMetrics?,
     testTag: String,
+    enabled: Boolean = true,
     onFocused: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     TvFocusableSurface(
         onClick = onClick,
+        enabled = enabled,
         semanticLabel = if (rowTitle.isBlank()) "See all" else "See all $rowTitle",
         modifier = Modifier.width(width),
         focusRequester = focusRequester,

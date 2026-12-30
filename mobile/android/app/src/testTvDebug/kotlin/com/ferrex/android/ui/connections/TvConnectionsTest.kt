@@ -124,6 +124,76 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
 
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun theNinthSlotReachesTheGridAndBackReturnsToSeeAll() {
+        val library = CreditLibrary().apply { paged = true }
+        fun focus(label: String, actual: String?) = assertTrue("Expected $label, found $actual", label in actual.orEmpty())
+        library.detailOnTv().use { screen ->
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER)
+            focus("Arrival", screen.focused())
+            repeat(8) { screen.press(KEYCODE_DPAD_RIGHT) }
+            screen.picture("catalog-tv-end")
+            fun slot(tag: String) = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+            val end = slot("tv-credit-see-all")
+            for (index in 6..7) {
+                val cover = slot("tv-credit-film-$index")
+                assertEquals("Poster and still align with the same end card", end.size, cover.size)
+                assertEquals(end.boundsInRoot.top, cover.boundsInRoot.top, 1f)
+            }
+            focus("See all credits for Willem Dafoe", screen.focused())
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("catalog-tv-grid")
+            focus("Arrival", screen.focused())
+            screen.press(KEYCODE_DPAD_RIGHT)
+            focus("Blade Runner", screen.focused())
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals("Blade Runner 2049", library.currentTitle)
+            screen.press(KEYCODE_DPAD_LEFT, KEYCODE_DPAD_CENTER)
+            focus("Blade Runner", screen.focused())
+            screen.press(KEYCODE_DPAD_DOWN)
+            focus("Chapter 1", screen.focused())
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT)
+            focus("Chapter 8", screen.focused())
+            screen.press(KEYCODE_DPAD_RIGHT)
+            focus("The Fall", screen.focused())
+            screen.press(KEYCODE_DPAD_CENTER)
+            assertEquals("The Fall", library.currentTitle)
+            screen.press(KEYCODE_DPAD_LEFT, KEYCODE_DPAD_CENTER)
+            focus("The Fall", screen.focused())
+            screen.picture("catalog-tv-last")
+            screen.press(KEYCODE_BACK)
+            screen.picture("catalog-tv-return")
+            focus("See all credits for Willem Dafoe", screen.focused())
+            screen.press(KEYCODE_DPAD_LEFT)
+            focus("Chapter 1", screen.focused())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun theGridKeepsTheLargerTwoRowTvScale() {
+        val library = CreditLibrary().apply { paged = true }
+        library.screen { art, details, movie, back ->
+            TvCreditPage(art, details, movie, back, rows = 2)
+        }.use { screen ->
+            screen.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER)
+            repeat(8) { screen.press(KEYCODE_DPAD_RIGHT) }
+            screen.picture("catalog-tv-large-end")
+            assertTrue("See all" in screen.focused().orEmpty())
+            screen.press(KEYCODE_DPAD_CENTER)
+            screen.picture("catalog-tv-large-grid")
+            assertTrue("Arrival" in screen.focused().orEmpty())
+            assertTrue(screen.visible("Cast"))
+            val first = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "grid-credit-0" }
+            val grid = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "credit-grid" }
+            // Four columns at two rows, six at the default density.
+            assertTrue("Keep the TV scale in the dialog", first.size.width > grid.size.width / 5)
+            screen.press(KEYCODE_BACK)
+            assertTrue("See all" in screen.focused().orEmpty())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
     fun duplicateCreditsFollowTheChosenJobAndItsRowOnReturn() {
         val library = CreditLibrary().apply { duplicate = true }
         library.detailOnTv().use { screen ->
@@ -524,11 +594,12 @@ internal fun TvCreditPage(
     back: () -> Unit,
     caller: String = "Home",
     watchReady: Boolean = true,
+    rows: Int = 3,
 ) {
     val id = movie.detail.id
     val watch = if (watchReady) WatchRepositoryState(media = mapOf(id to WatchMediaProgress(id)))
         else WatchRepositoryState()
-    TvUiScaled(3) {
+    TvUiScaled(rows) {
         val sidebar = remember { FocusRequester() }
         TvNavigationShell("home", "Home", enabled = true, modalVisible = details.visible,
             headerFocus = remember { FocusRequester() }, onDestination = {}, onDiagnostics = {},

@@ -56,7 +56,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.robolectric.RuntimeEnvironment
 
 /** Local films, in the same order for the real Home, Details and Connections views. */
-internal class ConnectionPosters(private val library: String, covers: Covers = Covers.Real) {
+internal class ConnectionPosters(
+    private val library: String,
+    covers: Covers = Covers.Real,
+    episodeStills: Boolean = false,
+) {
     private val films = listOf(
         Triple("arrival", "Arrival", "2016"),
         Triple("blade-runner-2049", "Blade Runner 2049", "2017"),
@@ -78,7 +82,12 @@ internal class ConnectionPosters(private val library: String, covers: Covers = C
     val cards = libraryCards.take(3)
     val images = libraryCards.flatMapIndexed { index, item ->
         val folder = films[index].first
-        listOf(item.imageKey to "poster", item.backdropKey to "backdrop").map { (art, name) ->
+        val files = mutableListOf(item.imageKey to "poster", item.backdropKey to "backdrop")
+        if (episodeStills) {
+            val still = ImageRequestKey(requireNotNull(item.backdropKey).iid, BrowseImageCategory.Episode)
+            files.add(still to "backdrop")
+        }
+        files.map { (art, name) ->
             val key = requireNotNull(art)
             val ext = if (folder == "the-fall" && name == "poster") "png" else "jpg"
             key to ImageResolution.Ready(key, "https://fixture.invalid/art/$folder/$name.$ext", "art")

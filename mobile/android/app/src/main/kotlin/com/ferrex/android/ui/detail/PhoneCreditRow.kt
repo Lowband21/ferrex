@@ -99,6 +99,7 @@ internal fun PhoneCreditRow(
 
 @Composable
 private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: ConnectionArtwork, short: Boolean, page: LazyListState) {
+    val all = credits.matches?.all
     val saved = remember(credits, films) { credits.position(page.layoutInfo.viewportSize) }
     val state = rememberLazyListState(credits.startIndex - (saved?.distance ?: 0), saved?.offset ?: 0)
     fun open(index: Int) {
@@ -112,7 +113,7 @@ private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: Conn
     val scale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val space = maxWidth
-        val one = films.singleOrNull()
+        val one = films.singleOrNull()?.takeIf { all == null }
         if (short && space >= 492.dp && scale < 1.4f) {
             // A horizontal pairing keeps both the evidence and the timing
             // in the small amount of height left by the phone's chrome.
@@ -120,14 +121,15 @@ private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: Conn
             LazyRow(Modifier.fillMaxWidth().testTag("credit-films"), state,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 itemsIndexed(films, key = { _, film -> film.key }) { index, film ->
-                    Row(Modifier.width(if (one != null) space else unit),
+                    Row(Modifier.width(if (one != null) space else unit).heightIn(min = if (all != null) 141.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         DetailCover(film, credits, artwork, if (film.route.mediaType == BrowseMediaType.Episode) 128.dp else 94.dp, index, ::open)
                         Caption(film, Modifier.weight(1f).testTag("credit-caption-$index"), single = true) { open(index) }
                     }
                 }
+                if (all != null) item(key = "all") { SeeAllCredits(credits, all, 94.dp) }
             }
-        } else if (films.size <= 2 && space >= 258.dp && scale < 1.4f) {
+        } else if (all == null && films.size <= 2 && space >= 258.dp && scale < 1.4f) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 films.forEachIndexed { index, film ->
                     if (index != 0) HorizontalDivider(color = Colors.Muted.copy(alpha = .23f))
@@ -145,32 +147,49 @@ private fun Films(credits: DetailCredits, films: List<DetailFilm>, artwork: Conn
                 scale >= 1.4f -> minOf(space * .8f, 214.dp)
                 else -> minOf(space / 2.35f, 167.dp).coerceAtLeast(122.dp)
             }
+            val align = all != null || films.any { it.route.mediaType != BrowseMediaType.Episode }
             LazyRow(Modifier.fillMaxWidth().testTag("credit-films"), state,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 itemsIndexed(films, key = { _, film -> film.key }) { index, film ->
                     Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DetailCover(film, credits, artwork, width, index, ::open)
+                        DetailCover(film, credits, artwork, width, index, ::open, posterSlot = align)
                         Caption(film, Modifier.fillMaxWidth(), single = false) { open(index) }
                     }
                 }
+                if (all != null) item(key = "all") { SeeAllCredits(credits, all, width) }
             }
         }
     }
 }
 
 @Composable
+private fun SeeAllCredits(credits: DetailCredits, batch: CreditBatch, width: Dp) {
+    val all = "See all credits for ${credits.title}"
+    Column(Modifier.width(width).aspectRatio(2f / 3f).clip(MaterialTheme.shapes.small)
+        .background(Colors.Text.copy(alpha = .08f)).testTag("credit-see-all")
+        .semantics(mergeDescendants = true) { contentDescription = all }
+        .clickable(role = Role.Button) { credits.seeAll(batch) },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        BrowseIcon("forward", size = 32.dp, tint = Colors.Teal)
+        Text("See all", color = Colors.Text, textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 internal fun DetailCover(film: DetailFilm, credits: DetailCredits, artwork: ConnectionArtwork, width: Dp,
-    index: Int, choose: (Int) -> Unit, tag: String = "credit-film") {
+    index: Int, choose: (Int) -> Unit, tag: String = "credit-film", posterSlot: Boolean = false) {
     val still = film.route.mediaType == BrowseMediaType.Episode
     val save: (() -> Unit)? = if (!credits.canSave || still) null else ({ credits.save(film) })
     val requester = remember { FocusRequester() }
     val input = LocalInputModeManager.current
     val open = { choose(index) }
     PhonePoster(film.title, film, { credits.explore(film) }, open, save,
-        shape = if (still) PosterShape.Landscape else PosterShape.Portrait) { actions ->
-        DetailFilmPoster(film, artwork, Modifier.width(width).testTag("$tag-$index")
+        shape = if (still && !posterSlot) PosterShape.Landscape else PosterShape.Portrait) { actions ->
+        val cover = Modifier.width(width).testTag("$tag-$index")
             .focusRequester(requester).semantics(mergeDescendants = true) { contentDescription = film.label }
-            .then(actions).clickable(role = Role.Button, onClickLabel = "Open details", onClick = open))
+            .then(actions).clickable(role = Role.Button, onClickLabel = "Open details", onClick = open)
+        if (posterSlot && still) CreditPosterSlot(film, artwork, cover)
+        else DetailFilmPoster(film, artwork, cover)
     }
     LaunchedEffect(film) {
         if (credits.focusOnce(film) && input.inputMode == InputMode.Keyboard) requester.requestFocus()

@@ -26,6 +26,7 @@ import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.connection.SaveServer
+import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.RenderedScreen
 import com.ferrex.android.ui.collections.CollectionSaveDialog
@@ -171,6 +172,127 @@ internal class PhoneConnectionsTest : ConnectionsScreenFixture() {
     private fun RenderedScreen.moveBy(tag: String, x: Float = 0f, y: Float = 0f) {
         requireNotNull(taggedItem(tag).config[SemanticsActions.ScrollBy].action).invoke(x, y)
         settle()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi")
+    fun allCreditsReusesTheFirstPageRetriesAndReturnsToTheLaterFilm() {
+        val library = CreditLibrary().apply { paged = true; failMore = true }
+        val original = library.at
+        library.screen().use { screen ->
+            screen.moveBy("phone-compact-detail", y = 918f)
+            screen.chooseDafoe()
+            screen.moveBy("credit-films", x = 6000f)
+            screen.picture("catalog-phone-end")
+            val episode = screen.taggedItem("credit-film-7")
+            val end = screen.taggedItem("credit-see-all")
+            assertEquals(episode.size, end.size)
+            assertEquals(episode.boundsInRoot.top, end.boundsInRoot.top, 1f)
+            val reads = library.requests.size
+            screen.tap("credit-see-all")
+            screen.picture("catalog-phone-grid")
+            assertEquals(reads, library.requests.size)
+            assertTrue(screen.says("grid-credit-0").orEmpty().contains("Arrival"))
+            assertFalse(screen.visible("The Grand Budapest Hotel"))
+            screen.moveBy("credit-grid", y = 18000f)
+            assertTrue(screen.visible("Couldn’t load more credits."))
+            assertEquals(JsonPrimitive(1), library.requests.last()["page"])
+            assertNotNull(library.requests.last()["expected"])
+            library.failMore = false
+            screen.tap("retry-grid")
+            screen.moveBy("credit-grid", y = 4000f)
+            assertTrue(screen.says("grid-credit-15").orEmpty().contains("The Fall"))
+            assertNull(screen.says("grid-credit-16"))
+            screen.tap("grid-credit-15")
+            assertEquals("The Fall", library.currentTitle)
+            library.failMore = true
+            screen.tap("phone-detail-back")
+            screen.settle()
+            assertEquals(original, library.at)
+            assertTrue(screen.visible("Couldn’t load more credits."))
+            library.failMore = false
+            screen.tap("retry-grid")
+            assertTrue(screen.says("grid-credit-15").orEmpty().contains("The Fall"))
+            fun stills() = library.active.detailImages.count { it.category == BrowseImageCategory.Episode }
+            assertTrue(stills() >= 3)
+            screen.picture("catalog-phone-return")
+            screen.press(KEYCODE_BACK)
+            assertTrue(screen.says("credit-see-all").orEmpty().contains("Willem Dafoe"))
+            assertEquals(1, stills())
+            screen.tap("credit-see-all")
+            val open = screen.taggedItem("grid-credit-0").config[SemanticsActions.OnClick].action
+            library.allowed = false
+            screen.settle()
+            open?.invoke()
+            screen.settle()
+            assertEquals(original, library.at)
+            assertNull(screen.says("grid-credit-0"))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-land-xxhdpi")
+    fun aShortCreditRowStillReachesTheGridInLandscape() {
+        CreditLibrary().apply { paged = true }.screen(landscape = true).use { screen ->
+            screen.checkCreditGrid("wide")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-port-xxhdpi")
+    fun largeTextStillLeavesRoomForTheCreditAndTheWayBack() {
+        CreditLibrary().apply { paged = true }.screen(narrow = true).use { screen ->
+            screen.checkCreditGrid("large")
+        }
+    }
+
+    private fun RenderedScreen.checkCreditGrid(format: String) {
+        taggedItem("phone-compact-detail").config[SemanticsActions.ScrollToIndex].action!!.invoke(4)
+        settle()
+        if (format == "large") {
+            // At large type only two profiles fit. Scroll the cast itself
+            // before looking for the third profile in the lazy row.
+            val cast = generateSequence(credit("Ralph Fiennes")) { it.parent }
+                .first { it.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null }
+            requireNotNull(cast.config[SemanticsActions.ScrollToIndex].action).invoke(2)
+            settle()
+        }
+        chooseDafoe()
+        moveBy("credit-films", x = 12000f)
+        picture("catalog-phone-$format-end")
+        tap("credit-see-all")
+        assertTrue(visible("Credits in your library"))
+        val label = says("grid-credit-0").orEmpty()
+        assertTrue(label, "Arrival" in label && "Cast" in label)
+        picture("catalog-phone-$format-grid")
+        assertTrue("Keep the first role readable", visible("Cast"))
+        if (format == "large") {
+            val first = taggedItem("grid-credit-0").boundsInRoot
+            val column = taggedItem("credit-grid").boundsInRoot
+            // Two default-size covers (132 dp) fit in this window. At the
+            // caller's 1.6x type scale the first film gets a column to itself.
+            assertTrue("Large text needs a single column", first.width > column.width * .6f)
+            assertTrue(first.bottom <= column.bottom && visible("Done"))
+        }
+        tap("close-credit-grid")
+        assertTrue(says("credit-see-all").orEmpty().contains("Willem Dafoe"))
+    }
+
+    @Test
+    fun onlyUnfilteredAdjacentPagesForTheSamePersonCanExtendTheDrawer() {
+        val root = buildJsonObject {
+            put("source", buildJsonObject { put("person", 42L) })
+            put("page", 1)
+        }
+        fun next(request: JsonObject) = ConnectionGroup("credits", "Credits", "", emptyList(),
+            listOf(ConnectionAction("Any words", request))).batch(emptyList(), 42L, 0).next
+        assertEquals(1, next(root))
+        for ((key, value) in listOf(
+            "page" to JsonPrimitive(2), "source" to buildJsonObject { put("person", 33L) },
+            "view" to JsonPrimitive("profile"), "topic" to JsonPrimitive("cast:1"),
+            "filters" to buildJsonObject { put("first_role", "Actor") },
+            "filters" to buildJsonObject { put("hide_watched", true) },
+        )) assertNull(next(JsonObject(root + (key to value))))
     }
 
     @Test

@@ -42,6 +42,7 @@ import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.connections.ConnectionArtwork
+import com.ferrex.android.ui.connections.DetailCreditGrid
 import com.ferrex.android.ui.connections.CreditRailHeading
 import com.ferrex.android.ui.connections.DetailCredits
 import com.ferrex.android.ui.connections.DetailPortrait
@@ -166,6 +167,7 @@ internal fun PhoneCompactDetail(
     }
     val scroll = composition.listState ?: androidx.compose.foundation.lazy.rememberLazyListState()
     val credits = rememberDetailCredits(page, related = true)
+    if (credits != null) DetailCreditGrid(credits, ConnectionArtwork(imageResolutions, imageLoader), tv = false)
     val rails = page.rails.filter { it.items.isNotEmpty() && !(it.kind == DetailRailKind.Seasons && page.seasonSelector != null) }
     val opening = rails.takeWhile { it.kind == DetailRailKind.Seasons || it.kind == DetailRailKind.Episodes ||
         it.kind == DetailRailKind.SiblingEpisodes }.size
