@@ -3042,6 +3042,7 @@ async fn channel_screens_account_only_for_confirmed_library_viewings(
     assert_eq!(first.position_ms, 0);
     assert!(repo.commit_shared_channel(&first).await?);
     let screen = |occurrence, record_history| ChannelScreen {
+        private_room: None,
         channel: def.id,
         occurrence,
         shared: true,
@@ -3362,6 +3363,7 @@ async fn single_recipient_can_follow_a_personal_channel_without_moving_their_pla
                     resume_viewing_id: None,
                 },
                 ChannelScreen {
+                    private_room: None,
                     channel: def.id,
                     shared: false,
                     occurrence: playing.occurrence_id,

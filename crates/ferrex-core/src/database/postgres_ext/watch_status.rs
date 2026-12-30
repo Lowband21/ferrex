@@ -273,14 +273,37 @@ impl PostgresDatabase {
         request: &crate::domain::watch::OrdinaryViewingObservationRequest,
         room: Uuid,
     ) -> Result<crate::domain::watch::OrdinaryViewingReceipt> {
-        let event = Uuid::new_v5(&room, corpus.account_id().as_bytes());
+        self.observe_registered_viewing_authorized(
+            corpus,
+            device,
+            viewing,
+            request,
+            move || Some(room),
+        )
+        .await
+    }
+
+    /// The live hub can revoke a departing renderer's right to update the
+    /// channel while its Stop is waiting for the account's write lock.
+    pub async fn observe_registered_viewing_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device: Uuid,
+        viewing: Uuid,
+        request: &crate::domain::watch::OrdinaryViewingObservationRequest,
+        registered: impl Fn() -> Option<Uuid> + Send + Sync + 'static,
+    ) -> Result<crate::domain::watch::OrdinaryViewingReceipt> {
+        let owner = corpus.account_id();
         self.watch_status_repository()
             .observe_ordinary_with_completion(
                 corpus,
                 device,
                 viewing,
                 request,
-                Some(event),
+                Some(std::sync::Arc::new(move || {
+                    registered()
+                        .map(|play| Uuid::new_v5(&play, owner.as_bytes()))
+                })),
             )
             .await
     }

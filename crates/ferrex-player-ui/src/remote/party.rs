@@ -49,7 +49,7 @@ pub enum Input {
     Join,
     JoinOwn(Uuid),
     Toggle,
-    ChannelStep(bool),
+    ChannelStep(LiveNavigation),
     Share,
     Transfer(Uuid),
     Details(Uuid),
@@ -1467,7 +1467,7 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                 Task::none()
             };
         }
-        Input::ChannelStep(previous) => return channels::next(state, previous),
+        Input::ChannelStep(step) => return channels::navigate(state, step),
         Input::Queue
             if current(state).and_then(PartySnapshot::live).is_some() =>
         {
@@ -1784,10 +1784,12 @@ pub fn intercept(
         PlayerMessage::NextEpisode | PlayerMessage::PreviousEpisode
             if room.live().is_some() =>
         {
-            return Some(channels::next(
-                state,
-                matches!(input, PlayerMessage::PreviousEpisode),
-            ));
+            let step = if matches!(input, PlayerMessage::PreviousEpisode) {
+                LiveNavigation::Previous
+            } else {
+                LiveNavigation::Next
+            };
+            return Some(channels::navigate(state, step));
         }
         PlayerMessage::SetPlaybackSpeed(_)
         | PlayerMessage::EditionSelected(_)

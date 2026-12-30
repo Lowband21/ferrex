@@ -4,7 +4,9 @@ use super::{
     PostgresWatchStatusRepository,
     progress::{self, PreparedProgress},
 };
-use crate::database::repositories::channels::ChannelScreen;
+use crate::database::repositories::channels::{
+    ChannelScreen, PostgresChannelRepository,
+};
 use crate::{
     database::{
         repositories::collections::channel_source::corpus_on,
@@ -22,6 +24,12 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
+
+/// Recheck membership after serializing watch writes, including on retries.
+/// The caller holds no database or hub locks while waiting for a transaction.
+pub(crate) type PartyRegistration =
+    std::sync::Arc<dyn Fn() -> Option<Uuid> + Send + Sync>;
+
 fn conflict(code: &str) -> MediaError {
     MediaError::Conflict(code.into())
 }
@@ -1040,9 +1048,12 @@ async fn observe_ordinary_on(
     device: Uuid,
     viewing: Uuid,
     request: &OrdinaryViewingObservationRequest,
-    party_completion: Option<Uuid>,
+    party: Option<(PostgresChannelRepository, PartyRegistration)>,
 ) -> Result<OrdinaryViewingReceipt> {
     PostgresWatchStatusRepository::lock_identified_on(tx, corpus).await?;
+    let party = party.and_then(|(repo, registration)| {
+        registration().map(|event| (repo, event))
+    });
     let owner = corpus.account_id();
     let input = json!({"ordinary_observation":request,"device_id":device,"viewing_id":viewing});
     // Current authority must be checked even for a historical receipt.
@@ -1067,6 +1078,11 @@ async fn observe_ordinary_on(
     {
         return Err(conflict("watch_viewing_binding_changed"));
     }
+    let screen = row
+        .channel_screen
+        .as_ref()
+        .map(|value| serde_json::from_value::<ChannelScreen>(value.clone()))
+        .transpose()?;
     let result = observe_bound_on(
         tx,
         corpus,
@@ -1087,9 +1103,17 @@ async fn observe_ordinary_on(
                 OrdinaryViewingTerminal::Stop => WatchObservationIntent::Stop,
             },
         },
-        party_completion,
+        party.as_ref().map(|(_, event)| *event),
     )
     .await?;
+    if let Some((repo, event)) = party
+        && let Some(screen) = screen
+        && screen.private_room.is_some()
+        && event == Uuid::new_v5(&screen.occurrence, owner.as_bytes())
+    {
+        repo.checkpoint_private_on(tx, corpus, screen, request)
+            .await?;
+    }
     let response = OrdinaryViewingReceipt {
         command_id: request.command_id,
         viewing_id: viewing,
@@ -1135,21 +1159,30 @@ impl PostgresWatchStatusRepository {
         device: Uuid,
         viewing: Uuid,
         request: &OrdinaryViewingObservationRequest,
-        completion: Option<Uuid>,
+        completion: Option<PartyRegistration>,
     ) -> Result<OrdinaryViewingReceipt> {
         use super::super::transaction_retry::{
             TransactionIsolation, retry_transaction,
         };
         retry_transaction(
             &self.pool,
-            TransactionIsolation::ReadCommitted,
+            if completion.is_some() {
+                // A channel checkpoint composes the source-aware channel
+                // reducer in the same snapshot as this decoder receipt.
+                TransactionIsolation::RepeatableRead
+            } else {
+                TransactionIsolation::ReadCommitted
+            },
             "watch_retry",
             |tx| {
                 let corpus = corpus.clone();
                 let request = request.clone();
+                let party = completion.clone().map(|event| {
+                    (PostgresChannelRepository::new(self.pool.clone()), event)
+                });
                 Box::pin(async move {
                     observe_ordinary_on(
-                        tx, &corpus, device, viewing, &request, completion,
+                        tx, &corpus, device, viewing, &request, party,
                     )
                     .await
                 })

@@ -73,6 +73,21 @@ impl Screen {
         position_ms: u64,
         occurrence: Uuid,
     ) -> Result<Uuid> {
+        let sample = self
+            .sample(console, media_id, position_ms, occurrence)
+            .await;
+        let device = sample.binding.device_id;
+        self.record(console, &sample).await;
+        Ok(device)
+    }
+
+    async fn sample(
+        &self,
+        console: &Console,
+        media_id: MediaID,
+        position_ms: u64,
+        occurrence: Uuid,
+    ) -> OrdinaryViewingObservationRequest {
         let begin = console
             .server
             .post(v1::watch::VIEWINGS)
@@ -87,10 +102,7 @@ impl Screen {
             .await;
         begin.assert_status_ok();
         let binding: OrdinaryViewingBinding = data(begin.json());
-        let path = v1::watch::VIEWING_OBSERVATIONS
-            .replace("{viewing_id}", &binding.viewing_id.to_string());
-        let device = binding.device_id;
-        let sample = OrdinaryViewingObservationRequest {
+        OrdinaryViewingObservationRequest {
             command_id: Uuid::new_v4(),
             expected_viewing_revision: binding.revision,
             binding,
@@ -99,16 +111,92 @@ impl Screen {
             position_ms,
             duration_ms: Some(600_000),
             terminal: OrdinaryViewingTerminal::Heartbeat,
-        };
+        }
+    }
+
+    async fn record(
+        &self,
+        console: &Console,
+        sample: &OrdinaryViewingObservationRequest,
+    ) {
+        let path = v1::watch::VIEWING_OBSERVATIONS
+            .replace("{viewing_id}", &sample.binding.viewing_id.to_string());
         console
             .server
             .post(&path)
             .add_header("authorization", &self.auth)
-            .json(&sample)
+            .json(sample)
             .await
             .assert_status_ok();
-        Ok(device)
     }
+}
+
+#[path = "sync_channels/private_devices.rs"]
+mod private_devices;
+
+async fn seed_series(pool: &PgPool) -> Result<()> {
+    catalog::seed(pool, catalog::Libraries::new(), 0, 1, false).await?;
+    // Home has the series and its file references. Sync Play also loads
+    // the playable episode for each screen through the media repository.
+    sqlx::query(
+        "INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number)
+         VALUES ($1,3000001,'Pilot',1,1),($2,3000002,'Journey',1,2),($3,3000003,'Finale',1,3)",
+    )
+    .bind(catalog::episode(1, 1))
+    .bind(catalog::episode(1, 2))
+    .bind(catalog::episode(1, 3))
+    .execute(pool)
+    .await?;
+    catalog::refresh(pool).await?;
+    Ok(())
+}
+
+async fn personal_channel(
+    repo: &PostgresChannelRepository,
+    author: Uuid,
+) -> Result<(PersonalChannelDefinitionV2, ChannelNegotiation)> {
+    use ferrex_model::SeriesID;
+    let negotiation = ChannelNegotiation {
+        personal_channels_version: Some(1),
+        collection_source_version: Some(1),
+    };
+    let draft = PersonalChannelDraft {
+        title: "Reruns".into(),
+        source_order: SourceOrder::Ordered,
+        turn_length: TurnLength::OneItem,
+        sources: vec![SourceEntry {
+            source_id: Uuid::now_v7(),
+            source: PersonalChannelSource::Series {
+                media_id: MediaID::Series(SeriesID(catalog::id(1))),
+            },
+            collection_processing: CollectionProcessing::AfterEpisode,
+            progress_policy: ChannelProgressPolicy::Independent,
+            independent_start: Some(IndependentStart::Beginning),
+            caught_up: CaughtUpBehavior::Wait,
+        }],
+    };
+    let preview = repo
+        .personal_preview(
+            author,
+            PersonalChannelPreviewRequest {
+                channel_id: None,
+                expected_definition_revision: None,
+                draft,
+            },
+            negotiation,
+        )
+        .await?;
+    let definition = repo
+        .save_personal(
+            author,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            negotiation,
+        )
+        .await?;
+    Ok((definition, negotiation))
 }
 
 async fn accounts(console: &Console, pool: &PgPool) -> Result<(Uuid, Uuid)> {
@@ -422,63 +510,12 @@ async fn published_screen_joins_without_a_code_and_loses_access_when_removed(
 async fn one_recipient_can_start_a_personal_channel_and_the_owner_can_follow(
     pool: PgPool,
 ) -> Result<()> {
-    use ferrex_model::{EpisodeID, SeriesID};
+    use ferrex_model::EpisodeID;
     let console = Console::open(&pool).await?;
-    catalog::seed(&pool, catalog::Libraries::new(), 0, 1, false).await?;
-    // Home has the series and its file references. Sync Play also loads
-    // the playable episode for each screen through the media repository.
-    sqlx::query(
-        "INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number)
-         VALUES ($1,3000001,'Pilot',1,1),($2,3000002,'Journey',1,2),($3,3000003,'Finale',1,3)",
-    )
-    .bind(catalog::episode(1, 1))
-    .bind(catalog::episode(1, 2))
-    .bind(catalog::episode(1, 3))
-    .execute(&pool)
-    .await?;
-    catalog::refresh(&pool).await?;
+    seed_series(&pool).await?;
     let (author, guest) = accounts(&console, &pool).await?;
     let repo = PostgresChannelRepository::new(pool.clone());
-    let negotiation = ChannelNegotiation {
-        personal_channels_version: Some(1),
-        collection_source_version: Some(1),
-    };
-    let draft = PersonalChannelDraft {
-        title: "Reruns".into(),
-        source_order: SourceOrder::Ordered,
-        turn_length: TurnLength::OneItem,
-        sources: vec![SourceEntry {
-            source_id: Uuid::now_v7(),
-            source: PersonalChannelSource::Series {
-                media_id: MediaID::Series(SeriesID(catalog::id(1))),
-            },
-            collection_processing: CollectionProcessing::AfterEpisode,
-            progress_policy: ChannelProgressPolicy::Independent,
-            independent_start: Some(IndependentStart::Beginning),
-            caught_up: CaughtUpBehavior::Wait,
-        }],
-    };
-    let preview = repo
-        .personal_preview(
-            author,
-            PersonalChannelPreviewRequest {
-                channel_id: None,
-                expected_definition_revision: None,
-                draft,
-            },
-            negotiation,
-        )
-        .await?;
-    let definition = repo
-        .save_personal(
-            author,
-            SaveChannelRequest {
-                preview_id: preview.preview_id,
-                command_id: Uuid::now_v7(),
-            },
-            negotiation,
-        )
-        .await?;
+    let (definition, negotiation) = personal_channel(&repo, author).await?;
     let channel = definition.id;
     let mut recipient =
         Screen::connect(&console, "ben", CHANNEL_VERSION).await?;

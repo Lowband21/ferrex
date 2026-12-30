@@ -318,7 +318,7 @@ fn playing<'a>(
                     steps.push(step(
                         kit,
                         "Previous title",
-                        Input::ChannelStep(true),
+                        Input::ChannelStep(LiveNavigation::Previous),
                         "channel-previous",
                     ));
                 }
@@ -326,8 +326,16 @@ fn playing<'a>(
                     steps.push(step(
                         kit,
                         "Next title",
-                        Input::ChannelStep(false),
+                        Input::ChannelStep(LiveNavigation::Next),
                         "channel-next",
+                    ));
+                }
+                if channel.next_turn {
+                    steps.push(step(
+                        kit,
+                        "Next turn",
+                        Input::ChannelStep(LiveNavigation::NextTurn),
+                        "channel-next-turn",
                     ));
                 }
             }

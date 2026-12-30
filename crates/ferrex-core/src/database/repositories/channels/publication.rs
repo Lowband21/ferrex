@@ -231,21 +231,21 @@ impl PostgresChannelRepository {
         reader: Uuid,
         ids: &[Uuid],
     ) -> Result<HashMap<Uuid, ChannelAccess>> {
+        let mut tx = self.source_transaction().await?;
         use super::super::{
             collections::channel_source::corpus_on,
             watch_status::programme_identities_on,
         };
-        let mut tx = self.source_transaction().await?;
-        let records=sqlx::query!(
-            r#"SELECT id AS "id!", visibility AS "visibility!", published_by IS NULL AS "owned!",
-                    channel_shares_progress(id) AS "shared_progress!"
-                FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)"#,
-            reader,ids
-        ).fetch_all(&mut *tx).await?;
-        let group_ids = records
+        let mut audience = Self::audience_on(&mut tx, reader, ids).await?;
+        let group_ids = audience
             .iter()
-            .filter(|r| r.shared_progress)
-            .map(|r| r.id)
+            .filter_map(|(&id, a)| {
+                (a.channel_progress
+                    == Some(
+                        crate::api::types::sharing::ChannelProgress::Shared,
+                    ))
+                .then_some(id)
+            })
             .collect::<Vec<_>>();
         let snapshots =
             shared::snapshot_on(&mut tx, reader, &group_ids).await?;
@@ -259,14 +259,34 @@ impl PostgresChannelRepository {
             let corpus = corpus_on(&mut tx, reader).await?;
             programme_identities_on(&mut tx, &corpus, &media).await?
         };
+        for (id, access) in &mut audience {
+            access.shared_bookmark =
+                snapshots.get(id).and_then(|s| s.bookmark(&programmes));
+        }
         tx.commit().await?;
+        Ok(audience)
+    }
+
+    /// Playback checks only need the audience policy. Building the guide's
+    /// shared title and bookmark on every room refresh would resolve it twice.
+    pub(super) async fn audience_on(
+        tx: &mut Transaction<'_, Postgres>,
+        reader: Uuid,
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, ChannelAccess>> {
+        let records=sqlx::query!(
+            r#"SELECT id AS "id!", visibility AS "visibility!", published_by IS NULL AS "owned!",
+                    channel_shares_progress(id) AS "shared_progress!"
+                FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)"#,
+            reader,ids
+        ).fetch_all(&mut **tx).await?;
         records
             .into_iter()
             .map(|row| {
                 Ok((
                     row.id,
                     ChannelAccess {
-                        shared_bookmark: snapshots.get(&row.id).and_then(|s|s.bookmark(&programmes)),
+                        shared_bookmark: None,
                         channel_progress: Some(crate::api::types::sharing::ChannelProgress::from_shared(row.shared_progress)),
                         visibility: super::super::sharing::visibility(
                             &row.visibility,

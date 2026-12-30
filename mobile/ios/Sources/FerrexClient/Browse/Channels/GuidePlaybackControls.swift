@@ -120,6 +120,13 @@ struct GuidePlaybackControls: View {
     @State private var releasing = false
     private var card: ChannelCard { selection.detail.card }
     private var progress: ChannelProgressMode? { directory.access[card.id]?.progress }
+    private func playbackDescription(_ mode: ChannelProgressMode) -> String {
+        if directory.access[card.id]?.visibility == .owner && mode == .individual {
+            return "Play joins your other screens at the same scene. Control playback from any screen. Use Devices to add, move or remove a screen."
+        }
+        return mode.explanation
+    }
+
     private var groupAction: GuideGroupAction? {
         GuideGroupAction(progress: progress, mode: directory.mode)
     }
@@ -163,7 +170,7 @@ struct GuidePlaybackControls: View {
                     }
                 }
                 if let progress {
-                    Text(progress.explanation).font(.callout).foregroundStyle(.secondary)
+                    Text(playbackDescription(progress)).font(.callout).foregroundStyle(.secondary)
                 }
             } else if let action, let player {
                 let reviewFirst = action.command == .start && update != nil
@@ -173,7 +180,7 @@ struct GuidePlaybackControls: View {
                     else { confirmAlone = false; confirm = action }
                 }
                 if let progress {
-                    Text(progress.explanation).font(.callout).foregroundStyle(.secondary)
+                    Text(playbackDescription(progress)).font(.callout).foregroundStyle(.secondary)
                     if progress == .individual && !reviewFirst {
                         Button("Play on my own") {
                             if action.confirmation == nil { start(action, alone: true) }

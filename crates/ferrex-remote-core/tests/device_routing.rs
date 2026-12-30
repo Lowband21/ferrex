@@ -1,3 +1,5 @@
+#[path = "device_routing/private_channels.rs"]
+mod private_channels;
 mod sim;
 
 use ferrex_remote_core::{
@@ -76,10 +78,36 @@ impl World {
                 _ => None,
             })
             .unwrap();
+        let mut reply = grant(n);
+        if let PartyLookup::Channel {
+            channel,
+            private_run: Some(_),
+            ..
+        } = *check.lookup
+        {
+            reply.live = Some(ChannelGrant::Programme {
+                live: Box::new(LiveChannel {
+                    link: ChannelLink {
+                        next_turn: false,
+                        channel,
+                        previous: true,
+                        next: true,
+                    },
+                    authority: ChannelAuthority::Private {
+                        account: key(n).account_id,
+                    },
+                    title: Text::new("Weekend").unwrap(),
+                    occurrence: uuid(777),
+                    record_history: false,
+                }),
+                media: reply.media.take().unwrap(),
+                position_us: 12_000_000,
+            });
+        }
         self.event(Event::PartyAccess {
             link: link(n),
             check,
-            grant: Some(Box::new(grant(n))),
+            grant: Some(Box::new(reply)),
         })
     }
 

@@ -1001,58 +1001,58 @@ fn surface<'a>(
     );
     let mut content = column![].spacing(sizes.scale(8.0));
     let mut board = Vec::new();
-    let header: Element<'_, UiMessage> =
-        if let Some(d) = definition.filter(|_| !reviewing) {
-            use crate::domains::ui::artwork::{self, Entity};
-            let visibility = crate::domains::ui::sharing::channel_entry(
-                state,
-                d.id,
-                &d.preview.request.title,
-                editable,
-            );
-            let cover = artwork::entry(
-                state,
-                Entity::Channel(d.id),
-                &d.preview.request.title,
-                editable && s.personal.guide.can_edit(d.id),
-            );
-            if let Some(progress) = s.personal.guide.progress(d.id) {
-                content = content
-                    .push(c.muted(super::tuning::description(progress), 15.));
-            }
-            let mut tools = row![visibility, cover]
-                .align_y(Alignment::Center)
-                .spacing(c.scale(8.));
-            if short {
-                board = short_board_controls(state, d);
-                content = content.push(tools.wrap());
-                iced::widget::Space::new().into()
-            } else {
-                board = board_controls(s, d);
-                tools = tools.push(lineup::control(
-                    c,
-                    "Refresh",
-                    ChannelsMessage::Refresh,
-                    !s.busy && s.commands.pending.is_none(),
-                    false,
-                ));
-                for control in &board {
-                    if matches!(
-                        control.message,
-                        ChannelsMessage::Edit | ChannelsMessage::Archive
-                    ) {
-                        tools = tools.push(desktop_button(state, control));
-                    }
-                }
-                ferrex_player_kit::ends(header, tools.wrap())
-                    .keep(c.scale(290.))
-                    .gap(c.scale(12.))
-                    .wraps()
-                    .into()
-            }
+    let header: Element<'_, UiMessage> = if let Some(d) =
+        definition.filter(|_| !reviewing)
+    {
+        use crate::domains::ui::artwork::{self, Entity};
+        let visibility = crate::domains::ui::sharing::channel_entry(
+            state,
+            d.id,
+            &d.preview.request.title,
+            editable,
+        );
+        let cover = artwork::entry(
+            state,
+            Entity::Channel(d.id),
+            &d.preview.request.title,
+            editable && s.personal.guide.can_edit(d.id),
+        );
+        if let Some(description) = s.personal.guide.playback_description(d.id) {
+            content = content.push(c.muted(description, 15.));
+        }
+        let mut tools = row![visibility, cover]
+            .align_y(Alignment::Center)
+            .spacing(c.scale(8.));
+        if short {
+            board = short_board_controls(state, d);
+            content = content.push(tools.wrap());
+            iced::widget::Space::new().into()
         } else {
-            header.into()
-        };
+            board = board_controls(s, d);
+            tools = tools.push(lineup::control(
+                c,
+                "Refresh",
+                ChannelsMessage::Refresh,
+                !s.busy && s.commands.pending.is_none(),
+                false,
+            ));
+            for control in &board {
+                if matches!(
+                    control.message,
+                    ChannelsMessage::Edit | ChannelsMessage::Archive
+                ) {
+                    tools = tools.push(desktop_button(state, control));
+                }
+            }
+            ferrex_player_kit::ends(header, tools.wrap())
+                .keep(c.scale(290.))
+                .gap(c.scale(12.))
+                .wraps()
+                .into()
+        }
+    } else {
+        header.into()
+    };
     for attempt in &s.unresolved_saves {
         content = content.push(
             row![

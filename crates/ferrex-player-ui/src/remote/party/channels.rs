@@ -50,25 +50,15 @@ pub(crate) fn watch_channel(
     ])
 }
 
-pub(super) fn next(state: &mut State, previous: bool) -> Task<DomainMessage> {
+pub(super) fn navigate(
+    state: &mut State,
+    step: LiveNavigation,
+) -> Task<DomainMessage> {
     let Some(snapshot) = current(state) else {
         return Task::none();
     };
-    let Some(occurrence) = snapshot.occurrence() else {
-        return Task::none();
-    };
-    if !snapshot.shared
-        || !snapshot
-            .live()
-            .is_some_and(|c| if previous { c.previous } else { c.next })
-    {
+    let Some(input) = live_channel_command(snapshot, step) else {
         return open(state);
-    }
-    let input = PartyRequest::ChannelStep {
-        room: snapshot.room,
-        revision: snapshot.revision,
-        occurrence,
-        previous,
     };
     request(state, input)
 }

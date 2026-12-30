@@ -13,7 +13,7 @@ internal sealed interface ChannelPlayChoice {
 /** Home, phone and TV all use the local half of the same join-first decision.
  * A local reply never grants permission to displace a live player. */
 internal class ChannelPlayChoices(private val progress: ChannelProgress?, val elsewhere: Boolean,
-    val move: ChannelMoveOffer? = null) {
+    val move: ChannelMoveOffer? = null, private val privateChannel: Boolean = false) {
     val shared get() = progress == ChannelProgress.Shared
     val individual get() = !shared
     val primary get() = when {
@@ -29,7 +29,9 @@ internal class ChannelPlayChoices(private val progress: ChannelProgress?, val el
         is ChannelPlayChoice.Move -> canSeparate && move == choice.offer
     }
     val explanation get() = move?.let { "Can’t join " + it.source + ". Try Play again or move playback here." }
-        ?: progress?.explanation
+        ?: if (privateChannel && individual && progress != null)
+            "Play joins your other screens at the same scene. Control playback from any screen. Use Devices to add, move or remove a screen."
+        else progress?.explanation
     val confirmation get() = (move?.source ?: "Playback on the other device") +
         " will stop. This channel will start here from its saved position."
 
@@ -58,7 +60,8 @@ internal class ChannelPlayChoices(private val progress: ChannelProgress?, val el
 }
 
 internal val ChannelBoardReadModel.playChoices get() =
-    ChannelPlayChoices(board.access?.channel_progress, localPlay.action == ChannelLocalPlayAction.CheckOtherDevice, localPlay.move)
+    ChannelPlayChoices(board.access?.channel_progress, localPlay.action == ChannelLocalPlayAction.CheckOtherDevice,
+        localPlay.move, privateChannel = board.access?.visibility == "private")
 
 /** Artwork and series names can arrive while the player opens. Match the
  * original authorized summary and occurrence, independent of display metadata. */

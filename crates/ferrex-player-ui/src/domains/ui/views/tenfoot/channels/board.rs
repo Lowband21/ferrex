@@ -12,7 +12,6 @@ use iced::{
 };
 use uuid::Uuid;
 
-use crate::domains::ui::channels::tuning;
 pub(super) use personal::playback::next_turn;
 
 pub(super) fn primary(
@@ -378,8 +377,8 @@ fn board_contents<'a>(
         .wrap()
     ]
     .spacing(c.scale(20.0));
-    if let Some(mode) = state.guide.progress(id) {
-        current = current.push(c.muted(tuning::description(mode), 22.));
+    if let Some(description) = state.guide.playback_description(id) {
+        current = current.push(c.muted(description, 22.));
     }
     if takeover {
         current=current.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",22.));

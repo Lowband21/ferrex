@@ -500,8 +500,7 @@ fn spotlight<'a>(
     let mut controls = row![].spacing(c.scale(9.)).align_y(Alignment::Center);
     let mut programme = None;
     use super::playback;
-    use crate::domains::ui::channels::tuning;
-    let mode = state.guide.progress(id);
+    let description = state.guide.playback_description(id);
     let shared = state.guide.shared(id);
     let takeover = state.takeover_offered(id);
     let can_start =
@@ -667,8 +666,8 @@ fn spotlight<'a>(
             c.muted("The first turn is chosen when you press Play.", 15.),
         );
     }
-    if let Some(mode) = mode {
-        body = body.push(c.muted(tuning::description(mode), 15.));
+    if let Some(description) = description {
+        body = body.push(c.muted(description, 15.));
         if !local && let Some(separate) = playback::separate(state, board) {
             controls = controls.push(c.action(
                 separate.label,

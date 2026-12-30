@@ -1,10 +1,10 @@
 mod parties;
 use crate::wire::*;
 pub use parties::{
-    ChannelCheck, ChannelGrant, ChannelItem, ChannelParticipation,
-    ChannelPresenter, ChannelRef, LiveChannel, PartyChannel, PartyCheck,
-    PartyGrant, PartyLookup, PartySource, PartyViewer, StoryAdmissions,
-    StoryParty,
+    ChannelAuthority, ChannelCheck, ChannelGrant, ChannelItem,
+    ChannelParticipation, ChannelPresenter, ChannelRef, LiveChannel,
+    PartyChannel, PartyCheck, PartyGrant, PartyLookup, PartySource,
+    PartyViewer, StoryAdmissions, StoryParty,
 };
 use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
@@ -508,7 +508,7 @@ impl HubCore {
         let party_version = hello
             .party_version
             .unwrap_or(1)
-            .clamp(1, crate::party::PRESENCE_VERSION);
+            .clamp(1, crate::party::party_protocol());
         self.devices.insert(
             key,
             LiveDevice {

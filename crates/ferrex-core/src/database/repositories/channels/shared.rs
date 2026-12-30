@@ -18,6 +18,9 @@ pub(super) use snapshot::{SharedSnapshot, snapshot_on};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelScreen {
     pub channel: Uuid,
+    /// Server-only room identity. Absent on shared and presenter deliveries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_room: Option<Uuid>,
     pub occurrence: Uuid,
     pub shared: bool,
     pub record_history: bool,
@@ -50,6 +53,17 @@ impl PostgresChannelRepository {
         viewer: &AuthorizedCorpus,
         id: Uuid,
     ) -> Result<ChannelProgress> {
+        Ok(self.channel_playback_policy_for(viewer, id).await?.1)
+    }
+
+    pub async fn channel_playback_policy_for(
+        &self,
+        viewer: &AuthorizedCorpus,
+        id: Uuid,
+    ) -> Result<(
+        crate::api::types::sharing::SharingVisibility,
+        ChannelProgress,
+    )> {
         let mut tx = self.source_transaction().await?;
         if self
             .authorized_channel_ids_in_transaction(&mut tx, viewer, &[id])
@@ -58,9 +72,15 @@ impl PostgresChannelRepository {
         {
             return Err(not_found());
         }
-        let shared = shares_progress_on(&mut tx, id).await?;
+        let access = Self::audience_on(&mut tx, viewer.account_id(), &[id])
+            .await?
+            .remove(&id)
+            .ok_or_else(not_found)?;
         tx.commit().await?;
-        Ok(ChannelProgress::from_shared(shared))
+        Ok((
+            access.visibility,
+            access.channel_progress.ok_or_else(not_found)?,
+        ))
     }
 
     pub async fn plan_shared_channel(

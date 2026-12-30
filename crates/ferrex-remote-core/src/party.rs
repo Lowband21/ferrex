@@ -10,6 +10,14 @@ pub const PARTY_VERSION: u16 = 2;
 pub const CHANNEL_VERSION: u16 = 4;
 /// Version 5 adds guarded idle starts and authenticated solo presence.
 pub const PRESENCE_VERSION: u16 = 5;
+/// Version 6 can start a private channel in a fully seated device group.
+/// Older screens can still join an existing programme through v4 Joined.
+pub const PRIVATE_CHANNEL_VERSION: u16 = 6;
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn party_protocol() -> u16 {
+    PRIVATE_CHANNEL_VERSION
+}
 pub const PARTY_QUEUE_LIMIT: usize = 32;
 pub const PARTY_PAGE_SIZE: usize = 12;
 pub const MAX_SCREENS: usize = 10;
@@ -132,6 +140,12 @@ pub enum PartyRequest {
     End {
         room: Uuid,
     },
+    /// Suspend the remainder of a personal turn without marking it watched.
+    NextTurn {
+        room: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +189,60 @@ pub struct ChannelLink {
     pub channel: Uuid,
     pub previous: bool,
     pub next: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub next_turn: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum LiveNavigation {
+    Previous,
+    Next,
+    NextTurn,
+}
+
+impl ChannelLink {
+    /// Clients and the hub bind the same offered action to one exact play.
+    pub(crate) fn command(
+        &self,
+        room: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+        step: LiveNavigation,
+    ) -> Option<PartyRequest> {
+        use LiveNavigation::*;
+        let available = match step {
+            Previous => self.previous,
+            Next => self.next,
+            NextTurn => self.next_turn,
+        };
+        available.then_some(match step {
+            Previous | Next => PartyRequest::ChannelStep {
+                room,
+                occurrence,
+                revision,
+                previous: step == Previous,
+            },
+            NextTurn => PartyRequest::NextTurn {
+                room,
+                occurrence,
+                revision,
+            },
+        })
+    }
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn live_channel_command(
+    room: &PartySnapshot,
+    step: LiveNavigation,
+) -> Option<PartyRequest> {
+    if !room.shared {
+        return None;
+    }
+    room.live()?
+        .command(room.room, room.occurrence()?, room.revision, step)
 }
 
 /// Only the authenticated content resolver supplies these fields. The file

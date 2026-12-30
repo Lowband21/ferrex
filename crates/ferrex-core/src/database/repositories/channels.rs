@@ -13,6 +13,8 @@ mod personal;
 mod personal_source;
 mod presence;
 pub use presence::ChannelPresence;
+mod private;
+pub use private::{PrivateChannelChange, PrivateProgramme};
 pub(super) mod publication;
 mod read;
 mod screening;

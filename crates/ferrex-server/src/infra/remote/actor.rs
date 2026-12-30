@@ -90,7 +90,13 @@ pub struct Incoming {
     pub terminal: watch::Receiver<Option<ErrorCode>>,
 }
 impl RemoteHub {
+    #[cfg(test)]
     pub fn spawn() -> Self {
+        Self::with_channels(None)
+    }
+    pub(crate) fn with_channels(
+        channels: Option<ferrex_core::database::repositories::channels::PostgresChannelRepository>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(256);
         let (stories, reads) = mpsc::channel(32);
         let shutdown = CancellationToken::new();
@@ -98,7 +104,7 @@ impl RemoteHub {
         let security = SecurityLinks::default();
         let revoked = Arc::new(Notify::new());
         let cached_revocations = Arc::new(Mutex::new(BTreeMap::new()));
-        let party_progress = PartyProgress::default();
+        let party_progress = PartyProgress::with_channels(channels);
         tokio::spawn(run(
             (rx, reads),
             party_progress.clone(),

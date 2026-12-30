@@ -32,6 +32,19 @@ import com.ferrex.remote.core.ChannelKind
 import com.ferrex.remote.core.Device
 import com.ferrex.remote.core.DeviceKey
 import com.ferrex.remote.core.DeviceRouting
+import com.ferrex.remote.core.ChannelLink
+import com.ferrex.remote.core.ClientFrame
+import com.ferrex.remote.core.DeviceGroup
+import com.ferrex.remote.core.DeviceOperation
+import com.ferrex.remote.core.DeviceSource
+import com.ferrex.remote.core.PartyEvent
+import com.ferrex.remote.core.PartyHealth
+import com.ferrex.remote.core.PartyMedia
+import com.ferrex.remote.core.PartyMember
+import com.ferrex.remote.core.PartyProgramme
+import com.ferrex.remote.core.PartyRequest
+import com.ferrex.remote.core.PartySnapshot
+import com.ferrex.remote.core.partyProtocol
 import com.ferrex.remote.core.Intent
 import com.ferrex.remote.core.Item
 import com.ferrex.remote.core.Kind
@@ -67,6 +80,7 @@ class PhoneNowPlayingTest {
         val phone = DeviceKey(id(), id())
         val tv = DeviceKey(phone.accountId, id())
         val offline = DeviceKey(phone.accountId, id())
+        val laptop = DeviceKey(phone.accountId, id())
         private val active = session(id(), 1u, Item(id(), Kind.VIDEO), Rendering.PLAYING,
             PlaybackTimeline(boot, 0u, 0u, 1_000_000),
             channel = if (channel) ChannelSession(id(), ChannelKind.FINITE, "Late show") else null)
@@ -81,8 +95,37 @@ class PhoneNowPlayingTest {
         private val host = PlaybackSessionHost({ null }, emptyFlow<Unit>(), { error("Unexpected launch") }, scope)
         private val adapter = RemoteAdapter(host, scope, { null }, { null }, { boot }, { 0L },
             { error("Unexpected load") }, {}, { _, _ -> }, screens.first().state)
-        private val party = WatchParty(host, scope, { null }, { 0L }, null,
-            { error("Unexpected party request") }, adapter).apply { welcome(boot, 3u) }
+        private val sent = mutableListOf<ClientFrame.Intent>()
+        // Hold the media resolver while the sheet observes a real admission.
+        private val playback = PartyPlayback({ kotlinx.coroutines.awaitCancellation() }) { _, _, _ -> false }
+        private val party = WatchParty(host, scope, { null }, { 0L }, playback,
+            { sent.add(it as ClientFrame.Intent) }, adapter).apply { welcome(boot, partyProtocol()) }
+
+        fun privateChannel(withTv: Boolean): DeviceSource.Group {
+            val channel = id()
+            val room = id()
+            val play = id()
+            val here = DeviceGroup(room, id(), play, "Late show", true, PartyHealth.READY,
+                true, if (withTv) 2u else 1u, withTv, partyProtocol())
+            val remote = here.copy(member = id(), host = false)
+            val members = buildList {
+                add(PartyMember(here.member, "Host", "Android", PartyHealth.READY, true, true, true))
+                if (withTv) add(PartyMember(remote.member, "Viewer", "TV", PartyHealth.READY, false, true, false))
+            }
+            val programme = PartyProgramme(play, "Late show", 1u, emptyList(), false, ChannelLink(channel, false, true))
+            val snapshot = PartySnapshot(room, PartyMedia(active.item.id, id(), false, "The Crossing", 60_000_000u),
+                programme, null, members, true, false, PlaybackTimeline(boot, 0u, 0u, 1_000_000), 1u, 1u)
+            assertTrue(party.tune(channel, false, { true }) { error("Unexpected solo start") })
+            party.receive(PartyEvent.Joined(sent.last().id, snapshot))
+            roster.value = RosterSnapshot(boot, 2u, listOf(
+                screens[0].copy(routing = DeviceRouting(true, here, partyProtocol())),
+                screens[1].copy(routing = DeviceRouting(true, remote.takeIf { withTv }, partyProtocol())),
+                screen(laptop, "Desk", false).copy(routing = DeviceRouting(true, null, partyProtocol())),
+            ))
+            return DeviceSource.Group(room, here.member, play)
+        }
+
+        fun route() = ((sent.last().intent as Intent.Party).request as PartyRequest.Route).route
         private val pending = MutableStateFlow<IntentView?>(null)
         val moved get() = (pending.value?.intent as? Intent.Move)?.to
         val runtime = DeviceConnection(party, roster, MutableStateFlow(phone),
@@ -216,7 +259,37 @@ class PhoneNowPlayingTest {
         }
     }
 
-    @Test fun movingAChannelKeepsItsOwnNavigationAndHasNoVideoGroupActions() = Devices(true, channel = true).use { devices ->
+    @Test fun privateChannelActionsUseTheLiveRoomFromTheNowPlayingSheet() {
+        for ((operation, tag) in listOf(DeviceOperation.ADD to "add",
+            DeviceOperation.REMOVE to "remove", DeviceOperation.MOVE to "device")) {
+            Devices(true).use { devices ->
+                val source = devices.privateChannel(withTv = operation != DeviceOperation.ADD)
+                val target = if (operation == DeviceOperation.MOVE) devices.laptop else devices.tv
+                val player = NativePlayer()
+                render(360, 760, {
+                    LocalNowPlayingSheet(player, null, null, null, { true }, {}, {}, channelTitle = "Late show") {
+                        PlaybackDevices(devices.runtime, local = true, originCurrent = it)
+                    }
+                }) {
+                    tagged("remote-$tag:${target.clientDeviceId}").click()
+                    val route = devices.route()
+                    assertEquals(operation, route.action)
+                    assertEquals(target, route.to)
+                    if (operation == DeviceOperation.REMOVE) {
+                        assertEquals(devices.tv, route.from)
+                        assertEquals(source.room, (route.source as DeviceSource.Group).room)
+                    } else {
+                        assertEquals(devices.phone, route.from)
+                        assertEquals(source, route.source)
+                    }
+                    assertNull(devices.moved)
+                }
+                player.release()
+            }
+        }
+    }
+
+    @Test fun standaloneChannelMovesWithItsOwnNavigationOutsideAGroup() = Devices(true, channel = true).use { devices ->
         val player = NativePlayer()
         render(360, 760, {
             LocalNowPlayingSheet(player, null, null, null, { true }, {}, {}, channelTitle = "Late show") {

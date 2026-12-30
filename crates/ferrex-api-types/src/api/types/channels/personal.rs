@@ -329,6 +329,19 @@ impl PersonalChannelSessionV2 {
             })
     }
 
+    /// A replay may point to a title that has since been withdrawn.
+    pub fn can_go_back(&self) -> bool {
+        self.previous_item
+            .as_ref()
+            .is_some_and(|item| !self.item_withdrawn(item.occurrence_id))
+    }
+
+    /// Only the current scheduler turn can be suspended. During a replay
+    /// the user needs Next item to return to that turn.
+    pub fn can_skip_turn(&self) -> bool {
+        self.status == PersonalSessionStatus::Playing && !self.replaying_item()
+    }
+
     /// Older servers only signal replay when the next delivery is
     /// outside the current turn. A single-item turn alone is not a replay.
     pub fn replaying_item(&self) -> bool {

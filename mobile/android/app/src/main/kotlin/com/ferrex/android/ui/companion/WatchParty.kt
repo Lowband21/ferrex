@@ -425,6 +425,7 @@ private fun RoomOverview(party: WatchParty, room: PartySnapshot, state: PartyVie
             room.programme?.live?.takeIf { room.shared }?.let { live ->
                 if (live.previous) PartyAction("Previous for all") { party.channelStep(true) }
                 if (live.next) PartyAction("Next for all") { party.channelStep(false) }
+                if (live.nextTurn) PartyAction("Next turn for all") { party.nextTurn() }
             }
         }
     }

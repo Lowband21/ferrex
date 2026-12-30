@@ -179,13 +179,15 @@ internal class WatchParty(
         return true
     }
 
-    fun channelStep(previous: Boolean): Boolean {
+    fun channelStep(previous: Boolean) =
+        navigate(if (previous) LiveNavigation.PREVIOUS else LiveNavigation.NEXT)
+
+    fun nextTurn() = navigate(LiveNavigation.NEXT_TURN)
+
+    private fun navigate(step: LiveNavigation): Boolean {
         val room = current ?: return false
-        val programme = room.programme ?: return false
-        val live = programme.live ?: return false
-        val occurrence = programme.occurrence ?: return false
-        if (!room.shared || mutable.value.reconnecting || !(if (previous) live.previous else live.next)) return false
-        request(PartyRequest.ChannelStep(room.room, occurrence, room.revision, previous))
+        if (mutable.value.reconnecting) return false
+        request(liveChannelCommand(room, step) ?: return false)
         return true
     }
 

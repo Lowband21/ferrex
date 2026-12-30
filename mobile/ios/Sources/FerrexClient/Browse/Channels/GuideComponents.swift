@@ -175,7 +175,7 @@ struct GuideRow: View {
         if card.unavailable { return "Unavailable" }
         if card.archived { return "Archived" }
         if access?.progress == .shared { return "Shared progress" }
-        if mode?.active == card.id && mode?.onThisDevice == false { return "Selected on another device" }
+        if mode?.active == card.id && mode?.onThisDevice == false { return "Play to join or resume" }
         if saved?.phase == .waiting { return "Waiting for new episodes" }
         if saved?.phase == .needsAttention { return "Needs attention" }
         if saved?.phase == .exhausted { return "Lineup finished" }

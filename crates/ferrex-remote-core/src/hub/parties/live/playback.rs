@@ -59,7 +59,7 @@ impl HubCore {
         let Some(room) = self.parties.live_room(channel) else {
             return;
         };
-        if room.shared != shared {
+        if room.shared != shared || room.private_account().is_some() {
             self.end_party(room.id, now);
             return;
         }
@@ -217,7 +217,7 @@ impl HubCore {
         };
         let id = room.id;
         let Some(publisher) =
-            room.live.as_ref().and_then(|l| l.presenter.as_ref())
+            room.live.as_ref().and_then(LiveChannel::presenter)
         else {
             return;
         };
@@ -290,42 +290,53 @@ impl HubCore {
                         link,
                         intent.id,
                         id,
-                        ChannelCheck::Step {
-                            occurrence,
-                            previous: false,
-                        },
+                        ChannelCheck::Finished { occurrence },
                         now,
                     );
                 }
             }
-            PartyRequest::ChannelStep {
-                room: target,
-                occurrence,
-                revision,
-                previous,
-            } if room.shared
-                && target == id
-                && room.occurrence == Some(occurrence)
-                && room.revision == revision
-                && !pending
-                && room.live.as_ref().is_some_and(|l| {
-                    if previous {
-                        l.link.previous
-                    } else {
-                        l.link.next
-                    }
-                }) =>
+            PartyRequest::ChannelStep { .. }
+            | PartyRequest::NextTurn { .. }
+                if room.shared && !pending =>
             {
-                self.change_channel(
-                    link,
-                    intent.id,
-                    id,
-                    ChannelCheck::Step {
-                        occurrence,
-                        previous,
-                    },
-                    now,
-                );
+                let step = match *request {
+                    PartyRequest::ChannelStep { previous: true, .. } => {
+                        LiveNavigation::Previous
+                    }
+                    PartyRequest::ChannelStep { .. } => LiveNavigation::Next,
+                    _ => LiveNavigation::NextTurn,
+                };
+                let allowed = step != LiveNavigation::NextTurn
+                    || (room.private_account()
+                        == Some(intent.controller.account_id)
+                        && self.devices[&intent.controller].party_version
+                            >= PRIVATE_CHANNEL_VERSION);
+                if allowed
+                    && let Some(occurrence) = room.occurrence
+                    && room
+                        .live
+                        .as_ref()
+                        .and_then(|l| {
+                            l.link.command(id, occurrence, room.revision, step)
+                        })
+                        .as_ref()
+                        == Some(request)
+                {
+                    self.change_channel(
+                        link,
+                        intent.id,
+                        id,
+                        ChannelCheck::Step { occurrence, step },
+                        now,
+                    );
+                } else {
+                    self.refuse_party(
+                        link,
+                        intent.id,
+                        PartyProblem::Changed,
+                        now,
+                    );
+                }
             }
             _ => self.refuse_party(
                 link,
@@ -341,6 +352,43 @@ impl HubCore {
         true
     }
 
+    // A programme transition borrows the authenticated link of its caller.
+    // If that link goes away, one remaining screen on the same account can
+    // finish it. Replace the check before accepting any late result.
+    pub(in super::super) fn reassign_private_change(
+        &mut self,
+        room: Uuid,
+        link: LinkId,
+        now: Now,
+    ) {
+        let Some(pending) = self.parties.channels.changes.get(&room) else {
+            return;
+        };
+        if pending.link != link {
+            return;
+        }
+        let PartyLookup::Channel {
+            private_run: Some(run),
+            action,
+            ..
+        } = *pending.check.lookup
+        else {
+            return;
+        };
+        let Some(active) = self.parties.rooms.get(&room) else {
+            return;
+        };
+        if run == room
+            && active.private_account().is_some()
+            && let Some(next) = active
+                .screens
+                .iter()
+                .find_map(|s| s.link.filter(|l| *l != link))
+        {
+            self.change_channel(next, Uuid::nil(), room, action, now);
+        }
+    }
+
     fn change_channel(
         &mut self,
         link: LinkId,
@@ -354,6 +402,7 @@ impl HubCore {
         let check = self.next_check(PartyLookup::Channel {
             channel: live.link.channel,
             action,
+            private_run: room.private_account().map(|_| id),
             viewers: room.viewers(),
         });
         self.parties.channels.changes.insert(
@@ -387,6 +436,7 @@ impl HubCore {
             channel,
             action,
             viewers,
+            ..
         } = *check.lookup
         else {
             return;
@@ -424,10 +474,12 @@ impl HubCore {
                 if room.shared
                     && matches!(
                         action,
-                        ChannelCheck::Step {
-                            previous: false,
-                            ..
-                        }
+                        ChannelCheck::Finished { .. }
+                            | ChannelCheck::Step {
+                                step: LiveNavigation::Next
+                                    | LiveNavigation::NextTurn,
+                                ..
+                            }
                     ) =>
             {
                 self.close_party(id, None, now);
@@ -440,9 +492,10 @@ impl HubCore {
         };
         let (playing, position) = match action {
             ChannelCheck::Step { occurrence, .. }
+            | ChannelCheck::Finished { occurrence }
                 if room.shared
                     && room.occurrence == Some(occurrence)
-                    && live.presenter.is_none() =>
+                    && live.presenter().is_none() =>
             {
                 (false, position_us)
             }
@@ -452,7 +505,7 @@ impl HubCore {
                 target,
             } if !room.shared
                 && media.target() == target
-                && live.presenter.as_ref().is_some_and(|p| {
+                && live.presenter().is_some_and(|p| {
                     p.device == device && p.launch == launch
                 }) =>
             {
@@ -472,20 +525,26 @@ impl HubCore {
             }
             _ => return,
         };
-        if live.link.channel != channel || live.occurrence.is_nil() {
+        if live.link.channel != channel
+            || live.occurrence.is_nil()
+            || !room
+                .live
+                .as_ref()
+                .is_some_and(|old| old.same_authority(&live))
+        {
             self.end_party(id, now);
             return;
         }
         let room = self.parties.rooms.get_mut(&id).unwrap();
         // A retained resume can issue a new native directive for the same
         // play. Keep the guests' deliveries, playback state and history.
-        if let (Some(old), Some(new)) = (
-            room.live.as_ref().and_then(|c| c.presenter.as_ref()),
-            live.presenter.as_mut(),
+        if let (Some(old), ChannelAuthority::Presenter(new)) = (
+            room.live.as_ref().and_then(LiveChannel::presenter),
+            &mut live.authority,
         ) {
             new.member = old.member;
         }
-        if live.presenter.is_some()
+        if live.presenter().is_some()
             && room.occurrence == Some(live.occurrence)
             && room.target() == Some(media.target())
         {
@@ -498,7 +557,7 @@ impl HubCore {
                 None,
                 position,
             );
-            room.awaiting_output = live.presenter.is_none();
+            room.awaiting_output = live.presenter().is_none();
             if !playing {
                 room.timeline.rate_ppm = 0;
             }

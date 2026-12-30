@@ -257,6 +257,20 @@ impl Guide {
         self.facts.get(&id)?.access.as_ref()?.channel_progress
     }
 
+    pub fn playback_description(&self, id: Uuid) -> Option<&'static str> {
+        let access = self.facts.get(&id)?.access.as_ref()?;
+        let progress = access.channel_progress?;
+        Some(
+            if access.visibility
+                == ferrex_core::api::types::sharing::SharingVisibility::Private
+            {
+                "Play joins your other screens at the same scene. Control playback from any screen. Use Devices to add, move or remove a screen."
+            } else {
+                crate::domains::ui::channels::tuning::description(progress)
+            },
+        )
+    }
+
     pub fn shared(&self, id: Uuid) -> bool {
         self.progress(id) == Some(ChannelProgress::Shared)
     }

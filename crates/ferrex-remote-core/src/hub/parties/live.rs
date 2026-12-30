@@ -1,8 +1,6 @@
-//! Direct channel admission. The first screen of an individual channel keeps
-//! its native session and only supplies a clock. Shared channels use an
-//! ordinary room clock and a separately persisted channel programme.
-//! Invitations, copied lineups and same-account device routes cannot enter
-//! this path. Every join and every new occurrence goes through the resolver.
+//! Channel admission always verifies the programme and the viewer. Private
+//! screens and shared bookmarks use the room clock. Published individual
+//! progress keeps a native presenter, outside the seats that follow it.
 use super::*;
 mod playback;
 mod publisher;
@@ -30,7 +28,10 @@ pub enum ChannelCheck {
     },
     Step {
         occurrence: Uuid,
-        previous: bool,
+        step: LiveNavigation,
+    },
+    Finished {
+        occurrence: Uuid,
     },
     // Held locally while the first screen opens or the group changes titles.
     Waiting,
@@ -44,19 +45,60 @@ pub struct ChannelPresenter {
     pub name: Text,
 }
 
+/// Who supplies the clock and where the confirmed position belongs.
+/// Private playback has shared controls but no published bookmark.
+#[derive(Debug, Clone)]
+pub enum ChannelAuthority {
+    Private { account: Uuid },
+    Shared,
+    Presenter(ChannelPresenter),
+}
+
 #[derive(Debug, Clone)]
 pub struct LiveChannel {
     pub link: ChannelLink,
-    pub presenter: Option<ChannelPresenter>,
+    pub authority: ChannelAuthority,
     pub title: Text,
     pub occurrence: Uuid,
     pub record_history: bool,
+}
+
+impl LiveChannel {
+    fn presenter(&self) -> Option<&ChannelPresenter> {
+        match &self.authority {
+            ChannelAuthority::Presenter(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn private_account(&self) -> Option<Uuid> {
+        match self.authority {
+            ChannelAuthority::Private { account } => Some(account),
+            _ => None,
+        }
+    }
+
+    fn same_authority(&self, other: &Self) -> bool {
+        match (&self.authority, &other.authority) {
+            (
+                ChannelAuthority::Private { account: a },
+                ChannelAuthority::Private { account: b },
+            ) => a == b,
+            (
+                ChannelAuthority::Presenter(a),
+                ChannelAuthority::Presenter(b),
+            ) => a.device == b.device,
+            (ChannelAuthority::Shared, ChannelAuthority::Shared) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Only an explicit Local grant may start an account's own channel.
 /// An empty shared schedule is still a successful access check.
 #[derive(Debug, Clone)]
 pub enum ChannelGrant {
+    Busy,
     Local,
     LocalIdle,
     /// A reservation alone is not proof that a remote screen is still playing.
@@ -78,6 +120,7 @@ pub enum ChannelGrant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelParticipation {
     pub channel: Uuid,
+    pub private_room: Option<Uuid>,
     pub shared: bool,
     pub record_history: bool,
     pub checkpoint: bool,
@@ -129,6 +172,10 @@ pub(super) struct Channels {
 }
 
 impl Room {
+    pub(super) fn private_account(&self) -> Option<Uuid> {
+        self.live.as_ref()?.private_account()
+    }
+
     /// The host retains its seat during reconnect, but its player may be
     /// paused or offline. Let one connected screen save the group's place
     /// until the host has authenticated and rejoined.
@@ -142,11 +189,11 @@ impl Room {
 
     pub(super) fn presenter(&self) -> Option<(DeviceKey, Uuid)> {
         let live = self.live.as_ref()?;
-        Some((live.presenter.as_ref()?.device, live.link.channel))
+        Some((live.presenter()?.device, live.link.channel))
     }
 
     pub(super) fn presenter_member(&self) -> Option<PartyMember> {
-        let p = self.live.as_ref()?.presenter.as_ref()?;
+        let p = self.live.as_ref()?.presenter()?;
         Some(PartyMember {
             id: p.member,
             name: p.name.clone(),
@@ -202,15 +249,23 @@ impl HubCore {
         let room =
             self.parties.rooms.get(self.parties.membership.get(&key)?)?;
         let live = room.live.as_ref()?;
-        let separate_account = live
-            .presenter
-            .as_ref()
-            .is_none_or(|p| p.device.account_id != key.account_id);
+        let (shared, record_history) = match &live.authority {
+            // The channel ledger applies the source policy once. Individual
+            // screen deliveries only verify the engine observations.
+            ChannelAuthority::Private { .. } => (false, false),
+            ChannelAuthority::Shared => (true, live.record_history),
+            ChannelAuthority::Presenter(p) => (
+                false,
+                live.record_history && p.device.account_id != key.account_id,
+            ),
+        };
         Some(ChannelParticipation {
             channel: live.link.channel,
-            shared: room.shared,
-            record_history: live.record_history && separate_account,
-            checkpoint: room.shared && room.bookmark_writer() == key,
+            private_room: live.private_account().map(|_| room.id),
+            shared,
+            record_history,
+            checkpoint: live.presenter().is_none()
+                && room.bookmark_writer() == key,
         })
     }
 
@@ -226,6 +281,55 @@ impl HubCore {
                 Some((live.link.channel, false))
             }
             Admission::Create { .. } => None,
+        }
+    }
+
+    // One account has a single active private channel. Overlapping starts
+    // share a reservation even before we know each channel's audience. The
+    // repository binds it to the first private channel that commits. Public
+    // and shared grants ignore it. Other checks use the existing room.
+    fn channel_lookup(
+        &self,
+        key: DeviceKey,
+        channel: Uuid,
+        action: ChannelCheck,
+    ) -> PartyLookup {
+        let private_run = match action {
+            ChannelCheck::Tune { alone: false }
+                if self.devices[&key].party_version
+                    >= PRIVATE_CHANNEL_VERSION =>
+            {
+                let opening =
+                    self.parties.pending.iter().find_map(|(link, p)| {
+                        let PartyLookup::Channel {
+                            action: ChannelCheck::Tune { alone: false },
+                            private_run: Some(run),
+                            ..
+                        } = *p.check.lookup
+                        else {
+                            return None;
+                        };
+                        (self.key_for(*link)?.account_id == key.account_id)
+                            .then_some(run)
+                    });
+                Some(opening.unwrap_or_else(|| {
+                    let scope =
+                        Uuid::new_v5(&self.boot_id, b"private channel room");
+                    Uuid::new_v5(&scope, &self.parties.checks.to_be_bytes())
+                }))
+            }
+            ChannelCheck::Current { .. } => self
+                .parties
+                .live_room(channel)
+                .filter(|r| r.private_account() == Some(key.account_id))
+                .map(|r| r.id),
+            _ => None,
+        };
+        PartyLookup::Channel {
+            channel,
+            action,
+            private_run,
+            viewers: Vec::new(),
         }
     }
 
@@ -252,11 +356,7 @@ impl HubCore {
             },
             _ => self.parties.channel_check(key, channel, alone),
         };
-        let check = self.next_check(PartyLookup::Channel {
-            channel,
-            action,
-            viewers: Vec::new(),
-        });
+        let check = self.next_check(self.channel_lookup(key, channel, action));
         let timeout = if self.devices[&key].party_version >= PRESENCE_VERSION
             && matches!(admission, Admission::Tune { .. })
         {
@@ -287,7 +387,10 @@ impl HubCore {
         now: Now,
     ) {
         let PartyLookup::Channel {
-            channel, action, ..
+            channel,
+            action,
+            private_run,
+            ..
         } = *check.lookup
         else {
             return;
@@ -426,6 +529,12 @@ impl HubCore {
             {
                 (live.as_ref(), media, *position_us)
             }
+            Some(ChannelGrant::Busy)
+                if matches!(action, ChannelCheck::Tune { .. }) =>
+            {
+                self.refuse_party(link, request, PartyProblem::Busy, now);
+                return;
+            }
             Some(ChannelGrant::Empty)
                 if matches!(action, ChannelCheck::Tune { alone: false }) =>
             {
@@ -447,6 +556,12 @@ impl HubCore {
                 return;
             }
         };
+        if let Some(account) = live.private_account()
+            && (account != key.account_id || private_run.is_none())
+        {
+            self.refuse_party(link, request, PartyProblem::Unavailable, now);
+            return;
+        }
         let authorized = match action {
             ChannelCheck::Follow {
                 device,
@@ -455,7 +570,7 @@ impl HubCore {
             } => {
                 grant.can_join
                     && target == media.target()
-                    && live.presenter.as_ref().is_some_and(|p| {
+                    && live.presenter().is_some_and(|p| {
                         p.device == device && p.launch == launch
                     })
                     && self
@@ -464,10 +579,10 @@ impl HubCore {
                         .is_some_and(|d| d.link.is_some())
             }
             ChannelCheck::Tune { alone: false } => {
-                grant.can_host && live.presenter.is_none()
+                grant.can_host && live.presenter().is_none()
             }
             ChannelCheck::Current { occurrence } => {
-                live.presenter.is_none()
+                live.presenter().is_none()
                     && occurrence == live.occurrence
                     && self.parties.live_room(channel).is_some_and(|r| {
                         if key == r.host {
@@ -496,7 +611,12 @@ impl HubCore {
         let id = if let Some(room) = self.parties.live_room(channel) {
             if room.target() != Some(media.target())
                 || room.occurrence != Some(live.occurrence)
-                || room.shared != live.presenter.is_none()
+                || !room
+                    .live
+                    .as_ref()
+                    .is_some_and(|current| current.same_authority(live))
+                || (room.private_account().is_some()
+                    && private_run != Some(room.id))
                 || self.parties.channels.changes.contains_key(&room.id)
             {
                 if !request.is_nil() {
@@ -529,6 +649,13 @@ impl HubCore {
                     via: Via::Resume,
                 } if id == room.id
                     && self.parties.membership.get(&key) == Some(&id) => {}
+                Admission::Join {
+                    room: id,
+                    via: Via::OwnScreen,
+                } if id == room.id
+                    && room.private_account() == Some(key.account_id)
+                    && room.screens.len() < MAX_SCREENS
+                    && !self.parties.membership.contains_key(&key) => {}
                 Admission::Tune { .. }
                     if !self.parties.membership.contains_key(&key) =>
                 {
@@ -548,9 +675,14 @@ impl HubCore {
             }
             room.id
         } else {
+            let id = if live.private_account().is_some() {
+                private_run.expect("private room checked above")
+            } else {
+                grant.room
+            };
             if !matches!(pending.admission, Admission::Tune { .. })
                 || self.parties.membership.contains_key(&key)
-                || self.parties.rooms.contains_key(&grant.room)
+                || self.parties.rooms.contains_key(&id)
             {
                 return;
             }
@@ -561,17 +693,16 @@ impl HubCore {
                 .get(&channel)
                 .and_then(|f| f.position(now))
                 .unwrap_or((false, position_us));
-            let host = live.presenter.as_ref().map_or(key, |p| p.device);
-            let id = grant.room;
+            let host = live.presenter().map_or(key, |p| p.device);
             self.parties.rooms.insert(
                 id,
                 Room {
-                    awaiting_output: live.presenter.is_none(),
+                    awaiting_output: live.presenter().is_none(),
                     id,
                     live: Some(live.clone()),
                     host,
                     code: grant.code.clone(),
-                    shared: live.presenter.is_none(),
+                    shared: live.presenter().is_none(),
                     version: CHANNEL_VERSION,
                     automatic: false,
                     occurrence: Some(live.occurrence),

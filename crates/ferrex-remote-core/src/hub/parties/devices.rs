@@ -50,6 +50,20 @@ impl PendingRoute {
     }
 }
 
+impl Room {
+    // Both the roster and the command guard must expose exactly the same
+    // rooms. A published channel is never an invitation to route a device.
+    fn device_version(&self, account: Uuid) -> Option<u16> {
+        if self.live.is_none() {
+            Some(DEVICES_VERSION)
+        } else if self.private_account() == Some(account) {
+            Some(PRIVATE_CHANNEL_VERSION)
+        } else {
+            None
+        }
+    }
+}
+
 impl HubCore {
     pub(in crate::hub) fn roster_device(
         &self,
@@ -72,12 +86,17 @@ impl HubCore {
                     .membership
                     .get(&key)
                     .and_then(|id| self.parties.rooms.get(id))
-                    .filter(|room| room.live.is_none())
                     .and_then(|room| {
+                        let required_version =
+                            room.device_version(key.account_id)?;
+                        if version < required_version {
+                            return None;
+                        }
                         let seat =
                             room.screens.iter().find(|s| s.key == key)?;
                         let host = key == room.host;
                         Some(DeviceGroup {
+                            required_version,
                             room: room.id,
                             member: seat.id,
                             occurrence: room.occurrence,
@@ -96,6 +115,7 @@ impl HubCore {
                         })
                     });
                 DeviceRouting {
+                    version: device.party_version,
                     supported: device.party_version >= DEVICES_VERSION,
                     group,
                 }
@@ -132,7 +152,10 @@ impl HubCore {
                 .membership
                 .get(k)
                 .and_then(|id| self.parties.rooms.get(id))
-                .is_some_and(|r| r.live.is_some())
+                .is_some_and(|r| {
+                    r.device_version(account)
+                        .is_none_or(|min| c.party_version < min)
+                })
         }) {
             return false;
         }
@@ -148,8 +171,8 @@ impl HubCore {
         {
             return false;
         }
-        let from = self.roster_device(route.from, from, DEVICES_VERSION, now);
-        let to = self.roster_device(route.to, to, DEVICES_VERSION, now);
+        let from = self.roster_device(route.from, from, c.party_version, now);
+        let to = self.roster_device(route.to, to, c.party_version, now);
         device_controls(
             controller,
             Some(&from),

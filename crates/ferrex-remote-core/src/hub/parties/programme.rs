@@ -44,6 +44,8 @@ pub enum PartyLookup {
     Channel {
         channel: Uuid,
         action: ChannelCheck,
+        /// Server-selected room identity. Never accepted from the peer.
+        private_run: Option<Uuid>,
         viewers: Vec<PartyViewer>,
     },
     Admission {
@@ -521,6 +523,7 @@ impl HubCore {
         link: LinkId,
         now: Now,
     ) {
+        self.reassign_private_change(room, link, now);
         if !self
             .parties
             .advances

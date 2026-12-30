@@ -54,22 +54,23 @@ does not expose an invitation code or grant access to a device. Copies
 added to an invitation party continue to use the party queue.
 
 - `ChannelReady` returns the request to the local channel controller. It
-  cannot authorize an unconfirmed move. The first viewer of an individual
-  channel sends `ChannelPlayback` from the installed
+  cannot authorize an unconfirmed move. The first viewer of a published
+  individual channel or a legacy private player sends `ChannelPlayback` from the installed
   renderer. Guests follow its clock and never take the source ticket or
   change their own channel sessions. `alone: true` starts an individual
   session outside the group. After reconnecting, the presenter sends
   `ResumeChannel` with the current output for a fresh access check.
   `ChannelDetached` retires that broadcast.
 - `Joined` with `programme.live` opens the exact file through the ordinary
-  party player. This includes the first viewer when progress is shared.
+  party player. This includes the first viewer when progress is shared
+  and private screenings started with party protocol 6.
   Pass the admitted `programme.occurrence` as the `channel_occurrence`
   query parameter on `POST /api/v1/watch/viewings`, including retries.
   A stale or missing occurrence fails with `watch_channel_play_changed`.
   The server derives the policy from the authenticated screen and play.
   Use the room revision for transport. Send `ChannelStep` with the current
-  occurrence and revision for previous or next. Guests on an individual
-  channel have no transport or navigation authority.
+  occurrence and revision for previous or next. Guests following a
+  published individual channel have no transport or navigation authority.
 - `Refused` with `NoProgramme` means the shared schedule has no playable
   title yet. Leave personal playback untouched. The next explicit Play
   checks live sources for new titles.
@@ -79,14 +80,45 @@ added to an invitation party continue to use the party queue.
   observations after leaving the group. A room membership alone never
   marks a title watched.
 
+### Private channels and devices
+
+Use `party_protocol()` from the shared remote library in Hello. With party
+protocol 6, a normal private Play by a host-capable account starts one
+room. Each device has its own seat, including the first. The owner can
+control playback from any of these seats. The party snapshot's `shared`
+flag refers to transport permissions. The channel continues to use its
+account session, with the source's existing library or independent policy.
+
+The authenticated roster supplies a device group. Use `device_controls`
+for both display and command validation. A destination needs a routing
+version at least as high as the group's required version. The server
+checks the current occurrence and exact file on Add and Move. Only a
+matching device prompt can admit a routed player to a private channel.
+An invitation or direct room lookup cannot do that. Move leaves the
+source playing until the destination reports sync. A departure keeps
+the room clock, occurrence and channel delivery while another eligible
+screen remains. One registered renderer at a time checkpoints the account
+session. A late Stop cannot overwrite a successor's position.
+
+For navigation, use `live_channel_command` with the latest snapshot.
+It binds the current room, occurrence and revision. The hub checks those
+fields and the same action on receipt. The optional `next_turn` flag
+offers `NextTurn` only while the current personal turn can be suspended.
+A new screen can recover a committed step without advancing twice.
+
+A v4 or v5 screen can still join an existing programme with Play. A v5
+native presenter, explicit solo choice, or user without hosting permission
+uses the local path. A standalone channel transfer retains its launch
+and ownership checks.
+
 ### Play, move and solo playback
 
 Home and the guide use the same **Play** decision. A private channel can
 have multiple screens on its owner's account. Shared and public channels
 also admit other accounts with current channel and file access. Join a
 live presentation in its current state, including a paused presentation.
-Shared progress always uses the group. The rest of this section applies
-to individual progress, including private channels.
+Shared progress always uses the group. The rest of this section covers
+local players that receive an explicit `ChannelReady` decision.
 
 A saved selection remembers a place even when its player has gone away.
 With party protocol 5, the server also tracks the current player. After
@@ -315,7 +347,7 @@ position always means the title still needs to play.
 
 Playing checkpoints are throttled to ten seconds, with an additional confirmed sample on pause and completed seek. A failed Checkpoint is droppable and never reserves the next control. CompleteItem, SkipTurn, finite Advance and Exit retry the exact command ID and immutable payload after 1, 2 and 4 seconds; a final failure exposes Retry / Skip / Exit inside the player. Error envelopes preserve `error.code`, `message`, HTTP `status` and `delivery`. `channel_retry` / `watch_retry` are rejected HTTP 503; an unconfirmed transport/commit remains uncertain. Android reconciles uncertain or restored records against mode/session revisions, and provides Discard and reload.
 
-A remote Move of a channel carries `Session.channel {channel_id,kind,title}`. The source executes Exit with its last captured observation, then the destination executes its own local channel Resume, preserving paused/playing intent and obtaining a fresh ticket. The remote wire never carries a ticket or turns the current item into ordinary playback. Cancellation suppresses the exact remote command's late native install; any committed cancelled channel is released without stopping a newer unrelated local player. Ordinary playback remains independent of channel ownership.
+A remote Move of a standalone channel carries `Session.channel {channel_id,kind,title}`. The source executes Exit with its last captured observation, then the destination executes its own local channel Resume, preserving paused/playing intent and obtaining a fresh ticket. The remote wire never carries a ticket or turns the current item into ordinary playback. Cancellation suppresses the exact remote command's late native install; any committed cancelled channel is released without stopping a newer unrelated local player. Ordinary playback remains independent of channel ownership.
 
 
 ## Confirmed bulk watch marks

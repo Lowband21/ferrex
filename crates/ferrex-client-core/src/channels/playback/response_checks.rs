@@ -231,14 +231,7 @@ impl ChannelPlaybackCommand {
                 // replay. Only the server chooses the next playable item.
                 // A normal turn can be suspended even on its last title.
                 // A replay keeps the scheduler suspended until it catches up.
-                (
-                    s.previous_item
-                        .as_ref()
-                        .is_some_and(|i| !s.item_withdrawn(i.occurrence_id)),
-                    true,
-                    session.phase == ChannelPhase::Playing
-                        && !s.replaying_item(),
-                )
+                (s.can_go_back(), true, s.can_skip_turn())
             }
         };
         let can_skip_turn = next.is_some() && skip;

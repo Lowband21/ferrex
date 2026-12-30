@@ -76,6 +76,7 @@ fn approve(
         };
         let live = Box::new(LiveChannel {
             link: ChannelLink {
+                next_turn: false,
                 channel,
                 previous: occurrence > 1,
                 next: true,
@@ -83,7 +84,8 @@ fn approve(
             title: Text::new("Friday").unwrap(),
             occurrence: uuid(occurrence),
             record_history: true,
-            presenter,
+            authority: presenter
+                .map_or(ChannelAuthority::Shared, ChannelAuthority::Presenter),
         });
         answer.live = Some(ChannelGrant::Programme {
             live,
@@ -161,6 +163,7 @@ fn individual_channel_joins_paused_host_and_does_not_expose_a_code_or_controls()
     assert_eq!(
         h.channel_screen(device(3)),
         Some(ChannelParticipation {
+            private_room: None,
             channel: uuid(88),
             shared: false,
             record_history: true,
@@ -188,6 +191,7 @@ fn individual_channel_joins_paused_host_and_does_not_expose_a_code_or_controls()
     assert_eq!(
         h.channel_screen(device(2)),
         Some(ChannelParticipation {
+            private_room: None,
             channel: uuid(88),
             shared: false,
             record_history: false,
@@ -277,6 +281,7 @@ fn shared_channel_serializes_starts_and_title_changes_and_keeps_playing_on_host_
     assert_eq!(
         h.channel_screen(device(1)),
         Some(ChannelParticipation {
+            private_room: None,
             channel: uuid(88),
             shared: true,
             record_history: true,

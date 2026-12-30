@@ -6,8 +6,8 @@ use crate::party::*;
 mod devices;
 mod live;
 pub use live::{
-    ChannelCheck, ChannelGrant, ChannelParticipation, ChannelPresenter,
-    LiveChannel,
+    ChannelAuthority, ChannelCheck, ChannelGrant, ChannelParticipation,
+    ChannelPresenter, LiveChannel,
 };
 mod programme;
 mod story;

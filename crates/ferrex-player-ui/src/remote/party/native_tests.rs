@@ -9,12 +9,16 @@ use ferrex_player_playback::{
 };
 use ferrex_remote_core::{
     Effect, Event, HubCore, LinkId, Now,
-    hub::{ChannelCheck, ChannelGrant, LiveChannel, PartyGrant, PartyLookup},
+    hub::{
+        ChannelAuthority, ChannelCheck, ChannelGrant, LiveChannel, PartyGrant,
+        PartyLookup,
+    },
 };
 mod stream;
 
 struct Pair {
     same_account: bool,
+    private_channel: bool,
     started: Instant,
     devices: [Box<State>; 2],
     hub: HubCore,
@@ -78,6 +82,7 @@ impl Pair {
     ) -> Self {
         Self {
             same_account,
+            private_channel: false,
             started: Instant::now(),
             devices,
             hub: HubCore::new(Uuid::new_v4()),
@@ -133,6 +138,7 @@ impl Pair {
                 Some(ChannelGrant::Programme {
                     live: Box::new(LiveChannel {
                         link: ChannelLink {
+                            next_turn: false,
                             channel: *channel,
                             previous: false,
                             next: false,
@@ -140,7 +146,13 @@ impl Pair {
                         title: Text::new("Movie night").unwrap(),
                         occurrence: OCCURRENCE,
                         record_history: true,
-                        presenter: None,
+                        authority: if self.private_channel {
+                            ChannelAuthority::Private {
+                                account: Uuid::from_u128(10),
+                            }
+                        } else {
+                            ChannelAuthority::Shared
+                        },
                     }),
                     media: self.media.clone(),
                     position_us: 2_000_000,
@@ -529,6 +541,80 @@ async fn shared_channel_joins_two_native_screens_on_one_account() {
     );
 }
 
+/// Route from the actual private-channel controller, then retire the
+/// original decoder. A new load, invitation or solo transfer is unnecessary
+/// on the surviving screen.
+#[tokio::test]
+#[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA"]
+async fn private_channel_add_then_remove_the_first_decoder() {
+    let mut pair = Pair::same_account().await;
+    pair.private_channel = true;
+    let channel = Uuid::new_v4();
+    pair.run_for(Duration::from_millis(650)).await;
+    drop(request(
+        &mut pair.devices[0],
+        PartyRequest::WatchChannel {
+            channel,
+            alone: false,
+        },
+    ));
+    pair.run_for(Duration::from_secs(4)).await;
+    let first = current(&pair.devices[0]).unwrap().clone();
+    assert!(first.host() && first.live().unwrap().channel == channel);
+    let original = &mut pair.devices[0];
+    drop(crate::remote::update(original, Message::OpenController));
+    let add = other_screen(original).add.expect("channel offers Add");
+    drop(crate::remote::update(original, Message::Route(add)));
+    if controller::confirming(original) {
+        drop(crate::remote::update(original, Message::ConfirmRoute));
+    }
+    pair.run_for(Duration::from_secs(7)).await;
+    assert_eq!(view(&pair.devices[0]).problem, None);
+    assert!(view(&pair.devices[0]).routing.is_none());
+    let second = current(&pair.devices[1]).unwrap();
+    assert_eq!(second.live(), first.live());
+    assert!(second.can_control());
+    pair.measure("private_device_add", true).await;
+    drop(intercept(&mut pair.devices[1], &PlayerMessage::Pause).unwrap());
+    pair.run_for(Duration::from_secs(2)).await;
+    pair.measure("private_device_pause", false).await;
+    drop(intercept(&mut pair.devices[1], &PlayerMessage::Play).unwrap());
+    pair.run_for(Duration::from_secs(3)).await;
+    let surviving = &mut pair.devices[1];
+    let before = surviving
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap()
+        .position;
+    let generation = surviving.domains.player.state.playback_generation;
+    drop(crate::remote::update(surviving, Message::OpenController));
+    let remove = other_screen(surviving)
+        .remove
+        .expect("channel offers Remove");
+    drop(crate::remote::update(surviving, Message::Route(remove)));
+    pair.run_for(Duration::from_secs(2)).await;
+    assert!(current(&pair.devices[0]).is_none());
+    let remaining = current(&pair.devices[1]).unwrap();
+    assert!(remaining.host() && remaining.can_control());
+    assert_eq!(remaining.room, first.room);
+    assert_eq!(remaining.occurrence(), first.occurrence());
+    let player = &pair.devices[1].domains.player.state;
+    assert_eq!(player.playback_generation, generation);
+    let after = player.playback_snapshot().unwrap();
+    assert_eq!(after.state, Native::Playing);
+    assert!(after.position > before + Duration::from_secs(1));
+}
+
+fn other_screen(host: &State) -> ferrex_remote_core::devices::DeviceControls {
+    let you = host.remote.you.unwrap();
+    let devices = &host.remote.roster.as_ref().unwrap().devices;
+    let from = devices.iter().find(|d| d.key == you).unwrap();
+    let to = devices.iter().find(|d| d.key != you).unwrap();
+    ferrex_remote_core::devices::device_controls(you, Some(from), to, false)
+}
+
 /// Two outputs on the same account, both with a decoder already open.
 /// The exact busy destination must be confirmed. Its decoder follows the
 /// existing movie, then removal leaves the source advancing on its own.
@@ -545,13 +631,7 @@ async fn playback_devices_add_sync_and_remove_two_native_outputs() {
         .unwrap()
         .set_paused(false);
     pair.run_for(Duration::from_secs(2)).await;
-    let controls = |host: &State| {
-        let you = host.remote.you.unwrap();
-        let devices = &host.remote.roster.as_ref().unwrap().devices;
-        let from = devices.iter().find(|d| d.key == you).unwrap();
-        let to = devices.iter().find(|d| d.key != you).unwrap();
-        ferrex_remote_core::devices::device_controls(you, Some(from), to, false)
-    };
+    let controls = other_screen;
     let host = &mut pair.devices[0];
     drop(crate::remote::update(host, Message::OpenController));
     let add = controls(host).add.expect("native pair available for Add");

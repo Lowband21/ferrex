@@ -111,6 +111,7 @@ pub struct PartyClient {
     output: Option<(ChannelOutput, u64)>,
     restore_output: bool,
     presence: bool,
+    private_channels: bool,
     pulse: Option<(Uuid, Uuid, u64)>,
     run: Uuid,
     boot: Option<Uuid>,
@@ -137,6 +138,7 @@ impl PartyClient {
             output: None,
             restore_output: false,
             presence: false,
+            private_channels: false,
             pulse: None,
             run,
             boot: None,
@@ -724,6 +726,16 @@ impl PartyClient {
                         self.view.browsing = false;
                         Self::load(&snapshot, out);
                     }
+                    // The hub admitted this exact device prompt. Invitations
+                    // and JoinOwn still cannot turn into a live channel.
+                    PartyRequest::AcceptDevice { host: None, .. }
+                        if snapshot.live().is_some()
+                            && self.private_channels
+                            && snapshot.shared =>
+                    {
+                        self.view.browsing = false;
+                        Self::load(&snapshot, out);
+                    }
                     PartyRequest::AcceptDevice { host: None, .. }
                     | PartyRequest::Join { .. }
                     | PartyRequest::JoinOwn { .. }
@@ -819,33 +831,19 @@ impl PartyClient {
             PartyInput::Welcome { boot, version } => {
                 self.connected = true;
                 let waiting = self.waiting_channel.take();
-                self.presence = version == Some(PRESENCE_VERSION);
+                let negotiated = version
+                    .filter(|v| (1..=party_protocol()).contains(v))
+                    .unwrap_or(0);
+                self.presence = negotiated >= PRESENCE_VERSION;
+                self.private_channels = negotiated >= PRIVATE_CHANNEL_VERSION;
                 self.pulse = None;
-                self.view.channels =
-                    self.presence || version == Some(CHANNEL_VERSION);
+                self.view.channels = negotiated >= CHANNEL_VERSION;
                 if !self.view.channels {
                     self.clear_publisher();
                 }
-                self.devices =
-                    version == Some(DEVICES_VERSION) || self.view.channels;
-                self.view.available = matches!(
-                    version,
-                    Some(
-                        1 | PARTY_VERSION
-                            | DEVICES_VERSION
-                            | CHANNEL_VERSION
-                            | PRESENCE_VERSION
-                    )
-                );
-                self.view.continuous = matches!(
-                    version,
-                    Some(
-                        PARTY_VERSION
-                            | DEVICES_VERSION
-                            | CHANNEL_VERSION
-                            | PRESENCE_VERSION
-                    )
-                );
+                self.devices = negotiated >= DEVICES_VERSION;
+                self.view.available = negotiated >= 1;
+                self.view.continuous = negotiated >= PARTY_VERSION;
                 if self.boot.is_some_and(|old| old != boot)
                     || !self.view.available
                     || (!self.view.channels

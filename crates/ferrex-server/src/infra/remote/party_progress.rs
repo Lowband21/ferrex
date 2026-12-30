@@ -2,7 +2,9 @@
 //! delivery. The ledger still verifies every request, including old receipts.
 //! The hub never writes progress and never decides whether playback finished.
 use ferrex_core::{
-    database::repositories::channels::ChannelScreen,
+    database::repositories::channels::{
+        ChannelScreen, PostgresChannelRepository,
+    },
     domain::watch::{OrdinaryViewingBinding, OrdinaryViewingTerminal},
     types::{EpisodeID, MediaID, MovieID},
 };
@@ -32,20 +34,67 @@ struct Groups {
     // Native EOF and Leave travel on different connections. Only an
     // already-issued delivery can finish after its screen has gone away.
     departed: BTreeMap<(DeviceKey, Delivery), (Participation, Instant)>,
+    closing: BTreeMap<(Uuid, Uuid), Instant>,
 }
 
 #[derive(Default, Debug, Clone)]
-pub(crate) struct PartyProgress(Arc<Mutex<Groups>>);
+pub(crate) struct PartyProgress {
+    groups: Arc<Mutex<Groups>>,
+    channels: Option<PostgresChannelRepository>,
+}
 
 const DRAIN: Duration = Duration::from_secs(30);
 
 impl PartyProgress {
-    pub(super) fn expire(&self, now: Instant) {
-        self.0
+    pub(super) fn with_channels(
+        channels: Option<PostgresChannelRepository>,
+    ) -> Self {
+        Self {
+            channels,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn private_room(&self, account: Uuid) -> Option<Uuid> {
+        self.groups
             .lock()
             .unwrap()
-            .departed
-            .retain(|_, (_, until)| *until > now);
+            .active
+            .iter()
+            .find_map(|(key, seat)| {
+                if key.account_id == account {
+                    seat.channel?.private_room
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub(super) fn expire(&self, now: Instant) {
+        let mut groups = self.groups.lock().unwrap();
+        groups.departed.retain(|_, (_, until)| *until > now);
+        let mut due = Vec::new();
+        groups.closing.retain(|key, until| {
+            if *until <= now {
+                due.push(*key);
+            }
+            *until > now
+        });
+        drop(groups);
+        if !due.is_empty()
+            && let Some(repo) = self.channels.clone()
+        {
+            // No database work on the hub event loop or while holding its lock.
+            tokio::spawn(async move {
+                for (owner, room) in due {
+                    if let Err(error) =
+                        repo.release_private_channel(owner, room).await
+                    {
+                        tracing::warn!(%error, "Could not release a retired private channel");
+                    }
+                }
+            });
+        }
     }
 
     pub(super) fn sync(
@@ -54,7 +103,7 @@ impl PartyProgress {
         now: Instant,
         opening: Option<(Uuid, Delivery)>,
     ) {
-        let mut groups = self.0.lock().unwrap();
+        let mut groups = self.groups.lock().unwrap();
         let mut old = std::mem::take(&mut groups.active);
         for (key, occurrence, target) in hub.party_memberships() {
             let media = if target.episode {
@@ -79,6 +128,7 @@ impl PartyProgress {
                     checkpoint: channel.is_some_and(|s| s.checkpoint),
                     channel: channel.map(|s| ChannelScreen {
                         channel: s.channel,
+                        private_room: s.private_room,
                         shared: s.shared,
                         record_history: s.record_history,
                         occurrence,
@@ -90,13 +140,28 @@ impl PartyProgress {
             );
         }
         for (key, group) in old {
+            if let Some(room) = group.channel.and_then(|s| s.private_room) {
+                groups
+                    .closing
+                    .entry((key.account_id, room))
+                    .or_insert(now + DRAIN);
+            }
             if let Some(ids) = group.delivery {
                 groups.departed.insert((key, ids), (group, now + DRAIN));
             }
         }
         // A late Stop from a former owner must not rewind the succeeding
         // renderer, including when the same occurrence resumes in a new room.
-        let Groups { active, departed } = &mut *groups;
+        let Groups {
+            active,
+            departed,
+            closing,
+        } = &mut *groups;
+        for (key, group) in active.iter() {
+            if let Some(room) = group.channel.and_then(|s| s.private_room) {
+                closing.remove(&(key.account_id, room));
+            }
+        }
         for (old, _) in departed.values_mut() {
             if old.checkpoint
                 && active
@@ -120,7 +185,7 @@ impl PartyProgress {
             account_id: account,
             client_device_id: device,
         };
-        let groups = self.0.lock().unwrap();
+        let groups = self.groups.lock().unwrap();
         groups
             .active
             .get(&key)
@@ -139,7 +204,7 @@ impl PartyProgress {
             account_id: account,
             client_device_id: binding.device_id,
         };
-        let mut groups = self.0.lock().unwrap();
+        let mut groups = self.groups.lock().unwrap();
         let delivery = (binding.viewing_id, binding.delivery_id);
         // A retry can return the old Begin receipt after an item switch.
         // Its final observation still belongs to the departed play.
@@ -167,7 +232,7 @@ impl PartyProgress {
             client_device_id: device,
         };
         let ids = (binding.viewing_id, binding.delivery_id);
-        let groups = self.0.lock().unwrap();
+        let groups = self.groups.lock().unwrap();
         let active = groups
             .active
             .get(&key)

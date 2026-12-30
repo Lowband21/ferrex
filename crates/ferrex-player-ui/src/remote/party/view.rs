@@ -138,9 +138,7 @@ pub(super) fn leave_label(room: &PartySnapshot) -> &'static str {
 
 pub(super) fn controls_description(room: &PartySnapshot) -> &'static str {
     match (room.live().is_some(), room.shared) {
-        (true, true) => {
-            "Shared progress · Everyone can pause, seek or change titles."
-        }
+        (true, true) => "Everyone watching can pause, seek or change titles.",
         (true, false) => {
             "Individual progress · You’re following the host. Your own place stays saved."
         }
@@ -650,7 +648,7 @@ fn in_room<'a>(
             if channel.previous {
                 transport.push(style.action(
                     "Previous title",
-                    Input::ChannelStep(true),
+                    Input::ChannelStep(LiveNavigation::Previous),
                     "channel-previous",
                     Button::Secondary,
                 ));
@@ -658,8 +656,16 @@ fn in_room<'a>(
             if channel.next {
                 transport.push(style.action(
                     "Next title",
-                    Input::ChannelStep(false),
+                    Input::ChannelStep(LiveNavigation::Next),
                     "channel-next",
+                    Button::Secondary,
+                ));
+            }
+            if channel.next_turn {
+                transport.push(style.action(
+                    "Next turn",
+                    Input::ChannelStep(LiveNavigation::NextTurn),
+                    "channel-next-turn",
                     Button::Secondary,
                 ));
             }
@@ -1078,7 +1084,7 @@ pub(in crate::remote) fn indicator<'a>(
             .map_or("Opening…", |m| health(m.health))
     };
     let title = match (room.live().is_some(), room.shared) {
-        (true, true) => "Shared progress",
+        (true, true) => "Watching together",
         (true, false) => "Following host",
         (false, _) => "Watch party",
     };

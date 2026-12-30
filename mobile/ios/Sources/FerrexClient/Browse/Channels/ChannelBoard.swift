@@ -145,7 +145,7 @@ struct ChannelBoard: View {
                     Text(card.kindText).font(.subheadline).foregroundStyle(GuideInk.accent)
                     Text(card.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     if active && !shared {
-                        Text(directory.mode?.onThisDevice == true ? "Selected here" : "Selected on another device")
+                        Text(directory.mode?.onThisDevice == true ? "Selected here" : "Play to join or resume")
                             .font(.caption).foregroundStyle(GuideInk.quiet)
                     }
                 }

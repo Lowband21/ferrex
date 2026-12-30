@@ -198,9 +198,16 @@ final class WatchParty {
     }
 
     func channelStep(previous: Bool) {
-        guard let room, room.shared, !state.reconnecting, let live = room.programme?.live,
-              let occurrence = room.programme?.occurrence, (previous ? live.previous : live.next) else { return }
-        request(.channelStep(room: room.room, occurrence: occurrence, revision: room.revision, previous: previous))
+        navigate(previous ? .previous : .next)
+    }
+
+    func nextTurn() {
+        navigate(.nextTurn)
+    }
+
+    private func navigate(_ step: LiveNavigation) {
+        guard let room, !state.reconnecting, let command = liveChannelCommand(room: room, step: step) else { return }
+        request(command)
     }
 
     var hasQueue: Bool {

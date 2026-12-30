@@ -8,7 +8,7 @@ use crate::{
     domains::ui::{
         channels::{
             ChannelEntry, ChannelSessionStatus, ChannelsMessage, ChannelsState,
-            authoring, lineup, selected_session, tuning,
+            authoring, lineup, selected_session,
         },
         messages::UiMessage,
         views::{
@@ -426,9 +426,10 @@ pub fn finite_tenfoot_view<'a>(
         .width(Length::Fill),
     );
     let mut content = column![heading].spacing(c.scale(18.));
-    if let Some(mode) = definition.and_then(|d| s.personal.guide.progress(d.id))
+    if let Some(description) =
+        definition.and_then(|d| s.personal.guide.playback_description(d.id))
     {
-        content = content.push(c.muted(tuning::description(mode), 23.));
+        content = content.push(c.muted(description, 23.));
     }
     if lineup::takeover(s).is_some() {
         content=content.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",23.));

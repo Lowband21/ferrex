@@ -723,10 +723,21 @@ pub async fn ordinary_viewing_observation_handler(
     let registration =
         groups.occurrence(user.id, device, &request.binding, request.terminal);
     let result = if let Some(occurrence) = registration {
+        let binding = request.binding.clone();
+        let terminal = request.terminal;
+        let account = user.id;
         state
             .postgres()
-            .observe_party_viewing_authorized(
-                &corpus, device, viewing, &request, occurrence,
+            .observe_registered_viewing_authorized(
+                &corpus,
+                device,
+                viewing,
+                &request,
+                move || {
+                    groups
+                        .occurrence(account, device, &binding, terminal)
+                        .filter(|id| *id == occurrence)
+                },
             )
             .await?
     } else {

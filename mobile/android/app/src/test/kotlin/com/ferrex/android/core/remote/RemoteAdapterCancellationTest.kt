@@ -727,11 +727,13 @@ class RemoteAdapterCancellationTest {
     @Test fun addedScreenHonorsTheLivePlayerAndOnlyStopsForItsOwnRemoval() = runTest(dispatcher) {
         val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
         try {
-            for (stop in listOf(true, false)) {
+            for ((stop, channel) in listOf(true to false, false to false, true to true)) {
                 val host = host(backgroundScope, native = true)
                 val media = PartyMedia(id(), id(), false, "Movie", 60_000_000u)
                 val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
-                val room = PartySnapshot(id(), media, PartyProgramme(id(), null, 1u, emptyList(), false), null,
+                val programme = PartyProgramme(id(), if (channel) "Weekend" else null, 1u, emptyList(), false,
+                    if (channel) ChannelLink(id(), true, true, nextTurn = true) else null)
+                val room = PartySnapshot(id(), media, programme, null,
                     screens(), true, false, PlaybackTimeline(boot, 0u, 13_000_000u, 0), 1u, 1u)
                 val sent = mutableListOf<ClientFrame.Intent>()
                 val adapter = adapter(host, backgroundScope) { error("Unexpected handoff") }
@@ -739,7 +741,7 @@ class RemoteAdapterCancellationTest {
                     { sent.add(it as ClientFrame.Intent) }, adapter)
                 adapter.party = party
                 try {
-                    party.welcome(boot, 3u)
+                    party.welcome(boot, if (channel) partyProtocol() else 3u)
                     val stale = DevicePrompt(id(), null, false, DeviceSession(id(), 1u, id()))
                     party.receive(PartyEvent.PrepareDevice(stale))
                     assertEquals(PartyRequest.DeclineDevice(stale.ticket), (sent.single().intent as Intent.Party).request)
@@ -752,6 +754,16 @@ class RemoteAdapterCancellationTest {
                     party.receive(PartyEvent.Joined(accept.id, room))
                     runCurrent()
                     assertEquals(13.0, host.activeRoute!!.startPositionSeconds!!, .001)
+                    if (channel) {
+                        assertEquals(programme.occurrence, host.activeRoute!!.channelOccurrence)
+                        assertTrue(party.channelStep(false))
+                        assertTrue((sent.last().intent as Intent.Party).request is PartyRequest.ChannelStep)
+                        assertTrue(party.nextTurn())
+                        assertEquals(PartyRequest.NextTurn(room.room, programme.occurrence!!, room.revision),
+                            (sent.last().intent as Intent.Party).request)
+                    } else {
+                        assertFalse(party.nextTurn())
+                    }
                     party.receive(PartyEvent.ReleaseDevice(room.room, room.members.first().id, true))
                     assertTrue(party.active)
                     assertNotNull(host.activeRoute)

@@ -15,6 +15,7 @@ const ATTACHED_SECONDS: i64 = 24;
 #[derive(Debug, Clone, Copy)]
 pub struct ChannelPresence {
     pub device: Uuid,
+    pub room: Option<Uuid>,
     pub launch: Uuid,
     pub stamp: i64,
 }
@@ -24,6 +25,13 @@ pub(super) struct Renderer {
     launch: Uuid,
     generation: u64,
     until: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) room: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) ended: bool,
+    /// A replacement screen may be checking a step which already committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) advanced_from: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -35,7 +43,7 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    fn occupied(&self, now: i64) -> bool {
+    pub(super) fn occupied(&self, now: i64) -> bool {
         self.mode.active_channel_id.is_some()
             && self.renderer.is_some_and(|r| {
                 r.generation == self.mode.generation && r.until > now
@@ -70,7 +78,8 @@ impl Selection {
         let Some(renderer) = self.renderer.as_mut() else {
             return false;
         };
-        if renderer.generation != self.mode.generation
+        if renderer.room.is_some()
+            || renderer.generation != self.mode.generation
             || renderer.launch != launch
         {
             return false;
@@ -86,6 +95,26 @@ impl Renderer {
             launch,
             generation,
             until: Utc::now().timestamp() + seconds,
+            room: None,
+            ended: false,
+            advanced_from: None,
+        }
+    }
+
+    pub(super) fn matches_play(&self, room: Uuid, occurrence: Uuid) -> bool {
+        self.room == Some(room)
+            && Uuid::new_v5(&room, self.launch.as_bytes()) == occurrence
+    }
+
+    pub(super) fn private(
+        ticket: &ChannelPlaybackTicket,
+        room: Uuid,
+        ended: bool,
+    ) -> Self {
+        Self {
+            room: Some(room),
+            ended,
+            ..Self::opening(ticket)
         }
     }
 
@@ -126,6 +155,27 @@ pub(super) async fn save(
 }
 
 impl PostgresChannelRepository {
+    /// A closed room can still be draining an issued Stop. A solo start
+    /// may acquire its place before that expires. Keep its mode revision
+    /// unchanged so the subsequent guarded idle claim uses the same fence.
+    pub async fn retire_private_presence(
+        &self,
+        owner: Uuid,
+        room: Uuid,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let selection = self.lock_selection(owner, &mut tx).await?;
+        let Some(mut renderer) =
+            selection.renderer.filter(|r| r.room == Some(room))
+        else {
+            return Ok(false);
+        };
+        renderer.until = 0;
+        save(&mut tx, owner, &selection.mode, Some(renderer)).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Inform the correlated local-start reply. The command repeats this
     /// check under the writer lock, even if the reader saw an idle account.
     pub async fn channel_presence(
@@ -146,6 +196,7 @@ impl PostgresChannelRepository {
             {
                 Some(ChannelPresence {
                     device,
+                    room: renderer.room,
                     launch: renderer.launch,
                     stamp: renderer.until,
                 })

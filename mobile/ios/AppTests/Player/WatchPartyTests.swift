@@ -18,6 +18,7 @@ final class WatchPartyTests: XCTestCase {
         var continuous = false
         var devices = false
         var channels = false
+        var privateChannel = false
         var frames: [ClientFrame] = []
         var playing = false
         private(set) var lastPing: UInt64?
@@ -32,11 +33,11 @@ final class WatchPartyTests: XCTestCase {
             switch frame {
             case .hello(let hello):
                 XCTAssertFalse(hello.state.acceptsRemoteStart)
-                XCTAssertEqual(hello.partyVersion, 5)
+                XCTAssertEqual(hello.partyVersion, 6)
                 XCTAssertNil(hello.state.session)
                 let key = CorpusSession.identity()
                 try respond(["Welcome": ["you": ["account_id": key.account, "client_device_id": key.deviceID.uuidString],
-                                         "boot_id": boot, "party_version": channels ? 5 : (devices ? 3 : (continuous ? 2 : 1)), "server_us": 1_000_000]])
+                                         "boot_id": boot, "party_version": privateChannel ? 6 : (channels ? 5 : (devices ? 3 : (continuous ? 2 : 1))), "server_us": 1_000_000]])
             case .ping(let sent, _):
                 try respond(["Pong": ["c0": sent, "s1": sent, "s2": sent]])
                 lastPing = sent
@@ -46,10 +47,7 @@ final class WatchPartyTests: XCTestCase {
                 if alone {
                     try respond(["Party": ["ChannelReady": ["request": request, "channel": channel, "publish": false, "idle": true] as [String: Any]]])
                 } else {
-                    var value = snapshot(1, shared: false)
-                    let link: [String: Any] = ["channel": channel, "previous": false, "next": false]
-                    value["programme"] = ["occurrence": LibraryFixtures.id(72), "channel": "Late show", "live": link,
-                                          "queue": [], "queue_revision": 1, "blocked": false] as [String: Any]
+                    let value = channelState(1, channel: channel, occurrence: 72)
                     try respond(["Party": ["Joined": ["request": request, "snapshot": value]]])
                 }
             case .intent(let request, .party(.open)):
@@ -74,6 +72,14 @@ final class WatchPartyTests: XCTestCase {
                     "timeline": ["clock_id": boot, "anchor_us": 1_000_000, "position_us": 12_500_000,
                                  "rate_ppm": playing ? 1_000_000 : 0] as [String: Any],
                     "revision": revision, "sequence": revision]
+        }
+
+        func channelState(_ revision: Int, channel: String, occurrence: Int) -> [String: Any] {
+            var value = snapshot(revision, shared: privateChannel)
+            let link: [String: Any] = ["channel": channel, "previous": false, "next": privateChannel, "next_turn": privateChannel]
+            value["programme"] = ["occurrence": LibraryFixtures.id(occurrence), "channel": "Late show", "live": link,
+                                  "queue": [], "queue_revision": 1, "blocked": false] as [String: Any]
+            return value
         }
 
         func continuousState(_ revision: Int, occurrence: Int?) -> [String: Any] {
@@ -300,6 +306,92 @@ final class WatchPartyTests: XCTestCase {
         XCTAssertFalse(party.state.searching)
         party.browse()
         XCTAssertNil(party.room)
+    }
+
+    @MainActor
+    func testPrivateChannelSupportsDeviceRoutingAndTurnChangesFromTheSecondScreen() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.privateChannel = true
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset() }
+        XCTAssertTrue(party.tune(LibraryFixtures.id(71), alone: false, from: PlayerHarness.caller) { _ in
+            XCTFail("A seated viewer must not claim another local player")
+            return false
+        })
+        try await playerEventually { player.owner.plays.count == 1 }
+        XCTAssertTrue(party.canControl)
+        let you = try XCTUnwrap(party.you)
+        let play = LibraryFixtures.id(72)
+        func screen(_ name: String, seat: Int? = nil, version: Int = 6) -> [String: Any] {
+            let local = seat == 41
+            var routing: [String: Any] = ["supported": true, "version": version]
+            if let seat {
+                routing["group"] = ["room": peer.room, "member": LibraryFixtures.id(seat), "occurrence": play,
+                                    "host": !local, "health": "Ready", "playing": false, "screens": 2,
+                                    "removable": true, "required_version": 6] as [String: Any]
+            }
+            return ["key": ["account_id": you.accountId, "client_device_id": local ? you.clientDeviceId : UUID().uuidString],
+                    "caps": ["video": true, "audio": false],
+                    "state": ["name": name, "volume_ppm": 500_000, "background": false, "accepts_remote_start": !local] as [String: Any],
+                    "presence": "Online", "platform": local ? "ios" : "android-tv", "routing": routing]
+        }
+        let roster = [screen("Phone", seat: 41), screen("Host", seat: 40), screen("TV"), screen("Older", version: 5)]
+        try peer.respond(["Roster": ["boot_id": peer.boot, "rev": 1, "devices": roster] as [String: Any]])
+        try await playerEventually { party.screens.count == 4 }
+        let target = try XCTUnwrap(party.screens.first { $0.name == "TV" })
+        let host = try XCTUnwrap(party.screens.first { $0.name == "Host" })
+        let older = try XCTUnwrap(party.screens.first { $0.name == "Older" })
+        XCTAssertEqual(target.actions.add?.action, .add)
+        XCTAssertEqual(target.actions.moveGroup?.action, .move)
+        XCTAssertEqual(host.actions.remove?.action, .remove)
+        XCTAssertNil(older.actions.add)
+        XCTAssertNil(older.actions.moveGroup)
+        party.nextTurn()
+        try await playerEventually {
+            peer.frames.contains {
+                if case let .intent(_, .party(.nextTurn(room, occurrence, revision))) = $0 {
+                    return room == peer.room && occurrence == play && revision == 1
+                }
+                return false
+            }
+        }
+    }
+
+    @MainActor
+    func testPrivateChannelWaitsForTheRoomBetweenEpisodes() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.privateChannel = true
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset(); player.controller.close() }
+        let channel = LibraryFixtures.id(71)
+        XCTAssertTrue(party.tune(channel, alone: false, from: PlayerHarness.caller) { _ in
+            XCTFail("The room provides the programme")
+            return false
+        })
+        try await playerEventually { player.owner.plays.count == 1 && party.controlling }
+        XCTAssertFalse(player.controller.solo)
+        player.owner.phase = .ended
+        try await playerEventually {
+            peer.frames.contains {
+                if case let .intent(_, .party(.finished(room, play, 1))) = $0 {
+                    return room == peer.room && play == LibraryFixtures.id(72)
+                }
+                return false
+            }
+        }
+        XCTAssertNil(player.controller.cut.stage)
+        XCTAssertFalse(player.owner.watchesPictures)
+        XCTAssertEqual(player.owner.plays.count, 1)
+        XCTAssertEqual(party.room?.room, peer.room)
+
+        // A recurring title gets a new delivery, even for the same file.
+        let next = peer.channelState(2, channel: channel, occurrence: 73)
+        try peer.respond(["Party": ["Changed": ["snapshot": next]]])
+        try await playerEventually { player.owner.plays.count == 2 && party.controlling }
+        XCTAssertEqual(player.owner.plays.last?.channelOccurrence, UUID(uuidString: LibraryFixtures.id(73)))
+        XCTAssertNil(player.controller.cut.stage)
     }
 
     @MainActor

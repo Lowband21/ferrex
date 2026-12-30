@@ -12,6 +12,14 @@ pub const DEVICES_VERSION: u16 = 3;
 pub struct DeviceRouting {
     pub supported: bool,
     pub group: Option<DeviceGroup>,
+    /// Highest device admission contract this destination can open.
+    #[serde(default = "original_routing")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = 3))]
+    pub version: u16,
+}
+
+fn original_routing() -> u16 {
+    DEVICES_VERSION
 }
 
 /// Sent only in an account's own roster. No join code or guest identity.
@@ -27,6 +35,10 @@ pub struct DeviceGroup {
     pub host: bool,
     pub screens: u32,
     pub removable: bool,
+    /// Minimum destination contract for this particular programme.
+    #[serde(default = "original_routing")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = 3))]
+    pub required_version: u16,
 }
 
 /// The exact rendering shown when a destination or a replacement was chosen.
@@ -190,6 +202,10 @@ pub fn device_controls(
     let route_source = if let Some(g) = group {
         if g.health == PartyHealth::Reconnecting
             || g.screens >= MAX_SCREENS as u32
+            || device
+                .routing
+                .as_ref()
+                .is_none_or(|r| r.version < g.required_version)
         {
             return result;
         }
@@ -205,6 +221,9 @@ pub fn device_controls(
         if device.state.accepts_remote_start {
             result.transfer = Some(s.id);
         }
+        // Only a standalone delivery reaches this branch. Turning a solo
+        // channel into a video room would discard the schedule and ticket.
+        // A routable channel already supplies a DeviceGroup above.
         if s.channel.is_some()
             || s.item.kind != Kind::Video
             || !matches!(s.rendering, Rendering::Playing | Rendering::Paused)

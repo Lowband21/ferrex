@@ -267,6 +267,7 @@ private struct WatchPartySheet: View {
                 if let live = room.programme?.live, room.shared {
                     if live.previous { Button("Previous for all", systemImage: "back.end.fill") { party.channelStep(previous: true) } }
                     if live.next { Button("Next for all", systemImage: "forward.end.fill") { party.channelStep(previous: false) } }
+                    if live.nextTurn { Button("Next turn for all", systemImage: "forward.fill") { party.nextTurn() } }
                 }
             }
             if party.canStopForEveryone {

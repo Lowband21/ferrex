@@ -73,7 +73,7 @@ impl HubCore {
             && media.target() == output.target
             && live.link.channel == channel
             && live
-                .presenter
+                .presenter()
                 .is_some_and(|p| p.device == key && p.launch == output.launch)
         {
             self.parties.channels.feeds.insert(

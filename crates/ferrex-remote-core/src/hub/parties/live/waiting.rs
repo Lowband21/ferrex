@@ -105,11 +105,10 @@ impl HubCore {
         {
             return false;
         }
-        let check = self.next_check(PartyLookup::Channel {
-            channel,
-            action,
-            viewers: Vec::new(),
-        });
+        let Some(key) = self.key_for(link) else {
+            return false;
+        };
+        let check = self.next_check(self.channel_lookup(key, channel, action));
         self.parties.pending.get_mut(&link).unwrap().check = check.clone();
         if action != ChannelCheck::Waiting {
             self.effects.push(Effect::CheckParty { link, check });
