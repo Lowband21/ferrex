@@ -67,6 +67,7 @@ enum LibraryFixtures {
         var number: UInt16
         var name: String? = nil
         var series: String? = nil
+        var video: (height: UInt32, bitrate: UInt64, bytes: UInt64)? = nil
     }
 
     struct Series {
@@ -220,13 +221,22 @@ enum LibraryFixtures {
             items.append(ferrex_media_Media.createMedia(&builder, variantType: .seasonreference, variantOffset: value))
         }
         for episode in series.episodes {
+            var file = Offset()
+            if let video = episode.video {
+                let metadata = ferrex_files_MediaFileMetadata.createMediaFileMetadata(
+                    &builder, height: video.height, bitrate: video.bitrate)
+                let filename = builder.create(string: "Episode.mkv")
+                file = ferrex_files_MediaFile.createMediaFile(
+                    &builder, id: uuid(episode.id), filenameOffset: filename, size: video.bytes,
+                    metadataOffset: metadata, libraryId: uuid(series.library))
+            }
             let episodeName = builder.create(string: episode.name)
             let episodeDetails = ferrex_details_EpisodeDetails.createEpisodeDetails(
                 &builder, episodeNumber: episode.number, seasonNumber: episode.seasonNumber, nameOffset: episodeName)
             let value = ferrex_media_EpisodeReference.createEpisodeReference(
                 &builder, id: uuid(episode.id), libraryId: uuid(series.library), episodeNumber: episode.number,
                 seasonNumber: episode.seasonNumber, seasonId: uuid(episode.season), seriesId: uuid(episode.series ?? series.id),
-                detailsOffset: episodeDetails)
+                detailsOffset: episodeDetails, fileOffset: file)
             items.append(ferrex_media_Media.createMedia(&builder, variantType: .episodereference, variantOffset: value))
         }
         let vector = builder.createVector(ofOffsets: items)

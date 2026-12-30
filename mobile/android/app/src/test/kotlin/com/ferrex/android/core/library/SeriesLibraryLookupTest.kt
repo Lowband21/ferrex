@@ -1,6 +1,8 @@
 package com.ferrex.android.core.library
 
 import com.google.flatbuffers.FlatBufferBuilder
+import ferrex.files.MediaFile
+import ferrex.files.MediaFileMetadata
 import ferrex.library.MediaBatchData
 import ferrex.library.SeriesBundleData
 import ferrex.media.EpisodeReference
@@ -247,12 +249,26 @@ class SeriesLibraryLookupTest {
         return LibraryFlatBuffers.parseMoviePayload(ByteBuffer.wrap(builder.sizedByteArray()).order(ByteOrder.LITTLE_ENDIAN), 1).getOrThrow()
     }
 
+    @Test
+    fun seriesVideoUsesIndependentMaximaAndOnlyCompleteTotalsForTheOwner() {
+        val show = id(1)
+        val first = Episode(id(3), id(2), 1, 1, video = SeriesVideo(720, 14_000_000, 1_000))
+        val next = Episode(id(4), id(2), 1, 2, video = SeriesVideo(2160, 10_000_000, 2_000))
+        val other = Episode(id(5), id(2), 1, 3, library = id(11), video = SeriesVideo(4320, 60_000_000, 3_000))
+        fun snapshot(vararg episodes: Episode) =
+            accessor(show, titles = listOf("Show"), episodes = episodes.toList()).seriesVideo(show.toString())
+        assertEquals(SeriesVideo(2160, 14_000_000, 3_000), snapshot(first, next, other))
+        assertEquals(SeriesVideo(2160, 10_000_000, null), snapshot(first.copy(video = null), next))
+        assertEquals(SeriesVideo(null, null, null), snapshot(other))
+    }
+
     private data class Episode(
         val id: UUID,
         val season: UUID,
         val seasonNumber: Int,
         val episodeNumber: Int,
         val library: UUID? = null,
+        val video: SeriesVideo? = null,
     )
 
     private fun accessor(
@@ -291,7 +307,21 @@ class SeriesLibraryLookupTest {
                 add(Media.createMedia(builder, MediaVariant.SeasonReference, SeasonReference.endSeasonReference(builder)))
             }
             episodes.forEach { episode ->
+                val file = episode.video?.let { video ->
+                    MediaFileMetadata.startMediaFileMetadata(builder)
+                    MediaFileMetadata.addHeight(builder, video.resolution!!.toUInt())
+                    MediaFileMetadata.addBitrate(builder, video.bitrate!!.toULong())
+                    val metadata = MediaFileMetadata.endMediaFileMetadata(builder)
+                    val name = builder.createString("Episode.mkv")
+                    MediaFile.startMediaFile(builder)
+                    MediaFile.addFilename(builder, name)
+                    MediaFile.addSize(builder, video.fileSize!!.toULong())
+                    MediaFile.addMetadata(builder, metadata)
+                    MediaFile.addId(builder, episode.id.toFlatBufferUuid(builder))
+                    MediaFile.endMediaFile(builder)
+                }
                 EpisodeReference.startEpisodeReference(builder)
+                file?.let { EpisodeReference.addFile(builder, it) }
                 EpisodeReference.addSeasonNumber(builder, episode.seasonNumber.toUShort())
                 EpisodeReference.addEpisodeNumber(builder, episode.episodeNumber.toUShort())
                 EpisodeReference.addLibraryId(builder, (episode.library ?: library).toFlatBufferUuid(builder))

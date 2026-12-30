@@ -439,7 +439,8 @@ enum LibraryIndexReading {
         case .series(let accessor):
             cached = items.map { item in
                 accessor?.seriesById(item.mediaId).flatMap { series in
-                    series.libraryId.canonical == target.library ? IndexCards.series(series) : nil
+                    guard series.libraryId.canonical == target.library else { return nil }
+                    return IndexCards.series(series, video: accessor?.video(for: series))
                 }
             }
         }
@@ -488,7 +489,7 @@ enum IndexCards {
         return card
     }
 
-    static func series(_ value: ferrex_media_SeriesReference) -> BrowseCard? {
+    static func series(_ value: ferrex_media_SeriesReference, video: SeriesVideo?) -> BrowseCard? {
         let id = value.id.canonical, library = value.libraryId.canonical
         guard let media = BrowseID(id), let owner = BrowseID(library) else { return nil }
         let details = value.details
@@ -508,7 +509,7 @@ enum IndexCards {
             availableSeasons: details.flatMap { $0.availableSeasons > 0 ? $0.availableSeasons : nil },
             numberOfSeasons: details?.numberOfSeasons, runtimeMinutes: nil,
             ratingTenths: score(details?.voteAverage), contentRating: clean(details?.contentRating),
-            resolution: nil, fileSize: nil, bitrate: nil))
+            resolution: video?.resolution, fileSize: video?.fileSize, bitrate: video?.bitrate))
         return card
     }
 

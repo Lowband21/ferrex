@@ -1,6 +1,7 @@
 import Foundation
 import FlatBuffers
 import XCTest
+import FerrexConnectFfi
 import FerrexFoundation
 @testable import FerrexClient
 
@@ -9,6 +10,31 @@ import FerrexFoundation
 /// generated accessors would otherwise misread.
 final class LibraryWireTests: XCTestCase {
     private let library = LibraryFixtures.id(1)
+
+    func testSeriesCardUsesTheFilesInItsOwnBundle() throws {
+        let id = LibraryFixtures.id
+        let show = LibraryFixtures.Series(id: id(20), library: library, title: "Show", episodes: [
+            .init(id: id(30), season: id(21), seasonNumber: 1, number: 1, video: (720, 14_000_000, 1_000)),
+            .init(id: id(31), season: id(21), seasonNumber: 1, number: 2, video: (2160, 10_000_000, 2_000)),
+            .init(id: id(32), season: id(21), seasonNumber: 1, number: 3, series: id(40), video: (4320, 60_000_000, 3_000)),
+        ])
+        func metadata(_ show: LibraryFixtures.Series) throws -> LibraryCardMetadata {
+            let data = LibraryFixtures.seriesFetchResponse([(series: show, version: 1)])
+            let cache = try SeriesLibraryAccessor(LibraryWire.seriesBundles(data, library: library))
+            let series = try XCTUnwrap(cache.seriesById(show.id))
+            return try XCTUnwrap(IndexCards.series(series, video: cache.video(for: series))?.libraryMetadata)
+        }
+        let card = try metadata(show)
+        XCTAssertEqual(card.facts.resolution, 2160)
+        XCTAssertEqual(card.facts.bitrate, 14_000_000)
+        XCTAssertEqual(card.facts.fileSize, 3_000)
+        XCTAssertEqual(card.caption(wide: true, genres: [])?.secondary, "Best 2160p · 3 KB total · Max 14 Mbps")
+        var incomplete = show
+        incomplete.episodes[0].video = nil
+        let newer = try metadata(incomplete)
+        XCTAssertNil(newer.facts.fileSize)
+        XCTAssertEqual(newer.facts.bitrate, 10_000_000)
+    }
 
     /// The schema stores the 16 RFC 4122 bytes in order (uuid::Uuid's order).
     func testUuidBytesArePinned() throws {

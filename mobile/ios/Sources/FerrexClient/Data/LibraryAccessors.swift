@@ -44,6 +44,27 @@ final class MovieLibraryAccessor: @unchecked Sendable {
     }
 }
 
+/// Aggregated once per immutable snapshot. Keep each maximum independent.
+/// A missing file size makes a total unreliable even when video data exists.
+struct SeriesVideo {
+    private(set) var resolution: UInt32?
+    private(set) var bitrate: UInt64?
+    private var bytes: UInt64? = 0
+    var fileSize: UInt64? { bytes.flatMap { $0 > 0 ? $0 : nil } }
+
+    mutating func include(_ file: ferrex_files_MediaFile?) {
+        if let metadata = file?.metadata {
+            if metadata.height > (resolution ?? 0) { resolution = metadata.height }
+            if metadata.bitrate > (bitrate ?? 0) { bitrate = metadata.bitrate }
+        }
+        guard let size = file?.size, size > 0, let total = bytes, size <= UInt64(Int64.max) - total else {
+            bytes = nil
+            return
+        }
+        bytes = total + size
+    }
+}
+
 /// One series library's cached bundles, in series order.
 final class SeriesLibraryAccessor: @unchecked Sendable {
     let seriesIds: [String]
@@ -55,6 +76,11 @@ final class SeriesLibraryAccessor: @unchecked Sendable {
     private let seriesIdentities: ReferenceIdentityIndex
     private let seasonIdentities: ReferenceIdentityIndex
     private let episodeIdentities: ReferenceIdentityIndex
+    private struct VideoOwner: Hashable {
+        let series: String
+        let library: String
+    }
+    private let videos: [VideoOwner: SeriesVideo]
     /// The flattened indexes alone cannot tell whether a child was
     /// delivered in the bundle of the series it names.
     private enum Member: Hashable {
@@ -72,6 +98,7 @@ final class SeriesLibraryAccessor: @unchecked Sendable {
         var seasons: [(ferrex_media_SeasonReference, String, Int)] = []
         var episodes: [(ferrex_media_EpisodeReference, String, Int, Int)] = []
         var misplaced = Set<Member>()
+        var videos: [VideoOwner: SeriesVideo] = [:]
         for bundle in ordered {
             for item in bundle.data.items {
                 switch item.variantType {
@@ -90,7 +117,15 @@ final class SeriesLibraryAccessor: @unchecked Sendable {
                 case .episodereference:
                     if let value = item.variant(type: ferrex_media_EpisodeReference.self) {
                         let parent = value.seriesId.canonical
-                        if parent != bundle.seriesId { misplaced.insert(.episode(value.id.canonical)) }
+                        if parent != bundle.seriesId {
+                            misplaced.insert(.episode(value.id.canonical))
+                        } else {
+                            let library = value.libraryId.canonical
+                            let key = VideoOwner(series: parent, library: library)
+                            let file = value.file
+                            let owner = file?.libraryId?.canonical ?? library
+                            videos[key, default: SeriesVideo()].include(owner == library ? file : nil)
+                        }
                         episodes.append((value, parent, Int(value.seasonNumber), Int(value.episodeNumber)))
                     }
                 default:
@@ -109,12 +144,19 @@ final class SeriesLibraryAccessor: @unchecked Sendable {
         self.seasons = orderedSeasons
         self.episodes = orderedEpisodes
         self.misplaced = misplaced
+        self.videos = videos
         seriesIdentities = ReferenceIdentityIndex(series.map { $0.id.canonical })
         seasonIdentities = ReferenceIdentityIndex(orderedSeasons.map { $0.id.canonical })
         episodeIdentities = ReferenceIdentityIndex(orderedEpisodes.map { $0.id.canonical })
     }
 
     var seriesCount: Int { series.count }
+
+    func video(for series: ferrex_media_SeriesReference) -> SeriesVideo? {
+        let id = series.id.canonical
+        guard hasUniqueSeries(id) else { return nil }
+        return videos[VideoOwner(series: id, library: series.libraryId.canonical)]
+    }
 
     func hasUniqueSeries(_ id: String) -> Bool { seriesIdentities.isUnique(id) && !misplaced.contains(.series(id)) }
     func hasUniqueSeason(_ id: String) -> Bool { seasonIdentities.isUnique(id) && !misplaced.contains(.season(id)) }

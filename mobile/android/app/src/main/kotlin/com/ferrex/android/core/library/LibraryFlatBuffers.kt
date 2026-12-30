@@ -366,6 +366,8 @@ private class ReferenceIdentityIndex<T : Any>(references: Iterable<T>, identity:
     fun last(id: String): T? = lastDuplicates[id] ?: firstByIdentity[id]
 }
 
+internal data class SeriesVideo(val resolution: Int?, val bitrate: Long?, val fileSize: Long?)
+
 class SeriesLibraryAccessor internal constructor(
     bundles: List<ParsedSeriesBundle>,
 ) {
@@ -397,13 +399,6 @@ class SeriesLibraryAccessor internal constructor(
             .map { it.reference }
     }
 
-    private val episodeReferences: List<EpisodeReference> by lazy {
-        bundles.flatMap(::episodeReferencesInBundle)
-            .map { SortKeyed(it, it.seriesId.toUuidString(), it.seasonNumber.toInt(), it.episodeNumber.toInt()) }
-            .sortedWith(SortKeyed.ORDER)
-            .map { it.reference }
-    }
-
     private class SortKeyed<T>(val reference: T, val seriesId: String, val seasonNumber: Int, val episodeNumber: Int) {
         companion object {
             val ORDER: Comparator<SortKeyed<*>> = compareBy<SortKeyed<*>> { it.seriesId }
@@ -416,6 +411,28 @@ class SeriesLibraryAccessor internal constructor(
     // Rendering must not scan and format every cached UUID for each forecast row.
     private val seriesByIdentity = ReferenceIdentityIndex(seriesReferences) { it.id.toUuidString() }
     private val seasonsByIdentity = ReferenceIdentityIndex(seasonReferences) { it.id.toUuidString() }
+    private val episodeReferences: List<EpisodeReference>
+    private val videos: Map<String, SeriesVideo>
+
+    init {
+        // Reuse the episode walk at snapshot construction. Scrolling a
+        // series card should never unpack or sort its episodes again.
+        val totals = mutableMapOf<String, SeriesVideo>()
+        val episodes = this.bundles.flatMap { bundle ->
+            val refs = episodeReferencesInBundle(bundle)
+            val owner = seriesById(bundle.seriesId)
+            if (owner != null) {
+                totals.getOrPut(bundle.seriesId) { videoOf(refs, owner) }
+            }
+            refs
+        }
+        videos = totals
+        episodeReferences = episodes
+            .map { SortKeyed(it, it.seriesId.toUuidString(), it.seasonNumber.toInt(), it.episodeNumber.toInt()) }
+            .sortedWith(SortKeyed.ORDER)
+            .map { it.reference }
+    }
+
     private val episodesByIdentity = ReferenceIdentityIndex(episodeReferences) { it.id.toUuidString() }
 
     val seriesReferenceCount: Int get() = seriesReferences.size
@@ -430,6 +447,26 @@ class SeriesLibraryAccessor internal constructor(
 
     val distinctSeriesIdentityCount: Int get() = seriesByIdentity.size
     fun seriesById(seriesId: String): SeriesReference? = seriesByIdentity.last(seriesId)
+    internal fun seriesVideo(seriesId: String): SeriesVideo? = videos[seriesId]
+
+    private fun videoOf(episodes: List<EpisodeReference>, owner: SeriesReference): SeriesVideo {
+        val series = owner.id.toJavaUuid()
+        val library = owner.libraryId.toJavaUuid()
+        var height = 0
+        var rate = 0L
+        var bytes = 0L
+        for (episode in episodes) {
+            if (episode.seriesId.toJavaUuid() != series || episode.libraryId.toJavaUuid() != library) continue
+            val file = episode.file?.takeIf { (it.libraryId?.toJavaUuid() ?: library) == library }
+            val info = file?.metadata
+            height = maxOf(height, info?.height?.toInt() ?: 0)
+            rate = maxOf(rate, info?.bitrate?.toLong() ?: 0)
+            // A partial sum must not be labelled as the total.
+            val size = file?.size?.toLong() ?: 0
+            bytes = if (bytes >= 0 && size > 0 && Long.MAX_VALUE - bytes >= size) bytes + size else -1
+        }
+        return SeriesVideo(height.takeIf { it > 0 }, rate.takeIf { it > 0 }, bytes.takeIf { it > 0 })
+    }
 
     fun episodeById(episodeId: String): EpisodeReference? = episodesByIdentity.first(episodeId)
 

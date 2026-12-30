@@ -116,7 +116,7 @@ pub struct CatalogCardFacts {
     pub resolution: Option<u32>,
     /// Bytes on disk, summed over the available episodes of a series.
     pub file_size: Option<u64>,
-    /// Video bitrate in bits per second.
+    /// Bits per second. The highest episode rate for a series.
     pub bitrate: Option<u64>,
 }
 
@@ -179,6 +179,7 @@ pub fn catalog_card_caption(
             LastWatched => format!("Watched {text}"),
             FileSize if series => format!("{text} total"),
             Resolution if series => format!("Best {text}"),
+            Bitrate if series => format!("Max {text}"),
             _ => text,
         });
     }
@@ -249,7 +250,8 @@ pub fn catalog_card_caption(
                 .and_then(|v| i64::try_from(v).ok())
                 .filter(|&n| n > 0)
         {
-            technical.push(sort_caption(Bitrate, Some(rate)));
+            let rate = sort_caption(Bitrate, Some(rate));
+            technical.push(if series { format!("Max {rate}") } else { rate });
         }
         if primary.is_empty() && technical.is_empty() {
             primary.push("Movie".into());
@@ -313,6 +315,7 @@ mod tests {
             number_of_seasons: Some(3),
             file_size: Some(30_000_000_000),
             resolution: Some(2160),
+            bitrate: Some(12_500_000),
             ..Default::default()
         };
         let never = catalog_card_caption(
@@ -323,7 +326,18 @@ mod tests {
         assert_eq!(never.primary, "Never watched · 2022 · 2 of 3 seasons");
         assert_eq!(
             never.technical.as_deref(),
+            Some("Best 2160p · 30 GB total · Max 12.5 Mbps")
+        );
+        let rate = CatalogCardSort::new(Bitrate, Some(14_000_000));
+        let by_rate = catalog_card_caption(rate, show.clone(), true);
+        assert_eq!(by_rate.primary, "Max 14 Mbps · 2022 · 2 of 3 seasons");
+        assert_eq!(
+            by_rate.technical.as_deref(),
             Some("Best 2160p · 30 GB total")
+        );
+        assert_eq!(
+            catalog_card_caption(rate, show.clone(), false).primary,
+            "14 Mbps · 2022"
         );
         let default_poster = catalog_card_caption(None, show, false);
         assert_eq!(default_poster.primary, "2 of 3 seasons");

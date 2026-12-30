@@ -60,11 +60,15 @@ class CachedBrowseProjection(private val state: LibraryRepositoryState?, private
                 .filter { libraryId == null || it.library.id == libraryId }
                 .mapNotNull { library -> library.accessor.seriesById(id)?.let { series ->
                     val details = series.details
+                    val video = library.accessor.seriesVideo(id)
                     Entry(LibraryBrowseModels.seriesCard(library.library, series, backdropSize), BrowseMediaPresentation(
                         year = details?.firstAirDate?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) },
                         video = BrowseVideoFacts(
                             ratingTenths = details?.voteAverage?.score(),
                             contentRating = details?.contentRating?.takeIf { it.length <= 16 },
+                            resolution = video?.resolution,
+                            bitrate = video?.bitrate,
+                            fileSize = video?.fileSize,
                         ),
                         availableSeasons = details?.availableSeasons?.toInt()?.takeIf { it > 0 },
                         numberOfSeasons = details?.numberOfSeasons?.toInt()?.takeIf { it > 0 },
