@@ -38,6 +38,53 @@ pub(super) struct CutFrames {
     /// How many pictures the window had shown when that number last changed.
     #[cfg(feature = "mpv-vulkan-composited")]
     shown: Option<(u64, std::time::Instant)>,
+    #[cfg(feature = "mpv-vulkan-composited")]
+    presented: Option<Presented>,
+}
+
+#[cfg(feature = "mpv-vulkan-composited")]
+#[derive(Debug)]
+struct Presented {
+    token: u64,
+    requested: std::time::Instant,
+    result: tokio::sync::oneshot::Receiver<(u32, u32, Vec<u8>)>,
+}
+
+#[cfg(feature = "mpv-vulkan-composited")]
+impl CutFrames {
+    fn cancel_presented(&mut self) {
+        if let Some(frame) = self.presented.take() {
+            self.asked.take_if(|asked| asked.token == frame.token);
+        }
+    }
+
+    /// A renderer reply travels independently of the mpv worker. Collect
+    /// it before draining native events, then answer only after the drain.
+    /// A seek or a change of file during the copy invalidates the same
+    /// token as a reply arriving through mpv's own event queue.
+    pub(super) fn presented_reply(&mut self) -> Option<MpvFrameReply> {
+        use tokio::sync::oneshot::error::TryRecvError;
+
+        let capture = self.presented.as_mut()?;
+        let token = capture.token;
+        let frame = if capture.requested.elapsed()
+            > std::time::Duration::from_millis(750)
+        {
+            None
+        } else {
+            match capture.result.try_recv() {
+                Ok((width, height, rgba)) => Some(MpvFrame {
+                    width,
+                    height,
+                    rgba,
+                }),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Closed) => None,
+            }
+        };
+        self.presented = None;
+        Some(MpvFrameReply { token, frame })
+    }
 }
 
 #[derive(Debug)]
@@ -52,6 +99,8 @@ struct Asked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Picture {
     pixels: i64,
+    #[cfg(feature = "mpv-vulkan-composited")]
+    display: (i64, i64),
     /// It is still on the graphics card. To fetch it takes mpv about as long as
     /// to convert it.
     remote: bool,
@@ -79,11 +128,17 @@ impl Picture {
             .zip([0, 0, width, height])
             .all(|(cut, all)| cut.is_none_or(|cut| cut == all));
         let upright = number("rotate").is_none_or(|turned| turned == 0);
-        let pixels = number("dw")?.checked_mul(number("dh")?)?;
+        let display = (number("dw")?, number("dh")?);
+        if width <= 0 || height <= 0 || display.0 <= 0 || display.1 <= 0 {
+            return None;
+        }
+        let pixels = display.0.checked_mul(display.1)?;
         let bytes = usize::try_from(pixels.checked_mul(4)?).ok()?;
         let named = |key, name| map_str(fields, key) == Some(name);
         (whole && upright && bytes <= MAX_FRAME_SOURCE_BYTES).then(|| Self {
             pixels,
+            #[cfg(feature = "mpv-vulkan-composited")]
+            display,
             remote: map_value(fields, "hw-pixelformat").is_some(),
             color: if named("colormatrix", "dolbyvision") {
                 MpvFrameColor::DolbyVision
@@ -129,6 +184,8 @@ impl CutFrames {
     /// Playback goes elsewhere, and a copy that is still to come may be of
     /// either place.
     pub(super) fn interrupt(&mut self) {
+        #[cfg(feature = "mpv-vulkan-composited")]
+        self.cancel_presented();
         if let Some(asked) = &mut self.asked {
             asked.tag = None;
         }
@@ -154,7 +211,11 @@ impl CutFrames {
         let value = change.value.as_ref();
         match change.name.as_str() {
             "video-out-params" => {
-                self.picture = value.and_then(node_map).and_then(Picture::new);
+                let next = value.and_then(node_map).and_then(Picture::new);
+                if next != self.picture {
+                    self.interrupt();
+                    self.picture = next;
+                }
             }
             "track-list" => self.track = Track::shown(value),
             _ => {}
@@ -205,14 +266,53 @@ impl Track {
 }
 
 impl MpvPlaybackAdapter {
+    pub(crate) fn started_for_cut(&self) -> bool {
+        self.mapper.first_restart.is_some()
+            && self.automatic_release_pause.is_none()
+            && !self.film_interrupted()
+    }
+
     /// Never waits for mpv. False if there is no picture to be had now.
     pub(crate) fn request_cut_frame(&mut self, tag: u64) -> bool {
         if !self.has_cut_frame() {
             return false;
         }
+        // A deliberate pause gets priority over any earlier sample.
+        #[cfg(feature = "mpv-vulkan-composited")]
+        if self.snapshot.is_paused() {
+            self.cut.cancel_presented();
+        }
         let Some(request) = self.cut.ask(tag) else {
             return false;
         };
+        if self.snapshot.is_playing()
+            && !self.cut.keeps_pace(self.snapshot.speed)
+        {
+            // Avoid a full-size decoder readback when a frame costs too much
+            // of the playback budget. The host scales the next presentation
+            // before drawing the controls, without asking mpv to do more work.
+            #[cfg(feature = "mpv-vulkan-composited")]
+            if let Some(lease) = self.compositor_lease.as_ref() {
+                let aspect = match self.snapshot.content_fit {
+                    crate::contract::PlaybackContentFit::Contain => {
+                        self.cut.picture.map(|picture| {
+                            picture.display.0 as f32 / picture.display.1 as f32
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(result) = lease.request_still(aspect) {
+                    self.cut.presented = Some(Presented {
+                        token: request.token,
+                        requested: std::time::Instant::now(),
+                        result,
+                    });
+                    return true;
+                }
+            }
+            self.cut.asked = None;
+            return false;
+        }
         let worker = self.worker.as_ref();
         let sent = worker.is_some_and(|one| one.capture_frame(request).is_ok());
         if !sent {
@@ -232,10 +332,7 @@ impl MpvPlaybackAdapter {
     /// stay for a moment.
     fn has_cut_frame(&self) -> bool {
         let settled = match self.snapshot.state {
-            PlaybackState::Playing => {
-                self.window_takes_pictures()
-                    && self.cut.keeps_pace(self.snapshot.speed)
-            }
+            PlaybackState::Playing => self.live_copy_available(),
             // Nothing is due, however long it takes.
             PlaybackState::Paused => true,
             _ => false,
@@ -251,17 +348,14 @@ impl MpvPlaybackAdapter {
             && self.cut.looks_right()
     }
 
-    #[cfg(feature = "mpv-vulkan-composited")]
-    fn window_takes_pictures(&self) -> bool {
-        self.compositor_lease.is_none()
-            || self
-                .cut
-                .shown
-                .is_some_and(|(_, since)| since.elapsed() < VISIBLE)
-    }
-
-    #[cfg(not(feature = "mpv-vulkan-composited"))]
-    fn window_takes_pictures(&self) -> bool {
-        true
+    fn live_copy_available(&self) -> bool {
+        #[cfg(feature = "mpv-vulkan-composited")]
+        if self.compositor_lease.is_some() {
+            // Both kinds of live copy need a window showing this film.
+            return self.cut.shown.is_some_and(|(count, since)| {
+                count > 0 && since.elapsed() < VISIBLE
+            });
+        }
+        self.cut.keeps_pace(self.snapshot.speed)
     }
 }

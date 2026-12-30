@@ -1122,6 +1122,13 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             return update(state, Message::WidgetInput { action, repeat });
         }
         Message::WidgetInput { action, repeat } => {
+            if repeat
+                && (crate::domains::player::cut::modal(state)
+                    || (action == SpatialAction::Move(SpatialDirection::Left)
+                        && crate::domains::player::cut::can_cross(state)))
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
             if !crate::common::controller_input::admit_repeat(
                 action,
                 repeat,
@@ -1380,6 +1387,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             return super::update_shell_ui(state, target.message());
         }
         Message::Input(action) => {
+            if let Some(result) =
+                crate::domains::player::cut::spatial(state, action)
+            {
+                return result;
+            }
             if let Some(result) =
                 super::super::feedback_ui::alerts::spatial(state, action)
             {

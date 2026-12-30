@@ -17,6 +17,8 @@ pub mod contract;
 /// UI controls for playback overlays.
 #[cfg(feature = "ui")]
 pub mod controls;
+/// Isolated, interval-bounded playback of a recently seen shot.
+pub mod cut;
 mod diagnostics;
 mod film;
 /// The qualities of a film, and what the server makes of it.

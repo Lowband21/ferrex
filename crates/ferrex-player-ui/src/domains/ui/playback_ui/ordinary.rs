@@ -221,6 +221,15 @@ pub(crate) fn cancel_pending(state: &mut State) {
     state.ordinary_playback.begin = None;
     state.ordinary_playback.deferred = None;
     state.ordinary_playback.watch_read = None;
+    // A cancelled start no longer has a Retry target. Keep a failed
+    // observation or connected delivery in place for its original writer.
+    if state.ordinary_playback.writes.is_empty()
+        && state.ordinary_playback.connected.is_none()
+        && state.ordinary_playback.connected_eof.is_none()
+        && !pending_samples(state)
+    {
+        state.ordinary_playback.error = None;
+    }
 }
 
 fn message(value: Message) -> DomainMessage {

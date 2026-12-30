@@ -81,7 +81,12 @@ pub(in super::super) fn playback<'a>(
         "Play the next episode",
         switch(kit, next, turn).id("settings-next-episode"),
     )
-    .help("It starts by itself when an episode is over.");
+    .help(if next {
+        "The next episode starts automatically. To wait just once, choose \
+         Stop after this episode in the player."
+    } else {
+        "When another episode follows, choose Play next episode or Done."
+    });
     let next_one = changed(next_one, (!next).then(|| turn(true)));
 
     let rows = Column::new()
@@ -94,7 +99,8 @@ pub(in super::super) fn playback<'a>(
             state,
             kit,
             "Skip with the arrow keys",
-            "The buttons in the player skip as far.",
+            "The player buttons use these amounts too. For the first three \
+             seconds after an episode changes, Left opens the previous ending.",
             [&SKIP_BACK, &SKIP_FORWARD],
         ))
         .push(skip(

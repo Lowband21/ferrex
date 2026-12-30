@@ -681,17 +681,33 @@ fn shared_output(state: &State) -> bool {
 /// Replays are local. A command still establishing ownership, an active
 /// party or another renderer sharing this session precludes a detour.
 pub(crate) fn standalone_output(state: &State) -> bool {
+    state.remote.continuation.is_none() && local_output(state)
+}
+
+/// A local automatic continuation can temporarily retain the old renderer
+/// identity. It still yields to every remote owner and control transfer.
+pub(crate) fn local_output(state: &State) -> bool {
     let remote = &state.remote;
     !party::active(state)
         && !party::admitting(state)
         && !controller::is_open(state)
         && remote.pending.is_none()
         && remote.source_exit.is_none()
-        && remote.continuation.is_none()
         && remote.fade.is_none()
         && !remote.muted_output
         && !shared_output(state)
 }
+pub(crate) fn cancel_series_continuation(state: &mut State, target: MediaID) {
+    if state
+        .remote
+        .continuation
+        .as_ref()
+        .is_some_and(|c| c.target.id == *target.as_uuid())
+    {
+        state.remote.continuation = None;
+    }
+}
+
 /// C calls this only for its accepted series continuation with the existing attempt.
 /// No local Play inherits this state: local_start clears it before admission.
 pub fn begin_series_continuation(

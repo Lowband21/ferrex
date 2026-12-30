@@ -325,7 +325,7 @@ impl Visit {
     ) -> Task<DomainMessage> {
         let p = &state.domains.player.state;
         let pause = &p.story.pause;
-        if !Self::foreground(state)
+        if !foreground(state)
             || p.menu_is_open()
             || !p.story.available
             || self.room.is_some()

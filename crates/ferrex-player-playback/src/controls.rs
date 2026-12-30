@@ -432,18 +432,22 @@ impl PlayerDomainState {
                 iced::Size::new(width.min(bounds.width), bounds.height),
                 1.,
                 Transport::Local,
+                std::convert::identity,
+                None,
             )
         })
         .into()
     }
 
-    /// Build the full controls overlay
-    pub(crate) fn build_controls_at_scale(
-        &self,
+    /// The ordinary transport and its optional, fixed-height row of shell actions.
+    pub fn controls_overlay<'a, M: Clone + 'a>(
+        &'a self,
         bounds: iced::Size,
         scale: f32,
         controls: Transport,
-    ) -> iced::Element<'_, PlayerMessage, Theme, iced::Renderer> {
+        emit: fn(PlayerMessage) -> M,
+        actions: Option<Element<'a, M>>,
+    ) -> Element<'a, M> {
         // Never strip periods from a title supplied by the library or source.
         let title = self
             .named_title()
@@ -468,7 +472,6 @@ impl PlayerDomainState {
         // short viewport the soft edges take less room, leaving three rows
         // for the transport, volume and timing controls when necessary.
         let short = bounds.height < 390. * scale;
-        let fade = if short { 20. } else { 72. } * scale;
         let inset = if short {
             14.
         } else {
@@ -577,7 +580,7 @@ impl PlayerDomainState {
         // and its fade when the display scale puts the join between pixels.
         let (buttons, button_height) =
             self.build_control_buttons(available, scale, controls);
-        let transport_height = qualities_height
+        let mut transport_height = qualities_height
             + button_height
             + inset
             + seek_gap
@@ -585,37 +588,74 @@ impl PlayerDomainState {
         let top = player_controls::TOP_BAR_PADDING * scale;
         let title_height =
             top + (if stacked { 88. } else { 44. } + note_height) * scale;
-        let controls = column![
-            container(header)
-                .padding(
-                    iced::Padding::ZERO
-                        .left(title_inset)
-                        .right(title_inset)
-                        .top(top)
-                        .bottom(fade)
-                )
-                .width(Length::Fill)
-                .style(move |_| theme::title_shade(
-                    title_height / (title_height + fade)
-                )),
-            Space::new().height(Length::Fill),
-            // Bottom controls
-            container(
-                lower.push(buttons).spacing(seek_gap).width(Length::Fill)
-            )
+        // Use the same button and title heights as the transport, including
+        // the extra rows for Restore, the clock and separate volume controls.
+        // In a short viewport give up the fades before asking for a scroll.
+        let mut fade = if short { 20. } else { 72. } * scale;
+        let mut min_height = (if bounds.width < 390. * scale {
+            400.
+        } else {
+            320.
+        } + note_height)
+            * scale
+            + qualities_height;
+        if let Some(row) = &actions {
+            let height = match row.as_widget().size().height {
+                Length::Fixed(height) => height,
+                _ => 72. * scale,
+            };
+            transport_height += height + seek_gap;
+            let needed = title_height + transport_height + 2. * scale;
+            if bounds.width >= 390. * scale && controls.can_seek(self) {
+                min_height = needed;
+            } else {
+                min_height = min_height.max(needed);
+            }
+            fade = fade.min(((bounds.height - needed) / 2.).max(1.));
+        }
+        let header: Element<'_, PlayerMessage> = container(header)
             .padding(
                 iced::Padding::ZERO
-                    .left(inset)
-                    .right(inset)
-                    .bottom(inset)
-                    .top(fade)
+                    .left(title_inset)
+                    .right(title_inset)
+                    .top(top)
+                    .bottom(fade),
             )
             .width(Length::Fill)
-            .style(move |_| theme::transport_shade(
-                fade / (fade + transport_height)
-            )),
+            .style(move |_| {
+                theme::title_shade(title_height / (title_height + fade))
+            })
+            .into();
+        let rail: Element<'_, PlayerMessage> = container(
+            lower.push(buttons).spacing(seek_gap).width(Length::Fill),
+        )
+        .padding([0., inset])
+        .into();
+        let rail = rail.map(emit);
+        let lower = match actions {
+            Some(row) => column![row, rail].spacing(seek_gap).into(),
+            None => rail,
+        };
+        let controls = column![
+            header.map(emit),
+            Space::new().height(Length::Fill),
+            // Buttons wrap to two or three lines. Keep any extra actions
+            // directly above the seek bar, even at large text sizes.
+            container(lower)
+                .padding(iced::Padding::ZERO.bottom(inset).top(fade))
+                .width(Length::Fill)
+                .style(move |_| theme::transport_shade(
+                    fade / (fade + transport_height)
+                )),
         ];
-        controls.into()
+        if bounds.height < min_height {
+            scrollable(controls)
+                .height(Length::Fill)
+                .style(theme::scrollable_dark)
+                .into()
+        } else {
+            controls.into()
+        }
     }
 
     fn build_quality_scale(

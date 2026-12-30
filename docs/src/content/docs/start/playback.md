@@ -51,6 +51,29 @@ Turn on personal Story history to see an earlier connection on pause or choose *
 
 A [channel](/start/channels/) also remembers its place in the schedule. Resume from its card if you want the next title to follow automatically.
 
+## Go back to an ending
+
+When one episode runs into the next, choose **Back to episode 3’s ending**. The number follows what you watched. If the shortcut has faded, bring up the player controls to find it again. Ferrex pauses the new episode right where you are.
+
+- Choose the earlier picture or **Replay ending** to watch up to six seconds again. The arrows let you pick another moment. **Back** ends a replay early.
+- Choose the paused picture or **Resume** to continue from the same frame. On a narrow screen the pictures sit one above the other.
+- Choose **Done** to leave. Replaying a moment keeps the finished title marked watched and preserves your place in the new episode.
+
+- **Keyboard** — Press **Left** during the first three seconds of the new episode to return to the ending. After that, use **Tab** to reach the shortcut in the controls and press **Enter**. Move between the pictures with **Left** and **Right**, then press **Enter** to play your selection.
+- **Desktop TV mode** — Bring up the controls, move **Up** to the shortcut and press **OK**. Use **Left** and **Right** to move between the pictures and through earlier moments. Press **OK** to play the selection.
+
+### Choose when to continue
+
+Choose **Stop after this episode** to stop just once. On Android it’s also in the queue. On iPhone it’s in the Episodes list and appears in the player controls near the end.
+
+To wait between episodes every time, turn off **Play the next episode** in desktop playback settings. In desktop TV mode, choose **Next episode** in Settings until it reads **Waits for Play**. On iPhone, go to **Settings** → **App & connection** → **Playback on this iPhone** and turn off **Autoplay next episode**.
+
+If the next episode takes a while to open, choose **Stay here** to cancel that start. **Play next episode** stays available. If Ferrex couldn’t find what follows, **Retry** checks the order and waits for you to press Play. You may also see a choice at a gap in the season or a stop in your series order.
+
+After a film, the screen goes dark for a moment. **Look back** brings up a picture. **Play again** starts the whole film over. If the controls fade, tap or move the pointer to bring them back.
+
+The pictures come from stretches that played on this screen during this viewing. They stay in memory and disappear when you leave. If the player couldn’t get a clear picture, you’ll see just the available actions. You can use the feature with Story turned off. Channels, watch parties and playback shared with other devices keep their own transitions.
+
 ## Audio and subtitles
 
 Ferrex looks for the main soundtrack in your preferred language. On headphones, it can use a matching stereo mix. If the file has a default 5.1 track and an unidentified stereo track, Ferrex keeps the 5.1 track and mixes it down to stereo.

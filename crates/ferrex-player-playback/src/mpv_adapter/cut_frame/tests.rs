@@ -71,6 +71,57 @@ fn playing() -> MpvPlaybackAdapter {
     adapter
 }
 
+#[cfg(feature = "mpv-vulkan-composited")]
+#[test]
+fn a_presented_copy_yields_to_seek_replacement_and_timeout() {
+    fn start(
+        cut: &mut CutFrames,
+        tag: u64,
+    ) -> tokio::sync::oneshot::Sender<(u32, u32, Vec<u8>)> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        cut.presented = Some(Presented {
+            token: cut.ask(tag).unwrap().token,
+            requested: std::time::Instant::now(),
+            result,
+        });
+        reply
+    }
+    let mut adapter = playing();
+    let cut = &mut adapter.cut;
+    let reply = start(cut, 10);
+    assert!(cut.presented_reply().is_none());
+    reply.send((1, 1, vec![1, 2, 3, 255])).unwrap();
+    let frame = cut.presented_reply().unwrap();
+    cut.follow(&MpvEvent::Seek);
+    cut.answer(frame);
+    assert!(cut.done.is_none());
+
+    let reply = start(cut, 20);
+    cut.forget();
+    assert!(reply.is_closed());
+
+    let reply = start(cut, 30);
+    cut.presented.as_mut().unwrap().requested -=
+        std::time::Duration::from_secs(1);
+    let expired = cut.presented_reply().unwrap();
+    cut.answer(expired);
+    assert!(reply.is_closed());
+    assert!(cut.done.is_none());
+
+    drop(start(cut, 40));
+    let closed = cut.presented_reply().unwrap();
+    cut.answer(closed);
+    assert!(cut.done.is_none());
+
+    let reply = start(cut, 50);
+    reply.send((1, 1, vec![3, 2, 1, 255])).unwrap();
+    let frame = cut.presented_reply().unwrap();
+    cut.answer(frame);
+    let (tag, frame) = cut.done.take().unwrap();
+    assert_eq!(tag, 50);
+    assert_eq!(frame.rgba, [3, 2, 1, 255]);
+}
+
 #[test]
 fn only_one_request_is_out_at_a_time() {
     let mut adapter = playing();
@@ -185,8 +236,13 @@ fn there_is_a_picture_only_while_playback_rests_on_one() {
     assert!(!adapter.has_cut_frame());
     adapter.mapper.seeking = false;
     assert!(adapter.has_cut_frame());
+    adapter.automatic_release_pause = Some(false);
+    assert!(!adapter.started_for_cut());
+    adapter.automatic_release_pause = None;
+    assert!(adapter.started_for_cut());
     // Nothing has come of the file yet.
     let restarted = adapter.mapper.first_restart.take();
+    assert!(!adapter.started_for_cut());
     assert!(!adapter.has_cut_frame());
     adapter.mapper.first_restart = restarted;
     assert!(adapter.has_cut_frame());
@@ -206,6 +262,8 @@ fn a_picture_that_mpv_would_copy_wrong_is_left_alone() {
         (vec![("rotate", int(90))], false),
         (vec![("dw", int(7680)), ("dh", int(4320))], false),
         (vec![("dw", int(i64::MAX))], false),
+        (vec![("dh", int(0))], false),
+        (vec![("dw", int(-1)), ("dh", int(-1))], false),
         (vec![("w", MpvNode::Null)], false),
     ] {
         let mut adapter = playing();

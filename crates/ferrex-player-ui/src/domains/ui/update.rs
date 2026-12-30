@@ -186,6 +186,7 @@ fn update_ui_inner(
         UiMessage::Artwork(msg) => super::artwork::update(state, msg),
         UiMessage::Sharing(msg) => super::sharing::update(state, msg),
         UiMessage::Catalog(msg) => super::catalog::update(state, msg),
+        UiMessage::Cut(msg) => crate::domains::player::cut::update(state, msg),
         UiMessage::Story(msg) => {
             crate::domains::player::story::update(state, msg)
         }

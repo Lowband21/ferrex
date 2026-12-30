@@ -138,10 +138,12 @@ fn actions(state: &State) -> Vec<Action> {
     }
     push(
         "autoplay",
-        format!(
-            "Play next episode · {}",
-            if playback.auto_play_next { "On" } else { "Off" }
-        ),
+        if playback.auto_play_next {
+            "Next episode · Starts automatically"
+        } else {
+            "Next episode · Waits for Play"
+        }
+        .into(),
         preference(PlaybackMessage::SetAutoPlayNext(!playback.auto_play_next)),
     );
     if state.domains.player.state.video_opt.is_some() {
@@ -524,6 +526,48 @@ mod tests {
     use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
     use futures::StreamExt;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn the_next_episode_setting_shows_the_current_behavior_and_toggles_it()
+     {
+        use crate::domains::ui::messages::UiMessage;
+
+        let mut state = State::new("http://127.0.0.1:9".into());
+        crate::testing::connection::sign_in(&mut state);
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.domains.ui.state.view = ViewState::UserSettings;
+        state.domains.settings.playback.auto_play_next = true;
+
+        for (words, next) in [
+            ("Next episode · Starts automatically", false),
+            ("Next episode · Waits for Play", true),
+        ] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(1280.0, 900.0),
+                view(&state),
+            );
+            ui.click(words).unwrap();
+            let Some(DomainMessage::Ui(UiMessage::Shell(
+                UiShellMessage::TenFoot(action),
+            ))) = ui.into_messages().next()
+            else {
+                panic!("Expected episode preference");
+            };
+            let result = crate::domains::ui::shell_ui::tenfoot::update(
+                &mut state, action,
+            );
+            let mut stream =
+                iced_runtime::task::into_stream(result.task).unwrap();
+            let Some(iced_runtime::Action::Output(message)) =
+                stream.next().await
+            else {
+                panic!("Expected playback setting change");
+            };
+            drop(crate::update::update(&mut state, message));
+            assert_eq!(state.domains.settings.playback.auto_play_next, next);
+        }
+    }
 
     #[tokio::test]
     async fn d6_settings_reflow_reveals_current_control_and_refuses_old_viewport_or_focus()

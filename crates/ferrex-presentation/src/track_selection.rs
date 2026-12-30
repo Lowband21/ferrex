@@ -4,6 +4,7 @@
 //! apply the result before output, confirm it against their engine, and retain
 //! manual intent across retries. Hardware discovery stays in the host.
 
+use core::cmp::Reverse;
 use serde::{Deserialize, Serialize};
 
 mod language_aliases;
@@ -509,7 +510,7 @@ fn choose_audio<'a>(
             language,
             track.is_default,
             input.current_audio_id.as_ref() == Some(&track.id),
-            std::cmp::Reverse(&track.id),
+            Reverse(&track.id),
         )
     })?;
     let language = reference
@@ -535,7 +536,7 @@ fn choose_audio<'a>(
             (
                 output_rank(track),
                 track.id == reference.id,
-                std::cmp::Reverse(&track.id),
+                Reverse(&track.id),
             )
         })
 }

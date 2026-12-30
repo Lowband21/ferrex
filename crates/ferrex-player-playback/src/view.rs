@@ -3,17 +3,14 @@
 //! Views here render the playback surface from `PlayerDomainState` without
 //! owning app-shell state transitions.
 
-use super::film_panel::{NOTE_HEIGHT, SCALE_HEIGHT, film_note};
+use super::film_panel::film_note;
 use super::messages::PlayerMessage;
 use super::state::{PlayerDomainState, TrackNotification};
 use super::theme;
-use crate::controls::Transport;
-use crate::{
-    constants::player_controls,
-    contract::{
-        PlaybackSnapshot, PlaybackState, PresentationMode, PresenterState,
-    },
+use crate::contract::{
+    PlaybackSnapshot, PlaybackState, PresentationMode, PresenterState,
 };
+use crate::controls::Transport;
 use iced::Theme;
 use iced::{
     Element, Length,
@@ -230,24 +227,52 @@ impl PlayerDomainState {
         scale: f32,
         transport: Transport,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
+        self.view_with_actions(
+            native_host_window,
+            scale,
+            transport,
+            std::convert::identity,
+            |_| None,
+        )
+    }
+
+    /// Place shell actions in the same layout and scroller as the player
+    /// controls. The playback crate need not know their message type.
+    pub fn view_with_actions<'a, M: Clone + 'a>(
+        &'a self,
+        native_host_window: Option<iced::window::Id>,
+        scale: f32,
+        transport: Transport,
+        emit: fn(PlayerMessage) -> M,
+        actions: impl Fn(iced::Size) -> Option<Element<'a, M>> + 'a,
+    ) -> Element<'a, M> {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
             1.0
         };
         responsive(move |size| {
-            self.view_at_size(native_host_window, size, scale, transport)
+            self.view_at_size(
+                native_host_window,
+                size,
+                scale,
+                transport,
+                emit,
+                &actions,
+            )
         })
         .into()
     }
 
-    fn view_at_size(
-        &self,
+    fn view_at_size<'a, M: Clone + 'a>(
+        &'a self,
         native_host_window: Option<iced::window::Id>,
         size: iced::Size,
         scale: f32,
         transport: Transport,
-    ) -> iced::Element<'_, PlayerMessage, Theme> {
+        emit: fn(PlayerMessage) -> M,
+        actions: &impl Fn(iced::Size) -> Option<Element<'a, M>>,
+    ) -> Element<'a, M> {
         let playback = self.playback_snapshot();
         log::trace!(
             "PlayerState::view() called - position: {:.2}s, duration: {:?}, target: {:?}, controls: {}",
@@ -266,30 +291,39 @@ impl PlayerDomainState {
             // own the visible reading surface; HUD/title/track notices return
             // when the menu closes instead of competing underneath its content.
             let menu_open = self.menu_is_open() && !self.show_quality_scale;
-            let mut children: Vec<Element<PlayerMessage>> =
-                vec![clickable_video];
+            let mut children = vec![clickable_video.map(emit)];
             let replay_visible = self.story.replay_controls_visible();
             if replay_visible {
-                children.push(self.story_strip(scale, None));
+                children.push(self.story_strip(scale, None).map(emit));
             } else if self.story.replay.is_none()
                 && let Some(status) = playback_surface_status(self)
             {
-                children.push(playback_status_overlay_at_scale(status, scale));
+                children.push(
+                    playback_status_overlay_at_scale(status, scale).map(emit),
+                );
             }
             if self.controls && !menu_open {
-                children.push(self.controls_overlay(size, scale, transport));
+                children.push(self.controls_overlay(
+                    size,
+                    scale,
+                    transport,
+                    emit,
+                    actions(size),
+                ));
             } else if !menu_open && let Some(note) = self.new_film_note() {
-                children.push(note_overlay(note, scale));
+                children.push(note_overlay(note, scale).map(emit));
             }
             if !menu_open
                 && self.track_notification.is_none()
                 && self.story.replay.is_none()
                 && let Some(card) = self.pause_card(size, scale, false, None)
             {
-                children.push(card);
+                children.push(card.map(emit));
             }
             if !menu_open && let Some(notification) = &self.track_notification {
-                children.push(self.notification_overlay(notification, scale));
+                children.push(
+                    self.notification_overlay(notification, scale).map(emit),
+                );
             }
             let background = iced::widget::Stack::with_children(children);
 
@@ -332,7 +366,10 @@ impl PlayerDomainState {
                 })
                 .unwrap_or_else(|| Space::new().into());
             let player_with_notification =
-                iced::widget::Stack::with_children([background.into(), menu]);
+                iced::widget::Stack::with_children([
+                    background.into(),
+                    menu.map(emit),
+                ]);
 
             let pointer = if self.story.replay.is_some() {
                 replay_visible
@@ -340,14 +377,14 @@ impl PlayerDomainState {
                 self.controls || menu_open
             };
             let interactive =
-                playback_mouse_area(player_with_notification, pointer);
+                mapped_mouse_area(player_with_notification, pointer, emit);
 
             container(interactive)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
         } else if let Some(status) = playback_surface_status(self) {
-            playback_status_overlay_at_scale(status, scale)
+            playback_status_overlay_at_scale(status, scale).map(emit)
         } else {
             container(
                 column![
@@ -378,36 +415,6 @@ impl PlayerDomainState {
         iced::widget::mouse_area(player)
             .on_press(PlayerMessage::VideoClicked)
             .into()
-    }
-
-    /// Build the controls overlay
-    pub(crate) fn controls_overlay(
-        &self,
-        size: iced::Size,
-        scale: f32,
-        transport: Transport,
-    ) -> iced::Element<'_, PlayerMessage, Theme> {
-        let controls = self.build_controls_at_scale(size, scale, transport);
-        // Allow vertical scrolling only when the compact rows no longer fit.
-        let mut min_height = if size.width < 390. * scale {
-            400.
-        } else {
-            320.
-        };
-        if self.film_note().is_some() {
-            min_height += NOTE_HEIGHT;
-        }
-        if self.open_quality_scale().is_some() {
-            min_height += SCALE_HEIGHT + player_controls::SEEK_BAR_SPACING;
-        }
-        if size.height < min_height * scale {
-            scrollable(controls)
-                .height(Length::Fill)
-                .style(theme::scrollable_dark)
-                .into()
-        } else {
-            controls
-        }
     }
 
     /// Build the track notification overlay
@@ -485,10 +492,22 @@ pub fn playback_mouse_area<'a, Renderer: iced::advanced::Renderer + 'a>(
     content: impl Into<Element<'a, PlayerMessage, Theme, Renderer>>,
     controls_visible: bool,
 ) -> Element<'a, PlayerMessage, Theme, Renderer> {
+    mapped_mouse_area(content, controls_visible, std::convert::identity)
+}
+
+fn mapped_mouse_area<
+    'a,
+    M: Clone + 'a,
+    Renderer: iced::advanced::Renderer + 'a,
+>(
+    content: impl Into<Element<'a, M, Theme, Renderer>>,
+    controls_visible: bool,
+    emit: fn(PlayerMessage) -> M,
+) -> Element<'a, M, Theme, Renderer> {
     let area = mouse_area(content)
-        .on_move(PlayerMessage::MouseMoved)
-        .on_release(PlayerMessage::SeekRelease)
-        .on_exit(PlayerMessage::PointerLeft);
+        .on_move(move |point| emit(PlayerMessage::MouseMoved(point)))
+        .on_release(emit(PlayerMessage::SeekRelease))
+        .on_exit(emit(PlayerMessage::PointerLeft));
     if controls_visible {
         area.into()
     } else {

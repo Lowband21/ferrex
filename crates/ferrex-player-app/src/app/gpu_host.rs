@@ -50,6 +50,7 @@ use iced_wgpu::wgpu::{
 };
 use iced_wgpu::{Engine, Renderer};
 
+use super::cut_frame;
 use super::hdr_overlay::{HDR_TARGET_FORMAT, HdrOverlaySurface, SDR_UI_FORMAT};
 
 use super::output_color::{ColorSelection, ColorSession, OutputColorTarget};
@@ -929,6 +930,7 @@ impl VulkanHostFactory {
             device,
             queue,
             VulkanCompositingHost {
+                stills: cut_frame::Pipeline::new(&graph._device),
                 graph,
                 broker: Arc::clone(&self.broker),
                 device_lease: Some(device_lease),
@@ -2043,7 +2045,9 @@ struct VulkanCompositingHost {
     device_lease: Option<MpvVulkanDeviceLease>,
     primary_surface: Option<u64>,
     surfaces: BTreeMap<u64, SurfaceGeneration>,
-    pending_swaps: BTreeMap<u64, MpvVulkanFrameTicket>,
+    stills: cut_frame::Pipeline,
+    pending_swaps:
+        BTreeMap<u64, (MpvVulkanFrameTicket, Option<cut_frame::Pending>)>,
     next_timeline_value: u64,
     next_surface_generation: u64,
     queue_locked_for_iced: bool,
@@ -2255,6 +2259,7 @@ impl VulkanCompositingHost {
                     dimension: wgpu::TextureDimension::D2,
                     format: surface_format.remove_srgb_suffix(),
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 })
@@ -2298,7 +2303,9 @@ impl VulkanCompositingHost {
         // wgpu's Vulkan HAL guard. Both timeline semaphores and the imported
         // device remain owned by `graph`, and the image remains live until the
         // surface lifecycle callback synchronously unregisters it.
-        let Some(ticket) = (unsafe { self.broker.render(surface_id, target) })?
+        let Some(rendered) = (unsafe {
+            self.broker.render_for_presentation(surface_id, target)
+        })?
         else {
             self.lock_queue_for_iced();
             return Ok(Self::frame_plan(
@@ -2345,6 +2352,16 @@ impl VulkanCompositingHost {
             self.unlock_queue_for_iced();
             return Err(error);
         }
+        // After native rendering and before the player draws any controls.
+        // The prepass has cleared the entire target, including the bars.
+        let still = rendered.still.and_then(|request| {
+            self.stills.capture(
+                &self.graph._device,
+                &self.graph._queue,
+                texture,
+                request,
+            )
+        });
         #[cfg(not(target_os = "linux"))]
         if let Some(source) = intermediate {
             // This copy runs behind the same timeline wait as Iced. The
@@ -2361,7 +2378,8 @@ impl VulkanCompositingHost {
             );
             self.graph._queue.submit([encoder.finish()]);
         }
-        self.pending_swaps.insert(surface_id, ticket);
+        self.pending_swaps
+            .insert(surface_id, (rendered.ticket, still));
 
         Ok(Self::frame_plan(frame.view_format, GpuHostLoadOp::Load))
     }
@@ -2498,12 +2516,15 @@ impl VulkanCompositingHost {
     fn after_present(&mut self, frame: GpuHostPresentedFrame) {
         self.unlock_queue_for_iced();
         let surface_id = frame.surface_id.get();
-        if let Some(ticket) = self.pending_swaps.remove(&surface_id) {
+        if let Some((ticket, still)) = self.pending_swaps.remove(&surface_id) {
             if let Err(error) = self.broker.report_swap(ticket) {
                 self.record_host_failure(format!(
                     "could not report swap for surface {surface_id}: {error}"
                 ));
                 return;
+            }
+            if let Some(still) = still {
+                still.presented();
             }
         }
         if let Some(surface) = self.surfaces.get_mut(&surface_id) {
@@ -3652,6 +3673,11 @@ fn select_advertised_surface_policy(
         (format, Some(format.add_srgb_suffix()))
     };
 
+    // An unsupported surface must never cost the viewer playback. Native
+    // sRGB surfaces use a private, sampleable UNORM target above.
+    if !format.is_srgb() {
+        usage |= capabilities.usages & wgpu::TextureUsages::TEXTURE_BINDING;
+    }
     let present_mode = pacing.present_mode(&capabilities.present_modes)?;
 
     let alpha_mode = [
@@ -4045,6 +4071,31 @@ mod tests {
                 .validate(&capabilities, &compatible_downlevel_capabilities()),
             Ok(policy)
         );
+    }
+
+    #[test]
+    fn still_capture_uses_only_advertised_surface_usage() {
+        let mut caps = capabilities(vec![wgpu::TextureFormat::Bgra8Unorm]);
+        for available in [false, true] {
+            caps.usages
+                .set(wgpu::TextureUsages::TEXTURE_BINDING, available);
+            let policy = select_advertised_surface_policy(
+                &caps,
+                false,
+                SurfacePacing::Fifo,
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                policy.usage.contains(wgpu::TextureUsages::TEXTURE_BINDING),
+                available
+            );
+            assert!(
+                policy
+                    .validate(&caps, &compatible_downlevel_capabilities())
+                    .is_ok()
+            );
+        }
     }
 
     #[test]

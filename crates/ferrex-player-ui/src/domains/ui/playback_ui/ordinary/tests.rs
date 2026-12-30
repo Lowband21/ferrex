@@ -135,6 +135,23 @@ async fn ordinary_root_uncertain_begin_keeps_replay_identity_and_rejects_unrelat
 }
 
 #[tokio::test]
+async fn cancelling_a_failed_start_cannot_block_a_later_play() {
+    let (mut state, begin, binding) = fixture().await;
+    let command = begin.request.command_id;
+    state.ordinary_playback.begin = Some(begin);
+    let _ = update(
+        &mut state,
+        Message::Began(command, Err(invalid(PersonalDelivery::Rejected))),
+    );
+    assert!(state.ordinary_playback.retry_available());
+    cancel_pending(&mut state);
+    assert!(state.ordinary_playback.error.is_none());
+    assert!(!state.ordinary_playback.retry_available());
+    let _ = update(&mut state, Message::Began(command, Ok(binding)));
+    assert!(state.domains.player.state.current_media_id.is_none());
+}
+
+#[tokio::test]
 async fn ordinary_root_observation_retry_preserves_actual_sample_and_matching_receipt_closes_old_delivery()
  {
     let (mut state, begin, binding) = fixture().await;
@@ -170,6 +187,8 @@ async fn ordinary_root_observation_retry_preserves_actual_sample_and_matching_re
             Err(invalid(PersonalDelivery::Uncertain)),
         ),
     );
+    cancel_pending(&mut state);
+    assert!(state.ordinary_playback.retry_available());
     state.domains.player.state.last_valid_position = 999.0;
     let _ = update(&mut state, Message::Retry);
     let retry = state

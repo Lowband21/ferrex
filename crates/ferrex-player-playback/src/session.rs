@@ -307,6 +307,12 @@ impl PlaybackSession {
         )
     }
 
+    /// The startup pause while selecting tracks can look like a paused
+    /// episode. Keep the way to stop a slow opening until output is ready.
+    pub fn started_for_cut(&self) -> bool {
+        self.story_parent.is_none() && self.backend.started_for_cut()
+    }
+
     pub(crate) fn story_position_ready(&self) -> bool {
         self.backend.story_position_ready()
     }
@@ -316,7 +322,6 @@ impl PlaybackSession {
     }
 
     /// Like a story, but a cut can also begin where a file has ended.
-    #[allow(dead_code)] // The cut itself lands after this.
     pub(crate) fn park_for_cut(&mut self) -> bool {
         self.rests() && self.park()
     }
@@ -360,7 +365,6 @@ impl PlaybackSession {
     }
 
     /// The counterpart of [`Self::park_for_cut`].
-    #[allow(dead_code)] // The cut itself lands after this.
     pub(crate) fn resume_from_cut(&mut self) -> bool {
         self.unpark() && self.rests()
     }

@@ -220,6 +220,7 @@ pub(crate) fn start(
         Task::none()
     };
     if ordinary {
+        crate::domains::player::cut::leave(state);
         super::origin::capture(state);
         if matches!(
             state.domains.player.state.playback_context,

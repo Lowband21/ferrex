@@ -121,10 +121,7 @@ fn view_content<'a>(
             return device;
         }
         if ui::catalog::downloads::offline_player(state) {
-            return ui::catalog::overlay(
-                state,
-                view_player(state, None).map(DomainMessage::Player),
-            );
+            return ui::catalog::overlay(state, view_player(state, None));
         }
         if let Some(button) = ui::catalog::downloads::outage_button(state) {
             let base = if state.interface_mode.is_tenfoot() {
@@ -199,9 +196,13 @@ fn view_signed_in_or_away<'a>(
         // status plates, and the transparent native-video slot region.
         return crate::domains::ui::channels::with_player_recovery(
             state,
-            ui::catalog::overlay(
+            crate::domains::player::cut::overlay(
                 state,
-                view_player(state, Some(window_id)).map(DomainMessage::Player),
+                Some(window_id),
+                ui::catalog::overlay(
+                    state,
+                    view_player(state, Some(window_id)),
+                ),
             ),
         );
     }
@@ -268,16 +269,18 @@ fn view_signed_in_or_away<'a>(
             ViewState::Search(_) => {
                 crate::domains::ui::search_sessions::view::view(state)
             }
-            ViewState::Player => ui::catalog::overlay(
+            ViewState::Player => crate::domains::player::cut::overlay(
                 state,
-                view_player(state, None).map(DomainMessage::Player),
+                None,
+                ui::catalog::overlay(state, view_player(state, None)),
             ),
             ViewState::LoadingVideo { url } => {
-                if state.interface_mode.is_tenfoot() {
+                let loading = if state.interface_mode.is_tenfoot() {
                     view_tenfoot_loading_status(url).map(DomainMessage::Player)
                 } else {
                     view_loading_video(state, url).map(DomainMessage::from)
-                }
+                };
+                crate::domains::player::cut::overlay(state, None, loading)
             }
             ViewState::VideoError { message } => {
                 if state.interface_mode.is_tenfoot() {
@@ -1060,14 +1063,17 @@ mod tests {
 fn view_player(
     state: &State,
     native_host_window: Option<iced::window::Id>,
-) -> Element<'_, player::messages::PlayerMessage> {
+) -> Element<'_, DomainMessage> {
     if state.interface_mode.is_tenfoot() {
         view_tenfoot_player(state, native_host_window)
+            .map(DomainMessage::Player)
     } else {
-        state.domains.player.state.view_with_transport(
+        state.domains.player.state.view_with_actions(
             native_host_window,
             state.domains.ui.state.size_provider.scale,
             crate::remote::party::transport(state),
+            DomainMessage::Player,
+            |size| player::cut::controls_row(state, size),
         )
     }
 }

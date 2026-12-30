@@ -71,12 +71,30 @@ pub(crate) fn episode_sequence(state: &State) -> Option<&Arc<EpisodeSequence>> {
     player.current_source.as_ref()?.episode_sequence()
 }
 
-struct PlayerEpisodeNavigator {
+pub(super) struct PlayerEpisodeNavigator {
     accessor: Library,
     sequence: Option<Arc<EpisodeSequence>>,
     auto_play_next: bool,
+    present_ending: bool,
     /// An episode whose series could not be loaded by the time it ended.
     unknown_end: Option<EpisodeID>,
+}
+
+pub(super) fn navigator(state: &State) -> PlayerEpisodeNavigator {
+    let sequence = episode_sequence(state).cloned();
+    let stop = sequence.as_ref().is_some_and(|order| {
+        matches!(state.domains.player.state.current_media_id,
+            Some(MediaID::Episode(id)) if order.stop_after.contains(&id.0))
+    });
+    PlayerEpisodeNavigator {
+        accessor: state.domains.ui.state.repo_accessor.clone(),
+        present_ending: super::cut::eligible(state),
+        sequence,
+        auto_play_next: !stop
+            && state.domains.settings.playback.auto_play_next
+            && activity(state) != Activity::Party,
+        unknown_end: series::unknown_end(state),
+    }
 }
 
 impl PlayerEpisodeNavigator {
@@ -107,6 +125,10 @@ impl PlayerEpisodeNavigator {
 }
 
 impl PlaybackEpisodeNavigator for PlayerEpisodeNavigator {
+    fn present_ending(&self) -> bool {
+        self.present_ending
+    }
+
     fn next_episode(&self, current: EpisodeID) -> Neighbor {
         self.beside(current, true)
     }
@@ -124,6 +146,13 @@ struct PlayerPlaybackPort;
 
 impl PlaybackUpdatePort for PlayerPlaybackPort {
     type AppMessage = DomainMessage;
+    fn finished_title(
+        attempt: u64,
+        generation: ferrex_player_playback::contract::SessionGeneration,
+        media: MediaID,
+    ) -> Option<DomainMessage> {
+        Some(super::cut::finished(attempt, generation, media))
+    }
     fn supports_companion_eof_broker() -> bool {
         true
     }
@@ -272,6 +301,9 @@ pub fn update_player(
     state: &mut State,
     mut message: PlayerMessage,
 ) -> DomainUpdateResult {
+    if let Some(task) = super::cut::intercept(state, &message) {
+        return DomainUpdateResult::task(task);
+    }
     if let Some(task) = super::story::intercept(state, &message) {
         return DomainUpdateResult::task(task);
     }
@@ -373,19 +405,7 @@ pub fn update_player(
     }
     let legacy_progress =
         crate::domains::ui::playback_ui::ordinary::legacy::capture(state);
-    let sequence = episode_sequence(state).cloned();
-    let stop = sequence.as_ref().is_some_and(|order| {
-        matches!(state.domains.player.state.current_media_id,
-            Some(MediaID::Episode(id)) if order.stop_after.contains(&id.0))
-    });
-    let navigator = PlayerEpisodeNavigator {
-        accessor: state.domains.ui.state.repo_accessor.clone(),
-        sequence,
-        auto_play_next: !stop
-            && state.domains.settings.playback.auto_play_next
-            && activity(state) != Activity::Party,
-        unknown_end: series::unknown_end(state),
-    };
+    let navigator = navigator(state);
 
     let api_service: Arc<dyn ApiService> = Arc::clone(&state.api_service);
     let server_url = state.api_service.base_url().to_owned();

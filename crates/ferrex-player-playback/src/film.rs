@@ -393,15 +393,6 @@ impl OpenFilm {
     }
 
     fn source(self, ticket: PlaybackTicket) -> Result<PlaybackSource, String> {
-        let token = Zeroizing::new(ticket.access_token);
-        if token.trim().is_empty()
-            || token.bytes().any(|byte| byte.is_ascii_control())
-        {
-            warn!("Playback ticket endpoint returned an invalid access token");
-            return Err("Could not authorize playback. Retry playback in a \
-                        moment."
-                .into());
-        }
         let address = match &self.start.stream {
             Some(stream) => self.address(stream).ok_or_else(|| {
                 "Could not prepare playback. Retry playback in a moment."
@@ -409,20 +400,35 @@ impl OpenFilm {
             })?,
             None => self.film.address.clone(),
         };
-        // Keep the playback-scoped bearer token in the HTTP header, out of
-        // URLs and logs.
-        Ok(PlaybackSource::new(address)
-            .with_playback_defaults(ticket.playback_defaults)
-            .with_dialogue(
-                ticket
-                    .episode_sequence
-                    .as_ref()
-                    .and_then(|s| s.dialogue.clone()),
-            )
-            .with_episode_sequence(ticket.episode_sequence)
-            .with_header("Authorization", format!("Bearer {}", token.as_str()))
-            .with_film(self))
+        Ok(authorized(address, ticket)?.with_film(self))
     }
+}
+
+/// A ticket is scoped to a single file. The bearer never travels in a URL,
+/// including inside an EDL used for a short replay.
+pub(crate) fn authorized(
+    address: Url,
+    ticket: PlaybackTicket,
+) -> Result<PlaybackSource, String> {
+    let token = Zeroizing::new(ticket.access_token);
+    if token.trim().is_empty()
+        || token.bytes().any(|byte| byte.is_ascii_control())
+    {
+        warn!("Playback ticket endpoint returned an invalid access token");
+        return Err(
+            "Could not authorize playback. Retry playback in a moment.".into(),
+        );
+    }
+    Ok(PlaybackSource::new(address)
+        .with_playback_defaults(ticket.playback_defaults)
+        .with_dialogue(
+            ticket
+                .episode_sequence
+                .as_ref()
+                .and_then(|s| s.dialogue.clone()),
+        )
+        .with_episode_sequence(ticket.episode_sequence)
+        .with_header("Authorization", format!("Bearer {}", token.as_str())))
 }
 
 impl PartialEq for OpenFilm {

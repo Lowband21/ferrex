@@ -149,7 +149,7 @@ impl Replay {
 /// Replays own separate workers and event streams. Reserve the upper half
 /// of the u64 namespace for these strictly private generations. An ordinary
 /// viewing uses a signed database field and can never occupy this half.
-fn child_generation() -> Option<SessionGeneration> {
+pub(crate) fn child_generation() -> Option<SessionGeneration> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
     NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
@@ -399,7 +399,7 @@ impl ReturnPoint {
     }
 }
 
-fn open_child(
+pub(crate) fn open_child(
     state: &PlayerDomainState,
     source: &PlaybackSource,
     generation: SessionGeneration,
@@ -453,7 +453,7 @@ impl Controls {
         {
             return format!(
                 "Recap through {}",
-                crate::view::format_time(ms as f64 / 1000.)
+                ferrex_presentation::detail_page::clock_label(ms)
             );
         }
         if *action == Action::Recent

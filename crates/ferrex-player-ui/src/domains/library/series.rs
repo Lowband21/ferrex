@@ -45,7 +45,7 @@ use crate::{
 };
 
 /// How long the end of an episode waits to learn what follows it.
-const END_WAIT: Duration = Duration::from_secs(8);
+pub(crate) const END_WAIT: Duration = Duration::from_secs(8);
 
 /// What this device holds of a series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -534,11 +534,7 @@ pub(crate) fn update(
             if !still_playing(state, episode, attempt) {
                 return Task::none();
             }
-            if status_of_episode(state, episode) == SeriesStatus::Failed {
-                // Whoever waits here does not wait out a retry delay.
-                let (_, wanted) = series_of(state, episode);
-                loads_mut(state).loads.remove(&wanted);
-            }
+            retry_ending(state, episode);
             loads_mut(state).ended = Some(Ended {
                 episode,
                 attempt,
@@ -548,6 +544,17 @@ pub(crate) fn update(
             due_after(END_WAIT)
         }
         Message::Due => Task::none(),
+    }
+}
+
+/// A deliberate Retry at an ending need not wait out a background delay.
+pub(crate) fn retry_ending(state: &mut State, episode: EpisodeID) {
+    if loads(state).unknown_end == Some(episode) {
+        loads_mut(state).unknown_end = None;
+    }
+    if status_of_episode(state, episode) == SeriesStatus::Failed {
+        let (_, wanted) = series_of(state, episode);
+        loads_mut(state).loads.remove(&wanted);
     }
 }
 

@@ -1409,6 +1409,8 @@ impl MpvPlaybackAdapter {
     }
 
     pub(crate) fn poll_events(&mut self) {
+        #[cfg(feature = "mpv-vulkan-composited")]
+        let presented = self.cut.presented_reply();
         let events = self
             .worker
             .as_ref()
@@ -1416,6 +1418,10 @@ impl MpvPlaybackAdapter {
             .unwrap_or_default();
         for event in events {
             self.handle_event(event);
+        }
+        #[cfg(feature = "mpv-vulkan-composited")]
+        if let Some(reply) = presented {
+            self.cut.answer(reply);
         }
         self.apply_automatic_tracks();
         #[cfg(feature = "mpv-vulkan-composited")]

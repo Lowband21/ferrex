@@ -762,7 +762,13 @@ impl PlayerDomainState {
     }
 
     pub fn playback_snapshot(&self) -> Option<&PlaybackSnapshot> {
-        let live = self.video_opt.as_ref().map(PlaybackSession::snapshot);
+        // A private replay normally exposes its parked parent. After an
+        // abandoned opening there may be no parent, and no public clock.
+        let live = self
+            .video_opt
+            .as_ref()
+            .map(PlaybackSession::snapshot)
+            .filter(|s| s.generation.get() <= i64::MAX as u64);
         #[cfg(any(test, feature = "test-support"))]
         let live = live.or(self.test_snapshot.as_ref());
         live

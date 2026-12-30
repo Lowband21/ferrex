@@ -18,6 +18,8 @@ pub struct PlaybackSubscriptionState {
     /// The Iced window owning the playback pointer surface, not other app windows.
     pub input_window: Option<window::Id>,
     pub seek_dragging: bool,
+    /// A held key may rewind to zero. Only a new press crosses into the ending.
+    pub rewind_boundary: bool,
     pub is_player_view: bool,
     /// An in-process session owns an Iced/native presentation surface.
     pub has_internal_video: bool,
@@ -165,8 +167,14 @@ fn keyboard_shortcuts(
         return Subscription::none();
     };
     event::listen_with(|event, status, id| Some((event, status, id)))
-        .with((window, state.seek_amounts))
-        .filter_map(|((window, amounts), (event, status, id))| {
+        .with((window, state.seek_amounts, state.rewind_boundary))
+        .filter_map(|((window, amounts, boundary), (event, status, id))| {
+            // Only the unmodified key belongs to the app's return action.
+            // A fine seek may have the same configured distance as a normal
+            // one. Never try to identify the key from its resulting distance.
+            if boundary && matches!(&event, Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::ArrowLeft), modifiers, ..
+            }) if modifiers.is_empty()) { return None; }
             player_key_event(window, id, event, status, amounts)
         })
 }

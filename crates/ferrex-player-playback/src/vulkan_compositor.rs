@@ -223,6 +223,27 @@ impl MpvVulkanCompositorError {
     }
 }
 
+/// A copy of one video frame on its way to the display. Never pass the
+/// overlay or a window capture here. Drop unused requests on any failure.
+#[derive(Debug)]
+pub struct MpvVulkanStill {
+    /// Shape of the unscaled video when centered and contained in the target.
+    pub aspect: Option<f32>,
+    /// Luminance of diffuse white on this surface, in nits.
+    pub reference_white: f32,
+    /// Reply with width, height and tightly packed, opaque sRGB RGBA8 bytes.
+    pub reply: tokio::sync::oneshot::Sender<(u32, u32, Vec<u8>)>,
+}
+
+/// A rendered image and an optional one-shot request for that image.
+#[derive(Debug)]
+pub struct MpvVulkanPresentation {
+    /// Only the host which presents the image can report this ticket.
+    pub ticket: MpvVulkanFrameTicket,
+    /// Deliver a picture only after successful swap acknowledgement.
+    pub still: Option<MpvVulkanStill>,
+}
+
 /// Successful render identity carried from pre-Iced composition to present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MpvVulkanFrameTicket {
@@ -328,6 +349,7 @@ struct ActiveSession {
     notifier: SyncSender<()>,
     images: BTreeMap<u64, BTreeMap<u64, vk::Image>>,
     pending_swaps: BTreeSet<u64>,
+    still: Option<MpvVulkanStill>,
     shown: u64,
     failure: Option<String>,
     failure_reported: bool,
@@ -593,6 +615,22 @@ impl MpvVulkanCompositorBroker {
         surface_id: u64,
         target: MpvVulkanTarget,
     ) -> Result<Option<MpvVulkanFrameTicket>, MpvVulkanCompositorError> {
+        // SAFETY: both functions have the same target and lifetime contract.
+        Ok(unsafe { self.render_for_presentation(surface_id, target) }?
+            .map(|frame| frame.ticket))
+    }
+
+    /// Like [Self::render], returning any pending still with the frame under
+    /// the very same lock, before the host takes the shared GPU queue.
+    ///
+    /// # Safety
+    ///
+    /// The caller must uphold the target and lifetime contract of [Self::render].
+    pub unsafe fn render_for_presentation(
+        &self,
+        surface_id: u64,
+        target: MpvVulkanTarget,
+    ) -> Result<Option<MpvVulkanPresentation>, MpvVulkanCompositorError> {
         let mut state = self.lock();
         let Some(active) = state.active.as_mut() else {
             return Ok(None);
@@ -630,7 +668,17 @@ impl MpvVulkanCompositorBroker {
         if let Err(error) = &result {
             record_failure(active, error.to_string());
         }
-        result.map(Some)
+        result.map(|ticket| {
+            let still =
+                active.still.take().filter(|s| !s.reply.is_closed()).map(
+                    |mut s| {
+                        s.reference_white =
+                            active.output_profile.reference_white_nits as f32;
+                        s
+                    },
+                );
+            Some(MpvVulkanPresentation { ticket, still })
+        })
     }
 
     /// Report presentation for the exact generation that rendered a frame.
@@ -732,6 +780,7 @@ impl MpvVulkanCompositorBroker {
             notifier: start.notifier.clone(),
             images: BTreeMap::new(),
             pending_swaps: BTreeSet::new(),
+            still: None,
             failure: None,
             failure_reported: false,
             shown: 0,
@@ -1023,6 +1072,7 @@ impl MpvVulkanSessionLease {
             .into_values()
             .flat_map(BTreeMap::into_values);
         active.pending_swaps.clear();
+        active.still = None;
         if let Err(error) = unregister_images(active, images) {
             record_failure(active, error.to_string());
             return Err(error);
@@ -1105,6 +1155,34 @@ impl MpvVulkanSessionLease {
     /// Consume the first GPU-host failure for this exact playback generation.
     pub fn take_failure(&self) -> Option<String> {
         self.broker.take_failure(self.generation)
+    }
+
+    /// Reserve at most one picture of this particular playback attachment.
+    /// A busy, hidden or replaced host simply misses a sample.
+    pub(crate) fn request_still(
+        &self,
+        aspect: Option<f32>,
+    ) -> Option<tokio::sync::oneshot::Receiver<(u32, u32, Vec<u8>)>> {
+        if !self.attached {
+            return None;
+        }
+        let mut state = self.broker.state.try_lock().ok()?;
+        let active = state.active.as_mut()?;
+        if active.generation != self.generation
+            || active.device_id != self.device_id
+            || active.failure.is_some()
+            || active.shown == 0
+            || active.still.as_ref().is_some_and(|s| !s.reply.is_closed())
+        {
+            return None;
+        }
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        active.still = Some(MpvVulkanStill {
+            aspect,
+            reference_white: active.output_profile.reference_white_nits as f32,
+            reply,
+        });
+        Some(receiver)
     }
 
     /// How many of the pictures have come onto the screen. None do while the
@@ -1346,6 +1424,31 @@ mod tests {
         });
         let session_lease = broker.commit_session(&mut start, client).unwrap();
         (broker, device_lease, session_lease, dropped, events)
+    }
+
+    #[test]
+    fn a_pending_still_cannot_cross_an_interlude_or_detach() {
+        let (broker, _device, mut session, _, _) =
+            committed_fake_session(false, false, false);
+        assert!(session.request_still(None).is_none());
+        broker.lock().active.as_mut().unwrap().shown = 1;
+        let first = session.request_still(None).unwrap();
+        assert!(session.request_still(None).is_none());
+        drop(first);
+        let mut request = session.request_still(Some(1.5)).unwrap();
+        session.park().unwrap();
+        assert!(session.request_still(None).is_none());
+        session.unpark().unwrap();
+        assert!(matches!(
+            request.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        let mut next = session.request_still(None).unwrap();
+        session.detach().unwrap();
+        assert!(matches!(
+            next.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
     }
 
     #[test]

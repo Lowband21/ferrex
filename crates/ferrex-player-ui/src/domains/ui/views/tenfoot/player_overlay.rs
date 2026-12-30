@@ -1076,9 +1076,24 @@ pub fn keyboard_subscription(state: &State) -> Subscription<DomainMessage> {
     }
 
     let snapshot = TenFootPlayerInputSnapshot::from_state(state);
-    event::listen().with(snapshot).map(|(snapshot, event)| {
-        snapshot.handle_event(event).unwrap_or(DomainMessage::NoOp)
-    })
+    let boundary = crate::domains::player::cut::can_cross(state);
+    event::listen().with((snapshot, boundary)).map(
+        |((snapshot, boundary), event)| {
+            if boundary
+                && matches!(
+                    event,
+                    RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
+                        key: Key::Named(keyboard::key::Named::ArrowLeft),
+                        repeat: true,
+                        ..
+                    })
+                )
+            {
+                return DomainMessage::NoOp;
+            }
+            snapshot.handle_event(event).unwrap_or(DomainMessage::NoOp)
+        },
+    )
 }
 
 /// Build the 10-foot player view while preserving the existing video widget.
@@ -1139,15 +1154,15 @@ pub fn view_player(
             && player.track_notification.is_none()
             && player.story.pause.visible(controls_visible)
         {
-            let focus = controls_visible
-                .then(|| {
-                    let focused = focused_id_for_focusables(
-                        &TenFootPlayerInputSnapshot::from_state(state)
-                            .focusables(),
-                    );
-                    PAUSE_ACTIONS.iter().position(|id| *id == focused.as_str())
-                })
-                .flatten();
+            let focus = (controls_visible
+                && !crate::domains::player::cut::controls_focused(state))
+            .then(|| {
+                let focused = focused_id_for_focusables(
+                    &TenFootPlayerInputSnapshot::from_state(state).focusables(),
+                );
+                PAUSE_ACTIONS.iter().position(|id| *id == focused.as_str())
+            })
+            .flatten();
             if let Some(card) = player.pause_card(
                 player_viewport_size(state),
                 state.domains.ui.state.size_provider.scale,
@@ -1208,6 +1223,21 @@ fn scale_padding(padding: Padding, scale: f32) -> Padding {
     }
 }
 
+/// The episode actions sit above the real transport, including its
+/// second row at compact sizes and the viewer's UI scale.
+pub(crate) fn transport_height(width: f32, scale: f32) -> f32 {
+    PlayerOverlayLayout::panel_height(width / scale) * scale
+}
+
+/// Keep all existing upward paths (the lower command row, Story on pause)
+/// reachable. Only leave them for the episode actions at the top edge.
+pub(crate) fn up_has_destination(state: &State) -> bool {
+    let nodes = TenFootPlayerInputSnapshot::from_state(state).focusables();
+    let mut focus = spatial_state_from_runtime(&overlay_runtime(), &nodes);
+    let current = focus.focused().cloned();
+    focus.move_focus(SpatialDirection::Up) != current.as_ref()
+}
+
 fn overlay(
     state: &State,
 ) -> Element<'_, PlayerMessage, Theme, iced_wgpu::Renderer> {
@@ -1218,9 +1248,13 @@ fn overlay(
     let height = viewport.height / scale;
     let stacked = PlayerOverlayLayout::stacked(width);
     let controls = TenFootPlayerInputSnapshot::from_state(state);
-    let focused_id = focused_id_for_focusables(&controls.focusables())
-        .as_str()
-        .to_owned();
+    let focused_id = if crate::domains::player::cut::controls_focused(state) {
+        String::new()
+    } else {
+        focused_id_for_focusables(&controls.focusables())
+            .as_str()
+            .to_owned()
+    };
     let title = player.display_title().unwrap_or("Now playing");
 
     let status = crate::remote::party::transport(state)
@@ -1838,6 +1872,9 @@ fn player_status_label(player: &PlayerDomainState) -> &'static str {
 }
 
 fn action_label(state: &State, focused_id: &str) -> String {
+    if let Some(label) = crate::domains::player::cut::controls_label(state) {
+        return label.into();
+    }
     if matches!(
         crate::remote::party::transport(state),
         ferrex_player_playback::controls::Transport::Shared { .. }

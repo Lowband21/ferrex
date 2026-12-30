@@ -108,6 +108,7 @@ pub fn update(
     {
         return Task::none();
     }
+    crate::domains::player::cut::local_input(state, &mut message);
     crate::domains::player::story::local_input(state, &mut message);
     if crate::remote::controller::is_open(state) && matches!(&message,
         DomainMessage::Player(crate::domains::player::messages::PlayerMessage::NavigateBack | crate::domains::player::messages::PlayerMessage::NavigateHome)
@@ -528,6 +529,7 @@ pub fn update(
         state,
     ));
     tasks.push(crate::domains::ui::catalog::synchronize(state));
+    tasks.push(crate::domains::player::cut::synchronize(state));
     tasks.push(crate::domains::player::story::synchronize(state));
     tasks.push(crate::domains::ui::playback_ui::ordinary::synchronize(
         state,

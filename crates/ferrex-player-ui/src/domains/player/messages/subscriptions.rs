@@ -11,8 +11,16 @@ use iced::Subscription;
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     let player = &state.domains.player.state;
     let playback = player.playback_snapshot();
+    // A bounded replay can borrow the presenter even after the ordinary
+    // clock has stopped at EOF. Only its host refresh follows the child.
+    let presented = player
+        .video_opt
+        .as_ref()
+        .map(|v| v.story_snapshot().unwrap_or_else(|| v.snapshot()))
+        .or(playback);
     let snapshot = PlaybackSubscriptionState {
         seek_dragging: player.dragging,
+        rewind_boundary: super::super::cut::can_cross(state),
         input_window: if state.windows.player_overlay_state()
             == crate::domains::ui::windows::PlayerOverlayWindowState::Active
         {
@@ -25,9 +33,9 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             ViewState::Player
         ),
         has_internal_video: player.video_opt.is_some(),
-        has_active_playback: playback
+        has_active_playback: presented
             .is_some_and(|snapshot| snapshot.has_active_session()),
-        playback_target: playback.map(|snapshot| snapshot.target),
+        playback_target: presented.map(|snapshot| snapshot.target),
         controls_visible: player.controls,
         event_signal: player
             .video_opt
@@ -35,7 +43,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             .map(|session| session.event_signal()),
         is_playing: playback.is_some_and(|snapshot| snapshot.is_playing()),
         tenfoot_mode: state.interface_mode.is_tenfoot(),
-        keyboard_owned_by_overlay: state
+        keyboard_owned_by_overlay: crate::domains::player::cut::modal(state) || state
             .domains
             .search
             .state
@@ -50,6 +58,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     let mut subscriptions =
         vec![playback_subscription(snapshot).map(DomainMessage::Player)];
     if state.interface_mode.is_tenfoot()
+        && !crate::domains::player::cut::modal(state)
         && !crate::domains::ui::channels::player_recovery_visible(state)
         && !(state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(

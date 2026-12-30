@@ -650,8 +650,27 @@ async fn journey(
     app.run_until(|app| app.started.len() > 1).await?;
     let both = [MediaID::Episode(FIRST), MediaID::Episode(SECOND)];
     ensure!(app.started == both, "the next episode does not follow");
+    if from != StartFrom::OtherDevice {
+        ensure!(
+            crate::domains::player::cut::can_cross(&app.state),
+            "autoplay lost the return action"
+        );
+    }
     app.reach_the_end();
+    app.run_until(|app| {
+        crate::domains::player::cut::modal(&app.state) || app.left_the_player()
+    })
+    .await?;
+    if crate::domains::player::cut::modal(&app.state) {
+        app.send(DomainMessage::Player(PlayerMessage::NavigateBack));
+    } else {
+        ensure!(
+            from == StartFrom::OtherDevice,
+            "an ordinary ending was skipped"
+        );
+    }
     app.run_until(App::left_the_player).await?;
+    ensure!(app.left_the_player(), "Done left the player open");
     ensure!(app.started == both, "something follows the last one");
     let view = &app.state.domains.ui.state.view;
     ensure!(app.page_opens(), "ends on {view:?}, which cannot open");
@@ -692,6 +711,118 @@ async fn an_episode_plays_the_same_wherever_it_is_started() {
         .collect()
         .await;
     assert!(failed.is_empty(), "failed:\n{}", failed.join("\n"));
+}
+
+/// Stop once and a persistent preference both hold the same ordinary
+/// continuation. The first press in the dark only reveals the controls.
+#[tokio::test]
+async fn manual_ending_preserves_order_and_the_way_back() {
+    use crate::common::focus::SpatialAction;
+    use crate::domains::player::cut;
+    for once in [true, false] {
+        let mut app = App::launch(true).await;
+        app.state.domains.settings.playback.auto_play_next = once;
+        app.press(StartFrom::EpisodePage);
+        app.run_until(App::series_is_here).await.unwrap();
+        if once {
+            let toggle = cut::toggle_stop_for_test(&app.state)
+                .expect("enabled for this episode");
+            app.send(toggle);
+        }
+        app.reach_the_end();
+        app.run_until(|a| cut::modal(&a.state)).await.unwrap();
+        assert!(cut::modal(&app.state));
+        assert_eq!(app.started, [MediaID::Episode(FIRST)]);
+        let activate = |app: &mut App| {
+            let task = cut::spatial(&app.state, SpatialAction::Activate)
+                .unwrap()
+                .task;
+            app.watch(task);
+        };
+        activate(&mut app);
+        app.run_until(|_| true).await.unwrap();
+        assert_eq!(app.started.len(), 1);
+        activate(&mut app);
+        app.run_until(|a| a.started.len() == 2).await.unwrap();
+        assert_eq!(
+            app.started,
+            [MediaID::Episode(FIRST), MediaID::Episode(SECOND)]
+        );
+        assert!(!cut::modal(&app.state));
+        assert!(cut::can_cross(&app.state));
+        assert_eq!(app.state.domains.settings.playback.auto_play_next, once);
+        app.reach_the_end();
+        app.run_until(|a| cut::modal(&a.state)).await.unwrap();
+        app.send(DomainMessage::Player(PlayerMessage::NavigateBack));
+        app.run_until(App::left_the_player).await.unwrap();
+        assert!(app.page_opens());
+    }
+}
+
+/// Hold the ordinary Start in the app loop while the viewer cancels. Even
+/// a delivered, already admitted Start cannot undo Stay here or Done.
+#[tokio::test]
+async fn a_slow_automatic_start_can_be_cancelled_and_late_delivery_is_inert() {
+    use crate::common::focus::{SpatialAction, SpatialDirection};
+    use crate::domains::player::cut;
+
+    for try_again in [false, true] {
+        let mut app = App::launch(true).await;
+        app.state.domains.settings.playback.auto_play_next = true;
+        app.press(StartFrom::EpisodePage);
+        app.run_until(App::series_is_here).await.unwrap();
+        app.reach_the_end();
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        while !cut::modal(&app.state) {
+            let message = tokio::time::timeout_at(deadline, app.running.next())
+                .await
+                .expect("autoplay did not reach the boundary")
+                .unwrap();
+            app.receive(message);
+        }
+        async fn send(app: &mut App, action: SpatialAction) {
+            let task = cut::spatial(&app.state, action).unwrap().task;
+            let mut stream = iced_runtime::task::into_stream(task).unwrap();
+            let Some(iced_runtime::Action::Output(message)) =
+                stream.next().await
+            else {
+                panic!("expected one player control");
+            };
+            app.send(message);
+        }
+        send(&mut app, SpatialAction::Activate).await; // wake
+        send(&mut app, SpatialAction::Move(SpatialDirection::Up)).await;
+        send(&mut app, SpatialAction::Activate).await; // Stay here
+        app.run_until(|_| true).await.unwrap();
+        assert_eq!(app.started, [MediaID::Episode(FIRST)]);
+        assert!(cut::modal(&app.state));
+        if try_again {
+            send(&mut app, SpatialAction::Activate).await;
+            app.run_until(|app| app.started.len() > 1).await.unwrap();
+            assert_eq!(
+                app.started,
+                [MediaID::Episode(FIRST), MediaID::Episode(SECOND)]
+            );
+            assert!(cut::can_cross(&app.state));
+            app.reach_the_end();
+            app.run_until(|app| cut::modal(&app.state)).await.unwrap();
+        }
+        app.send(DomainMessage::Player(PlayerMessage::NavigateBack));
+        app.run_until(App::left_the_player).await.unwrap();
+        assert!(app.page_opens() && app.left_the_player());
+    }
+}
+
+#[tokio::test]
+async fn an_early_stop_never_enters_an_ending() {
+    let mut app = App::launch(true).await;
+    app.press(StartFrom::EpisodePage);
+    app.run_until(App::series_is_here).await.unwrap();
+    app.send(DomainMessage::Player(PlayerMessage::NavigateBack));
+    app.run_until(App::left_the_player).await.unwrap();
+    assert!(app.left_the_player());
+    assert!(!crate::domains::player::cut::modal(&app.state));
+    assert_eq!(app.started, [MediaID::Episode(FIRST)]);
 }
 
 /// A page can be open before its series arrives. All of its episodes show then,

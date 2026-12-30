@@ -8,14 +8,12 @@ mod replay;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use super::foreground;
 use crate::{
     common::messages::{
         ContentTaskAuthority, DomainMessage, DomainUpdateResult,
     },
-    domains::ui::{
-        messages::UiMessage, types::ViewState,
-        windows::PlayerOverlayWindowState,
-    },
+    domains::ui::{messages::UiMessage, types::ViewState},
     remote::party::{self, StoryRoom},
     state::State,
 };
@@ -211,7 +209,8 @@ fn msg(visit: Uuid, event: Event) -> DomainMessage {
 
 fn eligible(state: &State) -> Option<Uuid> {
     let p = &state.domains.player.state;
-    if !matches!(state.domains.ui.state.view, ViewState::Player)
+    if super::cut::modal(state)
+        || !matches!(state.domains.ui.state.view, ViewState::Player)
         || !state.is_authenticated
         || !state.connection.network_actions()
         || state.content_access.is_none()
@@ -775,34 +774,8 @@ impl Visit {
             .and_then(|s| s.last_position_sequence);
     }
 
-    fn foreground(state: &State) -> bool {
-        let player = &state.domains.player.state;
-        let windows = &state.windows;
-        windows.focused.is_some_and(|window| {
-            player.playback_snapshot().is_some_and(|s| {
-                if s.target.uses_native_presenter() {
-                    windows.is_player_overlay_window(window)
-                        && windows.player_overlay_state()
-                            == PlayerOverlayWindowState::Active
-                        && s.presenter == PresenterState::Attached
-                } else {
-                    windows.is_main_window(window)
-                        && !matches!(
-                            s.presenter,
-                            PresenterState::Hidden
-                                | PresenterState::Suspended
-                                | PresenterState::Failed
-                        )
-                }
-            })
-        })
-    }
-
     fn sample(&mut self, state: &State) {
-        self.sample_player(
-            &state.domains.player.state,
-            Self::foreground(state),
-        );
+        self.sample_player(&state.domains.player.state, foreground(state));
     }
 
     fn sample_player(&mut self, player: &PlayerDomainState, visible: bool) {
@@ -854,7 +827,7 @@ impl Visit {
             }
         }
         if !self.source.as_ref().is_some_and(|s| s.enabled) {
-            if Self::foreground(state) {
+            if foreground(state) {
                 self.invitation(&mut state.domains.player.state);
             }
             return Task::none();
@@ -872,9 +845,7 @@ impl Visit {
             }
         }
         let Some((action, since)) = &self.requested else {
-            if !state.domains.player.state.story.open
-                && !Self::foreground(state)
-            {
+            if !state.domains.player.state.story.open && !foreground(state) {
                 return Task::none();
             }
             return self.check_pause(&mut state.domains.player.state);
@@ -1405,6 +1376,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
 /// Resolve explicit remote control on the ordinary item only. A stale
 /// account can never use this path to resurrect its parked decoder.
 pub(crate) fn release_for_control(state: &mut State) {
+    super::cut::leave(state);
     if !state.domains.player.state.story.open {
         return;
     }
@@ -1426,6 +1398,7 @@ pub(crate) fn release_for_control(state: &mut State) {
 /// shell queues Stop so that ordinary exit can checkpoint the parked parent
 /// and release both decoders without a late replay or a transient resume.
 pub(crate) fn dismiss_for_overlay_stop(state: &mut State) {
+    super::cut::leave(state);
     let player = &mut state.domains.player.state;
     if player.story.open
         && let Some(visit) = state.story.visit.as_mut()
@@ -1529,7 +1502,7 @@ pub(crate) fn intercept(
                     && v.connection.current()
                     && v.source.as_ref().is_some_and(|s| s.enabled || s.tools)
             })
-            && Visit::foreground(state);
+            && foreground(state);
     let seek_press = matches!(
         message,
         M::SeekBarPressed
@@ -1549,7 +1522,7 @@ pub(crate) fn intercept(
                     | M::SubtitleTrackSelected(_)
                     | M::SetPlaybackSpeed(_)
             ))
-        && Visit::foreground(state)
+        && foreground(state)
     {
         let p = &state.domains.player.state;
         p.playback_snapshot()

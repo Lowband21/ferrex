@@ -91,6 +91,10 @@ impl From<Option<EpisodeID>> for Neighbor {
 
 /// Episode navigation queries needed by next/previous playback controls.
 pub trait PlaybackEpisodeNavigator {
+    /// The local shell can hold this natural ending for a reversible handoff.
+    fn present_ending(&self) -> bool {
+        false
+    }
     fn next_episode(&self, current: EpisodeID) -> Neighbor;
     fn previous_episode(&self, current: EpisodeID) -> Neighbor;
     /// Whether a natural end of stream continues into the next episode.
@@ -103,6 +107,14 @@ pub trait PlaybackEpisodeNavigator {
 /// Message factories supplied by the embedding app shell.
 pub trait PlaybackUpdatePort {
     type AppMessage: Send + 'static;
+
+    fn finished_title(
+        _attempt: u64,
+        _generation: crate::contract::SessionGeneration,
+        _media: MediaID,
+    ) -> Option<Self::AppMessage> {
+        None
+    }
 
     /// A shell must explicitly wire the authoritative channel controller.
     fn supports_channels() -> bool {
@@ -1572,6 +1584,34 @@ where
             // Capture position and duration for final progress update
             if let Some(media_id) = state.current_media_id {
                 let (position, duration) = current_playback_progress(state);
+
+                // Only a correlated natural end may hold the player open.
+                // The companion broker and the ordinary terminal observation
+                // retain their existing ordering before this presentation.
+                if context.episodes.present_ending()
+                    && state.delivered_eof
+                        == Some((
+                            state.playback_attempt,
+                            state.playback_generation,
+                        ))
+                    && state.untitled.is_none()
+                    && matches!(
+                        state.playback_context,
+                        PlaybackContext::Ordinary
+                    )
+                    && let Some(finished) = P::finished_title(
+                        state.playback_attempt,
+                        state.playback_generation,
+                        media_id,
+                    )
+                {
+                    return DomainUpdateResult::task(sequence_tasks([
+                        reported_progress_task::<P>(
+                            media_id, position, duration, state,
+                        ),
+                        Task::done(finished),
+                    ]));
+                }
 
                 // If current is an episode, attempt to play the next; else exit
                 if let MediaID::Episode(current_ep) = media_id

@@ -28,6 +28,11 @@ mod composited;
     feature = "mpv-vulkan-composited",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+mod cut_frame;
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod gpu_host;
 #[cfg(all(
     feature = "mpv-vulkan-composited",
