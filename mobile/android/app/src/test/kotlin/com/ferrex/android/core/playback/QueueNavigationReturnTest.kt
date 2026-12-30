@@ -72,6 +72,25 @@ class QueueNavigationReturnTest {
             }
         } finally {Dispatchers.resetMain()}
     }
+    /** The screens were built anew while a title that had ended still rested, and nobody remembers the page it came from. */
+    @Test fun aReturnThatNobodyCanAnswerDoesNotKeepThePageBelowLocked()=runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val host=host(backgroundScope)
+        try {
+            val nav=AndroidNavigation {Now(0uL,0)}
+            nav.bind(Authority("account","server",1u,1u));nav.permitted(listOf(id(90)))
+            val layer=requireNotNull(nav.playStarted(nav.caller));nav.playbackInstalled(layer)
+            assertTrue(host.launch(route(1)));runCurrent()
+            host.requestQueueReturn(route(1),QueueSeriesReturn(id(80),id(81),id(1),id(90)))
+            val request=requireNotNull(host.queueReturnRequest.value)
+            // While the title is there, the page can still be captured.
+            assertFalse(completeQueueReturn(nav,null,request,host))
+            assertEquals(request,host.queueReturnRequest.value)
+            host.finish()
+            assertFalse(completeQueueReturn(nav,null,request,host))
+            assertNull(host.queueReturnRequest.value)
+        } finally {host.close();Dispatchers.resetMain()}
+    }
     @Test fun staleReturnAfterReplacementNeitherNavigatesNorConsumesNewerReturn()=runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val host=host(backgroundScope)

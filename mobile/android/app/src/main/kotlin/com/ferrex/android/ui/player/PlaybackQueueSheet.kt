@@ -49,21 +49,23 @@ import com.ferrex.presentation.core.QueueEntryStatus
 internal fun PlaybackQueueSheet(queue: Queue, tv: Boolean, onDismiss: () -> Unit,
     onJump: (String) -> Unit, onPage: (Int) -> Unit, artwork: PlaybackQueueArtwork? = null,
     channelStatus: ChannelPlayerStatus? = null,
-    onAdvance: ((ChannelLineupAction) -> Boolean)? = null) {
+    onAdvance: ((ChannelLineupAction) -> Boolean)? = null,
+    /** Only for what plays now. Null where nothing follows by itself. */
+    stopsHere: Boolean = false, onStopHere: ((Boolean) -> Unit)? = null) {
     if (tv) {
         Dialog(onDismissRequest = onDismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .48f))) {
                 Surface(Modifier.align(Alignment.CenterEnd).width((maxWidth * .48f).coerceIn(320.dp, 560.dp)).fillMaxHeight(),
                     color = MaterialTheme.colorScheme.surface) {
-                    PlaybackQueueContent(queue, true, onDismiss, onJump, onPage, artwork, channelStatus, onAdvance)
+                    PlaybackQueueContent(queue, true, onDismiss, onJump, onPage, artwork, channelStatus, onAdvance, stopsHere, onStopHere)
                 }
             }
         }
     } else {
         ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = queue.facts.source == QueueSource.CHANNEL)) {
-            PlaybackQueueContent(queue, false, onDismiss, onJump, onPage, artwork, channelStatus, onAdvance)
+            PlaybackQueueContent(queue, false, onDismiss, onJump, onPage, artwork, channelStatus, onAdvance, stopsHere, onStopHere)
         }
     }
 }
@@ -77,7 +79,8 @@ internal fun QueueEntry.imageKey(): ImageRequestKey? {
 @Composable
 private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Unit,
     onJump: (String) -> Unit, onPage: (Int) -> Unit, artwork: PlaybackQueueArtwork?,
-    channelStatus: ChannelPlayerStatus?, onAdvance: ((ChannelLineupAction) -> Boolean)?) {
+    channelStatus: ChannelPlayerStatus?, onAdvance: ((ChannelLineupAction) -> Boolean)?,
+    stopsHere: Boolean, onStopHere: ((Boolean) -> Unit)?) {
     val channel = queue.facts.source == QueueSource.CHANNEL
     val action = channelStatus?.lineupAction?.takeIf {
         channel && it.key == queue.facts.currentKey && onAdvance != null && !channelStatus.moved && channelStatus.problem == null
@@ -151,6 +154,8 @@ private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Uni
                 }
             }
         }
+        if (onStopHere != null && !channel) FilterChip(selected = stopsHere, onClick = { onStopHere(!stopsHere) },
+            label = { Text("Stop after this episode") }, modifier = Modifier.padding(top = 4.dp).remoteFocusRing(tv))
         Spacer(Modifier.height(12.dp))
         if (queue.entries.isEmpty()) Text("Lineup is not available yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         val entries: LazyListScope.() -> Unit = {

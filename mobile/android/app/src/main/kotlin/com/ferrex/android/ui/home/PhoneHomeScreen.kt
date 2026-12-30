@@ -289,7 +289,8 @@ internal fun PhoneHomeScreen(
         companionRoot.playbackDestinationCurrent() && (!companionRoot.playbackDestination.local ||
             (com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false))
     }
-    if (shell != null && !shell.isAdmitted() && activePlaybackContract == null) {
+    val resting = playbackSession?.resting == true
+    if (shell != null && !shell.isAdmitted() && activePlaybackContract == null && !resting) {
         // Catalog admission has no authority over the already authenticated live remote link.
         com.ferrex.android.ui.companion.PhoneRemotePlayerHost(companionRoot.strip, companionRoot.nowPlaying,
             { companionRoot.content(androidx.compose.foundation.layout.PaddingValues()) }) { PhoneLoadingScreen() }
@@ -432,10 +433,10 @@ internal fun PhoneHomeScreen(
     // channel start) opens the layer over the frame on top, and a player that ended ends the layer it
     // was installed under, read when it ended; Rust drops the end of a layer no longer open (I2).
     var queueReturnOrigin by remember(playbackSession) { mutableStateOf<com.ferrex.android.ui.player.QueueReturnOrigin?>(null) }
-    LaunchedEffect(playbackSession?.launchId, routes.navigation.installedLayer, activePlaybackContract) {
+    LaunchedEffect(playbackSession?.launchId, routes.navigation.installedLayer, activePlaybackContract, resting) {
         val layer = routes.navigation.installedLayer
         val launch = playbackSession?.launchId
-        if (activePlaybackContract != null && launch != null && layer != null && queueReturnOrigin?.launchId != launch) {
+        if ((activePlaybackContract != null || resting) && launch != null && layer != null && queueReturnOrigin?.launchId != launch) {
             queueReturnOrigin = com.ferrex.android.ui.player.QueueReturnOrigin(launch, routes.navigation.caller, layer)
             playbackSession?.host?.queueReturnOriginLaunch = launch
         }

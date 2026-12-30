@@ -36,6 +36,11 @@ import androidx.media3.extractor.text.SubtitleParser
 internal class FerrexRenderersFactory(
     private val context: Context,
     private val meter: PlayingSpectrum? = null,
+    /**
+     * Plays beside another player, which may hold the only output that takes encoded sound. Whatever the packaged decoder
+     * knows then goes to the mixer, and no failure here says anything about the speakers.
+     */
+    private val beside: Boolean = false,
 ) : DefaultRenderersFactory(context) {
     @Volatile var outputReady: Boolean = false
         private set
@@ -57,7 +62,7 @@ internal class FerrexRenderersFactory(
     /** Called only by the current player's bounded, owner-authorized audio recovery. */
     fun preferSoftware(mime: String) { softwareMime = mime }
 
-    fun outputRefused(mime: String) = RefusedSound.add(mime, speakers())
+    fun outputRefused(mime: String) { if (!beside) RefusedSound.add(mime, speakers()) }
 
     /** Android also says so of the speakers that were there before this player. */
     fun outputChanged() = RefusedSound.connected(speakers())
@@ -68,7 +73,8 @@ internal class FerrexRenderersFactory(
     }.getOrDefault(emptySet())
 
     /** Whether the packaged decoder has to turn this into sound that every speaker takes. */
-    fun decodesItself(mime: String?) = mime == softwareMime || RefusedSound.holds(mime)
+    fun decodesItself(mime: String?) = mime == softwareMime || RefusedSound.holds(mime) ||
+        beside && mime != null && FfmpegLibrary.supportsFormat(mime)
 
     /** A genuinely new prepared item starts with the platform decoder again. */
     fun resetForMediaItem() { softwareMime = null }

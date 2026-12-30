@@ -56,6 +56,11 @@ internal object PlaybackServiceConnection {
             },
         ).also {
             it.storyConnection = dependencies::story
+            it.excerpts = dependencies::excerpt
+            it.login = dependencies::login
+            it.makeExcerptPlayer = {
+                Media3SessionPlayer(app, streaming.newBuilder().followRedirects(false).followSslRedirects(false).build(), excerpt = true)
+            }
             retained = it
         }
     }

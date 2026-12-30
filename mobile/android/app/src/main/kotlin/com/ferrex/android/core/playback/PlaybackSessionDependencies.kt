@@ -3,6 +3,8 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ferrexTransport
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.mapSuccess
+import com.ferrex.android.core.playback.cut.ExcerptSource
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.AuthRequestBinding
 import com.ferrex.android.core.api.ServerConfig
@@ -103,6 +105,43 @@ internal class PlaybackSessionDependencies(
                 RouteRestoreBinding.current(login, grant) == binding)
         }
         return StoryConnection(url.trimEnd('/'), route.targetMediaId, ::current) { pinnedClient(url, ::current) }
+    }
+
+    /** Whether whoever is signed in now still is later on, also while their server cannot be reached. */
+    fun login(): () -> Boolean {
+        val session = sessions.value
+        return {
+            !closed && session != null && sessions.value?.let { it.serverUrl == session.serverUrl && it.user.id == session.user.id &&
+                it.loginGeneration == session.loginGeneration } == true
+        }
+    }
+
+    /** The file that was just watched here, for the same login and content grant, and for a moment only.
+     * No reporter goes with it: neither progress, a viewing nor a queue ever hears of it. */
+    fun excerpt(route: PlaybackRouteContract): ExcerptSource? {
+        val session = sessions.value?.takeIf { it.online } ?: return null
+        val authority = authorities.value
+        val binding = RouteRestoreBinding.current(session, authority) ?: return null
+        val library = ordinaryPlaybackTarget(route)?.libraryId ?: return null
+        if (closed || library !in binding.permittedLibraries) return null
+        val config = runCatching { ServerConfig().apply { setUrl(ServerConfig.transportUrl(binding.identity.serverUrl)) } }.getOrNull() ?: return null
+        fun current(): Boolean {
+            val login = sessions.value?.takeIf { it.online } ?: return false
+            val grant = authorities.value
+            return !closed && (login === session && grant === authority || RouteRestoreBinding.current(login, grant) == binding)
+        }
+        fun client() = pinnedClient(config.requireUrl(), ::current)?.newBuilder()?.retryOnConnectionFailure(true)
+        return ExcerptSource(
+            current = ::current,
+            calls = { request -> client()?.callTimeout(10, TimeUnit.SECONDS)?.build()?.newCall(request.toHttp(config.requireUrl().toHttpUrl())) },
+            open = { positionMs ->
+                val asked = client()?.build()
+                if (asked == null) ApiResult.HttpError(403, "Playback session is no longer authorized")
+                else OkHttpPlaybackTicketTransport(asked, config, ioDispatcher = ioDispatcher).fetchTicket(route.targetMediaId).mapSuccess { ticket ->
+                    PreparedPlayback(route, PlaybackStreamUrlFactory(config).streamUrl(route.targetMediaId, ticket), positionMs,
+                        ticket.expiresInSeconds, playbackDefaults = ticket.playbackDefaults)
+                }
+            })
     }
 
     private fun pinnedClient(server: String, current: () -> Boolean, dispatched: AtomicBoolean? = null): OkHttpClient? {

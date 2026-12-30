@@ -147,10 +147,11 @@ class FerrexPlaybackService : MediaLibraryService() {
         override fun onMediaButtonEvent(
             session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent,
         ): Boolean {
-            val story = host?.activeStory ?: return false
-            if (intent.action != Intent.ACTION_MEDIA_BUTTON) return false
+            val owner = host ?: return false
+            val story = owner.activeStory
+            if (story == null && owner.cut.replay == null || intent.action != Intent.ACTION_MEDIA_BUTTON) return false
             val key = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
-            return story.mediaKey(key)
+            return story?.mediaKey(key) ?: owner.cut.mediaKey(key)
         }
 
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
@@ -363,6 +364,7 @@ class FerrexPlaybackService : MediaLibraryService() {
             owner.notificationPlayer === expected && owner.controlGeneration == generation && owner.launchId == launch
         if (!current()) return false
         owner.activeStory?.let { return it.mediaControl(control) }
+        owner.cut.mediaControl(control)?.let { return it }
         if (owner.remoteControlSelected) {
             if (control == PlaybackControl.Next) {
                 if (displayedNext == null || owner.captureRemoteNext(generation) != displayedNext) return false
@@ -617,7 +619,8 @@ class FerrexPlaybackService : MediaLibraryService() {
             music?.let { -it.generation } ?: owner.controlGeneration, owner.launchId,
             metadata?.title?.toString(), metadata?.subtitle?.toString(),
             selected?.playWhenReady == true, selected?.currentMediaItem != null, ongoing(owner.player) || ongoing(selected),
-            music != null || owner.activeRoute != null || owner.presentationVisit != null,
+            // Pictures of what has ended need no service. The device may sleep over them.
+            music != null || owner.activeRoute != null || owner.presentationVisit != null && !owner.cut.resting,
             delegated?.let(::commands) ?: Player.Commands.EMPTY,
             music == null && owner.remoteControlSelected,
             if (music == null) owner.captureRemoteNext(owner.controlGeneration) else null, activeArtwork(),

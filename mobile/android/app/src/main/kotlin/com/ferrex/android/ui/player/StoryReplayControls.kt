@@ -33,7 +33,7 @@ import kotlinx.coroutines.delay
 private const val IDLE_MS = 3_000L
 
 @Composable
-private fun touchExploration(): Boolean {
+internal fun touchExploration(): Boolean {
     val manager = LocalContext.current.getSystemService(AccessibilityManager::class.java)
     var active by remember(manager) { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
     DisposableEffect(manager) {

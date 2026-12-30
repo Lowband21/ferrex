@@ -348,6 +348,12 @@ internal class AndroidOrdinaryPlaybackRoot(
             complete((it as? OrdinaryLaunchResult.Unavailable)?.queueMessage)
         }
 
+    /** Goes on from the pause after a title. Its player is gone, but it was started from the same screen. */
+    fun requestAfterCut(route: PlaybackRouteContract, current: () -> Boolean, installed: (PlaybackRouteContract) -> Unit = {},
+        complete: (String?) -> Unit): Boolean =
+        request(route, caller = callerSurface, frame = callerFrame, callerLibraryId = callerLibraryId, callerCurrent = current,
+            completeWhenStale = true, installed = installed) { complete((it as? OrdinaryLaunchResult.Unavailable)?.message) }
+
     /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
                 startPaused: Boolean = false, frame: String? = null, callerLibraryId: String? = null,

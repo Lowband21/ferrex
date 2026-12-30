@@ -426,7 +426,7 @@ internal class OrdinaryPlaybackOwner(
                 session.queueEofConsumed = true
                 session.canonicalEofContinuationPending = false
                 if (end != null && host.launchId == end.launch && host.nativeGeneration == end.generation && host.activeRoute == end.route)
-                    host.finish(launch, authorized = false, priorityStop = true)
+                    host.finish(launch, authorized = false, priorityStop = true, rest = true)
             }
         }
     }

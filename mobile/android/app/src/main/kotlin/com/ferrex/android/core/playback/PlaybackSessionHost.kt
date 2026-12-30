@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 
+import com.ferrex.android.core.playback.cut.ExcerptSource
+import com.ferrex.android.core.playback.cut.PlaybackCut
 import com.ferrex.android.ui.player.PlaybackReturnSurface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +97,33 @@ internal class PlaybackSessionHost(
         session.storyEntry = StoryEntry(route.initialStartPositionMs, localMutationSequence)
     }
     internal val activeStory get() = storyScreen?.takeIf { !remoteSelected && it.owns(screenPlayer) }
+
+    /** The pause where a title of this visit has ended, and the way back to it. */
+    internal val cut = PlaybackCut(this, ownerScope, clock)
+    /** Reads what was just watched once more, without a writer. */
+    internal var excerpts: (PlaybackRouteContract) -> ExcerptSource? = { null }
+    /** Tells later whether the viewer of this moment is still the one who is signed in. */
+    internal var login: () -> (() -> Boolean) = { { true } }
+    /** A player for a few seconds beside the one here. */
+    internal var makeExcerptPlayer: () -> SessionPlayer = makePlayer
+    /** An ordinary start from the pause after a title, whose own player is gone. */
+    internal var startAfterCut: (PlaybackRouteContract, () -> Boolean, (String?) -> Unit) -> Boolean = { _, _, _ -> false }
+
+    /** Asks how to show a little of [route] again, within what the viewer allows on this connection. */
+    internal fun filmAgain(route: PlaybackRouteContract, source: ExcerptSource, tracks: PlaybackTrackPreferences?): FilmOpening? =
+        openFilm(route, lastFilm?.second)?.also { film ->
+            film.calls = source.calls
+            film.tracks = { tracks }
+            film.allow(allowed.value)
+        }
+
+    /** The viewer leaves the pause after a title. Its player is gone, so only the visit is left to end. */
+    internal fun leaveCut(): Boolean {
+        if (live != null || !cut.resting) return false
+        cut.ending?.let { over -> over.about.returnTarget?.let { requestQueueReturn(over.route, it) } }
+        finish(launchId)
+        return true
+    }
     internal var sharedPlayback: () -> Boolean = { false }
     internal var sharedObservation: () -> Boolean = { false }
     internal var storyRoom: () -> StoryRoom? = { null }
@@ -153,6 +182,7 @@ internal class PlaybackSessionHost(
     fun visibilityChanged(visible: Boolean) {
         if (appVisible == visible) return
         appVisible = visible
+        cut.visible(visible)
         // UI/screen visibility does not own the prepared player or its bounded buffer.
         // Restore only after actual service loss, never merely after time in the background.
         live?.player?.visible(visible)
@@ -161,6 +191,7 @@ internal class PlaybackSessionHost(
         onPlaybackChanged()
     }
     fun authorityChanged() {
+        cut.authorityChanged()
         val route = activeRoute ?: return
         definiteAuthorityLoss(route)?.let { finish(authorized = false, reason = it) }
     }
@@ -185,7 +216,10 @@ internal class PlaybackSessionHost(
     internal val queue get() = queueBinding?.state ?: emptyQueue.asStateFlow()
     private val _queueReturnRequest = MutableStateFlow<QueueReturnRequest?>(null)
     internal val queueReturnRequest = _queueReturnRequest.asStateFlow()
-    internal fun queueProblem(message: String) { _controlProblem.value = message }
+    internal fun queueProblem(message: String) {
+        _controlProblem.value = message
+        cut.failed(message)
+    }
     internal fun requestQueueReturn(route: PlaybackRouteContract, target: QueueSeriesReturn) {
         _queueReturnRequest.value = QueueReturnRequest(route, launchId, target)
     }
@@ -448,7 +482,7 @@ internal class PlaybackSessionHost(
             allocated.also { allocated = null }
         } else null
         val transition = presentationTransition?.takeIf { context is ChannelExecutionContext && it.target == context.channel && it.current() }
-        val visit = (if (live != null) presentationVisit else transition?.visit) ?: PresentationVisit()
+        val visit = (if (live != null || cut.resting) presentationVisit else transition?.visit) ?: PresentationVisit()
         finish(priorityStop = true, reason = PlaybackEndReason.Replaced, flushChannel = context !is ChannelExecutionContext)
         retainedPausedRoute = null
         feedbackMemory = PlaybackFeedbackMemory(clock())
@@ -502,6 +536,7 @@ internal class PlaybackSessionHost(
         _state.value = PlaybackPlayerState.Loading()
         _audioWarning.value = null
         _note.value = null
+        cut.launched(id, route)
         // Every authority publication emits a change, a lapse included: no deadline is slept on (D6). A
         // current session's check stays pending until the next change, as the lease wait it replaces did.
         scope.launch {
@@ -562,6 +597,7 @@ internal class PlaybackSessionHost(
                 override fun changed() {
                     if (accepts(id)) {
                         clearRecoveredInterruption(player)
+                        cut.changed()
                         _updates.value += 1
                         player.media3?.let { _engine.value = PlaybackEngineSnapshot.capture(id, session.context, ++eventSequence, it, muted) }
                         onPlaybackChanged()
@@ -575,6 +611,7 @@ internal class PlaybackSessionHost(
                     if (accepts(id)) {
                         session.nativeEnd = null
                         partyEndedLaunch = null
+                        cut.resumed(id)
                         if (player.playing) (session.context as? ChannelExecutionContext)?.interruptedEnd = null
                     }
                     if (session.context is ChannelExecutionContext && accepts(id)) report(session)
@@ -608,6 +645,7 @@ internal class PlaybackSessionHost(
                         val reportEnd = !transferSuspended
                         if (reportEnd) session.terminalReported = true
                         onNativePlaybackEnded(end)
+                        if (reportEnd && accepts(id) && live === session) cut.ended(end)
                         // Preserve this actual terminal report even if sending
                         // the acknowledgement synchronously retires the owner.
                         if (reportEnd) dependencies.ended(end.positionMs, end.durationMs)
@@ -792,11 +830,14 @@ internal class PlaybackSessionHost(
     }
     fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false,
         reason: PlaybackEndReason = if (authorized) PlaybackEndReason.UserClosed else PlaybackEndReason.AuthorityLost,
-        keepPlace: Boolean = false, flushChannel: Boolean = true) {
+        keepPlace: Boolean = false, flushChannel: Boolean = true,
+        /** The title is over. A viewer who sees the pause after it keeps the visit until they leave. */
+        rest: Boolean = false) {
         if (!priorityStop && authorized && id == launchId) onOrdinarySourceSelection()
         val session = live?.takeIf { it.id == id }
         if (session == null) {
             if (id == launchId && live == null && reason != PlaybackEndReason.Replaced && !keepPlace && presentationVisit != null) {
+                cut.clear()
                 if (authorized && !cleared) beforeLocalMutation()
                 presentationTransition = null
                 presentationVisit = null
@@ -816,7 +857,8 @@ internal class PlaybackSessionHost(
             return
         }
         val transition = presentationTransition?.takeIf { it.outgoing === session.context && it.current() }
-        val preserveVisit = keepPlace || reason == PlaybackEndReason.Replaced || (!authorized && reason == PlaybackEndReason.AuthorityLost && transition != null)
+        val rests = rest && cut.outlives(session.id)
+        val preserveVisit = keepPlace || rests || reason == PlaybackEndReason.Replaced || (!authorized && reason == PlaybackEndReason.AuthorityLost && transition != null)
         if (!preserveVisit) { presentationTransition = null; presentationVisit = null; pauseOnPrepare = null }
         PlaybackDiagnosticLog.info("PlaybackSession", "session_end reason=${reason.code} launch=${session.id} positionMs=${session.player?.positionMs ?: 0}")
         if (keepPlace) savePlace(session) else { retainedPausedRoute = null; onPlaceChanged(null, 0, true, reason) }
@@ -845,6 +887,9 @@ internal class PlaybackSessionHost(
             session.terminalReported = true
             session.dependencies.flush(position, duration)
         }
+        cut.finished(session.id, outlived = rests, replaced = reason == PlaybackEndReason.Replaced, kept = keepPlace)
+        // Only now nothing is left that needs the service.
+        if (rests) onPlaybackChanged()
     }
 
     fun currentEngineSnapshot(): PlaybackEngineSnapshot? = engine.value?.takeIf { accepts(it.launchId) }
@@ -1207,6 +1252,7 @@ internal class PlaybackSessionHost(
     /** Switching a control target neither starts nor stops the local engine. */
     fun selectRemote(binding: RemotePlaybackBinding): Boolean {
         if (cleared || !binding.isCurrent() || !requestService()) return false
+        cut.abandon()
         val old = remote
         remoteMonitor?.cancel()
         remoteSelected = true

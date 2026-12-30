@@ -15,6 +15,8 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
 
     val activeRoute get() = host.activeRoute
     internal val presentationVisit get() = host.presentationVisit.takeUnless { host.remoteControlSelected }
+    /** A title has ended and its player is gone, but the viewer is still where it was. */
+    internal val resting get() = host.cut.resting && !host.remoteControlSelected
     val returnSurface get() = host.returnSurface
     val launchId get() = host.launchId
     val state get() = host.state

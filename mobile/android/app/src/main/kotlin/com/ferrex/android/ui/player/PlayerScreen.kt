@@ -5,6 +5,7 @@ package com.ferrex.android.ui.player
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 
 import android.app.Activity
 import android.content.Context
@@ -135,6 +136,13 @@ import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.components.colors
 import com.ferrex.android.ui.components.statusTone
 import com.ferrex.android.ui.qa.FerrexQaTags
+import com.ferrex.android.ui.player.cut.CutChipButton
+import com.ferrex.android.ui.player.cut.CutLayer
+import com.ferrex.android.ui.player.cut.WatchForCut
+import com.ferrex.android.ui.player.cut.cutChip
+import com.ferrex.android.ui.player.cut.cutInsets
+import com.ferrex.android.ui.player.cut.cutSurface
+import com.ferrex.android.ui.player.cut.press
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.android.ui.theme.ModernBrowseTheme as T
@@ -150,6 +158,9 @@ private const val SEEK_BACK_MS = 10_000L
 private const val SEEK_FORWARD_MS = 30_000L
 private const val TV_AUTO_HIDE_MS = 5_000L
 private const val PHONE_AUTO_HIDE_MS = 3_000
+
+/** So far into an episode, one step back leads out of it. */
+private const val CUT_LEFT_MS = 3_000L
 
 private enum class AspectRatioMode(
     val label: String,
@@ -371,6 +382,7 @@ fun PlayerScreen(
         if (session.launchId == launchId && session.host.returnFromSeriesQueue()) return
         session.exitToCaller(launchId, onBack)
     }
+    val cut = session.host.cut
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val orientationStore = remember(context, chrome) {
@@ -402,12 +414,12 @@ fun PlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         when (val state = playerState) {
-            PlaybackPlayerState.Idle -> if (!videoOnly && session.activeRoute == null) {
+            PlaybackPlayerState.Idle -> if (!videoOnly && session.activeRoute == null && !cut.covers) {
                 // An accepted next item is resolving its route. Retain only this UI visit,
                 // orientation and exit action; no outgoing ticket/player is kept executable.
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             }
-            is PlaybackPlayerState.Loading -> if (!videoOnly && recovery == null) PlaybackStatus(
+            is PlaybackPlayerState.Loading -> if (!videoOnly && recovery == null && !cut.covers) PlaybackStatus(
                 feedback = feedback.takeUnless { it.kind == PlaybackFeedbackKind.None }
                     ?: PlaybackFeedback(PlaybackFeedbackKind.Preparing, "Preparing playback", spinner = true),
                 chrome = chrome, fullScreen = true, onBack = ::exitPlayback,
@@ -433,7 +445,7 @@ fun PlayerScreen(
                 localDevices = localDevices,
                 placeReturn = placeReturn,
             )
-            is PlaybackPlayerState.Error -> if (!videoOnly && recovery == null) PlaybackErrorPanel(
+            is PlaybackPlayerState.Error -> if (!videoOnly && recovery == null && !cut.covers) PlaybackErrorPanel(
                 failure = state.failure,
                 actions = state.actions,
                 chrome = chrome,
@@ -444,7 +456,7 @@ fun PlayerScreen(
 
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
-            is PlaybackPlayerState.SessionInvalidated -> if (!videoOnly) PlaybackErrorPanel(
+            is PlaybackPlayerState.SessionInvalidated -> if (!videoOnly && !cut.covers) PlaybackErrorPanel(
                 failure = state.failure.copy(message = "Playback authorization could not be recovered. Sign in again to continue."),
                 actions = PlaybackRecoveryActions.sessionInvalidated(),
                 chrome = chrome,
@@ -464,9 +476,13 @@ fun PlayerScreen(
                 onSignOut = onSignOut.takeIf { account && error?.actions?.signOut == true },
                 onDiagnostics = onOpenDiagnostics?.takeIf { error?.actions?.diagnostics == true }
                     ?.let { action -> { attachedAction(action) } })
-        } else if (!videoOnly && playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None) {
+        } else if (!videoOnly && playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None && !cut.covers) {
             PlaybackStatus(feedback, chrome, onBack = ::exitPlayback, onRetry = { session.retry(launchId) }, onSignOut = onSignOut)
         }
+        // Above whatever the player is at: the next episode can still be opening, stand still, or not be there at all.
+        if (!videoOnly && cut.covers) CutLayer(cut, chrome == PlayerChrome.Tv,
+            leave = { if (cut.ending?.about?.returnTarget == null || !session.host.leaveCut()) exitPlayback() },
+            surfaceHeld = playerState is PlaybackPlayerState.Ready, insets = cutInsets(chrome == PlayerChrome.Tv))
     }
 }
 
@@ -971,6 +987,9 @@ private fun PlayerContent(
 ) {
     val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
     val videoOnly = picture?.videoOnly == true
+    val cut = session.host.cut
+    // Nothing of the player's own over the picture, and no way to press it.
+    val bare = videoOnly || cut.covers
     val queue by session.queue.collectAsState()
     val channelStatus by session.host.channelStatus.collectAsState()
     val portraitPhone = chrome == PlayerChrome.Phone &&
@@ -988,8 +1007,9 @@ private fun PlayerContent(
     val film = filmView(session, controlsVisible || filmPanel != null)
     val note by session.note.collectAsState()
     LaunchedEffect(hasNowPlaying) { if (!hasNowPlaying) localNowPlayingOpen = false }
-    LaunchedEffect(videoOnly) {
-        if (videoOnly) {
+    LaunchedEffect(controlsVisible) { if (controlsVisible) cut.loud() }
+    LaunchedEffect(bare) {
+        if (bare) {
             queueOpen = false
             localNowPlayingOpen = false
             filmPanel = null
@@ -1038,10 +1058,17 @@ private fun PlayerContent(
         }
     }
 
+    var surface by remember { mutableStateOf<PlayerView?>(null) }
+    WatchForCut(session.host, session.launchId, attachment, pinned = videoOnly) { surface }
+    val stopHere: ((Boolean) -> Unit)? = if (!bare && cut.canStopHere) cut::stopHere else null
+
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = { ctx ->
                 (if (chrome == PlayerChrome.Phone) PhonePlayerView(ctx) else PlayerView(ctx)).apply {
+                    surface = this
+                    // Android 14 shows a picture in its old shape after its place has changed.
+                    setEnableComposeSurfaceSyncWorkaround(true)
                     setBackgroundColor(android.graphics.Color.BLACK)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     useController = chrome == PlayerChrome.Phone
@@ -1066,10 +1093,14 @@ private fun PlayerContent(
                     }
                 } else picture?.unbind(view)
                 if (chrome == PlayerChrome.Phone) phoneBuffering.bind(view, exoPlayer,
-                    !videoOnly && feedback.kind in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem) && feedback.spinner)
+                    !bare && feedback.kind in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem) && feedback.spinner)
                 else view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                view.useController = chrome == PlayerChrome.Phone && !videoOnly
-                view.resizeMode = if (portraitPhone || videoOnly) AspectRatioFrameLayout.RESIZE_MODE_FIT else aspectRatioMode.resizeMode
+                // What comes out of a cut comes without controls. They wait for a tap.
+                view.controllerAutoShow = !cut.quiet
+                // Beside another picture this is one as well, and no sentence hangs in the middle of it.
+                view.subtitleView?.visibility = if (cut.covers) android.view.View.INVISIBLE else android.view.View.VISIBLE
+                view.useController = chrome == PlayerChrome.Phone && !bare
+                view.resizeMode = if (portraitPhone || bare) AspectRatioFrameLayout.RESIZE_MODE_FIT else aspectRatioMode.resizeMode
                 // Setting it starts it over.
                 val hideAfterMs = if (filmPanel == FilmPanel.Quality) 0 else PHONE_AUTO_HIDE_MS
                 if (view.controllerShowTimeoutMs != hideAfterMs) view.controllerShowTimeoutMs = hideAfterMs
@@ -1103,12 +1134,13 @@ private fun PlayerContent(
                 phoneBuffering.unbind(view)
                 outputDiagnostics.unbind(view)
                 view.player = null
+                if (surface === view) surface = null
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().cutSurface(cut, cutInsets(chrome == PlayerChrome.Tv)),
         )
 
         if (chrome == PlayerChrome.Tv) {
-            TvPlayerOverlay(
+            if (!cut.covers) TvPlayerOverlay(
                 session = session,
                 attached = { attachment?.let(session::attached) == true },
                 player = exoPlayer,
@@ -1121,24 +1153,37 @@ private fun PlayerContent(
                 onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                 note = note,
                 modifier = Modifier.fillMaxSize(),
+                cut = cut,
             )
-        } else if (!videoOnly) {
+        } else if (!bare) {
             val safe = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            // What the player itself has to say is at the top as well, and matters more.
+            val told = feedback.text.isNotBlank() || controlProblem != null || audioTrackWarning != null
+            val chip = cutChip(cut, session.host, exoPlayer, controlsVisible)
+                .takeIf { filmPanel == null && !queueOpen && !localNowPlayingOpen && story?.open != true && attached && !told }
             val overBar = Modifier.padding(bottom = with(LocalDensity.current) { barHeight.toDp() })
                 .windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal))
+            val storyCard = story.takeIf { controlsVisible && filmPanel == null && note == null && !queueOpen && !localNowPlayingOpen }
+            // At the top, where neither captions nor the bar with the time ever are. A phone on its side has room for it
+            // beside everything else, and one that is held upright below each other.
+            if (chip != null && !portraitPhone) CutChipButton(chip, cut, Modifier.align(Alignment.TopEnd).windowInsetsPadding(safe).padding(12.dp)) {
+                if (attachment?.let(session::attached) == true) cut.press(chip)
+            }
             if (placeReturn != null && (controlsVisible || placeReturn.ticket.pending) && filmPanel == null && !queueOpen &&
                 !localNowPlayingOpen && story?.open != true && attached) {
                 Column(Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(8.dp)) {
                     StoryReturnButton(placeReturn, tv = false)
                     FilmNote(note, controlsVisible)
                 }
+            } else if (chip != null && portraitPhone) {
+                Column(Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CutChipButton(chip, cut) { if (attachment?.let(session::attached) == true) cut.press(chip) }
+                    FilmNote(note, controlsVisible)
+                    storyCard?.let { StoryPauseCard(it, tv = false) }
+                }
             } else {
                 FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(top = 8.dp, start = 8.dp))
-                if (story != null && controlsVisible && filmPanel == null && note == null &&
-                    !queueOpen && !localNowPlayingOpen) {
-                    StoryPauseCard(story, tv = false, Modifier.align(Alignment.TopStart)
-                        .windowInsetsPadding(safe).padding(8.dp))
-                }
+                storyCard?.let { StoryPauseCard(it, tv = false, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(8.dp)) }
             }
             when (filmPanel) {
                 FilmPanel.Quality -> film?.scale?.let { scale ->
@@ -1155,9 +1200,9 @@ private fun PlayerContent(
             }
         }
 
-        if (story?.open == true) StoryPanel(story, chrome == PlayerChrome.Tv, exoPlayer)
+        if (story?.open == true && !cut.covers) StoryPanel(story, chrome == PlayerChrome.Tv, exoPlayer)
 
-        if (!videoOnly && localNowPlayingOpen && hasNowPlaying) {
+        if (!bare && localNowPlayingOpen && hasNowPlaying) {
             LocalNowPlayingSheet(
                 player = exoPlayer,
                 queue = queue,
@@ -1175,7 +1220,7 @@ private fun PlayerContent(
             )
         }
         val route = session.host.activeRoute
-        if (route != null && attached && !videoOnly && !tvDialogVisible && !queueOpen && !localNowPlayingOpen &&
+        if (route != null && attached && !bare && !tvDialogVisible && !queueOpen && !localNowPlayingOpen &&
             channel == null && story?.open != true && filmPanel == null && !session.host.remoteControlSelected) {
             val markers = session.host.episodeSequence(route)?.markers.orEmpty()
             if (markers.size in 1..64) {
@@ -1210,12 +1255,13 @@ private fun PlayerContent(
                 }
             }
         }
-        if (!videoOnly && queueOpen) queue?.let { currentQueue ->
+        if (!bare && queueOpen) queue?.let { currentQueue ->
             PlaybackQueueSheet(currentQueue, chrome == PlayerChrome.Tv,
                 onDismiss = { queueOpen = false },
                 onJump = { key -> if (session.queueJump(key, exoPlayer)) queueOpen = false },
                 onPage = { session.queueWindow(it) }, artwork = session.host.queueBinding?.artwork(),
                 channelStatus = channelStatus,
+                stopsHere = cut.stopsHere, onStopHere = stopHere,
                 onAdvance = channelStatus?.lineupAction?.takeIf {
                     session.host.queueBinding?.admitsChannelAction(it.key) == true
                 }?.let { captured ->
@@ -1226,7 +1272,7 @@ private fun PlayerContent(
                 })
         }
 
-        if (!videoOnly) (controlProblem ?: audioTrackWarning)?.let { warning ->
+        if (!bare) (controlProblem ?: audioTrackWarning)?.let { warning ->
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1280,11 +1326,12 @@ internal fun TvPlayerOverlay(
     onOpenQueue: () -> Unit = {},
     story: com.ferrex.android.core.playback.StorySession? = null,
     placeReturn: StoryReturnAction? = null,
+    cut: com.ferrex.android.core.playback.cut.PlaybackCut? = null,
 ) {
     var overlayState by remember(player) {
         mutableStateOf(
             TvPlaybackOverlayUiState(
-                controlsVisible = true,
+                controlsVisible = cut?.quiet != true,
                 picker = null,
                 isPlaying = player.playWhenReady,
             ),
@@ -1307,6 +1354,12 @@ internal fun TvPlayerOverlay(
             overlayState.picker == null && !tvDialogVisible && attached()
     }
     val returnEnabled = returnAction?.ticket?.pending == false
+    // Above the controls, and there without them for a moment.
+    val chipFocus = remember(player) { FocusRequester() }
+    var chipFocused by remember(player) { mutableStateOf(false) }
+    var focusWithin by remember(player) { mutableStateOf(false) }
+    val chip = cut?.let { cutChip(it, session.host, player, overlayState.controlsVisible, chipFocused) }
+        ?.takeIf { overlayState.picker == null && !tvDialogVisible && attached() }
     // Focus moves to Play/Pause during the OK press that shows the controls.
     // Consume the rest of that press so the newly focused button stays idle.
     val consumedActivationKey = remember(player) { arrayOfNulls<Key>(1) }
@@ -1368,7 +1421,7 @@ internal fun TvPlayerOverlay(
 
     LaunchedEffect(overlayState.controlsVisible, overlayState.picker, returnEnabled) {
         if (!returnEnabled) returningFocused = false
-        if (overlayState.picker == null && !returningFocused) {
+        if (overlayState.picker == null && !returningFocused && !chipFocused) {
             if (overlayState.controlsVisible) {
                 runCatching { safeControlFocusRequester.requestFocus() }
             } else {
@@ -1377,10 +1430,22 @@ internal fun TvPlayerOverlay(
         }
     }
 
-    LaunchedEffect(overlayState.controlsVisible, overlayState.isPlaying, overlayState.picker, interactionTick, tvDialogVisible, returningFocused) {
-        if (!tvDialogVisible && !returningFocused && overlayState.controlsVisible && overlayState.isPlaying && overlayState.picker == null) {
+    // It can come while somebody is on another button, and go while they are on it.
+    LaunchedEffect(chip == null) {
+        if (chip != null) return@LaunchedEffect
+        chipFocused = false
+        withFrameNanos { }
+        if (!focusWithin && overlayState.picker == null && !tvDialogVisible)
+            runCatching { (if (overlayState.controlsVisible) safeControlFocusRequester else rootFocusRequester).requestFocus() }
+    }
+
+    LaunchedEffect(overlayState.controlsVisible, overlayState.isPlaying, overlayState.picker, interactionTick, tvDialogVisible, returningFocused, chipFocused) {
+        if (!tvDialogVisible && !returningFocused && (overlayState.controlsVisible || chipFocused) && overlayState.isPlaying && overlayState.picker == null) {
             delay(TV_AUTO_HIDE_MS)
-            dispatch(TvPlaybackOverlayEvent.AutoHideTimeout)
+            // Both go at once, and the focus is on the film again.
+            if (chipFocused) runCatching { rootFocusRequester.requestFocus() }
+            chipFocused = false
+            if (overlayState.controlsVisible) dispatch(TvPlaybackOverlayEvent.AutoHideTimeout)
         }
     }
 
@@ -1425,12 +1490,21 @@ internal fun TvPlayerOverlay(
         modifier = modifier
             .fillMaxSize()
             .focusRequester(rootFocusRequester)
+            .onFocusChanged { focusWithin = it.hasFocus }
             .onPreviewKeyEvent { event ->
-                if (returnEnabled && event.key == Key.DirectionUp && event.type == KeyEventType.KeyDown) {
-                    returnFocus.requestFocus()
+                // First what is right above the controls, then what is at the top of the screen.
+                if (event.key == Key.DirectionUp && event.type == KeyEventType.KeyDown &&
+                    (chip != null && !chipFocused && !returningFocused || returnEnabled)) {
+                    if (chip != null && !chipFocused && !returningFocused) chipFocus.requestFocus() else returnFocus.requestFocus()
                     return@onPreviewKeyEvent true
                 }
-                if (returnEnabled && returningFocused && event.key != Key.Back) {
+                // Back past the beginning of an episode is the end of the last one. Further in, Left winds back as ever.
+                if (event.key == Key.DirectionLeft && event.type == KeyEventType.KeyDown && !overlayState.controlsVisible && overlayState.picker == null &&
+                    cut?.canGoBack == true && attached() && event.nativeKeyEvent.repeatCount == 0 && pendingSeek == null && player.currentPosition < CUT_LEFT_MS) {
+                    if (cut.goBack()) return@onPreviewKeyEvent true
+                }
+                if ((returnEnabled && returningFocused || chip != null && chipFocused) && event.key != Key.Back) {
+                    if (event.type == KeyEventType.KeyDown) interactionTick += 1
                     if (event.key == Key.DirectionDown && event.type == KeyEventType.KeyDown) {
                         if (overlayState.controlsVisible) safeControlFocusRequester.requestFocus()
                         else {
@@ -1441,7 +1515,7 @@ internal fun TvPlayerOverlay(
                     }
                     return@onPreviewKeyEvent false
                 }
-                if (event.key == Key.Back && (overlayState.controlsVisible || backIsDown[0])) {
+                if (event.key == Key.Back && (overlayState.controlsVisible || chipFocused || backIsDown[0])) {
                     // Compose would spend the first press on taking the focus out of the controls, or of a list over them.
                     val pressed = event.type == KeyEventType.KeyDown
                     if (!pressed && backIsDown[0]) dispatch(TvPlaybackOverlayEvent.Back)
@@ -1654,6 +1728,10 @@ internal fun TvPlayerOverlay(
             StoryPauseCard(story, tv = true, Modifier.align(Alignment.TopEnd).padding(end = 40.dp, top = 24.dp))
         }
         FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).padding(start = 40.dp, top = 28.dp))
+        if (chip != null) CutChipButton(chip, cut, Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 116.dp)
+            // Also right after somebody has touched the screen, like the way back to a place above.
+            .focusRequester(chipFocus).focusProperties { canFocus = true }.onFocusChanged { chipFocused = it.isFocused }
+            .tvRemoteActivation(true) { if (attached()) cut.press(chip) }) { if (attached()) cut.press(chip) }
 
         overlayState.picker?.takeIf { filmPanel == null }?.let { picker ->
             TrackSelectionPanel(

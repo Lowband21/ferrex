@@ -100,6 +100,42 @@ class PlaybackSessionDispatchTest {
         assertEquals(0, committed)
     }
 
+    /** What is seen once more is read, and nothing else: no place, no viewing, and not for another login. */
+    @Test fun aMomentIsReadAgainForTheSameLoginAndToldToNobody() = kotlinx.coroutines.runBlocking {
+        val owner = dependencies(this, Dispatchers.IO)
+        val viewer = owner.login()
+        val excerpt = requireNotNull(owner.excerpt(route))
+        server.enqueue(ticketResponse())
+        val prepared = (excerpt.open(1_234_000) as ApiResult.Success).data
+        assertEquals(1_234_000L, prepared.startPositionMs)
+        assertTrue(prepared.streamUrl.endsWith("/api/v1/stream/$fileId?access_token=ticket"))
+        assertNull(prepared.episodeSequence)
+        val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("GET /api/v1/stream/$fileId/ticket", "${request.method} ${request.path}")
+        assertEquals("Bearer old", request.getHeader("Authorization"))
+        assertEquals(1, server.requestCount)
+        assertEquals(0, committed)
+
+        // Another grant for the same login: this one is over, and whoever still sits there can ask for the next.
+        authorities.value = authorities.value.copy(epoch = authorities.value.epoch + 1)
+        assertFalse(excerpt.current())
+        assertTrue(viewer())
+        assertTrue(excerpt.open(0) !is ApiResult.Success)
+        val fresh = requireNotNull(owner.excerpt(route))
+        login(other.url("/").toString(), "new", "next")
+        assertFalse(fresh.current())
+        assertFalse(viewer())
+        assertNull(fresh.calls(FilmPlaybackHandle(fileId).request(FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u), FilmLanguages(null, null, null), 0u)))
+        assertTrue(fresh.open(0) !is ApiResult.Success)
+        assertEquals(1, server.requestCount)
+        assertEquals(0, other.requestCount)
+        val next = owner.login()
+        assertTrue(next())
+        owner.close()
+        assertFalse(next())
+        assertNull(owner.excerpt(route))
+    }
+
     @Test fun aFilmIsAskedForWithTheLoginThatPlaybackWasAdmittedWith() = runTest {
         val bound = dependencies(this, StandardTestDispatcher(testScheduler)).bind(route)!!
         val request = FilmPlaybackHandle(fileId).request(FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u), FilmLanguages(null, null, null), 0u)

@@ -121,9 +121,14 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     /** Send one key without advancing the clock past an in-flight transition. */
     fun pressOnce(code: Int) {
+        key(KeyEvent.ACTION_DOWN, code)
+        key(KeyEvent.ACTION_UP, code)
+    }
+
+    /** Half a press, for what happens under the finger before the other half. [repeat]: it is held, and says so again. */
+    fun key(action: Int, code: Int, repeat: Int = 0) {
         val target: android.view.Window.Callback = dialog() ?: activity.get()
-        target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        target.dispatchKeyEvent(KeyEvent(0, 0, action, code, repeat))
     }
 
     /** A remote holds its activation key, then releases over the same card. */

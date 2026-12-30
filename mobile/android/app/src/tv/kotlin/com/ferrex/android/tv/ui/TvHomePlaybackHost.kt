@@ -41,7 +41,7 @@ internal fun TvHomePlaybackHost(
     placeReturn: com.ferrex.android.ui.player.StoryReturnAction? = null,
 ): Boolean {
     if (
-        playbackContract == null || playbackSession == null ||
+        playbackSession == null || playbackContract == null && !playbackSession.resting ||
         playbackTicketTransport == null ||
         playbackStreamUrlFactory == null ||
         streamingHttpClient == null

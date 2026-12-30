@@ -248,6 +248,7 @@ internal fun TvHomeScreen(
     val indexCacheCurrent = indexBinding?.matchesCache(repositoryState?.scope) == true
     var browseSelections by rememberSaveable(routePersistenceScope, indexAuthority.epoch) { mutableStateOf(hashMapOf<String, String>()) }
     val activePlaybackContract = playbackSession?.activeRoute
+    val playerVisible = activePlaybackContract != null || playbackSession?.resting == true
     val playbackLaunchId = playbackSession?.launchId
     val restoredPlayerPlace = ordinaryPlayback?.restored?.collectAsState()?.value
     val restoringPlayerPlace = ordinaryPlayback?.restoringPlace?.collectAsState()?.value
@@ -321,9 +322,9 @@ internal fun TvHomeScreen(
 
     val browseTab = selectedTab
     val activeBrowseLibrary = if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
-    val gridVisible = childScreen is TvHomeChild.Grid && activePlaybackContract == null && collectionState.inspection == null
+    val gridVisible = childScreen is TvHomeChild.Grid && !playerVisible && collectionState.inspection == null
     val discovering = (childScreen == null || childScreen == TvHomeChild.Search) &&
-        activePlaybackContract == null && collectionState.inspection == null
+        !playerVisible && collectionState.inspection == null
     val catalogs = if ((gridVisible || discovering || childScreen == TvHomeChild.Collections) && state.online) com.ferrex.android.ui.home.rememberPersonalLibraries(
         indexBinding, libraryIndexTransport, collectionSaveController,
     ) { com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope) } else null
@@ -681,13 +682,13 @@ internal fun TvHomeScreen(
     // D11: the global watch record of the movie or episode on top, so Rust offers Undo last on TV.
     val detailManualWatch = com.ferrex.android.ui.detail.rememberPhoneDetailGlobalWatch(watchRepository?.globalWatch,
         com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult), watchDetailVisit,
-        detailScreen != null && activePlaybackContract == null) { detailWatchCurrent(detailResult) }
+        detailScreen != null && !playerVisible) { detailWatchCurrent(detailResult) }
     // Follow waits behind a series' `⋯`, as on the phone and the desktop. Its reads belong to the page and
     // the loaded series, so moving along the season tabs repeats none.
     val followFrame = (childScreen as? TvHomeChild.Detail)?.frame
     val followDetail = remember(followFrame, (detailResult as? DetailLoadResult.Series)?.detail) { detailResult }
     val detailFollow = com.ferrex.android.ui.detail.rememberPhoneDetailFollow(channelFeature?.feature, followDetail, followFrame ?: 0uL,
-        followFrame != null && activePlaybackContract == null, detailConnectionUi.networkActionsEnabled,
+        followFrame != null && !playerVisible, detailConnectionUi.networkActionsEnabled,
         showChannels = { nav.selectDestination(NavDestination.CHANNELS) }) {
             (childScreen as? TvHomeChild.Detail)?.frame == followFrame && watchReadAuthorityCurrent()
         }
@@ -889,10 +890,10 @@ internal fun TvHomeScreen(
     // channel start) opens the layer over the frame on top, and a player that ended ends the layer it
     // was installed under, read when it ended; Rust drops the end of a layer no longer open (I2).
     var queueReturnOrigin by remember(playbackSession) { mutableStateOf<com.ferrex.android.ui.player.QueueReturnOrigin?>(null) }
-    LaunchedEffect(playbackSession?.launchId, nav.installedLayer, activePlaybackContract) {
+    LaunchedEffect(playbackSession?.launchId, nav.installedLayer, playerVisible) {
         val layer = nav.installedLayer
         val launch = playbackSession?.launchId
-        if (activePlaybackContract != null && launch != null && layer != null && queueReturnOrigin?.launchId != launch) {
+        if (playerVisible && launch != null && layer != null && queueReturnOrigin?.launchId != launch) {
             queueReturnOrigin = com.ferrex.android.ui.player.QueueReturnOrigin(launch, nav.caller, layer)
             playbackSession?.host?.queueReturnOriginLaunch = launch
         }
@@ -904,10 +905,12 @@ internal fun TvHomeScreen(
         val host = playbackSession?.host ?: return@LaunchedEffect
         com.ferrex.android.ui.player.completeQueueReturn(nav,queueReturnOrigin,request,host)
     }
-    val endedLayer = if (activePlaybackContract == null && queueReturn == null) nav.installedLayer else null
-    LaunchedEffect(activePlaybackContract, playbackLaunchId, restoredPlayerPlace, restoringPlayerPlace, nav.restore, queueReturn) {
-        if (activePlaybackContract == null) endedLayer?.let(nav::installedPlaybackEnded)
-        else if (restoredPlayerPlace != null && restoredPlayerPlace.first == playbackLaunchId) {
+    val endedLayer = if (!playerVisible && queueReturn == null) nav.installedLayer else null
+    LaunchedEffect(activePlaybackContract, playerVisible, playbackLaunchId, restoredPlayerPlace, restoringPlayerPlace, nav.restore, queueReturn) {
+        // The layer of a title that has ended stays as long as somebody rests in it.
+        if (activePlaybackContract == null) {
+            if (playerVisible) nav.playbackInstalledHere() else endedLayer?.let(nav::installedPlaybackEnded)
+        } else if (restoredPlayerPlace != null && restoredPlayerPlace.first == playbackLaunchId) {
             if (nav.restorePlaybackCallerFrame(restoredPlayerPlace.second, activePlaybackContract) { tab, library ->
                     selectedTab = tab
                     if (tab == HomeLibraryTab.Movies) selectedMovieLibraryId = library else selectedSeriesLibraryId = library

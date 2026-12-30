@@ -11,7 +11,13 @@ internal fun completeQueueReturn(nav: com.ferrex.android.navigation.AndroidNavig
     if(host.launchId != request.launchId || host.activeRoute != null && host.activeRoute != request.route) {
         host.consumeQueueReturn(request);return false
     }
-    val captured=origin?.takeIf {it.launchId==request.launchId} ?: return false
+    val captured=origin?.takeIf {it.launchId==request.launchId}
+    if(captured==null) {
+        // The page that the title was started from can still be on its way, but only while the title is there. After
+        // that nobody can answer this any more, and the player's layer would never close over the page that is here.
+        if(host.activeRoute==null) host.consumeQueueReturn(request)
+        return false
+    }
     val target=request.target
     val applied=nav.returnToSeriesFrom(captured.caller,captured.layer,target.seriesId,target.seasonId,target.episodeId,target.libraryId)
     host.consumeQueueReturn(request)

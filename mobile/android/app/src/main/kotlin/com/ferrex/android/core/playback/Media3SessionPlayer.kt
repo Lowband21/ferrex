@@ -10,7 +10,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -81,9 +83,14 @@ internal interface SessionPlayer {
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : SessionPlayer {
+internal class Media3SessionPlayer(
+    context: Context,
+    streaming: OkHttpClient,
+    /** Only a few seconds, beside a player that keeps its own buffer. It starts early and loads no more than that. */
+    excerpt: Boolean = false,
+) : SessionPlayer {
     private val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
-    private val renderers = FerrexRenderersFactory(context)
+    private val renderers = FerrexRenderersFactory(context, beside = excerpt)
     private val selector = FerrexTrackSelector(context, outputChanged = renderers::outputChanged)
     private var preparedMediaId: String? = null
     private var playbackDefaults: PlaybackDefaults? = null
@@ -174,14 +181,15 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val largeHeap = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
         val memory = activityManager.let { if (tv && largeHeap) it.largeMemoryClass else it.memoryClass }
         val ramBytes = android.app.ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo).totalMem
-        val bufferBytes = playbackBufferBytes(tv, memory, ramBytes)
+        val bufferBytes = playbackBufferBytes(tv, memory, ramBytes).let { if (excerpt) minOf(it, EXCERPT_BYTES) else it }
         // TVs hold 50 s of lower-bitrate media; the byte target still binds first for 4K.
-        val minBufferMs = if (tv) 50_000 else 30_000
+        val minBufferMs = if (excerpt) EXCERPT_BUFFER_MS else if (tv) 50_000 else 30_000
         PlaybackDiagnosticLog.info("Media3Playback", "buffer targetBytes=$bufferBytes minBufferMs=$minBufferMs memoryClassMb=$memory ramMb=${ramBytes shr 20} tv=$tv")
-        val startBufferMs = 2_500
-        val rebufferMs = 8_000
+        val startBufferMs = if (excerpt) 500 else 2_500
+        val rebufferMs = if (excerpt) 1_500 else 8_000
         val nativeLoadControl = PlaybackReadinessLoadControl(
             bufferBytes, readiness, startBufferMs, rebufferMs, minBufferMs,
+            maxBufferMs = if (excerpt) EXCERPT_BUFFER_MS else 120_000,
         )
         loadControl = nativeLoadControl
         media3 = ExoPlayer.Builder(context, renderers)
@@ -281,7 +289,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setSubtitleParserFactory(ExtractionSubtitleParsers)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         val added = playback.film?.addedSubtitles(parts(), ::part).orEmpty()
-        val source = if (added.isEmpty()) main else MergingMediaSource(main, *added.toTypedArray())
+        val source = (if (added.isEmpty()) main else MergingMediaSource(main, *added.toTypedArray())).until(playback.endPositionMs)
         handler.removeCallbacks(watchdog); handler.post(watchdog)
         // A new file cannot inherit a native group override from its predecessor. Retrying the
         // same file keeps explicit choices, including Off, while the policy remaps track groups.
@@ -508,6 +516,22 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         listener = null
         media3.release()
     }
+
+    private companion object {
+        const val EXCERPT_BYTES = 32 * 1024 * 1024
+        const val EXCERPT_BUFFER_MS = 8_000
+    }
+}
+
+/**
+ * The same media with its own times, but over at [endMs]. The player finds its end there by itself, picture and sound, so
+ * it does not matter how late anybody else notices.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun MediaSource.until(endMs: Long?): MediaSource {
+    if (endMs == null) return this
+    require(endMs > 0) { "An excerpt ends after the beginning of its file" }
+    return ClippingMediaSource(this, 0, Math.multiplyExact(endMs, 1_000L))
 }
 
 /** Loading goes on and off all through a film. Nothing that is shown or kept depends on it. */
@@ -553,7 +577,8 @@ internal class PlaybackReadinessLoadControl(
     minBufferMs: Int = 30_000,
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
     allocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
-) : DefaultLoadControl(allocator, minBufferMs, 120_000, startBufferMs, rebufferMs,
+    maxBufferMs: Int = 120_000,
+) : DefaultLoadControl(allocator, minBufferMs, maxBufferMs, startBufferMs, rebufferMs,
     targetBytes, false, 0, false) {
     /** When there was last next to nothing to play, and how much. */
     private var low: Pair<Long, Long>? = null

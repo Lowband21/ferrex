@@ -734,8 +734,16 @@ internal class AndroidConnectedPlaybackRoot(
             }
         }, follower = {
             ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.remote.core.Role.FOLLOWER
-        }, requestRefresh = { ensureQueueSeries(force = true) })
+        }, requestRefresh = { ensureQueueSeries(force = true) }, search = { route, order ->
+            val binding = channelBinding()
+            val owner = playbackTargets.find(route.mediaType, route.logicalMediaId)?.identity?.libraryId ?: ordinaryPlaybackTarget(route)?.libraryId
+            val read = if (binding == null || owner == null) null else prepareChannelSourceSeries(binding, owner) as? ChannelResult.Success
+            read?.let { seriesPlaybackQueue(route, it.value, queueWatch?.state?.value ?: emptyQueueWatch, order) }
+        })
         host.queueBinding = playerQueue
+        host.startAfterCut = { route, current, complete ->
+            ordinaryPlayback.requestAfterCut(route, current, installed = { playerQueue.refresh(); publishPlayerQueue() }, complete = complete)
+        }
         playback.captureQueueEof = queueEofCapture(host, playerQueue) {
             ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.remote.core.Role.FOLLOWER
         }
@@ -835,6 +843,8 @@ internal class AndroidConnectedPlaybackRoot(
         val dispose = {
             host.notificationArtwork = { null }
             host.notificationDisplay = { null }
+            host.startAfterCut = { _, _, _ -> false }
+            host.cut.abandon()
             host.onPlaybackChanged()
             programmeMetadata.close()
             homeArtwork.clear()

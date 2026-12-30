@@ -1,5 +1,10 @@
 package com.ferrex.android.core.playback
 
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.playback.cut.EndedTitle
+import com.ferrex.android.core.playback.cut.EpisodePlace
+import com.ferrex.android.core.playback.cut.Following
+import com.ferrex.android.core.playback.cut.gapBetween
 import com.ferrex.presentation.core.Queue
 import com.ferrex.presentation.core.QueueFacts
 import com.ferrex.presentation.core.QueueItem
@@ -25,6 +30,12 @@ internal interface PlaybackQueuePort {
     fun admitsChannelAction(key: String): Boolean = false
     fun artwork(): PlaybackQueueArtwork? = null
     fun returnTarget(): QueueSeriesReturn? = null
+    /** What the end of [route] means. Null where another owner decides that, or nothing is known of the title. */
+    fun ending(route: PlaybackRouteContract): EndedTitle? = null
+    /** Asks for the rest of the series once more, also when [route] does not play any more. This starts nothing. */
+    suspend fun lookUp(route: PlaybackRouteContract, order: EpisodeSequence?): EndedTitle? = null
+    /** Whether an episode follows [route] by itself, as far as the queue has been read. */
+    fun runsOn(route: PlaybackRouteContract): Boolean = false
     fun opened() {}
 }
 
@@ -36,7 +47,69 @@ internal data class PlaybackQueueSnapshot(
     val items: List<QueueItem>,
     val routes: Map<String, PlaybackRouteContract> = emptyMap(),
     val returnTarget: QueueSeriesReturn? = null,
+    val places: Map<String, EpisodePlace> = emptyMap(),
+    /** That the current entry is the last one, where the server has confirmed this list. */
+    val last: Following.Last? = null,
+    /** When it did, by the clock on the wall. Null for an order of the viewer's own: it came with the ticket. */
+    val confirmedAtMs: Long? = null,
+    /** The series of the current entry, also where its list is not whole and therefore is not one. */
+    val series: String? = null,
+    /** Whether the title of the current entry is its own, and not only a word for something that plays. */
+    val named: Boolean = true,
 )
+
+/** Longer than nearly any episode, and too short for the next one to arrive unnoticed in an app that was never closed. */
+private const val CONFIRMED_MS = 2 * 60 * 60_000L
+
+/** What an end leads to: past [shared], which are in the file that has just ended as well, from [last] to [next]. */
+private class Onward(val last: QueueItem, val shared: List<QueueItem>, val next: QueueItem?)
+
+/** A file can hold more than one episode, and is no sequel to itself. Whoever presses Next still gets every one of them. */
+private fun PlaybackQueueSnapshot.onward(route: PlaybackRouteContract): Onward? {
+    if (facts.source == QueueSource.CHANNEL || facts.currentKey != route.logicalMediaId) return null
+    val at = items.indexOfFirst { it.key == facts.currentKey }
+    val own = items.getOrNull(at) ?: return null
+    if (facts.next?.let { routes[it.key]?.targetMediaId } != route.targetMediaId) return Onward(own, emptyList(), facts.next)
+    val shared = items.drop(at + 1).takeWhile { routes[it.key]?.targetMediaId == route.targetMediaId }
+    return Onward(shared.lastOrNull() ?: own, shared, items.getOrNull(at + 1 + shared.size))
+}
+
+/** What follows the end of [route], if it can be played. [canNext]: whether this list lets anybody go on. */
+internal fun PlaybackQueueSnapshot.routeAfter(route: PlaybackRouteContract,
+    canNext: Boolean = queueWindow(facts, 0u, emptyList()).canNext): PlaybackRouteContract? =
+    onward(route)?.next?.takeIf { it.available && canNext }?.let { routes[it.key] }
+
+/**
+ * Whether [route] is not followed by itself, although something comes after it. An [order] of the viewer's own says so. For
+ * all other series this is the server's rule for those orders: nobody misses an episode without noticing.
+ */
+internal fun PlaybackQueueSnapshot.waitsAfter(route: PlaybackRouteContract, order: EpisodeSequence?): Boolean {
+    val onward = onward(route) ?: return false
+    if (order != null) return route.logicalMediaId in order.stopAfter || onward.shared.any { it.key in order.stopAfter }
+    return facts.source == QueueSource.SERIES && onward.next?.let { places[it.key] }?.let { gapBetween(places[onward.last.key], it) } != null
+}
+
+/** What the end of [route] means, by a list that stands at it. [checked]: the server has just been asked for it. */
+internal fun PlaybackQueueSnapshot.endOf(route: PlaybackRouteContract, order: EpisodeSequence?, checked: Boolean = false,
+    nowMs: Long = System.currentTimeMillis()): EndedTitle? {
+    val onward = onward(route) ?: return null
+    val own = items.first { it.key == facts.currentKey }
+    val place = places[own.key]
+    val next = onward.next
+    val following = when {
+        route.mediaType != BrowseMediaType.Episode -> Following.Nothing
+        next == null -> last?.takeIf { checked || confirmedAtMs == null || nowMs - confirmedAtMs in 0..CONFIRMED_MS } ?: Following.Unknown
+        else -> {
+            val target = routeAfter(route)
+            val its = places[next.key]
+            val shared = onward.shared.mapNotNull { places[it.key] }.takeIf { all -> all.isNotEmpty() && all.all { it.season == place?.season } }
+            if (target == null || its == null) Following.Unknown
+                else Following.Episode(target, its, waitsAfter(route, order), gapBetween(places[onward.last.key], its, places.values),
+                    shared?.let { it.first().episode..it.last().episode })
+        }
+    }
+    return EndedTitle(own.title.takeIf { named }.orEmpty(), series ?: facts.title.takeIf { facts.source == QueueSource.SERIES }, place, following, returnTarget)
+}
 
 internal data class QueueSeriesReturn(val seriesId: String, val seasonId: String, val episodeId: String, val libraryId: String?)
 internal data class QueueReturnRequest(val route: PlaybackRouteContract, val launchId: Long, val target: QueueSeriesReturn)
@@ -53,7 +126,7 @@ internal fun queueEofCapture(host: PlaybackSessionHost, queue: PlaybackQueueBind
         PlaybackQueueEofCapture(advance = { queue.ended(installed.route, installed.launchId, current) }, failed = {
             // The original progress receipt stays with its writer. An uncertain
             // write forbids replay, not retiring this ended native surface.
-            if (current()) host.finish(installed.launchId, priorityStop = true)
+            if (current()) host.finish(installed.launchId, priorityStop = true, rest = true)
         })
     }
 }
@@ -68,6 +141,7 @@ internal class PlaybackQueueBinding(
     private val queueArtwork: () -> PlaybackQueueArtwork? = { null },
     private val follower: () -> Boolean = { false },
     private val requestRefresh: () -> Unit = {},
+    private val search: suspend (PlaybackRouteContract, EpisodeSequence?) -> PlaybackQueueSnapshot? = { _, _ -> null },
 ) : PlaybackQueuePort {
     private val mutable = MutableStateFlow<Queue?>(null)
     override val state = mutable.asStateFlow()
@@ -87,6 +161,17 @@ internal class PlaybackQueueBinding(
         it.source == QueueSource.CHANNEL && it.currentKey == key
     } == true
     override fun returnTarget() = snapshot?.returnTarget
+    override fun ending(route: PlaybackRouteContract): EndedTitle? {
+        if (follower() || host.activeRoute != route || host.context is ChannelExecutionContext) return null
+        refresh()
+        return snapshot?.endOf(route, host.episodeSequence(route))
+    }
+    override suspend fun lookUp(route: PlaybackRouteContract, order: EpisodeSequence?): EndedTitle? =
+        search(route, order)?.endOf(route, order, checked = true)
+    override fun runsOn(route: PlaybackRouteContract): Boolean = mutable.value?.let { queue ->
+        queue.facts.source == QueueSource.SERIES && snapshot?.routeAfter(route, queue.canNext) != null && !waitsAfter(route)
+    } == true
+    private fun waitsAfter(route: PlaybackRouteContract) = snapshot?.waitsAfter(route, host.episodeSequence(route)) == true
     override fun opened() { requestRefresh(); refresh() }
     fun upcomingMediaIds(): List<String> {
         val source = snapshot?.takeIf { it.facts.source == QueueSource.SERIES } ?: return emptyList()
@@ -176,6 +261,10 @@ internal class PlaybackQueueBinding(
         }
         val route = key?.let { snapshot?.routes?.get(it) }
         if (route == null) { complete(PlaybackControlResult.Rejected); return false }
+        return begin(route, current, complete)
+    }
+
+    private fun begin(route: PlaybackRouteContract, current: () -> Boolean, complete: (PlaybackControlResult) -> Unit): Boolean {
         pending = true
         val accepted = start(route, current) { failure ->
             pending = false
@@ -198,23 +287,27 @@ internal class PlaybackQueueBinding(
         fun exitEnded() {
             if (host.launchId == expectedLaunch && host.activeRoute == route && stillCurrent() && !follower()) {
                 val target = snapshot?.returnTarget
-                if (target != null) host.requestQueueReturn(route, target)
+                // A viewer who sees the pause after this title leaves it when they like.
+                if (target != null && !host.cut.outlives(expectedLaunch)) host.requestQueueReturn(route, target)
                 // The retained request can navigate after native release. UI
                 // attachment is never required to retire an ended surface.
-                host.finish(expectedLaunch, priorityStop = true)
+                host.finish(expectedLaunch, priorityStop = true, rest = true)
             }
         }
+        val next = snapshot?.routeAfter(route, queue?.canNext == true)
         if (host.partyEndedLaunch == expectedLaunch || queue?.facts?.source != QueueSource.SERIES ||
-            !queue.canNext || route.logicalMediaId in host.episodeSequence(route)?.stopAfter.orEmpty()) {
+            next == null || !(host.cut.goesOn(expectedLaunch, next) ?: !waitsAfter(route))) {
             exitEnded()
             return true
         }
+        host.cut.advancing(expectedLaunch, next)
         val result = CompletableDeferred<PlaybackControlResult>()
         val launch = host.launchId
         val generation = host.nativeGeneration
         val input = host.localMutationSequence
-        val accepted = submit(PlaybackControl.Next, { host.activeRoute == route && host.launchId == launch &&
-            host.nativeGeneration == generation && host.localMutationSequence == input && stillCurrent() }) { result.complete(it) }
+        fun mayStart() = host.activeRoute == route && host.launchId == launch && host.nativeGeneration == generation &&
+            host.localMutationSequence == input && stillCurrent() && host.cut.mayFollow(launch)
+        val accepted = !pending && !follower() && mayStart() && begin(next, ::mayStart) { result.complete(it) }
         if (!accepted) { exitEnded(); return true }
         return coroutineScope {
             val cancelled = launch {

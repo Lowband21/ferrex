@@ -47,6 +47,8 @@ data class PreparedPlayback(
     val film: FilmStart? = null,
     val libraryVideo: ChannelLibraryVideo? = null,
     val episodeSequence: EpisodeSequence? = null,
+    /** Only an excerpt ends before its file does. Nothing after this is loaded or reaches a decoder. */
+    val endPositionMs: Long? = null,
 ) {
     val redactedStreamUrl: String = PlaybackDiagnosticLog.redact(streamUrl)
 }
