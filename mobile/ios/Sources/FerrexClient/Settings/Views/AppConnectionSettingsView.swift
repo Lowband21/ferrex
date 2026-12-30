@@ -86,6 +86,13 @@ struct AppConnectionSettingsView: View {
 
     private var playbackSection: some View {
         Section {
+            Toggle(isOn: Binding(get: { model.autoplaysNextEpisode }, set: { model.autoplayNextEpisode($0) })) {
+                SettingsRowLabel(title: "Autoplay next episode",
+                                 detail: "It starts by itself. You can always go back to the ending.",
+                                 symbol: "forward.end")
+            }
+            .toggleStyle(.ferrex)
+            .settingsRow()
             SettingsNote("Player orientation. The player's lock control changes it too.").settingsRow()
             // Shown only once the player reads this preference (`playerOrientationEnabled`).
             ForEach(PlayerOrientationChoice.allCases, id: \.self) { choice in

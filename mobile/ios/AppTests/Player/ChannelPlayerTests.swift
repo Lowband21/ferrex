@@ -364,6 +364,8 @@ final class ChannelPlayerTests: XCTestCase {
         try await playerEventually { h.owner.plays.count == 2 }
         XCTAssertEqual(port.writes.map(\.0), [.ended])
         XCTAssertEqual(h.layers.started.count, 1)
+        XCTAssertNil(h.controller.cut.stage, "a channel goes on by itself")
+        XCTAssertFalse(h.owner.watchesPictures)
         h.owner.phase = .ended // still only an old launch's confirmation
         try await playerEventually { !port.finished.isEmpty }
         XCTAssertEqual(port.writes.map(\.0), [.ended, .exit])

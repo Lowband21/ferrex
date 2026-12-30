@@ -21,6 +21,7 @@ struct PlayerScreen: View {
     @State private var restoring: Int?
     @State private var hiddenPlace: Int?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSize
 
@@ -33,14 +34,25 @@ struct PlayerScreen: View {
         } else { ordinary }
     }
 
-    private var ordinary: some View {
-        ZStack {
+    /// The film and what lies over it.
+    private var layers: some View {
+        let cut = controller.cut
+        return ZStack {
             Color.black.ignoresSafeArea()
             PlayerSurface(controller: controller, display: display)
+                .animation(reduceMotion ? nil : .cut) {
+                    $0.modifier(HeldPicture(slot: cut.showsBoth ? display.slot : nil, aspect: cut.onward?.aspect,
+                                            sizing: display.sizing))
+                }
+                .opacity(cut.stage == nil || cut.showsHeld && !display.asleep ? 1 : 0)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-            if controller.story.showing {
+            if let stage = cut.stage {
+                CutView(cut: cut, stage: stage, display: display, done: controller.close)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .transition(.opacity.animation(.easeOut(duration: 0.2)))
+            } else if controller.story.showing {
                 if controller.story.exchange != nil, controller.story.replayOverlay == nil {
                     StoryExchangePanel(story: controller.story) { controller.seek(to: $0) }
                 } else {
@@ -61,9 +73,19 @@ struct PlayerScreen: View {
                 if controller.channel == nil, let party = controller.party { WatchPartyStatus(party: party) }
             }
         }
+        .onChange(of: cut.stage == nil) { _, over in
+            // What comes begins, or goes on, with nothing over it.
+            if over, controller.holdsItem, !voiceOver { visible = false }
+        }
+        .onChange(of: cut.trouble) { _, message in if let message { display.message = message } }
+        .onChange(of: scenePhase == .background, initial: true) { _, hidden in cut.hidden = hidden }
+    }
+
+    private var ordinary: some View {
+        layers
         .tint(.ferrex(.accent))
-        .statusBarHidden(!visible)
-        .persistentSystemOverlays(visible ? .automatic : .hidden)
+        .statusBarHidden(!visible || controller.cut.stage != nil)
+        .persistentSystemOverlays(visible && controller.cut.stage == nil ? .automatic : .hidden)
         .watchPartySheet(controller.channel == nil ? controller.party : nil, player: true)
         .sheet(item: $sheet) { choice in
             PlayerOptions(choice: choice, controller: controller, display: display,
@@ -207,20 +229,38 @@ struct PlayerScreen: View {
                 }
                 .accessibilityAction(.escape) { panel = nil }
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            } else if visible, panel == nil, !needsAudioRetry, let place = controller.originalPlace,
-                      hiddenPlace != controller.playbackGeneration {
-                returnButton(place)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if !allowsStoryPause || controller.story.suggestion == nil {
-                FilmNote(note: controller.owner.note, controls: visible)
-                    .id(controller.playbackGeneration)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .allowsHitTesting(false)
-            }
+            } else { corners }
         }
         .padding(.top, 58)
         .padding(.horizontal, 10)
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var corners: some View {
+        PlayerCorners {
+            if offersEnding {
+                CutOffer(cut: controller.cut)
+                    .disabled(scrubbing || choosingRoute)
+                    .transition(.opacity.animation(.easeOut(duration: 0.16)))
+            }
+            if visible, panel == nil, !needsAudioRetry, let place = controller.originalPlace,
+               hiddenPlace != controller.playbackGeneration {
+                returnButton(place)
+            } else if !allowsStoryPause || controller.story.suggestion == nil {
+                FilmNote(note: controller.owner.note, controls: visible)
+                    .id(controller.playbackGeneration)
+                    .allowsHitTesting(false)
+            }
+            if visible, panel == nil, !needsAudioRetry {
+                StopAfterEpisode(controller: controller, interacted: show)
+                    .disabled(scrubbing || choosingRoute)
+                    .layoutValue(key: PlayerCorners.OnTheRight.self, value: true)
+            }
+        }
+    }
+
+    private var offersEnding: Bool {
+        (visible || controller.cut.offering) && panel == nil && !needsAudioRetry && controller.cut.canGoBack
     }
 
     private func returnButton(_ place: PlaceReturn) -> some View {
@@ -638,6 +678,43 @@ struct PlayerScreen: View {
     }
 }
 
+
+/// Says near the end of an episode that the next one is not to begin. It follows the position by itself.
+private struct StopAfterEpisode: View {
+    let controller: PlayerController
+    let interacted: () -> Void
+
+    var body: some View {
+        if nearsEnd, controller.cut.canStopHere {
+            let on = controller.cut.stopsHere
+            Button {
+                interacted()
+                controller.cut.toggleStop()
+            } label: {
+                HStack(spacing: 8) {
+                    if on { Image(systemName: "checkmark").foregroundStyle(.ferrex(.playAction)) }
+                    Text(PlayerCut.stopLabel).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 50)
+                .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.18)) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .accessibilityAddTraits(on ? .isSelected : [])
+            .accessibilityIdentifier("player-stop-after-episode")
+        }
+    }
+
+    private var nearsEnd: Bool {
+        guard let position = controller.position, let duration = position.duration, duration > 0 else { return false }
+        return duration - position.seconds <= min(180, duration / 8) || controller.currentMarker?.kind == "ending"
+    }
+}
 
 /// The channel owns its slot in the lineup. Each item still reports its
 /// real decoded position, including a verified end, to the library writer.

@@ -204,6 +204,20 @@ final class NativeFilm {
         }
     }
 
+    /// Brings a subtitle file from beside the film to the decoder, which lists it as one more track. VLC takes files, not
+    /// addresses. `wanted`: nothing else was chosen, and the same thing still plays.
+    func show(_ id: String, in engine: LocalPlaybackEngine, through lease: PlaybackCookieLease?,
+              wanted: @MainActor () -> Bool) async throws {
+        if let track = files[id] { return try engine.selectSubtitle(id: track) }
+        guard case .file(let address, let format)? = known(id, among: [])?.source, let lease else {
+            throw LocalMediaError.unavailableTrack
+        }
+        let (text, answer) = try await lease.fetch(address, limit: 16 << 20)
+        guard wanted() else { throw LocalMediaError.revoked }
+        guard answer.statusCode == 200 else { throw LocalMediaError.unavailableTrack }
+        files[id] = try await engine.addSubtitles(text, fileExtension: format == .ass ? "ass" : "srt")
+    }
+
     /// What the rule every Ferrex app shares needs to choose among the player's tracks and the files beside the film.
     func preferences(_ account: PlaybackCookieTicket.Defaults, _ languages: FilmLanguages,
                      audio: [NativePlaybackTrack], own: [NativePlaybackTrack],

@@ -81,6 +81,9 @@ public enum SettingsPreferenceKeys {
         "player.orientation", default: PlayerOrientationPreference())
     /// Hiding the card never changes Story enrollment or erases coverage.
     public static let hideStoryOnPause = DevicePreferenceKey<Bool>("player.hide-story-on-pause", default: false)
+    /// The next episode begins by itself, as in the desktop app. The pause after
+    /// an episode is there either way.
+    public static let autoplayNextEpisode = DevicePreferenceKey<Bool>("player.autoplay-next-episode", default: true)
     /// The most bits a second that playback may take of this device's mobile
     /// data. Nil until the user sets it: the original plays there too.
     public static let mobileDataLimit = DevicePreferenceKey<UInt64?>("player.mobile-data-limit", default: nil)

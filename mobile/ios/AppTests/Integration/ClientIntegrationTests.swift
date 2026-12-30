@@ -261,7 +261,9 @@ final class ClientIntegrationTests: XCTestCase {
         try await playerEventually { owner.plays.count == 2 }
         XCTAssertNotNil(app.shell.view.playback, "Play after Back opened no layer")
         owner.phase = .ended
-        try await playerEventually { !player.presented }
+        try await playerEventually { player.cut.stage != nil }
+        XCTAssertNotNil(app.shell.view.playback, "the page after the film belongs to the player")
+        player.close()
         XCTAssertNil(app.shell.view.playback, "the end of the file left the layer open")
 
         await page.activate(try XCTUnwrap(page.actions.layout.primary), shownAt: page.actions.revision)

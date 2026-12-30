@@ -53,11 +53,13 @@ public final class LocalPlaybackTransport {
     /// the container sniff or the decoder refuses bytes it read (an unsupported
     /// file), and `.staleAuthority` or `.renewalFailed` otherwise. No raw
     /// decoder or URL error escapes.
+    ///
+    /// With a `clip` (in milliseconds) the decoder knows of nothing before or after it.
     public func replace(endpoint: NativeMediaEndpoint, container: LocalPlaybackEngine.Container? = nil,
-                        ticketSource: @escaping TicketSource) async throws {
+                        clip: Range<UInt64>? = nil, ticketSource: @escaping TicketSource) async throws {
         let lifetime = endpoint.lifetime
         let url = try endpoint.resolve()
-        let completed = try await replace(url: url, mediaID: endpoint.mediaID, container: container,
+        let completed = try await replace(url: url, mediaID: endpoint.mediaID, container: container, clip: clip,
                                           authorization: { lifetime.isCurrent }) {
             _ = try endpoint.resolve()
             let ticket = try await ticketSource()
@@ -70,7 +72,7 @@ public final class LocalPlaybackTransport {
             throw error
         }
     }
-    private func replace(url: URL, mediaID: UUID, container: LocalPlaybackEngine.Container?,
+    private func replace(url: URL, mediaID: UUID, container: LocalPlaybackEngine.Container?, clip: Range<UInt64>?,
                          authorization: @escaping @Sendable () -> Bool,
                          ticketSource: @escaping TicketSource) async throws -> UUID {
         invalidate()
@@ -100,7 +102,7 @@ public final class LocalPlaybackTransport {
             let preroll = PlaybackDiagnostics.shared.begin(.localPreroll, engine: .local)
             do {
                 try await engine.prepare(source: bytes, container: actualContainer, validFor: clock.now.duration(to: deadline),
-                                         authorization: authorization)
+                                         clip: clip, authorization: authorization)
                 guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
                 preroll?.finish()
             } catch {

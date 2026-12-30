@@ -263,13 +263,18 @@ final class PlayerControllerTests: XCTestCase {
         harness.owner.phase = .buffering
         try await playerEventually { harness.controller.status == .buffering }
 
-        // The end of the file closes the layer and tells the page.
+        // The end of the file stops the owner and tells the page. The layer stays for what comes next.
         let revision = harness.controller.changes.revision
         harness.owner.phase = .ended
-        try await playerEventually { !harness.controller.presented }
-        XCTAssertEqual(harness.layers.ended, [1])
+        try await playerEventually { harness.controller.cut.stage != nil }
+        XCTAssertTrue(harness.controller.presented)
+        XCTAssertTrue(harness.layers.ended.isEmpty)
         XCTAssertEqual(harness.owner.stops, 1)
         try await playerEventually { harness.controller.changes.revision > revision }
+        harness.controller.close()
+        XCTAssertFalse(harness.controller.presented)
+        XCTAssertEqual(harness.layers.ended, [1])
+        XCTAssertEqual(harness.owner.stops, 1)
 
         // Navigation stopping the layer (Back over the player) stops the owner.
         harness.controller.play(H.request(start: .fromBeginning))

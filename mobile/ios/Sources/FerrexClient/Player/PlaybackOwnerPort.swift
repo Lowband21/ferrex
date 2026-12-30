@@ -67,6 +67,18 @@ protocol PlaybackOwnerPort: AnyObject {
     var rate: Float { get }
     func setRate(_ rate: Float)
     func setSynchronizationGain(_ gain: Float)
+    /// Episodes after which only the viewer goes on.
+    var episodeStops: [String] { get }
+    /// Pictures are only handed out while somebody may want to look back at them.
+    var watchesPictures: Bool { get set }
+    /// The one on the screen now, if there is one to trust.
+    func displayedFrame() -> PlaybackFrame?
+    /// Where the item is, or where a jump takes it.
+    var placeMS: UInt64? { get }
+    /// What played to its end last, until something else is opened.
+    var playedFilm: NativePlayedFilm? { get }
+    /// A few seconds of that once more, beside a paused item or after the last one.
+    func openExcerpt(of played: NativePlayedFilm, fromMS start: UInt64, lengthMS: UInt64) throws -> any CutExcerpt
 }
 
 extension PlaybackOwnerPort {
@@ -128,6 +140,17 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
     var rate: Float { owner.playback.rate }
     func setRate(_ rate: Float) { owner.setPlaybackRate(rate) }
     func setSynchronizationGain(_ gain: Float) { owner.setSynchronizationGain(gain) }
+    var episodeStops: [String] { owner.episodeStops }
+    var watchesPictures: Bool {
+        get { owner.watchesPictures }
+        set { owner.watchesPictures = newValue }
+    }
+    func displayedFrame() -> PlaybackFrame? { owner.displayedFrame() }
+    var placeMS: UInt64? { owner.placeMS }
+    var playedFilm: NativePlayedFilm? { owner.playedFilm }
+    func openExcerpt(of played: NativePlayedFilm, fromMS start: UInt64, lengthMS: UInt64) throws -> any CutExcerpt {
+        try owner.openExcerpt(of: played, fromMS: start, lengthMS: lengthMS)
+    }
 }
 
 /// The shell's playback layer as the player drives it (Rust's `PlayStarted`

@@ -3,9 +3,9 @@ import Foundation
 import Observation
 import UIKit
 import FerrexConnectFfi
-import FerrexFoundation
 import FerrexPresentationCore
 @testable import FerrexClient
+@testable import FerrexFoundation
 
 /// The owner's playback, scripted: plays are recorded and the test moves the
 /// phase and position as the owner would publish them.
@@ -16,6 +16,9 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     var engine: NativePlaybackEngine?
     var position: PlaybackPosition?
     var channelPosition: NativeChannelPosition?
+    @ObservationIgnored var episodeSequence: [String]?
+    @ObservationIgnored var episodeStops: [String] = []
+    var episodeMarkers: [EpisodeMarker] = []
     var sound: PlaybackSound?
     var readiness: PlaybackReadiness?
     func primaryDisplayReady(_ item: AVPlayerItem) {}
@@ -74,6 +77,50 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     var gain: Float = 1
     func setRate(_ rate: Float) { self.rate = rate }
     func setSynchronizationGain(_ gain: Float) { self.gain = gain }
+    @ObservationIgnored var watchesPictures = false
+    /// What the screen shows at the present position.
+    @ObservationIgnored var screen: (@MainActor (Double) -> PlaybackFrame?)?
+    /// Where a jump takes the film, in seconds, before it is there.
+    @ObservationIgnored var jump: Double?
+    var placeMS: UInt64? { (jump ?? position?.seconds).map { UInt64(max(0, $0) * 1_000) } }
+    func displayedFrame() -> PlaybackFrame? {
+        guard watchesPictures, engine != nil, let position else { return nil }
+        return screen?(position.seconds)
+    }
+    @ObservationIgnored var playedFilm: NativePlayedFilm?
+    @ObservationIgnored private(set) var excerpts: [FakeExcerpt] = []
+    @ObservationIgnored var excerptError: (any Error)?
+    func openExcerpt(of played: NativePlayedFilm, fromMS start: UInt64, lengthMS: UInt64) throws -> any CutExcerpt {
+        if let excerptError { throw excerptError }
+        excerpts.append(FakeExcerpt(file: played.file, fromMS: start, lengthMS: lengthMS))
+        return excerpts[excerpts.count - 1]
+    }
+}
+
+/// A few seconds once more, scripted like the owner's playback.
+@MainActor
+@Observable
+final class FakeExcerpt: CutExcerpt {
+    let file: UUID
+    let fromMS: UInt64
+    let lengthMS: UInt64
+    var phase = NativeExcerpt.Phase.opening
+    var elapsedMS: UInt64 = 0
+    var pictured = false
+    private(set) var stops = 0
+
+    init(file: UUID, fromMS: UInt64, lengthMS: UInt64) {
+        self.file = file
+        self.fromMS = fromMS
+        self.lengthMS = lengthMS
+    }
+
+    func pause() { phase = .paused }
+    func resume() { phase = .playing }
+    func stop() {
+        stops += 1
+        phase = .ended
+    }
 }
 
 /// The shell's playback layer: opens one layer per launch unless told the
@@ -108,7 +155,7 @@ struct PlayerHarness {
     let server: FakeJSONServer
     let controller: PlayerController
 
-    init(records: (any DetailRecordSource)? = nil) {
+    init(records: (any DetailRecordSource)? = nil, preferences: (any FerrexPreferenceStore)? = nil) {
         let owner = FakePlaybackOwner()
         let layers = FakeLayerHost()
         let readiness = FakePlayerReadiness()
@@ -119,7 +166,10 @@ struct PlayerHarness {
         self.server = server
         controller = PlayerController(owner: owner, readiness: readiness,
                                       send: { request in try await server.send(request) },
-                                      clock: FixedPlayerClock(), layers: layers, records: records)
+                                      clock: FixedPlayerClock(), layers: layers, records: records,
+                                      preferences: preferences)
+        controller.cut.pace = .init(episode: .milliseconds(40), film: .milliseconds(80), patience: .milliseconds(60),
+                                    offer: .milliseconds(120), reload: .milliseconds(200), look: .milliseconds(15))
         controller.follow(.ready(Self.scope()))
     }
 

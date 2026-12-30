@@ -74,6 +74,11 @@ struct PlayerOptions: View {
                                 dismiss()
                                 controller.jump(to: index, generation: generation)
                             }
+                            if index == queue.index, generation == controller.playbackGeneration, controller.cut.canStopHere {
+                                Toggle(PlayerCut.stopLabel, isOn: Binding(get: { controller.cut.stopsHere },
+                                                                          set: { _ in controller.cut.toggleStop() }))
+                                    .toggleStyle(.ferrex)
+                            }
                         }
                     }
                     .listBackToTop()

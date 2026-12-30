@@ -39,6 +39,10 @@ final class PlayerDisplay {
     var sizing: PlayerSizing = .fit
     var pictureInPicturePossible = false
     var message: String?
+    /// Where the picture of an episode that waits belongs, while the page between two episodes is open.
+    var slot: CGRect?
+    /// That page has gone dark again, and the picture with it.
+    var asleep = false
     @ObservationIgnored weak var surface: PlayerSurfaceView?
 
     func lock(_ store: any FerrexPreferenceStore) {
@@ -123,7 +127,8 @@ final class PlayerSurfaceView: UIView, AVPictureInPictureControllerDelegate {
             orientation = preference
             updateRotation()
         }
-        let awake = controller.status == .playing || controller.status == .buffering
+        let replay = controller.cut.excerpt?.phase
+        let awake = controller.status == .playing || controller.status == .buffering || replay == .opening || replay == .playing
         keepAwake(awake)
         let owner = controller.owner
         let engine = controller.engine

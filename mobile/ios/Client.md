@@ -30,6 +30,14 @@ Take each color from a [FerrexColorRole](Sources/FerrexDesign/Palette/FerrexColo
 
 The server can offer an original file or a converted stream. The app uses AVPlayer and [VLCKit](Dependencies/VLCKit.md). On a server without a playback plan, the client uses its synchronized media information to choose an engine. Preserve the logical movie or episode identity when changing files or engines.
 
+When a title ends, the player stays open on [a page of its own](Sources/FerrexClient/Player/PlayerCut.swift). After an episode it shows a moment of what has played beside the next episode. That starts by itself unless autoplay is off, the viewer asked to stop or their own order stops there. For its first moments, and later in the controls, the viewer can go back while the next episode waits at its picture. If it cannot open, the page keeps the ending and another try. A party, a channel and a move between devices keep their own transitions.
+
+- Pictures come only from frames that were on this screen in this sitting. They stay in memory and go with the player. Do not store, send or log them.
+- Show no title, summary or picture of an episode that has not played. Its season and episode numbers are enough.
+- An order that could not be read is not the end of a series. Say **Caught up** only when the order is known, and **Series finale** only when the library's information confirms it.
+- [A replay](Sources/FerrexFoundation/Lifecycle/NativeExcerpt.swift) has a player and a ticket of its own. It opens no viewing and writes no progress. Any command to the title that waits, an interruption or a loss of access ends it.
+- AVPlayer and VLCKit hand out pictures and end a clip in different ways. Test a change with both.
+
 [WatchParty](Sources/FerrexClient/WatchParty/) shares the remote timeline. Only the current engine should report progress. Check leaving a party, changing tracks, interruptions and returning to the originating page on both local and converted media.
 
 ## Durable writes

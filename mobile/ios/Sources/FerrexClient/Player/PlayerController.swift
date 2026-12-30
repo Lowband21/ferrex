@@ -65,13 +65,19 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     @ObservationIgnored private weak var storyData: LiveClientData?
     let preferences: (any FerrexPreferenceStore)?
     private let records: (any DetailRecordSource)?
+    /// The episodes to choose from, where there is more than one.
     private(set) var episodes: PlayerEpisodeQueue?
+    /// What is known of the order that this episode belongs to.
+    private(set) var order = PlayerEpisodeOrder.pending
+    @ObservationIgnored private var ticketOrder: (sequence: [String]?, stops: [String]) = (nil, [])
+    /// The pause between this and what comes next.
+    let cut = PlayerCut()
     var party: WatchParty?
     private(set) var channel: ChannelPlayerSession?
     @ObservationIgnored weak var libraryStore: BrowseStore?
     var playbackGeneration: Int { generation }
     var partySource: NativePlaybackRequest? {
-        guard channel == nil, !catchingUp, !story.showing || story.room != nil, var source = launched else { return nil }
+        guard channel == nil, !catchingUp, !story.showing || story.room != nil, cut.stage == nil, var source = launched else { return nil }
         source.storyStart = false
         return source
     }
@@ -123,6 +129,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         self.send = send
         self.clock = clock
         self.layers = layers
+        cut.player = self
         story.permitted = { [weak self] in
             guard let self else { return false }
             return self.canObserveStory && self.story.room == self.party?.storyRoom
@@ -255,8 +262,10 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     /// The server has replaced this occurrence. Stop the previous owner
     /// immediately, retaining the cover until the new edition is resolved.
     func switchingPartyTitle(_ title: String) {
+        cut.forget()
         replaceCurrent(keepLayer: false)
         episodes = nil
+        order = .pending
         request = nil
         lastSeconds = nil
         self.title = title
@@ -268,13 +277,16 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         activate(request, paused: true)
     }
 
-    private func activate(_ request: DetailPlayRequest, paused: Bool,
-                          queue: PlayerEpisodeQueue? = nil, confirmed: Bool = false, keepLayer: Bool = false) {
+    private func activate(_ request: DetailPlayRequest, paused: Bool, queue: PlayerEpisodeQueue? = nil,
+                          confirmed: Bool = false, keepLayer: Bool = false, afterCut: Bool = false) {
         guard let authority else { return }
+        if !afterCut { cut.forget() }
+        cut.stops(only: request.subject.media)
         startPaused = paused
         let tap = PlaybackDiagnostics.shared.playStart()
         if !confirmed { replaceCurrent(keepLayer: queue != nil || keepLayer) }
         episodes = queue
+        order = queue.map(PlayerEpisodeOrder.known) ?? .pending
         self.tap = tap
         self.request = request
         catchingUp = request.catchUp
@@ -323,7 +335,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     // MARK: Controls
 
     private var canObserveStory: Bool {
-        presented && launched != nil && launched?.channelLaunchID == nil && channel == nil
+        presented && cut.stage == nil && launched != nil && launched?.channelLaunchID == nil && channel == nil
             && (party?.room == nil || party?.storyRoom != nil) && party?.checking != true && owner.engine != nil
             && (status == .playing || status == .paused || status == .buffering)
     }
@@ -352,7 +364,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     /// Never launch an item from a dismissed sheet into a later installation,
     /// or apply a local speed or episode change to a shared timeline.
     var canChangePlayback: Bool {
-        guard !story.showing, party?.room == nil, party?.checking != true, owner.engine != nil else { return false }
+        guard !story.showing, cut.stage == nil, party?.room == nil, party?.checking != true, owner.engine != nil else { return false }
         return status == .playing || status == .paused || status == .buffering
     }
 
@@ -369,11 +381,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     func jump(to index: Int, generation: Int) {
         guard generation == self.generation, canChangePlayback, channel == nil, layer != nil, let request,
               var queue = episodes, queue.entries.indices.contains(index), queue.index != index else { return }
-        let entry = queue.entries[index]
         queue.index = index
-        let next = DetailPlayRequest(target: .media(media: entry.id, progress: .absent), subject: entry.subject,
-                                     start: .fromBeginning, mpv: false, caller: request.caller, title: entry.title)
-        activate(next, paused: false, queue: queue)
+        activate(queue.entries[index].request(.fromBeginning, caller: request.caller), paused: false, queue: queue)
     }
 
     /// How much of the film to get from here on. Everyone in a party chooses for themselves.
@@ -428,6 +437,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         if let party, party.controlling { party.seek(to: target); return }
         let playing = status == .playing && (position?.duration.map { target < $0 } ?? true)
         owner.seek(seconds: target)
+        cut.watch?.jumped(to: target)
         story.seeking(to: target, playing: playing)
     }
 
@@ -560,13 +570,17 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                 // A channel can play an episode, but only its acknowledged programme
                 // supplies navigation. Never load the ordinary series queue for it.
                 let sequence = self.party?.room == nil ? owner.episodeSequence : nil
+                if self.generation == current { self.ticketOrder = (sequence, sequence == nil ? [] : owner.episodeStops) }
                 if self.generation == current, self.channel == nil, subject.kind == .episode,
                    self.episodes == nil || self.episodes?.profiled == true || sequence != nil,
                    !self.startPaused || native.storyStart, let records = self.records {
                     self.episodes = nil
-                    let queue = await PlayerEpisodeQueue.load(subject, records: records, sequence: sequence)
+                    self.order = .pending
+                    let order = await PlayerEpisodeQueue.load(subject, records: records, sequence: sequence,
+                                                              stops: self.ticketOrder.stops)
                     guard !Task.isCancelled, self.generation == current else { return }
-                    self.episodes = queue
+                    self.order = order
+                    if case .known(let queue) = order, queue.entries.count > 1 { self.episodes = queue }
                 }
             } catch {
                 guard let self, self.generation == current else { return }
@@ -626,16 +640,21 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         }
         switch phase {
         // Nobody closed it here: its access was withdrawn before the film was there again.
-        case .idle: fail(.accessLapsed)
+        case .idle: if !letGoOfHeld() { fail(.accessLapsed) }
         case .loading: if status != .loading { status = .loading }
         case .buffering: if status != .buffering { status = .buffering }
         case .playing:
             if catchingUp { cancelCatchUp() }
             if status != .playing { status = .playing }
             channel?.observed(owner.channelPosition)
-        case .paused: if status != .paused { status = .paused }
+            cut.opened()
+            cut.resumed()
+        case .paused:
+            if status != .paused { status = .paused }
+            cut.opened()
         case .ended: finish()
         case .stopped(let stop):
+            if stop != .parked, letGoOfHeld() { break }
             party?.browse()
             if let failure = PlayerFailure(stop: stop, positionSeconds: lastSeconds, detail: detail) {
                 fail(failure)
@@ -652,6 +671,86 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             // Story without replacing the movie in the decoder.
             story.suspend()
         }
+        if solo {
+            // After an error the same film may be tried again. What was seen of it stays until then.
+            if let launched { cut.follow(launched.file, plays: status == .playing) }
+        } else {
+            cut.forget()
+            cut.follow(nil, plays: false)
+        }
+    }
+
+    // MARK: Between two episodes
+
+    /// Only this screen says what plays: no room, no channel, and nothing on its way to or from another device.
+    var solo: Bool {
+        channel == nil && party?.room == nil && party?.checking != true && party?.moveDestination == nil
+            && party?.state.routing == nil
+    }
+
+    var autoplays: Bool {
+        let key = SettingsPreferenceKeys.autoplayNextEpisode
+        return preferences?.value(key) ?? key.defaultValue
+    }
+
+    /// The episode or film that plays here, or did until just now.
+    var media: MediaKey? { request?.subject.media }
+
+    /// The owner waits for a session that does not come back, and has nothing to say about it.
+    func gaveUpWaiting() {
+        if launched != nil, status == .paused, owner.engine == nil { fail(.accessLapsed) }
+    }
+
+    /// Something is loaded that can be paused, and goes on from the same picture.
+    var holdsItem: Bool {
+        guard launched != nil, owner.engine != nil else { return false }
+        return status == .playing || status == .paused || status == .buffering
+    }
+
+    /// Reads the library again for what comes after an episode that is over.
+    func lookUp(_ subject: DetailPlaybackSubject) async -> PlayerEpisodeOrder {
+        guard let records else { return .unknown }
+        return await PlayerEpisodeQueue.load(subject, records: records, sequence: ticketOrder.sequence, stops: ticketOrder.stops)
+    }
+
+    /// The same start as Next in the controls, on the page that is open already.
+    func openNext(_ index: Int, in queue: PlayerEpisodeQueue, start: StartRequest, caller: CallerToken) {
+        var queue = queue
+        queue.index = index
+        activate(queue.entries[index].request(start, caller: caller), paused: false, queue: queue, afterCut: true)
+    }
+
+    func playAgain(_ request: DetailPlayRequest) {
+        var again = request
+        again.start = .fromBeginning
+        again.catchUp = false
+        again.originalPlace = nil
+        // A room is asked first, as by Play on any other page.
+        guard solo else { return play(again) }
+        activate(again, paused: false, keepLayer: true)
+    }
+
+    /// What was on its way does not come, or what waited is gone. The page stays, and a late answer changes nothing.
+    func letGo() {
+        let played = launched != nil
+        stopFollowing()
+        if played { owner.stopPlayback() }
+        clearItem()
+        if played { playbackChanged() }
+    }
+
+    private func letGoOfHeld() -> Bool {
+        guard cut.released() else { return false }
+        letGo()
+        return true
+    }
+
+    private func clearItem() {
+        status = .idle
+        request = nil
+        episodes = nil
+        order = .pending
+        lastSeconds = nil
     }
 
     /// The file played to its end; the owner wrote its whole duration.
@@ -662,11 +761,17 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             channel.ended(end)
             return
         }
+        let order = self.order
+        let alone = solo
+        if alone { cut.collect(request, order: order, film: owner.playedFilm) }
         party?.browse(finished: true)
         stopFollowing()
         owner.stopPlayback()
-        endLayer()
+        clearItem()
         playbackChanged()
+        // The page stays open for what comes next, or for the end of it.
+        if alone, cut.begin(order) { return }
+        endLayer()
         reset()
     }
 
@@ -680,7 +785,15 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             }
             return
         }
+        // What follows did not open. The page that opened it stays, with the ending and another try.
+        if cut.failed(failure.message) {
+            diagnostics?.record(.playbackFailed)
+            tap?.finish(.failed)
+            tap = nil
+            return letGo()
+        }
         party?.browse()
+        cut.forget()
         tap?.finish(.failed)
         tap = nil
         let played = launched != nil
@@ -772,6 +885,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         generation += 1
         launched = nil
         awaitingAdmission = false
+        cut.rests()
     }
 
     private func endLayer() {
@@ -780,12 +894,10 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func reset() {
+        cut.close()
         presented = false
-        status = .idle
         title = ""
-        request = nil
-        episodes = nil
-        lastSeconds = nil
+        clearItem()
     }
 }
 

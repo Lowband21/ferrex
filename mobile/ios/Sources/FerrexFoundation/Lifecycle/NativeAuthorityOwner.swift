@@ -127,7 +127,17 @@ public final class NativeAuthorityOwner {
     /// Navigation hints for this media attempt. File access is checked again on play.
     public private(set) var episodeSequence: [String]?
     public private(set) var episodeMarkers: [EpisodeMarker] = []
+    /// Episodes after which only the viewer goes on.
+    public private(set) var episodeStops: [String] = []
     private var seriesDialogue: String?
+    /// What played to its end last, until something else is opened.
+    public private(set) var playedFilm: NativePlayedFilm?
+    private var excerpt: NativeExcerpt?
+    /// Whether somebody may want to look back at the pictures. AVPlayer hands them over only while it is asked to.
+    public var watchesPictures = false {
+        didSet { if oldValue != watchesPictures { watchScreen() } }
+    }
+    private var screen: PrimaryScreen?
     /// The item whose tracks were chosen by those.
     private weak var chosenItem: AVPlayerItem?
     /// Since when AVPlayer has played sound without a picture.
@@ -174,7 +184,9 @@ public final class NativeAuthorityOwner {
         didSet {
             episodeSequence = nil
             episodeMarkers = []
+            episodeStops = []
             seriesDialogue = nil
+            leaveScreen()
             interruptStory()
             if let primaryVolume { player.volume = primaryVolume; self.primaryVolume = nil }
             player.defaultRate = 1
@@ -379,6 +391,7 @@ public final class NativeAuthorityOwner {
         media.beforeRevoke = { [weak self] in self?.revoke(retireConnection: false) }
         media.onMediaServicesReset = { [weak self] in self?.park() }
         media.onAudioChange = { [weak self] event in self?.sampleSound(event) }
+        media.onExcerptInterruption = { [weak self] in self?.endExcerpt() }
     }
 
     private func restoreSelection() throws {
@@ -546,6 +559,7 @@ public final class NativeAuthorityOwner {
     /// kept, parked at its position, and Play loads it again once permits are
     /// bound again. `keepingItem` is false when the session itself ends.
     private func revoke(retireConnection: Bool, keepingItem: Bool = true) {
+        endExcerpt()
         if savedMediaLogin == nil || !keepingItem || endingSession { releaseCatalogMedia() }
         let interrupted = keepingItem && !endingSession ? interruptedItem() : nil
         if interrupted != nil { reportProgress() }
@@ -615,6 +629,7 @@ public final class NativeAuthorityOwner {
         parked = nil
         endFilm()
         lastFilm = nil
+        playedFilm = nil
         languages = FilmLanguages(audioLanguage: nil, subtitleLanguage: nil, subtitleMode: nil)
         languagesFile = nil
         playbackStop = nil
@@ -635,6 +650,7 @@ public final class NativeAuthorityOwner {
         case .resumed:
             wake() // a suspension is noticed while still marked as background
             foreground = true
+            watchScreen()
             stopHeartbeat()
             writes.pump.wake()
             pausedSinceUS = nil
@@ -648,8 +664,10 @@ public final class NativeAuthorityOwner {
             }
         case .backgrounded:
             interruptStory()
+            endExcerpt()
             reportProgress()
             foreground = false
+            watchScreen()
             startHeartbeat()
             notePlayback()
         case .protectedDataAvailable:
@@ -878,8 +896,9 @@ public final class NativeAuthorityOwner {
     /// affected: its media goes to the server over TLS, never to a loopback
     /// capability.
     func proxyChanged(enabled: Bool) {
-        guard enabled, connection.profile?.direct == true, currentMedia != nil else { return }
-        mediaStopped(.proxyIsolation)
+        guard enabled, connection.profile?.direct == true else { return }
+        endExcerpt()
+        if currentMedia != nil { mediaStopped(.proxyIsolation) }
     }
 
     /// A path update is a hint, as on Android: nothing is torn down. The route
@@ -1172,6 +1191,10 @@ public final class NativeAuthorityOwner {
         }
         checkpoint()
         reportProgress(.eof)
+        if let film, let request = currentRequest, request.channelLaunchID == nil {
+            playedFilm = NativePlayedFilm(film: film, request: request, languages: wantedLanguages,
+                                          account: accountLanguages, dialogue: seriesDialogue)
+        }
         endFilm()
         mediaAttempt = UUID()
         transport.invalidate()
@@ -1190,6 +1213,7 @@ public final class NativeAuthorityOwner {
     /// Closes the player: the loaded or parked item is released after a last
     /// checkpoint, and the session, its route and caches stay.
     public func stopPlayback() {
+        endExcerpt()
         releaseCatalogMedia()
         checkpoint()
         reportProgress(.stop)
@@ -2006,8 +2030,12 @@ public final class NativeAuthorityOwner {
             // Refused before anything loads; the session is untouched.
             throw PlaybackTransportError.proxyIsolationUnavailable
         }
+        endExcerpt()
         releaseCatalogMedia()
-        if !continuing { reportProgress(.stop) }
+        if !continuing {
+            reportProgress(.stop)
+            playedFilm = nil
+        }
         let film: NativeFilm
         if continuing || sameFilm, let same = self.film, same.file == request.file { film = same }
         else {
@@ -2111,6 +2139,7 @@ public final class NativeAuthorityOwner {
                 self.accountLanguages = ticket.defaults
                 self.episodeSequence = ticket.episodeSequence?.episodes
                 self.episodeMarkers = ticket.episodeSequence?.markers ?? []
+                self.episodeStops = ticket.episodeSequence?.stopAfter ?? []
                 self.seriesDialogue = ticket.episodeSequence?.dialogue
                 probe?.finish(lease.isCurrent && self.mediaAttempt == attempt ? .completed : .cancelled)
                 return ticket
@@ -2312,17 +2341,12 @@ public final class NativeAuthorityOwner {
     }
 
     /// A subtitle file from beside the film, unless something else is chosen
-    /// before it is here. VLC takes files, not addresses.
+    /// before it is here.
     private func showFile(_ id: String, of film: NativeFilm, turn: Int) async throws {
-        if let track = film.files[id] { return try local.engine.selectSubtitle(id: track) }
-        guard case .file(let address, let format)? = film.known(id, among: [])?.source, let lease = local.lease else {
-            throw LocalMediaError.unavailableTrack
-        }
         let attempt = mediaAttempt
-        let (text, answer) = try await lease.fetch(address, limit: 16 << 20)
-        guard mediaAttempt == attempt, self.film === film, film.turn == turn else { throw LocalMediaError.revoked }
-        guard answer.statusCode == 200 else { throw LocalMediaError.unavailableTrack }
-        film.files[id] = try await local.engine.addSubtitles(text, fileExtension: format == .ass ? "ass" : "srt")
+        try await film.show(id, in: local.engine, through: local.lease) { [self] in
+            mediaAttempt == attempt && self.film === film && film.turn == turn
+        }
     }
 
     /// The film from here on as the viewer wants it by now. What plays goes on
@@ -2362,6 +2386,8 @@ public final class NativeAuthorityOwner {
 
     /// Where the viewer is in the film, or on the way to.
     private var placeUS: UInt64? { jump?.to ?? pendingStartUS ?? observation?.positionUS }
+    /// Where the item is, or where a jump takes it.
+    public var placeMS: UInt64? { placeUS.map { $0 / 1_000 } }
 
     // MARK: What the connection carries
 
@@ -2468,6 +2494,83 @@ public final class NativeAuthorityOwner {
         do { return try JSONDecoder().decode(NativeEnvelope<PlaybackCookieTicket>.self, from: bytes).data }
         catch { throw PlaybackTransportError.invalidTicket }
     }
+
+    // MARK: Looking back
+
+    /// The picture on the screen now and its place in the film. Nil while there is none to trust: before the first
+    /// one, on the way to another place, behind other apps, and on a channel, which goes on without anybody.
+    public func displayedFrame() -> PlaybackFrame? {
+        guard watchesPictures, foreground, lifetime?.isCurrent == true, currentMedia != nil, loading == nil, issuedPlay,
+              jump == nil, pendingStartUS == nil, currentRequest?.channelLaunchID == nil else { return nil }
+        if activeEngine == .local {
+            guard let latest = localLatest, let pixels = local.engine.displayedPixels else { return nil }
+            return PlaybackFrame(positionMS: latest.positionUS / 1_000, pixels: pixels, film: local.engine.videoSize)
+        }
+        guard let screen, screen.trusted, screen.item === player.currentItem, !transport.replacingItem else { return nil }
+        let now = player.currentTime()
+        guard now.isNumeric, now.seconds >= 0, now.seconds < 604_800,
+              let pixels = screen.output.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: nil) else { return nil }
+        return PlaybackFrame(positionMS: UInt64(now.seconds * 1_000), pixels: pixels)
+    }
+
+    private func watchScreen() {
+        let watched = watchesPictures && foreground && (activeEngine ?? loadingEngine) == .primary
+        guard let item = watched ? player.currentItem : nil else { return leaveScreen() }
+        guard screen?.item !== item else { return }
+        leaveScreen()
+        screen = PrimaryScreen(item)
+    }
+
+    private func leaveScreen() {
+        screen?.leave()
+        screen = nil
+    }
+
+    /// Shows a few seconds of what has played, beside a paused item or after the last one. What waits or plays here
+    /// stays as it is. Refused for another session, while something plays or opens, and in a watch party.
+    public func openExcerpt(of played: NativePlayedFilm, fromMS start: UInt64, lengthMS: UInt64) throws -> NativeExcerpt {
+        // Both players count on from here in signed numbers.
+        let (end, overflow) = start.addingReportingOverflow(lengthMS)
+        guard (1...NativeExcerpt.longestMS).contains(lengthMS), !overflow, end < UInt64(Int64.max) / 1_000 else {
+            throw LocalMediaError.invalidRange
+        }
+        guard foreground, let lease = lifetime, lease.isCurrent, let shared = authority,
+              played.request.authority.server == shared.server, played.request.authority.account == shared.account,
+              played.request.authority.epoch == shared.epoch, !playIntent, loading == nil, storyHold == nil,
+              catalogMedia == nil, media.routeUserCommand == nil else { throw PlaybackTransportError.staleAuthority }
+        if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() {
+            throw PlaybackTransportError.proxyIsolationUnavailable
+        }
+        endExcerpt()
+        played.film.allow(allowedNow)
+        let file = played.file
+        let next = NativeExcerpt(of: played, fromMS: start, lengthMS: lengthMS, access: .init(
+            lifetime: lease,
+            send: { [weak self] request in
+                guard let self else { throw PlaybackTransportError.staleAuthority }
+                return try await self.send(request)
+            },
+            endpoint: { [connection] in try connection.mediaEndpoint(mediaID: file, lifetime: lease) },
+            ticket: { [weak self] in
+                guard let self else { throw PlaybackTransportError.staleAuthority }
+                return try await self.ticket(file: file.uuidString.lowercased(), lease: lease)
+            },
+            sound: { [weak self] engine in self?.media.activateForExcerpt(engine: engine) == true },
+            close: { [weak self] film in self?.close(film) },
+            ended: { [weak self] ended in
+                guard let self, self.excerpt === ended else { return }
+                self.excerpt = nil
+                self.media.excerptEnded()
+            }))
+        excerpt = next
+        next.begin()
+        return next
+    }
+
+    private func endExcerpt() { excerpt?.stop() }
+
+    // MARK: Waiting for AVPlayer
+
     private func observePrimaryWait() {
         let state = player.timeControlStatus
         let waits = playIntent && state == .waitingToPlayAtSpecifiedRate
@@ -2559,6 +2662,7 @@ public final class NativeAuthorityOwner {
         // A new cookie grant can change the item without changing the
         // playback attempt. Retire its observations even while paused.
         cancelPrimaryObservations()
+        watchScreen()
         if activeEngine == .primary { playback.sound?.resetTrackEvidence() }
         guard let item = player.currentItem, loadingEngine == .primary else { return }
         // A positive loaded duration indicates buffered media. It does not
@@ -2946,6 +3050,7 @@ public final class NativeAuthorityOwner {
 
     private func command(_ command: NativeMediaSession.Command, precise: Bool = false) {
         interruptStory()
+        endExcerpt()
         wake() // a remote command can be the first thing a suspended process does
         redialIfPending()
         if currentMedia == nil, parked != nil {

@@ -73,8 +73,15 @@ public struct PlaybackCookieTicket: Decodable, Sendable, CustomStringConvertible
 
     struct EpisodeSequence: Decodable, Sendable {
         let episodes: [String]
+        /// Only the viewer goes on after these: a number is missing next, or the same file.
+        let stopAfter: [String]?
         let dialogue: String?
         let markers: [EpisodeMarker]?
+
+        enum CodingKeys: String, CodingKey {
+            case episodes, dialogue, markers
+            case stopAfter = "stop_after"
+        }
     }
 
     struct Defaults: Decodable, Equatable, Sendable {

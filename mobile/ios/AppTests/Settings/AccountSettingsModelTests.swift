@@ -347,6 +347,25 @@ final class AccountSettingsModelTests: XCTestCase {
         XCTAssertNil(makeModel(session: nil, store: UserDefaultsPreferenceStore(suiteName: suite)).mobileDataLimit)
     }
 
+    /// The next episode begins by itself, as on the other devices, until this one says otherwise.
+    @MainActor
+    func testAutoplayIsOnUntilThisDeviceTurnsItOff() throws {
+        let (store, suite) = makeSettingsStore()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let model = makeModel(session: nil, store: store)
+        XCTAssertTrue(model.autoplaysNextEpisode)
+        model.autoplayNextEpisode(false)
+        XCTAssertFalse(model.autoplaysNextEpisode)
+        let view = try settingsReadyConnectionView()
+        let signedIn = makeModel(session: SettingsFakeSession(state: try settingsReadyState(view), connection: view),
+                                 store: UserDefaultsPreferenceStore(suiteName: suite))
+        XCTAssertFalse(signedIn.autoplaysNextEpisode, "it is a choice of the device, not of an account")
+        XCTAssertFalse(PlayerHarness(preferences: signedIn.preferences).controller.autoplays, "the player asks for it")
+        signedIn.autoplayNextEpisode(true)
+        XCTAssertTrue(store.value(SettingsPreferenceKeys.autoplayNextEpisode))
+        XCTAssertTrue(PlayerHarness().controller.autoplays)
+    }
+
     /// Library data follows Android's copy; clearing asks first and refresh
     /// goes to the data layer.
     @MainActor

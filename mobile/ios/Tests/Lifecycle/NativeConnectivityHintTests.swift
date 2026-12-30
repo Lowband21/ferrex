@@ -250,6 +250,8 @@ final class HintConnection: NativeConnectionPort {
     /// A real authenticated media origin and its stream: the catalog movie is
     /// its media, the ticket path asks it for tickets and media goes to it.
     var playback: (origin: AuthenticatedPlaybackFixture, stream: URL)?
+    /// Other films of the same library, by their files.
+    var others: [UUID: (origin: AuthenticatedPlaybackFixture, stream: URL)] = [:]
     /// Dials that retire the old route and then find none, as the direct
     /// bridge does with no network.
     var failingDials = 0
@@ -311,7 +313,7 @@ final class HintConnection: NativeConnectionPort {
     func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint {
         try lifetime.requireCurrent()
         guard profile != nil else { throw DirectConnectionHost.Failure.unavailable }
-        let url = playback?.stream
+        let url = others[mediaID]?.stream ?? playback?.stream
             ?? URL(string: "http://127.0.0.1:\(mediaPort)/__ferrex_connect/fixture/api/v1/stream/\(mediaID.uuidString.lowercased())")!
         return NativeMediaEndpoint(mediaID: mediaID, lifetime: lifetime) { [weak self] in
             guard self?.profile != nil else { throw DirectConnectionHost.Failure.stale }
@@ -327,6 +329,10 @@ final class HintConnection: NativeConnectionPort {
             throw DirectConnectionHost.Failure.unavailable
         }
         let signedIn = headers["Authorization"]?.hasPrefix("Bearer access-") == true
+        if signedIn, let other = others.first(where: { path == "api/v1/stream/\($0.key.uuidString.lowercased())/ticket" })?.value {
+            tickets += 1
+            return try await ticket(other)
+        }
         switch path {
         case "api/v1/media/query" where signedIn:
             return (try json(["status": "success", "data": [["id": ["Movie": movie]]]]), 200)
@@ -338,22 +344,23 @@ final class HintConnection: NativeConnectionPort {
                 "items": [["media_id": ["Movie": movie], "library_id": library, "reference": ["Movie": item]]]]]), 200)
         case "api/v1/stream/\(movie)/ticket" where signedIn:
             tickets += 1
-            if let playback {
-                // The origin's own ticket answer over HTTP, with its credential.
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.httpCookieStorage = nil
-                configuration.urlCache = nil
-                let session = URLSession(configuration: configuration)
-                defer { session.finishTasksAndInvalidate() }
-                let (data, response) = try await session.data(for: playback.origin.ticketRequest(stream: playback.stream))
-                return (data, (response as? HTTPURLResponse)?.statusCode ?? 502)
-            }
+            if let playback { return try await ticket(playback) }
             return (try json(["status": "success", "data": [
                 "access_token": "fp1.\(movie).\(UUID().uuidString.lowercased()).\(String(repeating: "a", count: 43))",
                 "expires_in": 300, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"]]), 200)
         default:
             return try await api.request(path: path, query: query, method: method, headers: headers, body: body)
         }
+    }
+    /// The origin's own ticket answer over HTTP, with its credential.
+    private func ticket(_ playback: (origin: AuthenticatedPlaybackFixture, stream: URL)) async throws -> (Data, Int) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: playback.origin.ticketRequest(stream: playback.stream))
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 502)
     }
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
                   limit: Int) async throws -> NativeExchange {

@@ -87,6 +87,7 @@ final class PlaybackCookieLeaseTests: XCTestCase {
           """
         let profiled = try JSONDecoder().decode(PlaybackCookieTicket.self, from: Data(body.utf8))
         XCTAssertEqual(profiled.episodeSequence?.episodes, ["b", "a"])
+        XCTAssertEqual(profiled.episodeSequence?.stopAfter, ["b"])
         let markers = try XCTUnwrap(profiled.episodeSequence?.markers)
         XCTAssertEqual(markers.count, 2)
         XCTAssertFalse(markers[0].active(seconds: 1.999, duration: 130))

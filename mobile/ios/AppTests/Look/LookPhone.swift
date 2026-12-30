@@ -191,10 +191,10 @@ final class LookScreen {
     let window: UIWindow
     let host: UIViewController
 
-    init(_ view: some View, height: CGFloat = 844) {
+    init(_ view: some View, width: CGFloat = 390, height: CGFloat = 844) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+        window.frame = CGRect(x: 0, y: 0, width: width, height: height)
         host = UIHostingController(rootView: view)
         window.rootViewController = host
         window.isHidden = false

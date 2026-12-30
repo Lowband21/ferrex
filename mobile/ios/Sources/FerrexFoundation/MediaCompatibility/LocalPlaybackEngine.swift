@@ -28,6 +28,16 @@ public final class LocalPlaybackEngine {
     }
     public let view = UIView()
     private var drawable: LocalPlayerDrawable?
+    private var displayed: DisplayedPicture?
+    /// What the screen shows now, from the second time on that somebody asks: before that nobody remembers it.
+    var displayedPixels: CVPixelBuffer? {
+        guard authorized, let layer = DisplayedPicture.layer(in: view.layer) else { return nil }
+        if displayed?.layer !== layer {
+            displayed?.forget()
+            displayed = DisplayedPicture(of: layer)
+        }
+        return displayed?.current
+    }
     var onPictureCommand: (@MainActor (NativeMediaSession.RemoteCommand) -> Void)?
     var pictureInPictureAvailable: Bool { authorized && drawable?.available == true }
     func startPictureInPicture() { if authorized { drawable?.start() } }
@@ -54,6 +64,9 @@ public final class LocalPlaybackEngine {
     private let clock = ContinuousClock()
     private var didPlay = false
     private var interval: Range<UInt64>?
+    /// The clock of a clip has been inside it. Until then VLCKit may give any time at all.
+    private var clipBegan = false
+    var isPaused: Bool { player?.state == .paused }
     private var recovery = AudioSelectionRecovery()
     private var priorAudio: AudioCounterSample?
     private var explicitAudioChoice = false
@@ -95,6 +108,7 @@ public final class LocalPlaybackEngine {
             media.addOption(":start-time=\(Double(clip.lowerBound) / 1_000)")
             media.addOption(":stop-time=\(Double(clip.upperBound) / 1_000)")
             interval = clip
+            clipBegan = false
         }
         media.addOption(":start-paused")
         // Require the modern CoreMedia output. Its native pixel-buffer color/HDR
@@ -198,12 +212,9 @@ public final class LocalPlaybackEngine {
         guard player.isSeekable else { throw LocalMediaError.notSeekable }
         priorAudio = nil
         let time = Int64(seconds * 1_000)
-        if let interval {
-            guard time < (interval.upperBound - interval.lowerBound) else { throw LocalMediaError.invalidRange }
-            player.time = VLCTime(number: NSNumber(value: Int64(interval.lowerBound) + time))
-        } else {
-            player.time = VLCTime(number: NSNumber(value: time))
-        }
+        // VLC counts the time of a clip from its beginning.
+        if let interval, time >= interval.upperBound - interval.lowerBound { throw LocalMediaError.invalidRange }
+        player.time = VLCTime(number: NSNumber(value: time))
         // Setting time can synchronously post the old clock before the
         // asynchronous seek lands. Require a subsequent native observation.
         synchronizationObservation = nil
@@ -393,6 +404,8 @@ public final class LocalPlaybackEngine {
         authorization = nil
         drawable?.retire()
         drawable = nil
+        displayed?.forget()
+        displayed = nil
         timer?.invalidate(); timer = nil
         stream?.close(); stream = nil
         if let player {
@@ -449,15 +462,17 @@ public final class LocalPlaybackEngine {
         let advancing = synchronizationObservation.map {
             $0.playing && now >= $0.observedAtContinuousUS && now - $0.observedAtContinuousUS < 500_000
         } ?? false
-        let playing = state == .playing && advancing
+        let clipUS = interval.map { ($0.upperBound - $0.lowerBound) * 1_000 }
+        if let clipUS, state == .playing, advancing, position < clipUS { clipBegan = true }
+        let playing = state == .playing && advancing && (clipUS == nil || clipBegan)
         if playing { didPlay = true }
-        let ended = didPlay && state == .stopped
+        // Some of VLC's demuxers read on after the end of a clip.
+        let clipOver = clipBegan && clipUS.map { position >= $0 } ?? false
+        let ended = didPlay && (state == .stopped || clipOver)
         let observedGeneration = generation
         drawable?.observe(positionUS: position, durationUS: durationUS, playing: playing)
-        let base = (interval?.lowerBound ?? 0) * 1_000
-        let elapsed = position >= base ? position - base : 0
-        let total = interval.map { ($0.upperBound - $0.lowerBound) * 1_000 } ?? durationUS
-        onObservation?(Observation(positionUS: min(elapsed, total ?? elapsed), durationUS: total, playing: playing,
+        let total = clipUS ?? durationUS
+        onObservation?(Observation(positionUS: min(position, total ?? position), durationUS: total, playing: playing,
                                    decodedVideo: stats?.decodedVideo ?? 0, hasStatistics: stats != nil,
                                    decodedAudio: stats?.decodedAudio ?? 0,
                                    playedAudioBuffers: stats?.playedAudioBuffers ?? 0, readBytes: stats?.readBytes ?? 0,

@@ -425,6 +425,42 @@ final class WatchPartyTests: XCTestCase {
             }; return false }
         }
         XCTAssertEqual(party.room?.room, peer.room)
+        XCTAssertFalse(player.controller.presented, "the room says what comes next")
+        XCTAssertNil(player.controller.cut.stage)
+        XCTAssertFalse(player.owner.watchesPictures)
+        XCTAssertEqual(player.owner.plays.count, 4)
+    }
+
+    /// The page after an episode belongs to one phone. A room that it joins there brings its own title.
+    @MainActor
+    func testJoiningARoomFromThePageAfterAnEpisodeLeavesThatPage() async throws {
+        let player = try await PlayerHarness.playing(autoplay: false)
+        let peer = Peer()
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset(); player.controller.close() }
+        try await player.watch(0...28)
+        try await player.end()
+        try await playerEventually { player.controller.cut.stage == .between }
+        XCTAssertFalse(player.controller.cut.moments.isEmpty)
+        party.open()
+        try await playerEventually { party.state.available }
+        XCTAssertFalse(party.canHost, "nothing plays that a room could begin with")
+        party.edit("abc 234")
+        party.join()
+        try await playerEventually { party.room != nil }
+        XCTAssertFalse(player.controller.solo)
+        party.didDismiss()
+        try await playerEventually { player.owner.plays.count == 2 }
+        XCTAssertEqual(player.owner.plays.last?.startPaused, true)
+        XCTAssertEqual(player.owner.plays.last?.startMS, 12_500)
+        XCTAssertNil(player.controller.cut.stage)
+        XCTAssertNil(player.controller.cut.ending)
+        player.owner.position = PlaybackPosition(seconds: 12.5, duration: 60, playing: false)
+        player.owner.phase = .paused
+        try await playerEventually { player.controller.status == .paused }
+        XCTAssertFalse(player.owner.watchesPictures, "a room has its own way to look back")
+        XCTAssertFalse(player.controller.cut.canGoBack)
+        XCTAssertFalse(player.controller.cut.canStopHere)
     }
 
     @MainActor
@@ -621,8 +657,10 @@ final class WatchPartyTests: XCTestCase {
         }
         XCTAssertFalse(party.state.joining)
         XCTAssertTrue(player.controller.acceptsCatalogStart)
+        XCTAssertTrue(player.controller.solo)
         party.routeDevice(here, add)
         XCTAssertFalse(player.controller.acceptsCatalogStart, "Keep this output reserved before the device prompt arrives")
+        XCTAssertFalse(player.controller.solo, "No episode begins by itself while another title is on its way here")
         var request: String? {
             for case let .intent(id, .party(.route(route))) in peer.frames where route == add { return id }
             return nil

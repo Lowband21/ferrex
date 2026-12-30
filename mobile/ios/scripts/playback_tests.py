@@ -1,8 +1,8 @@
 """Leave out the real-time playback tests while playback code is as it was when they last passed.
 
-Seven test classes play media in real time: 484 of the engineering suite's 527 seconds of tests
-on 24 December 2026. When the whole suite passes, this records a hash of the playback code beside
-the Rust cache on this Mac. For a day, a job with the same playback code leaves the seven out, and
+`CLASSES` play media in real time. On 24 December 2026 seven of them took 484 of the engineering
+suite's 527 seconds of tests. When the whole suite passes, this records a hash of the playback code
+beside the Rust cache on this Mac. For a day, a job with the same playback code leaves them out, and
 its log and provenance name the commit they passed on. Without a record they run.
 
 The list of playback code cannot name everything that could break playback. The daily run finds
@@ -15,8 +15,8 @@ import subprocess
 import time
 
 CLASSES = ("FilmPlaybackAcceptanceTests", "NativeAuthorityPlaybackTests", "NativeBackgroundLifecycleTests",
-           "NativePlaybackProgressTests", "OwnerEngineAcceptanceTests", "PlaybackAuthenticationAcceptanceTests",
-           "PlaybackRenewalRetryTests")
+           "NativeExcerptTests", "NativePlaybackProgressTests", "OwnerEngineAcceptanceTests",
+           "PlaybackAuthenticationAcceptanceTests", "PlaybackRenewalRetryTests")
 # Playback code: all this suite builds from mobile/ios, and the library's Rust files that decide how media plays.
 IOS = ("mobile/ios", *(":(exclude,glob)mobile/ios/" + path for path in (
     "App/**", "AppTests/**", "Generated/**", "Sources/FerrexClient/**", "Sources/FerrexDesign/**",

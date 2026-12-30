@@ -78,6 +78,39 @@ final class NativeMediaSessionPolicyTests: XCTestCase {
         XCTAssertEqual(shared, [.play, .seek(seconds: 35)])
     }
 
+    func testAnExcerptBorrowsTheSoundAndEndsWithAnInterruptionOrALostOutput() throws {
+        let audio = RecordingAudioSession()
+        var commands: [NativeMediaSession.Command] = []
+        let media = NativeMediaSession(player: AVPlayer(), audio: audio, command: { commands.append($0) }, observation: { _ in })
+        try media.start(observeSystemEvents: false)
+        defer { media.stop() }
+        var ended = 0
+        media.onExcerptInterruption = { [weak media] in ended += 1; media?.excerptEnded() }
+
+        // After a film there is no item that could keep the sound.
+        XCTAssertTrue(media.activateForExcerpt(engine: .primary))
+        media.interruption(began: true, shouldResume: false)
+        XCTAssertEqual(ended, 1)
+        XCTAssertEqual(audio.calls, ["activate", "deactivate"])
+        media.interruption(began: false, shouldResume: true)
+        XCTAssertTrue(commands.isEmpty, "an excerpt never comes back by itself")
+
+        // Beside a paused film the session stays the film's.
+        authorize(media)
+        XCTAssertTrue(media.activateForExcerpt(engine: .local))
+        media.routeChanged(.oldDeviceUnavailable)
+        XCTAssertEqual(ended, 2)
+        XCTAssertEqual(audio.calls, ["activate", "deactivate", "activate"])
+        XCTAssertEqual(commands, [.pause])
+        media.mediaServicesReset()
+        XCTAssertEqual(ended, 3)
+
+        audio.refused = true
+        XCTAssertFalse(media.activateForExcerpt(engine: .primary))
+        audio.refused = false
+        XCTAssertTrue(media.activateForExcerpt(engine: .primary), "the viewer may try again")
+    }
+
     func testManualPauseOrLostOutputDuringInterruptionPreventsAutomaticRestart() throws {
         var commands: [NativeMediaSession.Command] = []
         let media = NativeMediaSession(player: AVPlayer(), audio: RecordingAudioSession(),

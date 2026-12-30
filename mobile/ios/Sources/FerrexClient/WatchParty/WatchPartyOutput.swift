@@ -28,11 +28,9 @@ private struct RoomRenderer {
     var localClock: LocalPlaybackClock? {
         guard let video else { return ordinary.localClock }
         guard let sample = video.videoDecoder?.synchronizationObservation else { return nil }
-        let start = (video.playback.clipStartMs ?? 0).multipliedReportingOverflow(by: 1_000)
-        guard !start.overflow, sample.positionUS >= start.partialValue else { return nil }
-        let offset = sample.positionUS - start.partialValue
-        if let duration = video.playback.durationMs, offset / 1_000 >= duration { return nil }
-        return LocalPlaybackClock(observedUS: sample.observedAtContinuousUS, positionUS: offset,
+        // VLC counts the time of a segment from its beginning.
+        if let duration = video.playback.durationMs, sample.positionUS / 1_000 >= duration { return nil }
+        return LocalPlaybackClock(observedUS: sample.observedAtContinuousUS, positionUS: sample.positionUS,
                                   playing: sample.playing, rate: sample.rate, uncertaintyUS: sample.timingUncertaintyUS)
     }
     func setRate(_ rate: Float) {

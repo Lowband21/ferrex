@@ -450,6 +450,14 @@ public final class AccountSettingsModel {
         preferences.set(playerOrientation.choosing(choice), for: SettingsPreferenceKeys.playerOrientation)
     }
 
+    // MARK: The next episode (this device)
+
+    public var autoplaysNextEpisode: Bool { preferences.value(SettingsPreferenceKeys.autoplayNextEpisode) }
+
+    public func autoplayNextEpisode(_ on: Bool) {
+        preferences.set(on, for: SettingsPreferenceKeys.autoplayNextEpisode)
+    }
+
     // MARK: Mobile data (this device)
 
     /// The most bits a second that playback may take of it.

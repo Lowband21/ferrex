@@ -273,6 +273,7 @@ public final class NativeMediaSession {
     /// The system interrupted the audio session (a call, Siri, an alarm,
     /// another app's audio), or ended that interruption.
     func interruption(began: Bool, shouldResume: Bool) {
+        if began { onExcerptInterruption?() }
         if began, deadline == nil, audio.state != .activated { return }
         audio.interruption(began: began)
         if deadline != nil, !parked { onAudioChange?(.interruption) }
@@ -314,7 +315,7 @@ public final class NativeMediaSession {
     func routeChanged(_ reason: AVAudioSession.RouteChangeReason) {
         // An engine switch can be waiting for a ticket with no loaded item.
         // Remember an output loss there too, without commanding a retired item.
-        if reason == .oldDeviceUnavailable { cancelAutomaticResume(); onSafetyPause?() }
+        if reason == .oldDeviceUnavailable { onExcerptInterruption?(); cancelAutomaticResume(); onSafetyPause?() }
         guard deadline != nil, !parked else { return }
         onAudioChange?(.outputChange)
         if reason == .oldDeviceUnavailable { command(.pause) }
@@ -324,6 +325,7 @@ public final class NativeMediaSession {
     /// owner releases the item (not the session); the next playback configures
     /// and activates the audio session again.
     func mediaServicesReset() {
+        onExcerptInterruption?()
         audio.reset()
         if deadline != nil, !parked { onAudioChange?(.mediaReset) }
         resumeAfterInterruption = false
@@ -350,6 +352,17 @@ public final class NativeMediaSession {
         return activated
     }
     private func releaseAudio() { audio.release() }
+
+    /// An excerpt of a film that is over needs the sound as well, beside a paused item or without one. It is no
+    /// playback: the lock screen and an automatic resume know nothing of it.
+    func activateForExcerpt(engine: NativePlaybackEngine) -> Bool {
+        audio.userRequestedPlayback()
+        return audio.activate(engine: engine)
+    }
+    /// The item beside it, if there is one, keeps the sound.
+    func excerptEnded() { if deadline == nil { releaseAudio() } }
+    /// The system takes the sound or the output away, which ends an excerpt.
+    var onExcerptInterruption: (@MainActor () -> Void)?
 
     /// Media authority is the owner's verified lease alone. The app's state is
     /// not part of it: the owner decides what the app's lifecycle releases.
