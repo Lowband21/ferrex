@@ -273,6 +273,10 @@ pub struct AudioTrack {
     /// Dolby Atmos objects are lost when the track is converted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub atmos: bool,
+    /// Background inspection found the same program as the default track
+    /// across several excerpts. Missing or inconclusive evidence is false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub matches_default: bool,
     #[serde(flatten)]
     pub label: Label,
 }

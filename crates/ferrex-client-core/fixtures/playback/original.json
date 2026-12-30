@@ -54,6 +54,16 @@
           "layout": "5.1(side)",
           "sample_rate": 48000,
           "visual_impaired": true
+        },
+        {
+          "bit_rate": 192000,
+          "channels": 2,
+          "codec": "aac",
+          "index": 5,
+          "language": "eng",
+          "layout": "stereo",
+          "matches_default": true,
+          "sample_rate": 48000
         }
       ],
       "bit_rate": 62000000,

@@ -34,21 +34,43 @@ pub enum SubtitleMode {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AudioTrackRole {
-    /// Ordinary program dialogue.
+    /// Identified program dialogue, including a verified alternate mix.
     Main,
     /// Commentary must not substitute for translated program dialogue.
     Commentary,
     /// Audio description is selected explicitly when main audio exists.
     Description,
-    /// Missing role metadata remains eligible as ordinary audio.
+    /// Eligible for playback, without evidence it can replace another mix.
     #[default]
     Unknown,
 }
 
+/// Combine native evidence with the original file's flags. A playlist can
+/// rename tracks or drop their disposition. A sampled match never overrides
+/// an explicit special role or title on either side.
+pub fn source_audio_role(
+    native: AudioTrackRole,
+    title: Option<&str>,
+    commentary: bool,
+    visual_impaired: bool,
+    matches_default: bool,
+) -> AudioTrackRole {
+    let reported = if commentary || native == AudioTrackRole::Commentary {
+        AudioTrackRole::Commentary
+    } else if visual_impaired || native == AudioTrackRole::Description {
+        AudioTrackRole::Description
+    } else if matches_default {
+        AudioTrackRole::Main
+    } else {
+        native
+    };
+    resolve_audio_track_role(reported, title)
+}
+
 /// Resolve a host's native disposition and audio-track title consistently.
 ///
-/// Specific commentary/accessibility flags remain authoritative. A bounded,
-/// standalone English commentary label can refine absent or generic Main flags.
+/// Specific commentary/accessibility flags remain authoritative. A bounded
+/// track label can refine absent or generic Main flags.
 /// Hosts must supply the track label, never the media title or filename. No role
 /// is inferred from codec, channel count, language, or a person's name.
 pub fn resolve_audio_track_role(
@@ -64,27 +86,70 @@ pub fn resolve_audio_track_role(
     let Some(title) = title.filter(|title| title.len() <= 4096) else {
         return reported;
     };
-    let lower = title.to_ascii_lowercase();
+    let lower = title.to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect();
     let negative =
         |word: &str| matches!(word, "no" | "non" | "not" | "without");
-    for (index, word) in words.iter().enumerate() {
-        if !matches!(*word, "commentary" | "commentaries") {
-            continue;
-        }
+    let mut role = reported;
+    for index in 0..words.len() {
+        let (found, length) = match &words[index..] {
+            [
+                "commentary" | "commentaries" | "commentaire" | "commentaires"
+                | "kommentar" | "audiokommentar" | "comentario" | "comentarios",
+                ..,
+            ] => (AudioTrackRole::Commentary, 1),
+            [
+                "audio",
+                "description" | "descriptions" | "described" | "descriptive",
+                ..,
+            ]
+            | ["descriptive" | "described", "audio" | "video", ..]
+            | ["video", "description", ..]
+            | ["visually" | "vision", "impaired", ..] => {
+                (AudioTrackRole::Description, 2)
+            }
+            [
+                "ad" | "dvs" | "audiodescription" | "audiodeskription"
+                | "audiodescripción" | "audiodescrizione" | "audiodescrição"
+                | "hörfilm",
+                ..,
+            ] => (AudioTrackRole::Description, 1),
+            [
+                "main",
+                "audio" | "mix" | "feature" | "program" | "soundtrack"
+                | "stereo" | "surround",
+                ..,
+            ] => (AudioTrackRole::Main, 2),
+            ["main"] => (AudioTrackRole::Main, 1),
+            _ => continue,
+        };
         let negated = words[..index].last().is_some_and(|word| negative(word))
+            || (words[index] == "ad"
+                && index >= 3
+                && words[index - 2..index] == ["audio", "description"]
+                && negative(words[index - 3]))
             || (index >= 2
                 && matches!(words[index - 1], "a" | "an" | "any" | "audio")
                 && negative(words[index - 2]))
-            || words.get(index + 1).is_some_and(|word| *word == "free");
-        if !negated {
-            return AudioTrackRole::Commentary;
+            || words
+                .get(index + length)
+                .is_some_and(|word| *word == "free");
+        if negated {
+            continue;
+        }
+        match found {
+            AudioTrackRole::Commentary => return found,
+            AudioTrackRole::Description => role = found,
+            AudioTrackRole::Main if role == AudioTrackRole::Unknown => {
+                role = found
+            }
+            _ => {}
         }
     }
-    reported
+    role
 }
 
 /// Evidence for this track on the active output route, not device potential.
@@ -175,6 +240,10 @@ pub struct TrackSelectionInput {
     pub manual_subtitle_language: Option<String>,
     /// Explicit local Off wins over a track choice or account preference.
     pub manual_subtitles_off: bool,
+    /// An explicit accessibility preference. A manual track still wins.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub prefer_audio_description: bool,
 }
 
 /// Why a decision was made, suitable for host diagnostics and support reports.
@@ -239,46 +308,52 @@ pub fn select_tracks(input: TrackSelectionInput) -> TrackSelectionDecision {
     let has_non_commentary = playable
         .iter()
         .any(|t| t.role != AudioTrackRole::Commentary);
+    let manual_language = input
+        .manual_audio_language
+        .as_deref()
+        .and_then(normalize_language_tag);
+    // A language carried over from another file can be unavailable here.
+    let requested = manual_language
+        .as_deref()
+        .filter(|language| {
+            playable.iter().any(|t| {
+                t.role != AudioTrackRole::Commentary
+                    && language_score(t.language.as_deref(), Some(language)) > 0
+            })
+        })
+        .or(preferred.as_deref());
+    let described = input.prefer_audio_description
+        && playable.iter().any(|t| {
+            t.role == AudioTrackRole::Description
+                && (requested.is_none()
+                    || language_score(t.language.as_deref(), requested) > 0)
+        });
     let candidates: Vec<_> = playable
         .iter()
         .copied()
         // Commentary is a last resort even when the alternative is description
         // audio, another language, or requires downmixing on this output.
         .filter(|t| !has_non_commentary || t.role != AudioTrackRole::Commentary)
-        .filter(|t| !has_main || ordinary(t.role))
+        .filter(|t| {
+            if described {
+                t.role == AudioTrackRole::Description
+            } else {
+                !has_main || ordinary(t.role)
+            }
+        })
         .collect();
-    let manual_language = input
-        .manual_audio_language
-        .as_deref()
-        .and_then(normalize_language_tag);
     let manual = input
         .manual_audio_id
         .as_ref()
         .and_then(|id| playable.iter().copied().find(|t| &t.id == id))
         .or_else(|| {
-            candidates
-                .iter()
-                .copied()
-                .filter(|t| {
-                    language_score(
-                        t.language.as_deref(),
-                        manual_language.as_deref(),
-                    ) > 0
-                })
-                .max_by(|a, b| {
-                    audio_rank(a, &input, manual_language.as_deref())
-                        .cmp(&audio_rank(b, &input, manual_language.as_deref()))
-                        .then_with(|| b.id.cmp(&a.id))
-                })
+            let language = manual_language.as_deref()?;
+            choose_audio(&candidates, &input, Some(language)).filter(|t| {
+                language_score(t.language.as_deref(), Some(language)) > 0
+            })
         });
-    let audio = manual.or_else(|| {
-        candidates.iter().copied().max_by(|a, b| {
-            audio_rank(a, &input, preferred.as_deref())
-                .cmp(&audio_rank(b, &input, preferred.as_deref()))
-                // Stable identities make equivalent results independent of catalog reorder.
-                .then_with(|| b.id.cmp(&a.id))
-        })
-    });
+    let audio = manual
+        .or_else(|| choose_audio(&candidates, &input, preferred.as_deref()));
     let audio_reason = match audio {
         None => TrackSelectionReason::NoPlayableTrack,
         Some(_) if manual.is_some() => TrackSelectionReason::Manual,
@@ -288,13 +363,13 @@ pub fn select_tracks(input: TrackSelectionInput) -> TrackSelectionDecision {
         {
             TrackSelectionReason::LanguageMatch
         }
-        Some(t) if t.output_fit != AudioOutputFit::Unknown => {
-            TrackSelectionReason::OutputFit
-        }
+        Some(t) if t.is_default => TrackSelectionReason::ContainerDefault,
         Some(t) if input.current_audio_id.as_ref() == Some(&t.id) => {
             TrackSelectionReason::BackendDefault
         }
-        Some(t) if t.is_default => TrackSelectionReason::ContainerDefault,
+        Some(t) if t.output_fit != AudioOutputFit::Unknown => {
+            TrackSelectionReason::OutputFit
+        }
         Some(_) => TrackSelectionReason::DeterministicFallback,
     };
     let (subtitle, subtitle_reason) =
@@ -366,6 +441,8 @@ fn select_subtitle<'a>(
         }
         if audio_candidates
             .iter()
+            .copied()
+            .chain(audio.filter(|t| t.role == AudioTrackRole::Description))
             .any(|t| language_score(t.language.as_deref(), preferred) > 0)
         {
             return (None, TrackSelectionReason::MatchingAudio);
@@ -417,19 +494,59 @@ fn ordinary(role: AudioTrackRole) -> bool {
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 512
 }
-fn audio_rank(
-    track: &SelectionAudioTrack,
+/// Decide what to hear before asking how best to play it. The engine can
+/// already have switched to stereo when we see its current selection.
+fn choose_audio<'a>(
+    candidates: &[&'a SelectionAudioTrack],
     input: &TrackSelectionInput,
     preferred: Option<&str>,
-) -> (u8, u8, u8, u32, bool, bool) {
+) -> Option<&'a SelectionAudioTrack> {
+    let reference = candidates.iter().copied().max_by_key(|track| {
+        let language = language_score(track.language.as_deref(), preferred);
+        (
+            language > 0,
+            track.is_default || track.role == AudioTrackRole::Main,
+            language,
+            track.is_default,
+            input.current_audio_id.as_ref() == Some(&track.id),
+            std::cmp::Reverse(&track.id),
+        )
+    })?;
+    let language = reference
+        .language
+        .as_deref()
+        .and_then(normalize_language_tag);
+    // An unknown track may be the only program audio, but a channel count
+    // or a matching locale alone cannot establish an equivalent rendition.
+    candidates
+        .iter()
+        .copied()
+        .filter(|track| {
+            track.id == reference.id
+                || (track.role == AudioTrackRole::Main
+                    && language.is_some()
+                    && track
+                        .language
+                        .as_deref()
+                        .and_then(normalize_language_tag)
+                        == language)
+        })
+        .max_by_key(|track| {
+            (
+                output_rank(track),
+                track.id == reference.id,
+                std::cmp::Reverse(&track.id),
+            )
+        })
+}
+
+fn output_rank(track: &SelectionAudioTrack) -> (u8, u32) {
     let fit = match track.output_fit {
         AudioOutputFit::Unknown => 0,
         AudioOutputFit::Downmix => 1,
         _ => 2,
     };
     (
-        language_score(track.language.as_deref(), preferred),
-        u8::from(track.role == AudioTrackRole::Main),
         fit,
         // Counts are meaningful only where the host established layout compatibility.
         if fit == 2 {
@@ -437,8 +554,6 @@ fn audio_rank(
         } else {
             0
         },
-        input.current_audio_id.as_ref() == Some(&track.id),
-        track.is_default,
     )
 }
 

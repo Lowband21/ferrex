@@ -4,7 +4,7 @@
 use crate::{
     hardware::Routes,
     inspect::{Effort, InspectError, Stamp, inspect},
-    plan::preferred_audio,
+    plan::{default_audio, preferred_audio},
     tools::ToolError,
 };
 use ferrex_model::playback::facts::{AudioTrack, MediaFacts, VideoTrack};
@@ -153,7 +153,7 @@ impl Source {
                 .language
                 .as_deref()
                 .and_then(|language| preferred_audio(facts, language))
-                .or_else(|| facts.main_audio()),
+                .or_else(|| default_audio(facts)),
             Some(index) => Some(
                 facts
                     .audio

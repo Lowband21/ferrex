@@ -76,6 +76,24 @@ pub fn resolve_playback_audio_role(
     )
 }
 
+/// Merge native role evidence with facts from the server's original file.
+#[uniffi::export]
+pub fn source_audio_role(
+    native: ferrex_presentation::track_selection::AudioTrackRole,
+    title: Option<String>,
+    commentary: bool,
+    visual_impaired: bool,
+    matches_default: bool,
+) -> ferrex_presentation::track_selection::AudioTrackRole {
+    ferrex_presentation::track_selection::source_audio_role(
+        native,
+        title.as_deref(),
+        commentary,
+        visual_impaired,
+        matches_default,
+    )
+}
+
 /// A bounded, occurrence-keyed queue window for all native player surfaces.
 #[uniffi::export]
 pub fn queue_window(

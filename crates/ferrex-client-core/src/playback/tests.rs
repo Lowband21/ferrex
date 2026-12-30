@@ -49,6 +49,21 @@ fn refused(status: u16, media_error: Option<&str>) -> FilmTrouble {
 }
 
 #[test]
+fn description_is_requested_only_on_devices_that_want_it() {
+    let mut film = film();
+    let original = ask(&mut film, 0);
+    assert!(original["kept"].get("prefer_audio_description").is_none());
+    let device = serde_json::from_value(original["device"].clone()).unwrap();
+    let languages = FilmLanguages {
+        prefer_audio_description: true,
+        ..FilmLanguages::default()
+    };
+    let request = film.request(device, languages, 0).unwrap();
+    let sent: Value = serde_json::from_slice(&request.body.unwrap()).unwrap();
+    assert_eq!(sent["kept"], json!({"prefer_audio_description": true}));
+}
+
+#[test]
 fn a_new_request_takes_over_from_the_last() {
     let mut film = film();
     assert_eq!(film.closed(), None);
@@ -306,19 +321,31 @@ fn a_soundtrack_chosen_by_hand_stays_whatever_plays() {
     };
     assert_eq!(ask(&mut film, 0).get("audio"), None);
     let start = answer(&mut film, &original());
-    assert_eq!(tracks(start), [(1, None, false), (2, None, false)]);
+    assert!(start.soundtracks[0].is_default);
+    assert!(start.soundtracks[1].visual_impaired);
+    assert!(start.soundtracks[2].matches_default);
+    assert_eq!(
+        tracks(start),
+        [(1, None, false), (2, None, false), (5, None, false)]
+    );
     film.choose_soundtrack(Some(2));
     assert_eq!(ask(&mut film, 0)["audio"], 2);
     let FilmAnswer::Play { start, .. } = film.unanswered() else {
         panic!()
     };
-    assert_eq!(tracks(start), [(1, None, false), (2, None, true)]);
+    assert_eq!(
+        tracks(start),
+        [(1, None, false), (2, None, true), (5, None, false)]
+    );
 
     let mut stream = converted();
     let mut german = stream.audio[0].clone();
     (german.track, german.name) = (2, "German".into());
     stream.audio.insert(0, german);
     let start = answer(&mut film, &stream);
+    assert!(start.soundtracks[0].visual_impaired);
+    assert!(start.soundtracks[1].is_default);
+    assert_eq!(start.soundtracks[1].channels, Some(6));
     let (german, english) = (Some("German".into()), Some("English".into()));
     assert_eq!(tracks(start), [(2, german, true), (1, english, false)]);
     // The server does not know every track that a player finds.

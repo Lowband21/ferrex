@@ -8,12 +8,12 @@ use super::{
 };
 use ferrex_model::playback::{
     defaults::SubtitleMode,
-    facts::{AudioTrack, Label, MediaFacts, SubtitleForm},
+    facts::{AudioTrack, MediaFacts, SubtitleForm},
 };
 use ferrex_presentation::track_selection::{
     AudioOutputFit, AudioTrackRole, MAX_SELECTION_TRACKS, SelectionAudioTrack,
     SelectionSubtitleTrack, SubtitleMode as Mode, TrackSelectionInput,
-    TrackSelectionReason, resolve_audio_track_role, select_tracks,
+    TrackSelectionReason, select_tracks, source_audio_role,
 };
 
 pub(super) fn select<'a>(
@@ -48,6 +48,7 @@ pub(super) fn select<'a>(
         audio: soundtracks(situation, server),
         manual_audio_id: asked.map(id),
         manual_audio_language: kept.audio_language.clone(),
+        prefer_audio_description: kept.prefer_audio_description,
         manual_subtitle_language: kept.subtitle_language.clone(),
         manual_subtitles_off: kept.subtitle_mode == Some(SubtitleMode::Off),
         ..TrackSelectionInput::default()
@@ -121,7 +122,7 @@ fn soundtrack(
         channels: Some(track.channels.into()),
         is_default: track.label.default,
         playable,
-        role: role(&track.label),
+        role: audio_role(track),
         output_fit,
     }
 }
@@ -133,6 +134,19 @@ pub(crate) fn preferred_audio<'a>(
     facts: &'a MediaFacts,
     language: &str,
 ) -> Option<&'a AudioTrack> {
+    for_conversion(facts, Some(language))
+}
+
+/// Some catalog requests ask for the main audio without specifying a locale.
+/// All options will be encoded alike, so no output route breaks the tie.
+pub fn default_audio(facts: &MediaFacts) -> Option<&AudioTrack> {
+    for_conversion(facts, None)
+}
+
+fn for_conversion<'a>(
+    facts: &'a MediaFacts,
+    language: Option<&str>,
+) -> Option<&'a AudioTrack> {
     let audio = facts
         .audio
         .iter()
@@ -142,10 +156,11 @@ pub(crate) fn preferred_audio<'a>(
         .collect();
     let chosen = select_tracks(TrackSelectionInput {
         audio,
-        manual_audio_language: Some(language.to_owned()),
+        manual_audio_language: language.map(str::to_owned),
         ..TrackSelectionInput::default()
     });
-    if chosen.audio_reason != TrackSelectionReason::Manual {
+    if language.is_some() && chosen.audio_reason != TrackSelectionReason::Manual
+    {
         return None;
     }
     facts.audio.get(chosen.audio_id?.parse::<usize>().ok()?)
@@ -155,21 +170,21 @@ pub(crate) fn preferred_audio<'a>(
 /// every source. Never substitute commentary, description or the file default.
 pub fn program_audio_index(facts: &MediaFacts, language: &str) -> Option<u32> {
     let track = preferred_audio(facts, language)?;
-    match role(&track.label) {
+    match audio_role(track) {
         AudioTrackRole::Main | AudioTrackRole::Unknown => Some(track.index),
         AudioTrackRole::Commentary | AudioTrackRole::Description => None,
     }
 }
 
-fn role(label: &Label) -> AudioTrackRole {
-    let flagged = if label.commentary {
-        AudioTrackRole::Commentary
-    } else if label.visual_impaired {
-        AudioTrackRole::Description
-    } else {
-        AudioTrackRole::Unknown
-    };
-    resolve_audio_track_role(flagged, label.title.as_deref())
+pub(crate) fn audio_role(track: &AudioTrack) -> AudioTrackRole {
+    let label = &track.label;
+    source_audio_role(
+        AudioTrackRole::Unknown,
+        label.title.as_deref(),
+        label.commentary,
+        label.visual_impaired,
+        track.matches_default,
+    )
 }
 
 /// Whether a player here shows them without another picture.

@@ -1,3 +1,4 @@
+//! Shared playback policy across languages, soundtrack roles and output routes.
 use ferrex_presentation::track_selection::*;
 
 fn audio(
@@ -88,6 +89,180 @@ fn output_route_changes_choose_only_compatible_renditions() {
         ];
         assert_eq!(select_tracks(input).audio_id.as_deref(), Some(expected));
     }
+}
+
+#[test]
+fn an_unknown_mix_cannot_replace_a_playable_default_on_headphones() {
+    let mut input = facts();
+    let mut program =
+        audio("surround", Some("eng"), 6, AudioOutputFit::Downmix);
+    program.is_default = true;
+    program.role = AudioTrackRole::Unknown;
+    let mut stereo = audio("stereo", Some("en"), 2, AudioOutputFit::Native);
+    stereo.role = AudioTrackRole::Unknown;
+    input.current_audio_id = Some(stereo.id.clone());
+    input.audio = vec![stereo, program];
+    for preference in [None, Some("en"), Some("en-US"), Some("fr")] {
+        input.preferred_language = preference.map(str::to_owned);
+        let choice = select_tracks(input.clone());
+        assert_eq!(choice.audio_id.as_deref(), Some("surround"));
+        input.audio.reverse();
+        assert_eq!(select_tracks(input.clone()), choice);
+    }
+    input.manual_audio_language = Some("eng".into());
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("surround")
+    );
+    input.manual_audio_id = Some("stereo".into());
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("stereo")
+    );
+    input.manual_audio_id = None;
+    input.audio[1].playable = false;
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("stereo")
+    );
+    input.audio[1].playable = true;
+    input.audio[0].role = AudioTrackRole::Main;
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("stereo")
+    );
+    input.audio[1].output_fit = AudioOutputFit::Native;
+    assert_eq!(select_tracks(input).audio_id.as_deref(), Some("surround"));
+}
+
+#[test]
+fn hardware_does_not_decide_language_or_turn_a_special_track_into_a_dub() {
+    let mut input = facts();
+    let mut original =
+        audio("original", Some("ja"), 6, AudioOutputFit::Downmix);
+    original.is_default = true;
+    input.audio.push(original);
+    input.preferred_language = None;
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("original")
+    );
+    input.preferred_language = Some("en".into());
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("english")
+    );
+    input.audio[0].role = AudioTrackRole::Description;
+    let selected = select_tracks(input.clone());
+    assert_eq!(selected.audio_id.as_deref(), Some("original"));
+    assert_eq!(selected.subtitle_id.as_deref(), Some("english-sub"));
+    input.manual_audio_id = Some("english".into());
+    assert_eq!(select_tracks(input.clone()).subtitle_id, None);
+    input.manual_audio_id = None;
+    input.prefer_audio_description = true;
+    let selected = select_tracks(input.clone());
+    assert_eq!(selected.audio_id.as_deref(), Some("english"));
+    assert_eq!(selected.subtitle_id, None);
+    input.manual_audio_language = Some("de".into());
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("english")
+    );
+    input.manual_audio_language = None;
+    input.manual_audio_id = Some("original".into());
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("original")
+    );
+    input.manual_audio_id = None;
+    input.preferred_language = Some("ja".into());
+    assert_eq!(select_tracks(input).audio_id.as_deref(), Some("original"));
+}
+
+#[test]
+fn accessibility_and_program_labels_require_explicit_terms() {
+    for label in [
+        "English Audio Description",
+        "Descriptive Audio (2.0)",
+        "Described Video",
+        "Audio-described",
+        "English [AD]",
+        "English DVS",
+        "Visually Impaired",
+        "Audiodeskription",
+        "Français - Audiodescription",
+        "Audio Description - Main",
+    ] {
+        for reported in [AudioTrackRole::Unknown, AudioTrackRole::Main] {
+            assert_eq!(
+                resolve_audio_track_role(reported, Some(label)),
+                AudioTrackRole::Description,
+                "{label}"
+            );
+        }
+    }
+    for label in [
+        "English stereo",
+        "English AC-3 2.0",
+        "Director's Cut",
+        "Added music",
+        "No audio description",
+        "Without Descriptive Audio",
+        "AD-free",
+        "Main theme",
+        "No Audio Description [AD]",
+    ] {
+        assert_eq!(
+            resolve_audio_track_role(AudioTrackRole::Unknown, Some(label)),
+            AudioTrackRole::Unknown,
+            "{label}"
+        );
+    }
+    assert_eq!(
+        resolve_audio_track_role(
+            AudioTrackRole::Unknown,
+            Some("English Main Mix 2.0")
+        ),
+        AudioTrackRole::Main
+    );
+    assert_eq!(
+        resolve_audio_track_role(AudioTrackRole::Unknown, Some("Main Stereo")),
+        AudioTrackRole::Main
+    );
+    assert_eq!(
+        resolve_audio_track_role(
+            AudioTrackRole::Unknown,
+            Some("Main Feature Commentary")
+        ),
+        AudioTrackRole::Commentary
+    );
+}
+
+#[test]
+fn a_matching_sample_never_overrules_a_special_role_or_title() {
+    use AudioTrackRole::*;
+    assert_eq!(source_audio_role(Unknown, None, false, false, true), Main);
+    assert_eq!(
+        source_audio_role(Main, Some("English [AD]"), false, false, true),
+        Description
+    );
+    assert_eq!(
+        source_audio_role(Main, None, false, true, true),
+        Description
+    );
+    assert_eq!(
+        source_audio_role(Description, None, false, false, true),
+        Description
+    );
+    assert_eq!(
+        source_audio_role(Unknown, Some("Commentary"), false, false, true),
+        Commentary
+    );
+    assert_eq!(source_audio_role(Main, None, true, false, true), Commentary);
+    assert_eq!(
+        source_audio_role(Commentary, None, false, false, true),
+        Commentary
+    );
 }
 
 #[test]

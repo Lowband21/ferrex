@@ -210,14 +210,18 @@ public final class AVPlaybackTrackAdapter {
     }
 
     private func selectionAudio(_ preferences: [SelectionAudioTrack]) -> [SelectionAudioTrack] {
-        (audible?.options ?? []).enumerated().map { index, option in
+        let options = audible?.options ?? []
+        let hasSourceDefault = options.enumerated().contains { index, option in
+            option.isPlayable && preferences.contains { $0.isDefault && $0.playable && $0.id == id(index, audio: true) }
+        }
+        return options.enumerated().map { index, option in
             let identifier = id(index, audio: true)
             let evidence = preferences.first { $0.id == identifier }
             let reported: AudioTrackRole = option.hasMediaCharacteristic(.describesVideoForAccessibility) ? .description : evidence?.role ?? .unknown
-            return SelectionAudioTrack(id: identifier, language: option.extendedLanguageTag ?? option.locale?.identifier,
-                channels: evidence?.channels, isDefault: option == audible?.defaultOption,
+            return SelectionAudioTrack(id: identifier, language: option.extendedLanguageTag ?? option.locale?.identifier ?? evidence?.language,
+                channels: evidence?.channels, isDefault: hasSourceDefault ? evidence?.isDefault == true : option == audible?.defaultOption,
                 playable: option.isPlayable && (evidence?.playable ?? true),
-                role: resolvePlaybackAudioRole(reported: reported, title: option.displayName),
+                role: resolvePlaybackAudioRole(reported: reported, title: titles[option] ?? option.displayName),
                 outputFit: evidence?.outputFit ?? .unknown)
         }
     }
@@ -244,7 +248,8 @@ public final class AVPlaybackTrackAdapter {
             currentSubtitleId: subtitleTracks.first(where: { $0.selected })?.id,
             manualAudioId: preferences.manualAudioId, manualAudioLanguage: preferences.manualAudioLanguage,
             manualSubtitleId: preferences.manualSubtitleId, manualSubtitleLanguage: preferences.manualSubtitleLanguage,
-            manualSubtitlesOff: preferences.manualSubtitlesOff)
+            manualSubtitlesOff: preferences.manualSubtitlesOff,
+            preferAudioDescription: preferences.preferAudioDescription)
         let decision = selectPlaybackTracks(input: facts)
         if let id = decision.audioId { try selectAudio(id: id) }
         try selectSubtitle(id: decision.subtitleId)

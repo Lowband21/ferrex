@@ -332,7 +332,8 @@ public final class LocalPlaybackEngine {
             currentSubtitleId: subtitleTracks.first(where: { $0.selected })?.id,
             manualAudioId: preferences.manualAudioId, manualAudioLanguage: preferences.manualAudioLanguage,
             manualSubtitleId: preferences.manualSubtitleId, manualSubtitleLanguage: preferences.manualSubtitleLanguage,
-            manualSubtitlesOff: preferences.manualSubtitlesOff)
+            manualSubtitlesOff: preferences.manualSubtitlesOff,
+            preferAudioDescription: preferences.preferAudioDescription)
         let decision = selectPlaybackTracks(input: facts)
         if let id = decision.audioId { try selectAudio(id: id) }
         // Others are the caller's to bring: files that the decoder has not seen yet.

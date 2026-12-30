@@ -53,6 +53,10 @@ A [channel](/start/channels/) also remembers its place in the schedule. Resume f
 
 ## Audio and subtitles
 
+Ferrex looks for the main soundtrack in your preferred language. On headphones, it can use a matching stereo mix. If the file has a default 5.1 track and an unidentified stereo track, Ferrex keeps the 5.1 track and mixes it down to stereo.
+
+Ferrex skips recognized commentary and audio descriptions when regular dialogue is available. If you’ve enabled audio descriptions on a supported device, Ferrex looks for a described track in your language. You can always choose a track yourself.
+
 Bring up the playback controls and open the audio or subtitle menu. Choose an available track or turn subtitles off. During a [watch party](/start/watch-parties/), your language, subtitles and volume apply to your screen.
 
 ## Picture quality

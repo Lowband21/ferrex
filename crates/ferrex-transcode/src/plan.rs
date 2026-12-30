@@ -13,8 +13,8 @@ mod tracks;
 
 pub(crate) use fit::{codec_label, container_label, hdr_label, sound_label};
 pub(crate) use ladder::inside;
-pub(crate) use tracks::preferred_audio;
-pub use tracks::program_audio_index;
+pub(crate) use tracks::{audio_role, preferred_audio};
+pub use tracks::{default_audio, program_audio_index};
 
 use crate::{
     keyframes::KeyframeIndex,

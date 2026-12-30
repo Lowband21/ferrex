@@ -13,12 +13,53 @@ FilmStart {
             about: Some(
                 "Dolby TrueHD 7.1 Atmos",
             ),
+            language: Some(
+                "eng",
+            ),
+            title: Some(
+                "Surround",
+            ),
+            is_default: true,
+            commentary: false,
+            visual_impaired: false,
+            matches_default: false,
+            channels: Some(
+                8,
+            ),
         },
         FilmSoundtrack {
             track: 2,
             name: None,
             chosen: false,
             about: None,
+            language: Some(
+                "ger",
+            ),
+            title: None,
+            is_default: false,
+            commentary: false,
+            visual_impaired: true,
+            matches_default: false,
+            channels: Some(
+                6,
+            ),
+        },
+        FilmSoundtrack {
+            track: 5,
+            name: None,
+            chosen: false,
+            about: None,
+            language: Some(
+                "eng",
+            ),
+            title: None,
+            is_default: false,
+            commentary: false,
+            visual_impaired: false,
+            matches_default: true,
+            channels: Some(
+                2,
+            ),
         },
     ],
     subtitles: [

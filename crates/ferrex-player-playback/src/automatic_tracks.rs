@@ -12,6 +12,7 @@ pub(crate) struct AutomaticTracks {
     intent: Option<TrackPreferenceIntent>,
     dialogue: Option<String>,
     defaults: Option<PlaybackDefaults>,
+    prefer_audio_description: bool,
     manual_audio: Option<TrackId>,
     manual_subtitle: Option<Option<TrackId>>,
     previous: Option<TrackCatalog>,
@@ -28,6 +29,8 @@ impl AutomaticTracks {
     pub fn new(defaults: Option<PlaybackDefaults>) -> Self {
         Self {
             defaults,
+            prefer_audio_description:
+                crate::audio_output::prefers_audio_description(),
             ..Self::default()
         }
     }
@@ -162,7 +165,8 @@ impl AutomaticTracks {
                 self.manual_subtitle = Some(catalog.selected_subtitle.clone());
             }
         }
-        let mut decision = policy::select_tracks(TrackSelectionInput {
+        let mut input = TrackSelectionInput {
+            prefer_audio_description: self.prefer_audio_description,
             preferred_subtitle_language: None,
             preferred_language: defaults.language.clone(),
             manual_audio_language: self
@@ -239,7 +243,8 @@ impl AutomaticTracks {
                 .and_then(|id| id.as_ref())
                 .map(ToString::to_string),
             manual_subtitles_off: self.manual_subtitle == Some(None),
-        });
+        };
+        let mut dialogue_subtitle = None;
         if let Some(code) = &self.dialogue {
             use ferrex_presentation::dialogue::{DialogueTrack, select};
             let audio: Vec<_> = catalog
@@ -274,13 +279,27 @@ impl AutomaticTracks {
                 })
                 .collect();
             if let Some(selected) = select(code, &audio, &subtitles) {
-                if self.manual_audio.is_none() && selected.audio.is_some() {
-                    decision.audio_id = selected.audio;
+                // A series chooses a language, not a particular rendition.
+                if self.manual_audio.is_none()
+                    && input.manual_audio_language.is_none()
+                    && let Some(track) = input
+                        .audio
+                        .iter()
+                        .find(|t| Some(&t.id) == selected.audio.as_ref())
+                {
+                    input.manual_audio_language = track.language.clone();
+                    if track.language.is_none() {
+                        input.manual_audio_id = selected.audio;
+                    }
                 }
                 if self.manual_subtitle.is_none() {
-                    decision.subtitle_id = selected.subtitle;
+                    dialogue_subtitle = Some(selected.subtitle);
                 }
             }
+        }
+        let mut decision = policy::select_tracks(input);
+        if let Some(subtitle) = dialogue_subtitle {
+            decision.subtitle_id = subtitle;
         }
         let desired = (
             decision.audio_id.map(TrackId::new),
@@ -350,12 +369,12 @@ mod tests {
         }
     }
     fn catalog() -> TrackCatalog {
+        let mut stereo = audio("stereo", "eng", 2);
+        let mut surround = audio("surround", "en", 6);
+        stereo.role = policy::AudioTrackRole::Main;
+        surround.is_default = true;
         TrackCatalog {
-            audio: vec![
-                audio("ja", "jpn", 8),
-                audio("stereo", "eng", 2),
-                audio("surround", "en", 6),
-            ],
+            audio: vec![audio("ja", "jpn", 8), stereo, surround],
             subtitles: vec![SubtitleTrack {
                 id: TrackId::new("sub"),
                 title: None,
@@ -472,6 +491,36 @@ mod tests {
             Some("ja")
         );
     }
+    #[test]
+    fn connecting_headphones_cannot_change_to_an_unidentified_track() {
+        let mut selector = policy();
+        let mut tracks = catalog();
+        tracks.audio[1].role = policy::AudioTrackRole::Unknown;
+        tracks.selected_audio = Some(TrackId::new("stereo"));
+        let (sound, text) = selector
+            .decide(&tracks, Some(2), Some("headphones".into()))
+            .unwrap();
+        assert_eq!(sound, Some(TrackId::new("surround")));
+        tracks.selected_audio = sound;
+        tracks.selected_subtitle = text;
+        for title in ["English Stereo", "Audio Description", "English [AD]"] {
+            tracks.audio[1].title = Some(title.into());
+            assert!(
+                selector
+                    .decide(&tracks, Some(2), Some("headphones".into()))
+                    .is_none()
+            );
+        }
+        selector.prefer_audio_description = true;
+        assert_eq!(
+            selector
+                .decide(&tracks, Some(2), Some("headphones".into()))
+                .unwrap()
+                .0,
+            Some(TrackId::new("stereo"))
+        );
+    }
+
     #[test]
     fn commentary_never_auto_wins_for_language_default_or_output_fit() {
         use policy::AudioTrackRole;

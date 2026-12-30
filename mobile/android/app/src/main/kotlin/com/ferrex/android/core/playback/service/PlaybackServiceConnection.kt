@@ -39,7 +39,8 @@ internal object PlaybackServiceConnection {
             openFilm = { route, before ->
                 runCatching {
                     before?.next(route.targetMediaId)
-                        ?: FilmOpening(FilmPlaybackHandle(route.targetMediaId), android.os.SystemClock::elapsedRealtime, limits, device::describe)
+                        ?: FilmOpening(FilmPlaybackHandle(route.targetMediaId), android.os.SystemClock::elapsedRealtime,
+                            limits, app::prefersAudioDescription, device::describe)
                 }.getOrNull()
             },
             allowed = MobileDataLimit(app).allowed,

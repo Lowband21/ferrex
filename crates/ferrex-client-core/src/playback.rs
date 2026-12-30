@@ -24,12 +24,14 @@ use ferrex_api_types::{
     types::playback::{
         names,
         plan::{
-            Attempt, LEAST_BIT_RATE, Method, Part, Playback, PlaybackRequest,
-            Reason, ReasonKind, SubtitleDelivery, SubtitleOutput,
+            Attempt, AudioOutput, LEAST_BIT_RATE, Method, Part, Playback,
+            PlaybackRequest, Reason, ReasonKind, SubtitleDelivery,
+            SubtitleOutput,
         },
     },
 };
 use serde::Deserialize;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub use connection::{FilmAdvice, FilmLoading};
@@ -240,6 +242,7 @@ pub struct FilmDetail {
     pub value: String,
 }
 
+/// A playable rendition with the original track's identity and role evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilmSoundtrack {
     /// Its index in the file, which stays the same whatever plays.
@@ -251,6 +254,20 @@ pub struct FilmSoundtrack {
     pub chosen: bool,
     /// `Dolby Digital Plus 5.1, from DTS-HD MA 7.1`, where the server says.
     pub about: Option<String>,
+    /// Language tag from the source file, where available.
+    pub language: Option<String>,
+    /// Original track title, even when the playlist gives it another name.
+    pub title: Option<String>,
+    /// The file marks this as a default soundtrack.
+    pub is_default: bool,
+    /// The source identifies this as commentary.
+    pub commentary: bool,
+    /// The source identifies this as audio description.
+    pub visual_impaired: bool,
+    /// Sampled audio matched the default. Absence of a match is inconclusive.
+    pub matches_default: bool,
+    /// Channel count in what plays, including any server downmix.
+    pub channels: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -913,9 +930,70 @@ struct Picture {
     height: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct Soundtrack {
     index: u32,
+    channels: Option<u16>,
+    #[serde(default)]
+    matches_default: bool,
+    #[serde(flatten)]
+    label: ferrex_api_types::types::playback::facts::Label,
+}
+
+/// A stream can reorder, omit or convert tracks. Keep its own names and
+/// channel counts, joining original roles only by the source index.
+fn soundtracks(
+    source: Vec<Soundtrack>,
+    output: Vec<AudioOutput>,
+    streaming: bool,
+) -> Vec<FilmSoundtrack> {
+    let project = |one: Soundtrack, playing: Option<AudioOutput>| {
+        let label = one.label;
+        let channels =
+            playing.as_ref().map(|item| item.channels).or(one.channels);
+        let (name, about) = match playing {
+            Some(item) => (streaming.then_some(item.name), Some(item.about)),
+            None => (None, None),
+        };
+        FilmSoundtrack {
+            track: one.index,
+            name,
+            chosen: false,
+            about: about.filter(|line| !line.is_empty()),
+            language: label.language,
+            title: label.title,
+            is_default: label.default,
+            commentary: label.commentary,
+            visual_impaired: label.visual_impaired,
+            matches_default: one.matches_default,
+            channels,
+        }
+    };
+    if streaming {
+        let mut known: HashMap<_, _> =
+            source.into_iter().map(|t| (t.index, t)).collect();
+        output
+            .into_iter()
+            .map(|item| {
+                let one =
+                    known.remove(&item.track).unwrap_or_else(|| Soundtrack {
+                        index: item.track,
+                        ..Default::default()
+                    });
+                project(one, Some(item))
+            })
+            .collect()
+    } else {
+        let mut playing: HashMap<_, _> =
+            output.into_iter().map(|t| (t.track, t)).collect();
+        source
+            .into_iter()
+            .map(|one| {
+                let here = playing.remove(&one.index);
+                project(one, here)
+            })
+            .collect()
+    }
 }
 
 /// What an answer says to play.
@@ -961,29 +1039,9 @@ pub(crate) fn read(
         bit_rate: original,
         lines: made.map(names::lines),
     };
-    let soundtrack = |track, name, about: Option<String>| FilmSoundtrack {
-        track,
-        name,
-        chosen: false,
-        about: about.filter(|about| !about.is_empty()),
-    };
-    let soundtracks = if answer.stream.is_some() {
-        let tracks = answer.audio.into_iter();
-        tracks
-            .map(|one| soundtrack(one.track, Some(one.name), Some(one.about)))
-            .collect()
-    } else {
-        // The answer names the one to play, and the file has the others too.
-        let file = answer.source.map(|source| source.audio);
-        let tracks = file.into_iter().flatten();
-        let about = |track| {
-            let mut played = answer.audio.iter();
-            Some(played.find(|one| one.track == track)?.about.clone())
-        };
-        tracks
-            .map(|one| soundtrack(one.index, None, about(one.index)))
-            .collect()
-    };
+    let source = answer.source.map(|file| file.audio).unwrap_or_default();
+    let soundtracks =
+        soundtracks(source, answer.audio, answer.stream.is_some());
     let details = answer.details.into_iter().map(|one| FilmDetail {
         label: one.label,
         value: one.value,

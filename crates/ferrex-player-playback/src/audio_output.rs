@@ -14,6 +14,23 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+/// Read at playback start, independently of whether the device reports a
+/// speaker layout. A screen reader alone says nothing about this preference.
+pub(crate) fn prefers_audio_description() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::prefers_audio_description()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::prefers_audio_description()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
 /// Current configured system output, distinct from the current media's channels.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioOutputLayout {

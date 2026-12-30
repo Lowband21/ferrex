@@ -94,13 +94,17 @@ import VideoToolbox
 
 extension FilmDeviceFacts {
     @MainActor
-    static var current: FilmDeviceFacts {
-        let screen = UIScreen.main.nativeBounds.size
+    static var outputChannels: UInt16 {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
         // Headphones with spatial sound take two channels and let six be heard.
         let surround = AVAudioSession.sharedInstance().maximumOutputNumberOfChannels >= 6 || outputs.contains(where: \.isSpatialAudioEnabled)
+        return surround ? 6 : 2
+    }
+    @MainActor
+    static var current: FilmDeviceFacts {
+        let screen = UIScreen.main.nativeBounds.size
         return FilmDeviceFacts(width: UInt32(max(screen.width, screen.height)), height: UInt32(min(screen.width, screen.height)),
-                               channels: surround ? 6 : 2, hdr: AVPlayer.eligibleForHDRPlayback,
+                               channels: outputChannels, hdr: AVPlayer.eligibleForHDRPlayback,
                                av1: VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1))
     }
 }

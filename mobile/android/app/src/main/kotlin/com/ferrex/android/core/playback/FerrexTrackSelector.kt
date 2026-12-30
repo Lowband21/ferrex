@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrack
 import com.ferrex.connectivity.FilmStart
 import com.ferrex.presentation.core.*
 import com.ferrex.presentation.ffi.resolvePlaybackAudioRole
+import com.ferrex.presentation.ffi.sourceAudioRole
 import com.ferrex.presentation.ffi.selectPlaybackTracks
 import com.ferrex.presentation.ffi.selectDialogue
 
@@ -28,7 +29,8 @@ internal class FerrexTrackSelector(context: Context,
     private val outputChanged: () -> Unit = {},
     private val outputFit: ((Format) -> AudioOutputFit)? = null,
 ) : DefaultTrackSelector(context, FilmQualities) {
-    private val output = AndroidAudioOutput(context.applicationContext)
+    private val app = context.applicationContext
+    private val output = AndroidAudioOutput(app)
     @Volatile private var defaults: PlaybackDefaults? = null
     @Volatile private var transferred: PlaybackTrackPreferences? = null
     @Volatile private var film: FilmStart? = null
@@ -82,6 +84,16 @@ internal class FerrexTrackSelector(context: Context,
         fun selected(address: Address) = definitions[address.renderer]?.let {
             it.group == address.group && address.track in it.tracks
         } == true
+        val known = film?.soundtracksFor(audio.map { it.format }).orEmpty()
+        val hasSourceDefault = audio.any { it.playable && known[it.format]?.isDefault == true }
+        fun Address.role(): AudioTrackRole {
+            val native = audioRole(format)
+            val source = known[format] ?: return native
+            return sourceAudioRole(native, source.title, source.commentary, source.visualImpaired, source.matchesDefault)
+        }
+        fun Address.language() = format.language ?: known[format]?.language
+        fun Address.isDefault() = if (hasSourceDefault && group.type == C.TRACK_TYPE_AUDIO)
+            known[format]?.isDefault == true else format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0
         fun manual(addresses: List<Address>): String? = addresses.firstOrNull { address ->
             params.overrides[address.group]?.trackIndices?.contains(address.track) == true
         }?.id
@@ -96,7 +108,8 @@ internal class FerrexTrackSelector(context: Context,
         fun List<Address>.closestTo(before: Format, purpose: (Format) -> Any) =
             filter { it.playable && it.format.language == before.language && purpose(it.format) == purpose(before) }
                 .maxWithOrNull(compareBy<Address>({ it.format.label == before.label }, { it.format.channelCount == before.channelCount }))
-        val chosenAudio = manual(audio) ?: before(C.TRACK_TYPE_AUDIO)?.let { audio.closestTo(it, ::audioRole) }?.id
+        val chosenAudio = manual(audio) ?: audio.firstOrNull { it.playable && known[it.format]?.chosen == true }?.id
+            ?: before(C.TRACK_TYPE_AUDIO)?.let { audio.closestTo(it, ::audioRole) }?.id
         val chosenText = manual(text) ?: before(C.TRACK_TYPE_TEXT)?.let { chosen ->
             added(addedSubtitle(chosen.id)?.key) ?: drawn ?: text.closestTo(chosen) {
                 (it.selectionFlags and C.SELECTION_FLAG_FORCED) to (it.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND)
@@ -119,8 +132,7 @@ internal class FerrexTrackSelector(context: Context,
         val preference = captureTrackIntent(params, transferred, null)
         // Resolve the stored language pair against this file. Overrides and
         // transferred track choices belong to the current playback instead.
-        fun Address.trackChoice() = DialogueTrack(id, format.language, format.label,
-            format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+        fun Address.trackChoice() = DialogueTrack(id, language(), format.label, isDefault(),
             format.selectionFlags and C.SELECTION_FLAG_FORCED != 0)
         val preferred = dialogue?.takeIf {
             chosenAudio == null && chosenText == null && film?.drawn == null &&
@@ -128,7 +140,7 @@ internal class FerrexTrackSelector(context: Context,
                 preference?.subtitleMode == null && preference?.subtitlesDisabled != true
         }?.let { code ->
             selectDialogue(code,
-                audio.filter { it.playable && audioRole(it.format) !in listOf(AudioTrackRole.COMMENTARY, AudioTrackRole.DESCRIPTION) }.map { it.trackChoice() },
+                audio.filter { it.playable && it.role() !in listOf(AudioTrackRole.COMMENTARY, AudioTrackRole.DESCRIPTION) }.map { it.trackChoice() },
                 candidates.filter { it.playable && it.format.roleFlags and C.ROLE_FLAG_COMMENTARY == 0 }.map { it.trackChoice() })
         }
         val mode = when {
@@ -146,10 +158,9 @@ internal class FerrexTrackSelector(context: Context,
             preferredRegion = configuration.region,
             preferredSubtitleLanguage = null,
             subtitleMode = mode,
-            audio = audio.map { a -> SelectionAudioTrack(a.id, a.format.language,
-                a.format.channelCount.takeIf { it > 0 }?.toUInt(),
-                a.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
-                a.playable, audioRole(a.format), outputFit?.invoke(a.format) ?:
+            audio = audio.map { a -> SelectionAudioTrack(a.id, a.language(),
+                a.format.channelCount.takeIf { it > 0 }?.toUInt() ?: known[a.format]?.channels?.toUInt(),
+                a.isDefault(), a.playable, a.role(), outputFit?.invoke(a.format) ?:
                     if (info.getRendererName(a.renderer) == "FfmpegAudioRenderer") output.pcmFit(a.format) else output.fit(a.format)) },
             subtitles = candidates.map { a -> SelectionSubtitleTrack(a.id, a.format.language,
                 a.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
@@ -157,9 +168,12 @@ internal class FerrexTrackSelector(context: Context,
                 a.format.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0, a.playable) },
             currentAudioId = audio.firstOrNull(::selected)?.id,
             currentSubtitleId = text.firstOrNull(::selected)?.id,
-            manualAudioId = chosenAudio ?: preferred?.audio,
+            manualAudioId = chosenAudio,
             manualSubtitleId = chosenText ?: drawn?.id?.takeIf { settled } ?: preferred?.subtitle,
-            manualAudioLanguage = preference?.audioLanguage, manualSubtitleLanguage = preference?.subtitleLanguage,
+            manualAudioLanguage = preference?.audioLanguage ?: audio.firstOrNull { it.id == preferred?.audio }?.language(),
+            manualSubtitleLanguage = preference?.subtitleLanguage,
+            preferAudioDescription = params.preferredAudioRoleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0 ||
+                app.prefersAudioDescription(),
             manualSubtitlesOff = (preferred != null && preferred.subtitle == null) ||
                 C.TRACK_TYPE_TEXT in params.disabledTrackTypes ||
                 (chosenText == null && (preference?.subtitleMode == "off" || preference?.subtitlesDisabled == true)),
@@ -174,6 +188,9 @@ internal class FerrexTrackSelector(context: Context,
         return definitions
     }
 }
+
+internal fun Context.prefersAudioDescription(): Boolean = Build.VERSION.SDK_INT >= 33 &&
+    getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isAudioDescriptionRequested == true
 
 internal fun audioRole(format: Format): AudioTrackRole {
     val reported = when {

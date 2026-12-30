@@ -17,6 +17,12 @@ Ferrex tries to play the original file. When the player or connection needs help
 
 The server keeps a short buffer in memory. A viewer can inspect the stream or [change quality](/start/playback/#picture-quality) in the player.
 
+## How Ferrex checks alternate audio mixes
+
+For MKV and MP4 files at least a minute long, background inspection can compare a default soundtrack with up to three unidentified mixes in the same language. It samples up to 25 seconds across five scenes, stopping early if all alternatives differ. Playback can start before this finishes. The server stores the match result with the file's inspection data and discards the samples.
+
+A short comparison can miss differences elsewhere in the film. For reliable selection, mark the main soundtrack as the default and label commentary and audio descriptions in the file. You can also [choose a soundtrack during playback](/start/playback/#audio-and-subtitles).
+
 ## Story replays
 
 [Story](/start/story/) makes a separate video of up to 90 seconds. Even when the original plays directly, the server decodes the picture and sound to cut at the selected times. Copying from the nearest keyframe could show a scene the viewer skipped.

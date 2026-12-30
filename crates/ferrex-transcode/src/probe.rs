@@ -8,6 +8,9 @@ use ferrex_model::playback::facts::{
     AudioTrack, Chroma, Color, DolbyVision, Label, LightLevel, Mastering,
     MediaFacts, Ratio, SubtitleForm, SubtitleTrack, Transfer, VideoTrack,
 };
+use ferrex_presentation::track_selection::{
+    AudioTrackRole, resolve_audio_track_role,
+};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use std::{collections::HashMap, path::Path, time::Duration};
 use tokio::process::Command;
@@ -415,9 +418,22 @@ impl Stream {
         if self.codec_name.is_empty() || self.codec_name == "unknown" {
             return None;
         }
+        let mut label = self.label();
+        // Some MP4 writers put the track's only useful label here. Never
+        // present a generic "SoundHandler" as the viewer's track title.
+        let handler = self.tag("handler_name");
+        match resolve_audio_track_role(
+            AudioTrackRole::Unknown,
+            handler.as_deref(),
+        ) {
+            AudioTrackRole::Commentary => label.commentary = true,
+            AudioTrackRole::Description => label.visual_impaired = true,
+            _ => {}
+        }
         Some(AudioTrack {
             index: self.index,
             channels,
+            matches_default: false,
             layout: self
                 .channel_layout
                 .clone()
@@ -428,7 +444,7 @@ impl Stream {
                 .profile
                 .as_deref()
                 .is_some_and(|profile| profile.contains("Atmos")),
-            label: self.label(),
+            label,
             codec: self.codec_name,
             profile: self.profile,
         })
@@ -575,6 +591,26 @@ mod tests {
 
     fn facts(json: &str) -> Option<MediaFacts> {
         serde_json::from_str::<Report>(json).unwrap().facts()
+    }
+
+    #[test]
+    fn mp4_handlers_can_identify_special_audio_when_the_title_does_not() {
+        let facts = facts(r#"{"streams":[
+            {"index":0,"codec_name":"h264","codec_type":"video","width":640,"height":360},
+            {"index":1,"codec_name":"aac","codec_type":"audio","channels":6,"sample_rate":"48000",
+             "tags":{"handler_name":"SoundHandler"}},
+            {"index":2,"codec_name":"aac","codec_type":"audio","channels":2,"sample_rate":"48000",
+             "tags":{"handler_name":"English Audio Description","title":"English Stereo"}},
+            {"index":3,"codec_name":"aac","codec_type":"audio","channels":2,"sample_rate":"48000",
+             "tags":{"HANDLER_NAME":"Director Commentary"}}],
+            "format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}"#).unwrap();
+        assert_eq!(facts.audio[0].label, Label::default());
+        assert!(facts.audio[1].label.visual_impaired);
+        assert_eq!(
+            facts.audio[1].label.title.as_deref(),
+            Some("English Stereo")
+        );
+        assert!(facts.audio[2].label.commentary);
     }
 
     #[test]

@@ -125,10 +125,13 @@ pub fn select(
         .iter()
         .take(1024)
         .filter(|t| {
-            resolve_audio_track_role(
-                AudioTrackRole::Unknown,
-                t.title.as_deref(),
-            ) != AudioTrackRole::Commentary
+            matches!(
+                resolve_audio_track_role(
+                    AudioTrackRole::Unknown,
+                    t.title.as_deref(),
+                ),
+                AudioTrackRole::Main | AudioTrackRole::Unknown
+            )
         })
         .min_by_key(|t| {
             let actual = t.language.as_deref().and_then(base);
@@ -208,12 +211,17 @@ mod tests {
         let original = track("original", "jpn", "Main");
         let dub = track("dub", "en-US", "Main");
         let commentary = track("director", "eng", "Commentary");
+        let description = track("ad", "en", "Audio Description");
         let text = [
             track("partial", "en", "Signs & Songs"),
             track("complete", "eng", "Full (including signs)"),
         ];
-        let picked =
-            select("en/en", &[original.clone(), commentary], &text).unwrap();
+        let picked = select(
+            "en/en",
+            &[original.clone(), commentary, description],
+            &text,
+        )
+        .unwrap();
         assert!(picked.missing_audio);
         assert_eq!(picked.audio.as_deref(), Some("original"));
         assert_eq!(picked.subtitle.as_deref(), Some("complete"));

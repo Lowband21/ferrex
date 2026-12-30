@@ -215,9 +215,12 @@ impl Listing {
         start: &FilmStart,
     ) -> HashMap<TrackId, u32> {
         let named = |title: &String| {
-            let mut named = start.soundtracks.iter();
-            let one = named.find(|one| one.name.as_ref() == Some(title));
-            one.map(|one| one.track)
+            let mut named = start
+                .soundtracks
+                .iter()
+                .filter(|one| one.name.as_ref() == Some(title));
+            let first = named.next()?;
+            named.next().is_none().then_some(first.track)
         };
         let number = |listed: &Listed| match start.stream {
             // Only the name of a stream's soundtrack tells which one it is.
@@ -848,8 +851,38 @@ impl MpvPlaybackAdapter {
                 self.automatic_tracks.manual_subtitle(id);
             }
         }
-        if stream {
-            for track in &mut tracks.audio {
+        let original = |id: &TrackId| {
+            let number = playing.numbers.as_ref()?.get(id)?;
+            playing
+                .film
+                .start()
+                .soundtracks
+                .iter()
+                .find(|s| s.track == *number)
+        };
+        // An HLS rendition can carry a different default from the source.
+        let has_default = tracks.audio.iter().any(|t| {
+            t.playable && original(&t.id).is_some_and(|s| s.is_default)
+        });
+        for track in &mut tracks.audio {
+            let source = original(&track.id);
+            if has_default {
+                track.is_default = source.is_some_and(|s| s.is_default);
+            }
+            if let Some(source) = source {
+                track.role =
+                    ferrex_presentation::track_selection::source_audio_role(
+                        track.role,
+                        source.title.as_deref(),
+                        source.commentary,
+                        source.visual_impaired,
+                        source.matches_default,
+                    );
+                track.language =
+                    track.language.take().or_else(|| source.language.clone());
+                track.channels = track.channels.or(source.channels);
+            }
+            if stream {
                 // The server's name for a track without one.
                 track
                     .title

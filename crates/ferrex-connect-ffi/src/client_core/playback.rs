@@ -101,6 +101,8 @@ pub struct FilmLanguages {
     pub audio_language: Option<String>,
     pub subtitle_language: Option<String>,
     pub subtitle_mode: Option<FilmSubtitleMode>,
+    #[uniffi(default = false)]
+    pub prefer_audio_description: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -144,6 +146,20 @@ pub struct FilmSoundtrack {
     pub chosen: bool,
     #[uniffi(default = None)]
     pub about: Option<String>,
+    #[uniffi(default = None)]
+    pub language: Option<String>,
+    #[uniffi(default = None)]
+    pub title: Option<String>,
+    #[uniffi(default = false)]
+    pub is_default: bool,
+    #[uniffi(default = false)]
+    pub commentary: bool,
+    #[uniffi(default = false)]
+    pub visual_impaired: bool,
+    #[uniffi(default = false)]
+    pub matches_default: bool,
+    #[uniffi(default = None)]
+    pub channels: Option<u16>,
 }
 
 #[uniffi::remote(Record)]

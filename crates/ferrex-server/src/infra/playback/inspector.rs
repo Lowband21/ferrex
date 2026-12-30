@@ -103,8 +103,7 @@ impl Inspector {
             .map_err(|_| InspectorError::Busy)?
             .map_err(|_| InspectorError::Busy)?;
         let inspection = inspect(&self.tools, path, Effort::Quick).await?;
-        // Reading the file to the end may still find what this could not.
-        let complete = inspection.keyframes.is_some();
+        let complete = inspection.complete_after_quick();
         if let Err(error) =
             self.store.store(media_file_id, &inspection, complete).await
         {

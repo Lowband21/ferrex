@@ -65,6 +65,48 @@ async fn waiting(inspections: &MediaInspections) -> Result<Vec<String>> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn cached_alternates_are_checked_once_without_losing_the_index(
+    pool: PgPool,
+) -> Result<()> {
+    let library = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries (id, name, library_type, paths) VALUES ($1, 'Films', 'movies', ARRAY['/films'])")
+        .bind(library)
+        .execute(&pool)
+        .await?;
+    let store = MediaInspections::new(pool.clone());
+    let mut found = inspection(1000, 5000);
+    found.facts.audio = serde_json::from_value(serde_json::json!([
+        {"index": 1, "language": "eng", "default": true, "codec": "ac3", "channels": 6, "sample_rate": 48000},
+        {"index": 2, "language": "en", "codec": "aac", "channels": 2, "sample_rate": 48000}
+    ]))?;
+    let file = add_file(&pool, library, "alternate.mkv").await?;
+    store.store(file, &found, true).await?;
+    let mut other = found.clone();
+    other.facts.audio[1].label.commentary = true;
+    let special = add_file(&pool, library, "commentary.mkv").await?;
+    store.store(special, &other, true).await?;
+    other.facts.audio.pop();
+    let single = add_file(&pool, library, "single.mkv").await?;
+    store.store(single, &other, true).await?;
+
+    sqlx::raw_sql(include_str!("../migrations/133_compare_audio_mixes.sql"))
+        .execute(&pool)
+        .await?;
+    assert_eq!(waiting(&store).await?, ["alternate.mkv"]);
+    let before = store.get(file).await?.unwrap().outcome.unwrap();
+    assert_eq!(before.facts, found.facts);
+    assert_eq!(before.keyframes, found.keyframes);
+    found.facts.audio[1].matches_default = true;
+    store.store(file, &found, true).await?;
+    assert!(waiting(&store).await?.is_empty());
+    assert!(
+        store.get(file).await?.unwrap().outcome.unwrap().facts.audio[1]
+            .matches_default
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn files_wait_until_inspected_and_again_when_they_change(
     pool: PgPool,
 ) -> Result<()> {

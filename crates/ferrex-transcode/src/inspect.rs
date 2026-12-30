@@ -1,5 +1,7 @@
 //! Establishing everything playback planning needs to know about a file.
 
+mod mixes;
+
 use crate::{
     codec_string,
     keyframes::{KeyPoint, KeyframeIndex},
@@ -23,6 +25,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 /// Raised when inspection records something new. Files inspected by an older
 /// version are inspected again in the background.
+/// Optional mix matches use a targeted refresh in migration 133. Other
+/// version 2 inspections and their keyframes remain valid.
 pub const FACTS_VERSION: i32 = 2;
 
 /// How long to look.
@@ -85,6 +89,14 @@ pub struct Inspection {
     pub keyframes: Option<KeyframeIndex>,
 }
 
+impl Inspection {
+    /// A quick inspection skips audio decoding even for an indexed file.
+    /// Leave eligible files for the background worker to finish.
+    pub fn complete_after_quick(&self) -> bool {
+        self.keyframes.is_some() && mixes::candidates(&self.facts).is_none()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum InspectError {
     /// The file or the disk it is on is not there.
@@ -116,7 +128,7 @@ pub async fn from_handle(
         .ok_or(InspectError::NotVideo)
 }
 
-/// Inspects one file. Only this crate's own readers and FFprobe open it.
+/// Inspects one file. Only background inspection may sample audio with FFmpeg.
 pub async fn inspect(
     tools: &Tools,
     path: &Path,
@@ -166,6 +178,9 @@ pub async fn inspect(
                 Err(error) => tracing::info!(%error, "no keyframes found"),
             }
         }
+    }
+    if effort == Effort::Thorough {
+        mixes::compare(tools, path, &mut facts).await;
     }
     if Stamp::of(path).await? != stamp {
         return Err(InspectError::Changed);

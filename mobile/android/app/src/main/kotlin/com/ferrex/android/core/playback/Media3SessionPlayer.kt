@@ -26,6 +26,7 @@ import com.ferrex.android.ui.player.unsupportedAudioWarning
 import com.ferrex.connectivity.FilmAdvice
 import com.ferrex.connectivity.FilmLoading
 import com.ferrex.connectivity.FilmStart
+import com.ferrex.connectivity.FilmSoundtrack
 import com.ferrex.connectivity.FilmSubtitleChoice
 import android.os.SystemClock
 import android.os.Handler
@@ -616,13 +617,27 @@ internal class PlaybackReadinessLoadControl(
 internal fun FilmStart.soundtrackOf(tracks: Tracks): UInt? {
     val all = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
     val playing = all.firstOrNull { it.isSelected }?.getTrackFormat(0) ?: return null
-    // The server names those of a stream.
-    if (stream != null) return soundtracks.firstOrNull { it.name == playing.label }?.track
-    // An original's come in the order of the file. Media3 sorts them by what plays them, and keeps their numbers.
-    fun number(one: Format) = one.id?.split(':', '/')?.last()?.toIntOrNull()
-    val numbers = all.mapNotNull { number(it.getTrackFormat(0)) }.sorted()
-    val place = number(playing)?.let(numbers::indexOf) ?: return null
-    return soundtracks.getOrNull(place)?.track.takeIf { numbers.size == soundtracks.size }
+    return soundtracksFor(all.map { it.getTrackFormat(0) })[playing]?.track
+}
+
+/** Match streams by their unique playlist names. Media3 groups original tracks by decoder,
+ * so only their numeric IDs recover source order. Ignore incomplete or ambiguous mappings. */
+internal fun FilmStart.soundtracksFor(formats: List<Format>): Map<Format, FilmSoundtrack> {
+    if (soundtracks.isEmpty()) return emptyMap()
+    if (stream != null) {
+        val named = soundtracks.groupBy { it.name }
+        return formats.mapNotNull { format ->
+            val label = format.label ?: return@mapNotNull null
+            named[label]?.singleOrNull()?.let { format to it }
+        }.toMap()
+    }
+    if (formats.size != soundtracks.size) return emptyMap()
+    val numbered = formats.map { format ->
+        val number = format.id?.split(':', '/')?.last()?.toIntOrNull() ?: return emptyMap()
+        number to format
+    }
+    if (numbered.distinctBy { it.first }.size != formats.size) return emptyMap()
+    return numbered.sortedBy { it.first }.map { it.second }.zip(soundtracks).toMap()
 }
 
 /** Only native user overrides become semantic overrides. Inherited account mode stays refreshable. */

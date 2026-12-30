@@ -215,6 +215,7 @@ fn source() -> MediaFacts {
                 sample_rate: 48_000,
                 bit_rate: Some(4_200_000),
                 atmos: true,
+                matches_default: false,
                 label: Label {
                     default: true,
                     ..label("eng", Some("Surround"))
@@ -229,10 +230,23 @@ fn source() -> MediaFacts {
                 sample_rate: 48_000,
                 bit_rate: Some(640_000),
                 atmos: false,
+                matches_default: false,
                 label: Label {
                     visual_impaired: true,
                     ..label("ger", None)
                 },
+            },
+            AudioTrack {
+                index: 5,
+                codec: "aac".into(),
+                profile: None,
+                channels: 2,
+                layout: Some("stereo".into()),
+                sample_rate: 48_000,
+                bit_rate: Some(192_000),
+                atmos: false,
+                matches_default: true,
+                label: label("eng", None),
             },
         ],
         subtitles: vec![

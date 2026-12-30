@@ -224,11 +224,16 @@ fn follow(server: &str, media: &str) -> Option<Known> {
 pub(crate) fn languages(
     intent: Option<&TrackPreferenceIntent>,
 ) -> FilmLanguages {
-    intent.map_or_else(FilmLanguages::default, |intent| FilmLanguages {
-        audio_language: intent.audio_language.clone(),
-        subtitle_language: intent.subtitle_language.clone(),
-        subtitle_mode: Some(intent.subtitle_mode),
-    })
+    let mut languages =
+        intent.map_or_else(FilmLanguages::default, |intent| FilmLanguages {
+            audio_language: intent.audio_language.clone(),
+            subtitle_language: intent.subtitle_language.clone(),
+            subtitle_mode: Some(intent.subtitle_mode),
+            ..FilmLanguages::default()
+        });
+    languages.prefer_audio_description =
+        crate::audio_output::prefers_audio_description();
+    languages
 }
 
 impl OpenFilm {

@@ -410,6 +410,35 @@ async fn a_jump_is_not_lost_while_mpv_opens_the_film() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn source_roles_follow_original_indices_and_reordered_stream_names() {
+    use ferrex_presentation::track_selection::AudioTrackRole;
+    let api = api();
+    for stream in [None, Some("converted")] {
+        let mut reply = plays(stream, json!([]));
+        let mut body: Value = serde_json::from_slice(&reply.body).unwrap();
+        body["data"]["source"]["audio"] = json!([
+            {"index": 1, "default": true, "channels": 6},
+            {"index": 2, "matches_default": true, "channels": 2},
+            {"index": 5, "commentary": true}
+        ]);
+        reply.body = body.to_string().into_bytes();
+        let mut adapter = playing(&api, reply).await;
+        if stream.is_some() {
+            let mut offered = stream_tracks();
+            offered[3]["default"] = true.into();
+            adapter.handle_event(tells("track-list", offered));
+            adapter.poll_events();
+        }
+        let tracks = &adapter.snapshot.tracks.audio;
+        let first = usize::from(stream.is_some());
+        assert!(tracks[first].is_default);
+        assert!(!tracks[first + 1].is_default);
+        assert_eq!(tracks[first + 1].role, AudioTrackRole::Main);
+        assert_eq!(tracks[(first + 2) % 3].role, AudioTrackRole::Commentary);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_the_viewer_chose_outlasts_every_change_of_form() {
     let api = api();
     let mut adapter = playing(&api, plays(None, subtitles())).await;

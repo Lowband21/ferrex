@@ -362,7 +362,7 @@ impl Choice {
         let audio = if let Some(n) = self.sound.checked_sub(1) {
             Some(facts.audio.iter().find(|a| a.index == n).ok_or(BAD)?)
         } else {
-            facts.main_audio()
+            ferrex_transcode::plan::default_audio(facts)
         };
         let audio = audio
             .into_iter()

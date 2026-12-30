@@ -19,6 +19,19 @@ FilmStart {
             about: Some(
                 "Dolby Digital Plus 5.1, from Dolby TrueHD 7.1 Atmos",
             ),
+            language: Some(
+                "eng",
+            ),
+            title: Some(
+                "Surround",
+            ),
+            is_default: true,
+            commentary: false,
+            visual_impaired: false,
+            matches_default: false,
+            channels: Some(
+                6,
+            ),
         },
     ],
     subtitles: [

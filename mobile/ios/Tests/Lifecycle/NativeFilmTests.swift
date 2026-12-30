@@ -1,5 +1,7 @@
 #if os(iOS)
 import FerrexConnectFfi
+import FerrexPresentationCore
+import FerrexPresentationFfi
 import XCTest
 @testable import FerrexFoundation
 
@@ -38,10 +40,11 @@ final class NativeFilmTests: XCTestCase {
         let dub = native("dub", "en", "English"), original = native("original", "ja", "Japanese")
         let signs = native("signs", "en", "Signs & Songs"), full = native("all", "eng", "Full dialogue")
         let first = film.preferences(account, nothing, audio: [dub, original], own: [signs, full], dialogue: "ja/en")
-        XCTAssertEqual(first.manualAudioId, "original")
+        XCTAssertNil(first.manualAudioId)
+        XCTAssertEqual(selectPlaybackTracks(input: first).audioId, "original")
         XCTAssertEqual(first.manualSubtitleId, "all")
         let next = film.preferences(account, nothing, audio: [original, dub], own: [full, signs], dialogue: "en/en")
-        XCTAssertEqual(next.manualAudioId, "dub")
+        XCTAssertEqual(selectPlaybackTracks(input: next).audioId, "dub")
         XCTAssertEqual(next.manualSubtitleId, "signs")
         let fallback = film.preferences(account, nothing, audio: [original], own: [signs, full], dialogue: "en/en")
         XCTAssertEqual(fallback.manualSubtitleId, "all")
@@ -49,6 +52,52 @@ final class NativeFilmTests: XCTestCase {
         let explicit = film.preferences(account, custom, audio: [dub, original], own: [signs, full], dialogue: "en/en")
         XCTAssertNil(explicit.manualAudioId)
         XCTAssertTrue(explicit.manualSubtitlesOff)
+    }
+
+    func testOnlyConfirmedStereoReplacesTheDefaultAndDescriptionsRemainAvailable() throws {
+        let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "auto")
+        let file = [track("surround"), track("stereo", selected: true), track("description")]
+        for verified in [false, true] {
+            let film = try NativeFilm(file: UUID())
+            let sounds: [[String: Any]] = [
+                ["index": 1, "language": "eng", "channels": 6, "default": true],
+                ["index": 2, "language": "en", "channels": 2, "matches_default": verified],
+                ["index": 3, "language": "en", "channels": 2, "visual_impaired": true],
+            ]
+            try answer(film, stream: false, ["source": ["audio": sounds]])
+            func selected(_ channels: UInt16, described: Bool = false) -> String? {
+                let languages = FilmLanguages(audioLanguage: nil, subtitleLanguage: nil, subtitleMode: nil,
+                                              preferAudioDescription: described)
+                let input = film.preferences(account, languages, audio: file, own: [], outputChannels: channels)
+                return selectPlaybackTracks(input: input).audioId
+            }
+            XCTAssertEqual(selected(2), verified ? "stereo" : "surround")
+            XCTAssertEqual(selected(6), "surround")
+            XCTAssertEqual(selected(6, described: true), "description")
+            film.hears("stereo", among: file)
+            XCTAssertEqual(selected(6, described: true), "stereo")
+        }
+    }
+
+    func testPlaylistLabelsMustMatchOneSourceBeforeBorrowingItsRole() throws {
+        let film = try NativeFilm(file: UUID())
+        let sources: [[String: Any]] = [
+            ["index": 1, "title": "Commentary"],
+            ["index": 2, "visual_impaired": true],
+            ["index": 3, "default": true],
+        ]
+        func roles(_ name: String) throws -> [AudioTrackRole] {
+            try answer(film, stream: true, ["source": ["audio": sources], "audio": [
+                ["track": 3, "name": "Main", "codec": "aac", "channels": 6, "original": false],
+                ["track": 1, "name": "English", "codec": "aac", "channels": 2, "original": false],
+                ["track": 2, "name": name, "codec": "aac", "channels": 2, "original": false],
+            ]])
+            let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "auto")
+            let own = [track("a", title: "English"), track("b", title: "English 2"), track("c")]
+            return film.preferences(account, nothing, audio: own, own: []).audio.map(\.role)
+        }
+        XCTAssertEqual(try roles("English 2"), [.commentary, .description, .unknown])
+        XCTAssertEqual(try roles("English"), [.unknown, .unknown, .unknown])
     }
 
     func testAFileListsItsTracksInTheServersWordsAndEveryFileBesideItOnce() throws {

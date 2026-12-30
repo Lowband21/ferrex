@@ -81,6 +81,9 @@ class FerrexTrackSelectorTest {
 
         val stream = original.copy(stream = "?stream", soundtracks = listOf(named(1, "English"), named(2, "English 2")))
         assertEquals(2u, playing(stream, audio("a:English", "en", 2, "English"), audio("a:English 2", "en", 2, "English 2"), at = 1))
+        val duplicate = stream.copy(soundtracks = listOf(named(1, "English"), named(2, "English")))
+        assertNull(playing(duplicate, audio("a:English", "en", 2, "English"), at = 0))
+        assertNull(playing(original, tracks[0], tracks[1], audio("1:2", "en", 2), at = 0))
     }
     @Test fun seriesLanguagesFollowTheEpisodeUnlessTheViewerChoseTracksByHand() {
         val selector = selector()
@@ -106,7 +109,52 @@ class FerrexTrackSelectorTest {
         try {
             selector.prepare(PlaybackDefaults("en-US", "US", "auto"), null)
             assertEquals("english-stereo" to null, select(selector, audio("foreign", "ja", 8),
-                audio("english-surround", "eng", 6), audio("english-stereo", "en", 2), subtitle("english-sub", "en")))
+                audio("english-surround", "eng", 6, roles = C.ROLE_FLAG_MAIN),
+                audio("english-stereo", "en", 2, roles = C.ROLE_FLAG_MAIN), subtitle("english-sub", "en")))
+        } finally { selector.release() }
+    }
+
+    @Test fun onlyVerifiedStereoMayReplaceTheDefaultEvenWhenRenderersReorderTracks() {
+        val selector = selector()
+        try {
+            val defaults = PlaybackDefaults("en", null, "auto")
+            val main = FilmSoundtrack(1u, null, false, isDefault = true)
+            val stereo = FilmSoundtrack(2u, null, false)
+            val description = FilmSoundtrack(3u, null, false, visualImpaired = true)
+            val tracks = arrayOf(audio("0:4", "en", 2), audio("0:2", "en", 6), audio("0:3", "en", 2))
+            fun prepare(mix: FilmSoundtrack) = selector.prepare(defaults, null,
+                FilmStart("media3", null, null, listOf(main, mix, description), emptyList(), null))
+            prepare(stereo)
+            assertEquals("0:2" to null, select(selector, *tracks))
+            prepare(stereo.copy(matchesDefault = true))
+            assertEquals("0:3" to null, select(selector, *tracks))
+            selector.parameters = selector.buildUponParameters().setPreferredAudioRoleFlags(C.ROLE_FLAG_DESCRIBES_VIDEO).build()
+            assertEquals("0:4" to null, select(selector, *tracks))
+            selector.parameters = selector.buildUponParameters().setOverrideForType(TrackSelectionOverride(tracks[1], 0)).build()
+            assertEquals("0:2" to null, select(selector, *tracks))
+        } finally { selector.release() }
+    }
+
+    @Test fun aTitleOnlyDescriptionCannotMasqueradeAsADub() {
+        val selector = selector()
+        try {
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null)
+            assertEquals("program" to "full", select(selector, audio("description", "en", 2, "English Audio Description"),
+                audio("program", "ja", 6), subtitle("full", "en")))
+        } finally { selector.release() }
+    }
+
+    @Test fun aPlaylistDefaultCannotReplaceTheSourceWithAnUnverifiedMix() {
+        val selector = selector()
+        try {
+            val main = FilmSoundtrack(1u, "English", false, isDefault = true)
+            val other = FilmSoundtrack(2u, "English 2", false)
+            val playlist = start().copy(soundtracks = listOf(main, other))
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, playlist)
+            val stereo = audio("stereo", "en", 2, "English 2").getFormat(0).buildUpon()
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+            val surround = audio("surround", "en", 6, "English")
+            assertEquals("surround" to null, select(selector, TrackGroup("stereo", stereo), surround))
         } finally { selector.release() }
     }
 

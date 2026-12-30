@@ -4,6 +4,42 @@ use super::{AudioOutputLayout, sane_channels};
 use std::ffi::c_void;
 use std::ptr;
 
+#[link(name = "MediaAccessibility", kind = "framework")]
+unsafe extern "C" {
+    fn MAAudibleMediaCopyPreferredCharacteristics() -> *const c_void;
+    static MAMediaCharacteristicDescribesVideoForAccessibility: *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(
+        array: *const c_void,
+        index: isize,
+    ) -> *const c_void;
+    fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
+    fn CFRelease(value: *const c_void);
+}
+
+pub(super) fn prefers_audio_description() -> bool {
+    // SAFETY: Copy returns an owned CFArray of CFStrings. Borrow only its
+    // in-range values and release the array after the last comparison.
+    unsafe {
+        let values = MAAudibleMediaCopyPreferredCharacteristics();
+        if values.is_null() {
+            return false;
+        }
+        let wanted = (0..CFArrayGetCount(values)).any(|i| {
+            CFEqual(
+                CFArrayGetValueAtIndex(values, i),
+                MAMediaCharacteristicDescribesVideoForAccessibility,
+            ) != 0
+        });
+        CFRelease(values);
+        wanted
+    }
+}
+
 #[repr(C)]
 struct Address {
     selector: u32,

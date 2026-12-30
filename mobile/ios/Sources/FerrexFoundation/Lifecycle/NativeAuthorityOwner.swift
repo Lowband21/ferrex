@@ -1,6 +1,7 @@
 #if os(iOS)
 import AVFoundation
 import Foundation
+import MediaAccessibility
 import UIKit
 import FerrexConnectFfi
 import FerrexPresentationCore
@@ -1097,10 +1098,12 @@ public final class NativeAuthorityOwner {
         return film.answered(response)
     }
 
-    /// Captions switched on for the whole device come before the account's setting.
+    /// Carry the device's explicit accessibility preferences through server and local selection.
     private var wantedLanguages: FilmLanguages {
-        FilmLanguages(audioLanguage: languages.audioLanguage, subtitleLanguage: languages.subtitleLanguage,
-                      subtitleMode: languages.subtitleMode ?? (UIAccessibility.isClosedCaptioningEnabled ? .on : nil))
+        let preferred = MAAudibleMediaCopyPreferredCharacteristics().takeRetainedValue() as? [String]
+        return FilmLanguages(audioLanguage: languages.audioLanguage, subtitleLanguage: languages.subtitleLanguage,
+                             subtitleMode: languages.subtitleMode ?? (UIAccessibility.isClosedCaptioningEnabled ? .on : nil),
+                             preferAudioDescription: preferred?.contains(MAMediaCharacteristicDescribesVideoForAccessibility as String) == true)
     }
 
     /// The viewer is done with the film.

@@ -58,6 +58,7 @@ class FilmOpening internal constructor(
     /** Milliseconds that never go back. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val limits: DecoderLimits = DecoderLimits(),
+    private val prefersAudioDescription: () -> Boolean = { false },
     /** What it can play within these limits. */
     private val device: suspend (Map<String, Double>) -> FilmDevice,
 ) : AbstractCoroutineContextElement(FilmOpening) {
@@ -87,10 +88,10 @@ class FilmOpening internal constructor(
     internal val busy: Boolean get() = film.busy()
 
     /** Another film, opened after this one. What this one showed about the connection still holds. */
-    internal fun next(media: String) = FilmOpening(film.next(clock().toULong(), media), clock, limits, device)
+    internal fun next(media: String) = FilmOpening(film.next(clock().toULong(), media), clock, limits, prefersAudioDescription, device)
 
     /** On the main thread, where the player and its tracks live. */
-    internal fun begin() { languages = tracks().languages() }
+    internal fun begin() { languages = tracks().languages().copy(preferAudioDescription = prefersAudioDescription()) }
 
     /** The viewer wants to try again, also what has failed before. */
     internal fun startOver() = film.startOver()

@@ -35,4 +35,7 @@ pub struct Kept {
     pub subtitle_language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_mode: Option<SubtitleMode>,
+    /// The listener has asked for audio descriptions on this device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_audio_description: bool,
 }

@@ -157,7 +157,13 @@ final class NativeFilm {
     /// their order to go by.
     private func indices(_ own: [NativePlaybackTrack]) -> [UInt32?] {
         let known = start.soundtracks
-        if start.stream != nil { return own.map { track in known.first { $0.name == track.title }?.track } }
+        if start.stream != nil {
+            return own.map { track in
+                guard let title = track.title, !title.isEmpty else { return nil }
+                let matching = known.filter { $0.name == title }
+                return matching.count == 1 ? matching.first?.track : nil
+            }
+        }
         return known.count == own.count ? known.map(\.track) : own.map { _ in nil }
     }
 
@@ -221,7 +227,21 @@ final class NativeFilm {
     /// What the rule every Ferrex app shares needs to choose among the player's tracks and the files beside the film.
     func preferences(_ account: PlaybackCookieTicket.Defaults, _ languages: FilmLanguages,
                      audio: [NativePlaybackTrack], own: [NativePlaybackTrack],
-                     dialogue: String? = nil) -> TrackSelectionInput {
+                     dialogue: String? = nil, outputChannels: UInt16? = nil) -> TrackSelectionInput {
+        let capacity = UInt32(outputChannels ?? FilmDeviceFacts.outputChannels)
+        let mapped = zip(audio, indices(audio))
+        let sounds = mapped.map { track, index -> SelectionAudioTrack in
+            let source = start.soundtracks.first { $0.track == index }
+            let channels = track.channels ?? source?.channels.map { UInt32($0) }
+            let role = sourceAudioRole(native: .unknown, title: source?.title,
+                                       commentary: source?.commentary ?? false,
+                                       visualImpaired: source?.visualImpaired ?? false,
+                                       matchesDefault: source?.matchesDefault ?? false)
+            return SelectionAudioTrack(id: track.id, language: track.language ?? source?.language,
+                                       channels: channels, isDefault: source?.isDefault ?? false, playable: true,
+                                       role: resolvePlaybackAudioRole(reported: role, title: track.title ?? track.name),
+                                       outputFit: channels.map { $0 <= capacity ? .native : .downmix } ?? .unknown)
+        }
         let mode: SubtitleMode = switch languages.subtitleMode {
         case .auto?: .auto
         case .on?: .on
@@ -237,8 +257,11 @@ final class NativeFilm {
             guard let dialogue, soundtrack == nil, subtitle == nil, wanted == nil, start.drawn == nil,
                   languages.audioLanguage == nil, languages.subtitleLanguage == nil, languages.subtitleMode == nil
             else { return nil }
-            let sound = audio.map { DialogueTrack(id: $0.id, language: $0.language, title: $0.title ?? $0.name,
-                                                   preferred: $0.selected, forced: false) }
+            let sound = zip(audio, sounds).compactMap { track, facts -> DialogueTrack? in
+                guard facts.role != .commentary && facts.role != .description else { return nil }
+                return DialogueTrack(id: track.id, language: facts.language, title: track.title ?? track.name,
+                                     preferred: facts.isDefault, forced: false)
+            }
             let reading = known.compactMap { id, one -> DialogueTrack? in
                 guard one?.commentary != true else { return nil }
                 let native = own.first { $0.id == id }
@@ -250,22 +273,22 @@ final class NativeFilm {
         }()
         return TrackSelectionInput(
             preferredLanguage: account.language, preferredSubtitleLanguage: nil, preferredRegion: account.region,
-            subtitleMode: mode, audio: [],
+            subtitleMode: mode, audio: sounds,
             subtitles: known.map { id, one in
                 SelectionSubtitleTrack(id: id, language: one?.language, isDefault: one?.isDefault ?? false,
                                        isForced: one?.forced ?? false, hearingImpaired: one?.hearingImpaired ?? false,
                                        playable: one?.commentary != true || one?.choice == subtitle)
             },
             currentAudioId: nil, currentSubtitleId: nil,
-            manualAudioId: soundtrack.flatMap { chosen in zip(audio, indices(audio)).first { $0.1 == chosen }?.0.id }
-                ?? choice?.audio,
-            manualAudioLanguage: languages.audioLanguage,
+            manualAudioId: soundtrack.flatMap { chosen in mapped.first { $0.1 == chosen }?.0.id },
+            manualAudioLanguage: languages.audioLanguage ?? sounds.first { $0.id == choice?.audio }?.language,
             manualSubtitleId: subtitle.flatMap { chosen in known.first { $0.subtitle?.choice == chosen }?.id }
                 ?? choice?.subtitle,
             manualSubtitleLanguage: languages.subtitleLanguage,
             // A player cannot hide what is part of the picture.
             manualSubtitlesOff: languages.subtitleMode == .off || start.drawn != nil ||
-                (choice != nil && choice?.subtitle == nil))
+                (choice != nil && choice?.subtitle == nil),
+            preferAudioDescription: languages.preferAudioDescription)
     }
 }
 

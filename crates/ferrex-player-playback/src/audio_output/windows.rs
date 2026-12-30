@@ -13,6 +13,27 @@ use ::windows::Win32::{
 };
 
 struct Apartment;
+
+pub(super) fn prefers_audio_description() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AUDIODESCRIPTION, SPI_GETAUDIODESCRIPTION, SystemParametersInfoW,
+    };
+    let mut preference = AUDIODESCRIPTION {
+        cbSize: size_of::<AUDIODESCRIPTION>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the size and the live output buffer describe the same record.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETAUDIODESCRIPTION,
+            preference.cbSize,
+            std::ptr::from_mut(&mut preference).cast(),
+            0,
+        )
+    };
+    ok != 0 && preference.Enabled != 0
+}
+
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe {

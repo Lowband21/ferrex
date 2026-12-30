@@ -757,6 +757,7 @@ fn sound_and_subtitles_follow_the_viewers_languages() {
         audio_language: Some("fr".into()),
         subtitle_language: Some("de".into()),
         subtitle_mode: None,
+        ..Kept::default()
     };
     let english = speaks("en");
     assert_eq!(playing(&facts, &[], &english, &kept), (two, german_text));
@@ -773,7 +774,9 @@ fn tracks_that_need_no_conversion_are_preferred() {
     let facts = film(|facts| {
         let mut simple = facts.audio[0].clone();
         dts(facts);
+        facts.audio[0].label.default = true;
         simple.index = 2;
+        simple.matches_default = true;
         simple.label.default = false;
         facts.audio.push(simple);
         subtitle(facts, "hdmv_pgs_subtitle", SubtitleForm::Image);
@@ -789,6 +792,84 @@ fn tracks_that_need_no_conversion_are_preferred() {
     assert_eq!(found, (Some(2), Some(choice)));
     let found = playing(&facts, &[], &german(), &request);
     assert_eq!(found, (Some(2), Some(SubtitleChoice::Track(3))));
+}
+
+#[test]
+fn a_catalog_request_for_main_sound_skips_special_defaults() {
+    let mut facts = film(|facts| {
+        let mut described = facts.audio[0].clone();
+        described.index = 2;
+        described.label.title = Some("Audio Description".into());
+        described.label.default = true;
+        facts.audio.insert(0, described);
+    });
+    assert_eq!(default_audio(&facts).unwrap().index, 1);
+    facts.audio[0].label.commentary = true;
+    assert_eq!(default_audio(&facts).unwrap().index, 1);
+    facts.audio.pop();
+    assert_eq!(default_audio(&facts).unwrap().index, 2);
+}
+
+#[test]
+fn a_stereo_output_keeps_the_program_until_a_mix_is_confirmed() {
+    let mut facts = film(|facts| {
+        let mut stereo = facts.audio[0].clone();
+        stereo.index = 2;
+        facts.audio[0].channels = 6;
+        facts.audio[0].label.default = true;
+        facts.audio.push(stereo);
+    });
+    let english = speaks("en");
+    let keyframes = keyframes();
+    let pick = |facts: &MediaFacts, request: &PlaybackRequest| {
+        plan(
+            &Situation {
+                facts,
+                keyframes: Some(&keyframes),
+                files: &[],
+                defaults: &english,
+                request,
+            },
+            &Server::Fast,
+        )
+        .unwrap()
+    };
+    let mut direct = asks(desktop());
+    let mut limited = asks(basic());
+    let selected = pick(&facts, &direct);
+    assert_eq!(
+        (selected.method, selected.audio),
+        (Method::Original, Some(1))
+    );
+    let converted = pick(&facts, &limited);
+    assert_eq!(
+        (converted.method, converted.audio),
+        (Method::AudioConverted, Some(1))
+    );
+    let offered = converted.stream.unwrap().audio;
+    assert_eq!(offered[0].track, 1);
+    assert_eq!(offered[0].encode.unwrap().channels, 2);
+    assert_eq!(offered[1].track, 2);
+    facts.audio[1].matches_default = true;
+    for request in [&direct, &limited] {
+        let selected = pick(&facts, request);
+        assert_eq!(
+            (selected.method, selected.audio),
+            (Method::Original, Some(2))
+        );
+    }
+    direct.device.audio_channels = 6;
+    assert_eq!(pick(&facts, &direct).audio, Some(1));
+    // Even if inspection evidence is stale, neither flags nor explicit track
+    // labels may be overruled by a correlation.
+    facts.audio[1].label.title = Some("Descriptive Audio".into());
+    assert_eq!(pick(&facts, &limited).audio, Some(1));
+    limited.kept.prefer_audio_description = true;
+    assert_eq!(pick(&facts, &limited).audio, Some(2));
+    facts.audio[1].label.commentary = true;
+    assert_eq!(pick(&facts, &limited).audio, Some(1));
+    limited.audio = Some(2);
+    assert_eq!(pick(&facts, &limited).audio, Some(2));
 }
 
 #[test]

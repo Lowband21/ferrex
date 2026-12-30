@@ -18,9 +18,9 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
-    /// `playback/original.json`: A film the device plays as it is, with subtitles in and beside it. (4053 bytes)
+    /// `playback/original.json`: A film the device plays as it is, with subtitles in and beside it. (4302 bytes)
     static let playbackOriginal = Answer(path: "playback/original.json", status: 200, retryAfter: nil,
-        sha256: "7dfb5e175862e84e0268f96f73e38b8ed1a04582c93ca60eaa27ca77f250c6de", text: #"""
+        sha256: "231bc044c25c1cff85d7e8f584e14356190471490efed297bfd129e32fc4a44a", text: #"""
         {
           "data": {
             "audio": [
@@ -77,6 +77,16 @@ enum ClientCoreCorpus {
                   "layout": "5.1(side)",
                   "sample_rate": 48000,
                   "visual_impaired": true
+                },
+                {
+                  "bit_rate": 192000,
+                  "channels": 2,
+                  "codec": "aac",
+                  "index": 5,
+                  "language": "eng",
+                  "layout": "stereo",
+                  "matches_default": true,
+                  "sample_rate": 48000
                 }
               ],
               "bit_rate": 62000000,
@@ -206,9 +216,9 @@ enum ClientCoreCorpus {
         }
         """#)
 
-    /// `playback/converted.json`: The same film converted, with subtitles drawn into the picture. (4809 bytes)
+    /// `playback/converted.json`: The same film converted, with subtitles drawn into the picture. (5058 bytes)
     static let playbackConverted = Answer(path: "playback/converted.json", status: 200, retryAfter: nil,
-        sha256: "fa72a5a5a3dd0eec34b6ef65efb6ffc5bd1383f8427d8533a57ad6c03c872b92", text: #"""
+        sha256: "fd94ab34168a8e4215970e26d510549509b44f85f2376d07da8e49def46fc3e6", text: #"""
         {
           "data": {
             "audio": [
@@ -284,6 +294,16 @@ enum ClientCoreCorpus {
                   "layout": "5.1(side)",
                   "sample_rate": 48000,
                   "visual_impaired": true
+                },
+                {
+                  "bit_rate": 192000,
+                  "channels": 2,
+                  "codec": "aac",
+                  "index": 5,
+                  "language": "eng",
+                  "layout": "stereo",
+                  "matches_default": true,
+                  "sample_rate": 48000
                 }
               ],
               "bit_rate": 62000000,
