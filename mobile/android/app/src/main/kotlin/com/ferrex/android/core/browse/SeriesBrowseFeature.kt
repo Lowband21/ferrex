@@ -66,9 +66,10 @@ internal fun seriesIndexCards(library: LibraryInfo, items: List<LibraryCatalogEn
 internal fun seriesIndexCard(library: LibraryInfo, entry: LibraryCatalogEntry, summaries: Map<CollectionMediaId, CollectionCardSummary>,
     cached: CachedSeriesLibrary?, backdropSize: BackdropImageSize?): LibraryMediaCard {
     val summary = summaries[entry.media_id]?.takeIf { it.library_id == entry.library_id }
-    return summary?.card(backdropSize)?.copy(stableKey = seriesEntryKey(entry), libraryName = library.name)
+    val card = summary?.card(backdropSize)
         ?: cached?.takeIf { it.library.id == entry.library_id }?.accessor?.seriesById(entry.media_id.id)
             ?.takeIf { it.libraryId.toUuidString() == entry.library_id }?.let { LibraryBrowseModels.seriesCard(library, it, backdropSize) }
+    return card?.copy(stableKey = seriesEntryKey(entry), libraryName = library.name, cardSort = entry.cardSort)
         ?: LibraryMediaCard(seriesEntryKey(entry), if (entry.media_id in summaries) "Series unavailable" else "Loading series…", "Series", library.name,
             MediaRouteArgs(BrowseMediaType.Series, entry.media_id.id, entry.library_id, BrowseSourceSurface.LibraryGrid), null, null, null)
 }

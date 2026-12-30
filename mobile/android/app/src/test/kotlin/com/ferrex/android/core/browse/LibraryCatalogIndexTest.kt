@@ -6,6 +6,8 @@ import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.contentaccess.beginSession
 import com.ferrex.android.core.contentaccess.observe
 import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.collections.CardSummaryFacts
+import com.ferrex.android.core.collections.CollectionCardSummary
 import com.ferrex.android.core.api.CurrentUser
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
@@ -108,6 +110,39 @@ class LibraryCatalogIndexTest {
             assertEquals(if (sort == MovieSortMode.TitleAsc) "ascending" else "descending", request.filters.order)
             assertEquals(expected.getValue(sort.endpointSort).map(::indexMovie), result.cards.map { it.route.mediaId })
         }
+    }
+
+    @Test fun sortValuesBelongToTheOrderEvenWithMissingAndReplacedSummaries() {
+        val request = scopedIndexRequest(MovieSortMode.RatingDesc)
+        val response = indexResponse(indexBinding(), request).copy(sort_values = listOf(8750L, 8100L, null))
+        fun decode(input: LibraryCatalogResponse) =
+            (decodeLibraryIndexAnswer(request, 200, null, indexBody(input)) as LibraryIndexResult.Success).value
+        val index = decode(response)
+        val library = index039Library()
+        val cards = movieIndexCards(library.library, index.items, emptyMap(), library, null)
+        assertEquals(listOf(8750L, 8100L, null), index.items.map { requireNotNull(it.cardSort).value })
+        assertTrue(cards.all { it.cardSort != null })
+        cards.forEachIndexed { i, card ->
+            assertEquals(libraryEntryKey(index.items[i]), card.stableKey)
+            assertEquals(index.items[i].cardSort, card.cardSort)
+        }
+        val second = index.items[1]
+        val replacement = CollectionCardSummary(second.media_id, second.library_id, Json.decodeFromString(
+            CardSummaryFacts.serializer(), """{"title":"Updated","year":2022,"facts":{"runtime_minutes":110,"file_size":5640000000,"genres":["Drama"]}}"""))
+        val updated = movieIndexCards(library.library, index.items, mapOf(second.media_id to replacement), null, null)
+        val projection = CachedBrowseProjection(null)
+        val mapped = mapOf(second.media_id to replacement)
+        assertEquals(BrowseVideoFacts(runtimeMinutes = 110, fileSize = 5_640_000_000, genres = listOf("Drama")),
+            projection.presentation(updated[1], mapped)?.video)
+        assertNull(projection.presentation(updated[1], mapOf(second.media_id to replacement.copy(library_id = "other"))))
+        assertEquals("Updated", updated[1].title)
+        assertEquals(8100L, updated[1].cardSort?.value)
+        assertNull(updated[0].cardSort)
+        assertNull(updated[2].cardSort)
+        val older = decode(response.copy(sort_values = emptyList()))
+        val short = decode(response.copy(sort_values = listOf(8750L)))
+        assertEquals(older.items, short.items)
+        assertEquals(older.items.map(::libraryEntryKey), index.items.map(::libraryEntryKey))
     }
 
     @Test fun highRatedUsesTenthsAndNeverAppendsTheOtherCachedMovies() = runTest {

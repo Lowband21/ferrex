@@ -1677,7 +1677,7 @@ internal fun TvHomeScreen(
                 viewMode = if (personalFolder != null) personalLayout ?: browseMode else browseMode,
                 onViewModeChanged = { if (personalFolder != null) personalLayout = it else changeBrowseLayout(it) },
                 onNavigationInterrupted = { browsePlayRequest = null },
-                presentation = cachedBrowse::presentation,
+                presentation = { cachedBrowse.presentation(it, queryOwner.summaries.cards) },
                 onPlay = if (playbackSession != null && watchRepository != null) ::playBrowse else null,
                 playable = { browsePlayAction(it) != null }, playLabel = { browsePlayAction(it)?.label ?: "Play" },
                 libraryFreshness = when (selectedTab) {

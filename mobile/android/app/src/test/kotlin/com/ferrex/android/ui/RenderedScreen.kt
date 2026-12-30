@@ -181,6 +181,15 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     fun nodes(): List<SemanticsNode> = nodes(dialog()?.window?.decorView ?: root)
 
+    /** A card merges its children into a single focus target. Query the
+     * individual text nodes to check the rendered lines within that target. */
+    fun textLayouts() = (dialog()?.window?.decorView ?: root).composeOwners().first()
+        .unmergedRootSemanticsNode.preorder().flatMap { node ->
+            val lines = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(lines)
+            lines
+        }
+
     /** Compose dropdowns attach a popup window, separate from both the activity and its dialogs. */
     fun popupNodes(capture: String? = null): List<SemanticsNode> {
         val panel = windowRoots().last()

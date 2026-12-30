@@ -122,7 +122,10 @@ internal fun decodeLibraryIndexAnswer(request: LibraryCatalogRequest, status: In
             val items = ArrayList<LibraryCatalogEntry>(summary.total.toInt())
             var window = handle.window(0u, WINDOW)
             while (true) {
-                window.items.mapTo(items) { it.entry() }
+                // Position is local to this checked window. Missing values
+                // keep their slots, including across gaps in the card cache.
+                val sorts = handle.cardSorts(window.offset, WINDOW)
+                window.items.forEachIndexed { index, item -> items.add(item.entry(sorts.getOrNull(index))) }
                 if (!window.hasMore) break
                 window = handle.window(window.offset + window.items.size.toUInt(), WINDOW)
             }
@@ -160,10 +163,10 @@ private fun mismatch(library: String?) = LibraryIndexResult.Failure(
 
 private fun ULong.checkedInt(): Int { check(this <= Int.MAX_VALUE.toULong()); return toInt() }
 
-private fun CatalogIndexItem.entry() = LibraryCatalogEntry(CollectionMediaId(when (kind) {
+private fun CatalogIndexItem.entry(sort: com.ferrex.connectivity.CatalogCardSort?) = LibraryCatalogEntry(CollectionMediaId(when (kind) {
     CatalogMediaKind.MOVIE -> "movie"
     CatalogMediaKind.SERIES -> "series"
-}, mediaId), libraryId)
+}, mediaId), libraryId, sort)
 
 private fun BrowseMediaType.catalogKind(): CatalogMediaKind = when (this) {
     BrowseMediaType.Movie -> CatalogMediaKind.MOVIE

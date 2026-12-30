@@ -1,6 +1,8 @@
 package com.ferrex.android.tv.ui
 
 import com.ferrex.android.ui.library.librarySweep
+import com.ferrex.android.ui.library.LibraryCaption
+import com.ferrex.android.ui.library.LibraryFactLine
 
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
@@ -409,7 +411,9 @@ private fun DenseTvPosterCardContent(
         Spacer(Modifier.height(TvDenseCaptionGap))
         TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.fillMaxWidth(), maxLines = 1)
         Spacer(Modifier.height(TvDenseCaptionLineGap))
-        TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, Modifier.fillMaxWidth(), maxLines = 1)
+        if (entry.libraryCaption != null) {
+            LibraryFactLine(entry.subtitle, tvCompactTextStyle(TvCompactTextRole.Metadata), ModernBrowseTheme.Muted, Modifier.fillMaxWidth())
+        } else TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, Modifier.fillMaxWidth(), maxLines = 1)
     }
 }
 
@@ -577,6 +581,7 @@ internal data class TvPosterEntry(
     val progressFraction: Float? = null,
     val channelId: String? = null,
     val channelBackdrop: com.ferrex.android.core.artwork.ArtworkVariant? = null,
+    val libraryCaption: LibraryCaption? = null,
 )
 
 internal enum class TvPosterCardDensity {
@@ -591,6 +596,7 @@ internal fun TvPosterEntry.contentDescription(
 ): String = buildList {
     add(semanticLabel.takeIf { it.isNotBlank() } ?: title)
     subtitle.takeIf { it.isNotBlank() }?.let(::add)
+    libraryCaption?.secondary?.let(::add)
     libraryName?.takeIf { it.isNotBlank() }?.let { add("Library: $it") }
     if (libraryName == null) tertiary?.takeIf { it.isNotBlank() }?.let(::add)
     badges.filter { it.isNotBlank() }.forEach(::add)

@@ -1,6 +1,9 @@
 package com.ferrex.android.ui.components
 
 import com.ferrex.android.ui.library.librarySweep
+import com.ferrex.android.ui.library.LibraryCaption
+import com.ferrex.android.ui.library.LibraryFactLine
+import com.ferrex.android.ui.library.LibraryWideFacts
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -206,6 +209,7 @@ fun FerrexMobileMediaCard(
     alignTitleRows: Boolean = false,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    fitFacts: Boolean = false,
     posterContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val fallback = remember(art, resolution, serverUrl, fallbackPolicy) {
@@ -243,7 +247,9 @@ fun FerrexMobileMediaCard(
         // a row cannot shrink under the reader when its cards' summaries arrive.
         val copies = listOfNotNull(subtitle?.takeIf(String::isNotBlank), metadata?.takeIf(String::isNotBlank)).distinct()
         copies.ifEmpty { if (alignTitleRows) listOf("") else emptyList() }.forEach { copy ->
-            Text(copy, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+            val style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 15.sp)
+            if (fitFacts) LibraryFactLine(copy, style, PhoneMediaColors.Secondary)
+            else Text(copy, style = style,
                 color = PhoneMediaColors.Secondary, maxLines = layout.subtitleMaxLines, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -377,6 +383,7 @@ fun FerrexMobileWideMediaCard(
     imageScope: ServerCacheScope? = null,
     backdropKnown: Boolean = true,
     alignActionRows: Boolean = false,
+    libraryCaption: LibraryCaption? = null,
     posterContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val posterFallback = remember(poster, posterResolution, serverUrl) {
@@ -436,15 +443,21 @@ fun FerrexMobileWideMediaCard(
                                 imageState = posterImageState)
                         }
                         Column(modifier = Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(title, modifier = Modifier.librarySweep(underline = true), style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp),
+                            val headingStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp)
+                            Text(title, modifier = Modifier.librarySweep(underline = true), style = headingStyle,
                                 color = PhoneMediaColors.Primary, minLines = if (alignActionRows) 2 else 1,
                                 maxLines = if (alignActionRows) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-                            if (alignActionRows || !metadata.isNullOrBlank()) {
+                            if (libraryCaption != null) {
+                                LibraryWideFacts(libraryCaption, title, headingStyle,
+                                    MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                    PhoneMediaColors.Secondary, textHeight = 74.dp - 9.dp, gap = 4.dp,
+                                    hasSecondLine = !genres.isNullOrBlank(), reserved = alignActionRows)
+                            } else if (alignActionRows || !metadata.isNullOrBlank()) {
                                 Text(metadata.orEmpty(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
                                     color = PhoneMediaColors.Secondary, minLines = 1,
                                     maxLines = if (alignActionRows) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                             }
-                            if (alignActionRows || !genres.isNullOrBlank()) {
+                            if (libraryCaption == null && (alignActionRows || !genres.isNullOrBlank())) {
                                 Text(genres.orEmpty(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
                                     color = PhoneMediaColors.Secondary, minLines = 1,
                                     maxLines = if (alignActionRows) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)

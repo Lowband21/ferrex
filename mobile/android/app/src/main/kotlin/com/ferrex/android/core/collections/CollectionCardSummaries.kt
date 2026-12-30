@@ -40,13 +40,21 @@ data class CollectionCardSummary(
             facts.poster_iid?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, null, null,
             backdropKey = facts.backdrop_iid?.let { ImageRequestKey(it, BrowseImageCategory.Backdrop, backdropSize) })
     }
-    fun presentation() = summary?.let { BrowseMediaPresentation(year = it.year?.toString(), synopsis = it.synopsis?.boundedSynopsis()) }
+    fun presentation() = summary?.let {
+        BrowseMediaPresentation(
+            year = it.year?.toString(), synopsis = it.synopsis?.boundedSynopsis(),
+            availableSeasons = it.available_seasons, numberOfSeasons = it.number_of_seasons,
+            video = it.facts,
+        )
+    }
 }
 
 @Serializable
 data class CardSummaryFacts(
     val title: String, val year: Int? = null, val synopsis: String? = null,
     val poster_iid: String? = null, val backdrop_iid: String? = null,
+    val available_seasons: Int? = null, val number_of_seasons: Int? = null,
+    val facts: BrowseVideoFacts? = null,
 )
 @Serializable private data class CardSummaryRequest(val schema_version: Int = 1, val request_id: String,
     val media_ids: List<CollectionMediaId>, val expected: LibraryIndexStamp? = null)

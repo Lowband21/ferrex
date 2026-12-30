@@ -1958,7 +1958,7 @@ internal fun PhoneHomeScreen(
                         layout = browseLayout,
                         shellPanels = browseHeader?.panels,
                         libraryChooserRequested = libraryChooserRequested, onLibraryChooserDismiss = { libraryChooserRequested = false },
-                        presentationFor = ::cardPresentation,
+                        presentationFor = { cachedBrowse.presentation(it, browseSummaryState.cards) },
                         onPlay = { openBrowseCard(it, true) },
                     )
                     PhoneShellDestination.Search -> SearchDestinationContent(

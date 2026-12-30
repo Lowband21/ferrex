@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
     val counts: LibraryPartitionCounts, val complete: Boolean,
     val normalized_query: JsonObject? = null,
     val observation: CollectionBrowseObservation? = null,
+    val sort_values: List<Long?> = emptyList(),
 )
 
 /** A `GET /api/v1/libraries/indices/capabilities` answer as the server renders it. */

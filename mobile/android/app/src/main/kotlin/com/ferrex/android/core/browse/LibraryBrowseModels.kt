@@ -82,6 +82,8 @@ data class LibraryMediaCard(
     val secondarySortMillis: Long? = null,
     val backdropKey: ImageRequestKey? = null,
     val backdropFallbackPath: String? = null,
+    /** Only the admitted Browse order supplies this. Never part of the media identity. */
+    val cardSort: com.ferrex.connectivity.CatalogCardSort? = null,
 )
 
 data class HomeShelf(

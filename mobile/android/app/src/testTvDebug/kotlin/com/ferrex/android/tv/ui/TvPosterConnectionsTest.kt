@@ -28,6 +28,10 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseSortField
+import com.ferrex.android.core.browse.BrowseMediaPresentation
+import com.ferrex.android.core.browse.BrowseVideoFacts
+import com.ferrex.connectivity.CatalogCardSort
+import com.ferrex.connectivity.CatalogSort
 import com.ferrex.android.core.browse.BrowseSortGroup
 import com.ferrex.android.core.browse.LibraryGroups
 import com.ferrex.android.core.browse.BrowseViewMode
@@ -63,6 +67,43 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class TvPosterConnectionsTest {
+    @Test
+    fun contextualCaptionsOnAShortGridRemainReadableWithoutTheGroupControl() {
+        val library = "00000000-0000-4000-8000-000000000002"
+        val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
+        val posters = ConnectionPosters(library)
+        val cards = posters.cards.mapIndexed { i, card ->
+            card.copy(cardSort = CatalogCardSort(CatalogSort.FILE_SIZE, 6_250_000_000 - 870_000_000L * i))
+        }
+        for (mode in BrowseViewMode.entries) {
+            val focus = TvFocusRestorer("browse")
+            val grid = LazyGridState()
+            RenderedScreen {
+                FerrexTheme {
+                    RememberTvFocusEntry(focus)
+                    Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas).padding(22.dp)) {
+                        TvBrowseMediaGrid(cards, mode, posters.images, posters.loader,
+                            scope, focus, grid, true, onSelect = { error("Opened Details") },
+                            presentation = { BrowseMediaPresentation(
+                                year = it.subtitle, runtimeMinutes = 116,
+                                video = BrowseVideoFacts(ratingTenths = 84, contentRating = "PG-13",
+                                    resolution = 1080, bitrate = 7_310_000, fileSize = 5_640_000_000)) },
+                            onPlay = { error("Played media") }, playable = { true }, playLabel = { "Play" })
+                    }
+                }
+            }.use { screen ->
+                val lines = screen.nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+                screen.picture("facts-tv-$mode")
+                assertTrue(lines.toString(), lines.any { it.startsWith("6.25 GB") })
+                assertFalse(lines.any { "5.64 GB" in it })
+                if (mode == BrowseViewMode.Wide) assertTrue(lines.toString(), lines.any { "1080p" in it })
+                val measured = screen.textLayouts().filter { it.layoutInput.text.text.startsWith("6.25 GB") }
+                assertTrue(measured.isNotEmpty())
+                assertFalse(measured.any { it.isLineEllipsized(0) })
+            }
+        }
+    }
+
     @Test
     fun cursorComesAfterPlayAndDetailsAndReturnsToTheFirstTitle() {
         val library = "00000000-0000-4000-8000-000000000002"

@@ -5,6 +5,7 @@ package com.ferrex.android.ui.home
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import com.ferrex.android.ui.library.LibraryCursor
+import com.ferrex.android.ui.library.rememberLibraryCaption
 import com.ferrex.android.ui.library.LibraryGripWidth
 import com.ferrex.android.ui.library.LocalLibrarySweep
 import com.ferrex.android.ui.library.PhoneLibraryCursor
@@ -254,6 +255,9 @@ internal fun LibraryDestinationContent(
                         }
                         items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
                             val card = activeCards[index]
+                            val wide = layout == PhoneLibraryViewMode.Wide
+                            val info = if (wide) presentationFor(card) else null
+                            val caption = rememberLibraryCaption(card, info, wide)
                             val chosen=selection?.selected(card.route)==true
                             val select={ selection?.toggle(card.route); Unit }
                             val open={ if(selection?.active==true) select() else onSelect(card) }
@@ -268,7 +272,7 @@ internal fun LibraryDestinationContent(
                                     shape = if (layout == PhoneLibraryViewMode.Wide) PosterShape.Wide else PosterShape.Portrait,
                                 ) { actions ->
                                     if (layout == PhoneLibraryViewMode.Wide) {
-                                        FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
+                                        FerrexMobileWideMediaCard(card.title, info, card.subtitle,
                                             mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
                                             MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
                                             card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
@@ -276,12 +280,13 @@ internal fun LibraryDestinationContent(
                                             modifier = selectedModifier.then(actions).combinedClickable(onClick = open,
                                                 onLongClick = directSelect, onLongClickLabel = directSelect?.let { "Select ${card.title}" }, role = Role.Button),
                                             availability = if (onPlay == null) "Open Details to choose playback" else null,
-                                            testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1)
+                                            testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1,
+                                            libraryCaption = caption)
                                     } else {
-                                        FerrexMobileMediaCard(card.title, card.subtitle, null,
+                                        FerrexMobileMediaCard(card.title, caption.primary, null,
                                             mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
                                             card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                            layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
+                                            layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1, fitFacts = true,
                                             state = MobileMediaCardState(), onClick = open, onLongClick = directSelect,
                                             modifier = selectedModifier.then(actions),
                                             testTag = "browse-member-${card.stableKey}")

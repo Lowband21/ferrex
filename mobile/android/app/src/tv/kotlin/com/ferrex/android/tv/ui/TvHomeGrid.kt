@@ -1,6 +1,7 @@
 package com.ferrex.android.tv.ui
 
 import com.ferrex.android.ui.library.LibraryCursor
+import com.ferrex.android.ui.library.rememberLibraryCaption
 import com.ferrex.android.ui.library.LocalLibrarySweep
 import com.ferrex.android.ui.library.rememberLibraryCursor
 import com.ferrex.android.ui.home.CatalogFeedback
@@ -1016,13 +1017,13 @@ private fun <T> TvLibraryCells(
         val density = LocalDensity.current
         val gap = TvCompactGeometry.gridGap
         val cellWidth = ((availableWidth - gap * (columns - 1)) / columns).coerceAtLeast(1.dp)
-        val caption = tvDenseCaptionHeight(density, LocalTvUiScale.current)
+        val captionHeight = tvDenseCaptionHeight(density, LocalTvUiScale.current)
         val compactReading = with(density) { 69.sp.toDp() } + 54.dp
         val richReading = compactReading + with(density) { 62.sp.toDp() } + 16.dp
         val geometry = with(density) {
             if (wide) tvGridRowWindow(maxHeight.roundToPx(), gap.roundToPx(),
                 (cellWidth * (9f / 16f) + richReading).roundToPx(), (compactReading + 48.dp).roundToPx())
-            else tvPosterGridRowWindow(maxHeight.roundToPx(), gap.roundToPx(), cellWidth.roundToPx(), caption.roundToPx())
+            else tvPosterGridRowWindow(maxHeight.roundToPx(), gap.roundToPx(), cellWidth.roundToPx(), captionHeight.roundToPx())
         }
         val cardHeight = with(density) { geometry.rowHeight.toDp() }
         val compactWide = cardHeight < richReading + 64.dp
@@ -1092,7 +1093,14 @@ private fun <T> TvLibraryCells(
                     // the restored cell, which toolbar onMoveDown requests directly.
                     val isEntry by remember(restoredKeyState, itemKey) { derivedStateOf { restoredKeyState.value == itemKey } }
                     val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { isEntry })
-                    val entry = remember(card) { entryFor(card) }
+                    // The projection reads the current bounded cache. Never read
+                    // Wide facts for offscreen cards or for the portrait grid.
+                    val info = if (wide) presentation(card) else null
+                    val caption = if (card is LibraryMediaCard) rememberLibraryCaption(card, info, wide) else null
+                    val entry = remember(card, caption) {
+                        val base = entryFor(card)
+                        if (caption == null) base else base.copy(subtitle = caption.primary, libraryCaption = caption)
+                    }
                     val posterContent = posterFor(card)
                     CompositionLocalProvider(LocalLibrarySweep provides cursor?.member(position)) {
                         TurnablePoster(entry.title, onConnections?.let { links -> { if (current()) links(card) } },
@@ -1104,12 +1112,9 @@ private fun <T> TvLibraryCells(
                                 val canPlay = onPlay != null && playable(card)
                                 val isPlayEntry by remember(restoredKeyState, playKey) { derivedStateOf { restoredKeyState.value == playKey } }
                                 val playRequester = rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { isPlayEntry })
-                                // Metadata and artwork are projected only for composed cells. Browse keeps its
-                                // typed route: this pure presentation never invokes a collection resolver.
-                                // presentation(card) reads live cache state, so it is evaluated, not remembered.
                                 TvCollectionWideCard(
                                     card = entry,
-                                    presentation = presentation(card),
+                                    presentation = info,
                                     posterResolution = imageResolutions.posterResolution(entry),
                                     backdropResolution = imageResolutions.backdropResolution(entry),
                                     imageLoader = imageLoader,
@@ -1141,7 +1146,7 @@ private fun <T> TvLibraryCells(
                                 onFocused = { record(itemKey) },
                                 onSelect = { if (current()) onSelect(card) },
                                 modifier = Modifier.fillMaxWidth().height(cardHeight),
-                                artworkWidth = ((cardHeight - caption).coerceAtLeast(1.dp) / 1.5f),
+                                artworkWidth = ((cardHeight - captionHeight).coerceAtLeast(1.dp) / 1.5f),
                                 density = TvPosterCardDensity.DenseGrid,
                                 testTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),
                             )

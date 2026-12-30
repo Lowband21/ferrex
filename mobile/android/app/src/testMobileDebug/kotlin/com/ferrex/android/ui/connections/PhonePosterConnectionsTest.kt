@@ -25,6 +25,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.ferrex.android.core.browse.*
+import com.ferrex.connectivity.CatalogCardSort
+import com.ferrex.connectivity.CatalogSort
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.contentaccess.verifiedTestScope
 import com.ferrex.android.core.home.HomePresentationActions
@@ -78,6 +80,7 @@ internal class PhonePosterConnectionsTest {
         keyboard: Boolean = false,
         grouped: BrowseSortField? = null,
         headerName: String? = null,
+        withFacts: Boolean = false,
     ): RenderedScreen {
         val scope = verifiedTestScope("https://fixture.invalid", "00000000-0000-4000-8000-000000000001", listOf(library))
         val art = ConnectionPosters(library)
@@ -91,6 +94,10 @@ internal class PhonePosterConnectionsTest {
                     BrowseSortField.ReleaseDate -> rows.sortedByDescending { it.subtitle }
                     else -> rows
                 }
+            }.mapIndexed { i, card ->
+                if (withFacts && grouped == BrowseSortField.Runtime) card.copy(
+                    cardSort = CatalogCardSort(CatalogSort.RUNTIME, 90L + 15L * (i / 2) + 13L * (i % 2))
+                ) else card
             }
         val movies = LibraryInfo(library, "Films", LibraryKind.Movies)
         val server = "00000000-0000-4000-8000-000000000003"
@@ -142,6 +149,12 @@ internal class PhonePosterConnectionsTest {
                                 movies, null, IndexedMovieCards(cards, 0, 0), emptyList(), query, art.images,
                                 true, art.loader, scope, gridState, LibraryFreshness.Fresh(cards.size, 1), library,
                                 shellPanels = header?.panels,
+                                presentationFor = { card -> if (withFacts) BrowseMediaPresentation(
+                                    year = card.subtitle, runtimeMinutes = card.cardSort?.value?.toInt() ?: 114,
+                                    video = BrowseVideoFacts(ratingTenths = 84, contentRating = "PG-13",
+                                        resolution = 1080, fileSize = 5_640_000_000, bitrate = 7_310_000,
+                                        genres = listOf("Drama", "Mystery")),
+                                ) else null },
                                 onSelect = { commands.add("Details ${it.title}") }, onSyncSelected = {}, onClearSelected = {},
                                 onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {}, layout = mode.value, onLayout = { mode.value = it },
                                 onPlay = { commands.add("Play ${it.title}") }, onSave = { commands.add("Save ${it.title}") },
@@ -150,6 +163,37 @@ internal class PhonePosterConnectionsTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun contextualCaptionsFitTheExistingGridAndShowDifferentValuesWithinAGroup() {
+        for (width in listOf(1080, 960)) for (mode in PhoneLibraryViewMode.entries) {
+            val original = grid(mode, width = width, grouped = BrowseSortField.Runtime, headerName = "Films").use { it.card() }
+            grid(mode, width = width, grouped = BrowseSortField.Runtime, headerName = "Films", withFacts = true).use { screen ->
+                if (width == 1080) screen.picture("facts-phone-$mode")
+                assertEquals("$mode at $width", original, screen.card())
+                val lines = screen.nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+                assertTrue(lines.toString(), lines.any { it.startsWith("1h 30m") })
+                if (mode == PhoneLibraryViewMode.Wide) {
+                    assertTrue(lines.toString(), lines.any { it.startsWith("1080p · 5.64 GB") })
+                } else if (width == 1080) {
+                    assertTrue(lines.toString(), lines.any { it.startsWith("1h 43m") })
+                }
+                // Text semantics retain even the ellipsized suffix. Check the actual glyph layout.
+                val measured = screen.textLayouts().filter {
+                    val text = it.layoutInput.text.text
+                    text.startsWith("1h ") || text.startsWith("1080p")
+                }
+                assertTrue("No measured captions in $mode at $width", measured.isNotEmpty())
+                for (line in measured) {
+                    assertEquals(1, line.lineCount)
+                    assertFalse(line.layoutInput.text.text, line.isLineEllipsized(0))
+                }
+            }
+        }
+        grid(PhoneLibraryViewMode.Wide, grouped = BrowseSortField.Title, headerName = "Films", withFacts = true).use { screen ->
+            screen.picture("facts-phone-default")
         }
     }
 

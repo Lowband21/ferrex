@@ -5,6 +5,10 @@ import com.ferrex.android.core.collections.CollectionCardSummary
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.LibraryRepositoryState
+import kotlin.math.roundToInt
+
+// An absent FlatBuffers scalar reads as zero in these cache records.
+private fun Float.score() = takeIf { it > 0f && it <= 10f }?.let { (it * 10).roundToInt() }
 
 /** Bounded card/metadata projection over authorized cached typed references, with no detail requests. */
 class CachedBrowseProjection(private val state: LibraryRepositoryState?, private val backdropSize: com.ferrex.android.core.image.BackdropImageSize? = null) {
@@ -36,9 +40,18 @@ class CachedBrowseProjection(private val state: LibraryRepositoryState?, private
                 .filter { libraryId == null || it.library.id == libraryId }
                 .mapNotNull { library -> library.accessor.movieById(id)?.let { movie ->
                     val details = movie.details
+                    val file = movie.file
+                    val video = file?.metadata
                     Entry(LibraryBrowseModels.movieCard(library.library, movie, backdropSize), BrowseMediaPresentation(
                         year = details?.releaseDate?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) },
                         runtimeMinutes = details?.runtime?.toInt()?.takeIf { it > 0 },
+                        video = BrowseVideoFacts(
+                            ratingTenths = details?.voteAverage?.score(),
+                            contentRating = details?.contentRating?.takeIf { it.length <= 16 },
+                            resolution = video?.height?.toInt()?.takeIf { it > 0 },
+                            bitrate = video?.bitrate?.toLong()?.takeIf { it > 0 },
+                            fileSize = file?.size?.toLong()?.takeIf { it > 0 },
+                        ),
                         genres = buildList { if (details != null) for (i in 0 until details.genresLength) details.genres(i)?.name?.trim()?.takeIf(String::isNotEmpty)?.let(::add) },
                         synopsis = details?.overview?.boundedSynopsis(),
                     ))
@@ -49,6 +62,12 @@ class CachedBrowseProjection(private val state: LibraryRepositoryState?, private
                     val details = series.details
                     Entry(LibraryBrowseModels.seriesCard(library.library, series, backdropSize), BrowseMediaPresentation(
                         year = details?.firstAirDate?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) },
+                        video = BrowseVideoFacts(
+                            ratingTenths = details?.voteAverage?.score(),
+                            contentRating = details?.contentRating?.takeIf { it.length <= 16 },
+                        ),
+                        availableSeasons = details?.availableSeasons?.toInt()?.takeIf { it > 0 },
+                        numberOfSeasons = details?.numberOfSeasons?.toInt()?.takeIf { it > 0 },
                         genres = buildList { if (details != null) for (i in 0 until details.genresLength) details.genres(i)?.name?.trim()?.takeIf(String::isNotEmpty)?.let(::add) },
                         synopsis = details?.overview?.boundedSynopsis(),
                     ))

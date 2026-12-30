@@ -1,6 +1,7 @@
 package com.ferrex.android.tv.ui
 
 import com.ferrex.android.ui.library.librarySweep
+import com.ferrex.android.ui.library.LibraryWideFacts
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -81,8 +82,15 @@ internal fun TvCollectionWideCard(
                         }
                         Column(Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             TvCompactText(card.title, TvCompactTextRole.WideTitle, Modifier.librarySweep(underline = true), maxLines = 2)
-                            TvCompactText(card.subtitle, TvCompactTextRole.Metadata, maxLines = if (compactMetadata) 1 else 2)
-                            if (!compactMetadata && !presentation?.genres.isNullOrEmpty()) TvCompactText(presentation!!.genres.joinToString(" · "), TvCompactTextRole.Metadata, maxLines = 1)
+                            val caption = card.libraryCaption
+                            if (caption != null) {
+                                LibraryWideFacts(caption, card.title, tvCompactTextStyle(TvCompactTextRole.WideTitle),
+                                    tvCompactTextStyle(TvCompactTextRole.Metadata), ModernBrowseTheme.Muted,
+                                    textHeight = 64.dp - 9.dp, gap = 3.dp, hasSecondLine = !compactMetadata)
+                            } else {
+                                TvCompactText(card.subtitle, TvCompactTextRole.Metadata, maxLines = if (compactMetadata) 1 else 2)
+                                if (!compactMetadata && !presentation?.genres.isNullOrEmpty()) TvCompactText(presentation!!.genres.joinToString(" · "), TvCompactTextRole.Metadata, maxLines = 1)
+                            }
                         }
                     }
                     presentation?.synopsis?.takeIf { !compactMetadata && it.isNotBlank() }?.let {

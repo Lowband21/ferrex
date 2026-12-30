@@ -80,7 +80,10 @@ internal data class LibraryIndexCapabilities(
     val account_id: String, val server_id: String, val policy_revision: Long, val corpus_revision: Long,
     val catalog_sequence: Long, val watch_sequence: Long,
 )
-internal data class LibraryCatalogEntry(val media_id: CollectionMediaId, val library_id: String)
+internal data class LibraryCatalogEntry(
+    val media_id: CollectionMediaId, val library_id: String,
+    val cardSort: com.ferrex.connectivity.CatalogCardSort? = null,
+)
 internal data class LibraryPartitionCount(val total: Int, val matched: Int)
 internal data class LibraryPartitionCounts(val movies: LibraryPartitionCount, val series: LibraryPartitionCount)
 
@@ -158,7 +161,7 @@ internal fun movieIndexCard(library: LibraryInfo, entry: LibraryCatalogEntry,
     else unambiguousCache?.accessor?.movieById(entry.media_id.id)
         ?.takeIf { it.libraryId.toUuidString() == entry.library_id }
         ?.let { LibraryBrowseModels.movieCard(library, it, backdropSize) }
-    return card?.copy(stableKey = libraryEntryKey(entry), libraryName = library.name)
+    return card?.copy(stableKey = libraryEntryKey(entry), libraryName = library.name, cardSort = entry.cardSort)
         ?: LibraryMediaCard(libraryEntryKey(entry), if (summary != null) "Movie unavailable" else "Loading movie…", "Movie", library.name,
             MediaRouteArgs(BrowseMediaType.Movie, entry.media_id.id, entry.library_id, BrowseSourceSurface.LibraryGrid), null, null, null)
 }
