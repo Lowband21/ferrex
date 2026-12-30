@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub mod credits;
+mod grid;
 mod page;
 mod profile;
 mod view;
@@ -79,6 +80,7 @@ pub enum Message {
     FromPoster(Box<PosterEntry>),
     Credit(credits::Event),
     DismissProfile(Uuid),
+    GridScroll(Uuid, f32, bool),
     FromCollection(CallerToken, Uuid),
     Back,
     Tab(bool),
@@ -327,6 +329,7 @@ struct Panel {
     motion: Option<(Instant, Motion)>,
     about: Option<profile::About>,
     inline: Option<profile::Inline>,
+    grid: Option<grid::Grid>,
     returning: bool,
 }
 impl Panel {
@@ -342,6 +345,7 @@ impl Panel {
             motion: None,
             about: None,
             inline: None,
+            grid: None,
             returning: false,
         }
     }
@@ -356,6 +360,15 @@ impl Panel {
     }
 
     fn navigation(&self, state: &State) -> Navigation {
+        if let Some(grid) = &self.grid
+            && !self.loading
+        {
+            return Navigation::for_grid(
+                grid.films.len(),
+                view::grid_columns(state),
+                grid.next.is_some(),
+            );
+        }
         Navigation::for_panel(self, view::wide(state, self))
     }
     /// The phone-width layout shows all chapters in one scroll. Remember
@@ -480,8 +493,22 @@ impl Panel {
         self.motion = None;
         self.nonce = Uuid::new_v4();
         if let Some(task) = hydrate(state, link, self.nonce) {
+            if let Some(grid) = &mut self.grid {
+                grid.interrupt();
+                grid.pending = None;
+                self.page.notice = None;
+                if let Some((label, Command::More)) =
+                    self.page.choices.last_mut()
+                {
+                    *label = "Load more".into();
+                }
+            }
             self.loading = true;
             task
+        } else if self.grid.is_some() {
+            self.page.notice =
+                Some("Check access to this title and try again.".into());
+            Task::none()
         } else {
             self.page = Page::failed("Refresh to check access to this title.");
             self.trail.focus = 2;
@@ -691,6 +718,9 @@ pub(crate) fn poster_with_art(
 }
 
 fn close_panel(state: &mut State, panel: &Panel) -> DomainUpdateResult {
+    if let Some(grid) = &panel.grid {
+        return result(credits::reveal_all(state, grid.position));
+    }
     if state.interface_mode.is_tenfoot() && panel.trail.return_to_sidebar {
         state.domains.ui.state.tenfoot_shell.header_focus =
             Some(super::shell_ui::tenfoot::HeaderTarget::Connections);
@@ -792,6 +822,11 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     }
     let mut task = Task::none();
     let mut command = None;
+    if let Some(grid) = &mut p.grid
+        && matches!(event, Message::Tab(_) | Message::Move(_))
+    {
+        grid.interrupt();
+    }
     match event {
         Message::Start
         | Message::FromPoster(..)
@@ -854,7 +889,24 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
         {
             command = Some(Command::Search)
         }
-        Message::Loaded(n, response, saving) if p.nonce == n && p.loading => {
+        Message::GridScroll(n, y, near_end)
+            if p.nonce == n && y.is_finite() && !p.loading =>
+        {
+            if let Some(grid) = &mut p.grid {
+                grid.scroll_y = y.max(0.);
+                if near_end {
+                    task = p.more_credits(state, false);
+                }
+            }
+        }
+        Message::Loaded(n, response, false)
+            if p.grid.as_ref().is_some_and(|g| g.pending == Some(n)) =>
+        {
+            task = p.receive_credits(state, response);
+        }
+        Message::Loaded(n, response, saving)
+            if p.nonce == n && p.loading && p.grid.is_none() =>
+        {
             p.loading = false;
             p.page = if let Some(data) = response.filter(|r| {
                 admitted(state, r)
@@ -933,18 +985,33 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
         Message::Reveal(n, i, m)
             if p.nonce == n && p.trail.focus == i && !p.loading =>
         {
+            if let Some(grid) = &mut p.grid
+                && m.is_current(state)
+            {
+                grid.scroll_y = m.y;
+            }
             task = m.apply(state, p.region(state, i))
         }
         Message::Details(n, data) if p.nonce == n && p.loading => {
             p.loading = false;
             if let Some(route) =
                 data.as_ref().and_then(|d| prepare_details(state, d))
+                && p.grid.as_ref().is_none_or(|grid| {
+                    data.as_ref().is_some_and(|d| {
+                        grid.remember(state, p.trail.focus, &d.link)
+                    })
+                })
             {
                 let opened = super::shell_ui::update_shell_ui(state, route);
                 if state.domains.ui.state.navigation.depth() > p.trail.depth
                     && state.domains.ui.state.navigation.caller().frame
                         != p.trail.caller.frame
                 {
+                    // The drawer re-admits its person and first page on
+                    // Back. It also owns the expanded grid's return point.
+                    if p.grid.is_some() {
+                        return opened;
+                    }
                     let returns =
                         &mut state.domains.ui.state.connections.returns;
                     if returns.len() >= MAX_RETURNS {
@@ -958,6 +1025,11 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 }
             }
             p.page.notice=Some("This title couldn’t be opened. Check access and try another result.".into());
+            // The loading indicator replaced the scrolling view. Re-anchor a
+            // failed open on the same credit even deep into a virtual grid.
+            if p.grid.is_some() {
+                task = p.reveal(state);
+            }
         }
         _ => {}
     }
@@ -992,6 +1064,7 @@ pub fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                 p.animate(state, Motion::Travel { back }),
             ]);
         }
+        Some(Command::More) => task = p.more_credits(state, true),
         Some(Command::Refresh) => task = p.read(state, None),
         Some(Command::Keyboard) => p.key = Some(0),
         Some(Command::Search) => {

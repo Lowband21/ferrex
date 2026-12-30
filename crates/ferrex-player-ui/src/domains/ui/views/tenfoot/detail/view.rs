@@ -835,8 +835,11 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                 Treatment::Synopsis,
             ));
         }
-        if pinned != 0 {
-            let focus = CouchFocus { row: at, index: 0 };
+        if credit.has_about() {
+            let focus = CouchFocus {
+                row: at,
+                index: u32::from(credit.has_all()),
+            };
             let ring = draw.ring(draw.focused(focus));
             let action =
                 button(label("About  ›".to_owned(), m.px(13.)).color(signal()))
@@ -844,6 +847,20 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
                     .on_press(draw.press(focus))
                     .style(move |_, _| button::Style {
                         background: Some(tone::selected().into()),
+                        border: ring,
+                        ..Default::default()
+                    });
+            heading = heading.push(container(action).id(focus_id(focus)));
+        }
+        if credit.has_all() {
+            let focus = CouchFocus { row: at, index: 0 };
+            let ring = draw.ring(draw.focused(focus));
+            let action =
+                button(label("Clear selection", m.px(12.)).color(word::soft()))
+                    .padding([m.px(8.), m.px(12.)])
+                    .on_press(draw.press(focus))
+                    .style(move |_, _| button::Style {
+                        background: None,
                         border: ring,
                         ..Default::default()
                     });
@@ -868,7 +885,7 @@ fn rail_row<'a>(draw: &Draw<'a>, rail: &Rail) -> Element<'a, UiMessage> {
     // One card past the last whole one shows that the rail goes on.
     let drawn = first..(first + visible + 1).min(total);
     let mut cards = Row::new().spacing(m.px(12.0));
-    if matches!(rail.cards, Cards::Films(_)) {
+    if matches!(&rail.cards, Cards::Films(credit) if !credit.has_all()) {
         cards = cards.align_y(Alignment::Center);
     }
     for index in drawn {
@@ -1068,7 +1085,17 @@ fn match_film<'a>(
     width: f32,
 ) -> Element<'a, UiMessage> {
     let m = &draw.m;
+    let portrait_row = credit.has_all()
+        && credit
+            .films
+            .iter()
+            .any(|item| !matches!(item.link.media_id, MediaID::Episode(_)));
     let Some(film) = credit.films.get(index) else {
+        if credit.has_all() {
+            let height = width * if portrait_row { 1.5 } else { 9. / 16. };
+            let face = components::see_all(width, height, m.unit, focused);
+            return picture(draw, face, None, false, focused, (width, height));
+        }
         let border = draw.ring(focused);
         return container(
             label(credit.action_label(index).to_owned(), m.px(12.))
@@ -1085,7 +1112,8 @@ fn match_film<'a>(
     let still = matches!(film.link.media_id, MediaID::Episode(_));
     // One answer can use the free space beside the cover. Reserve room
     // for the clear action when this is a person the viewer picked.
-    let single = credit.films.len() == 1 && m.width >= m.px(620.);
+    let single =
+        !credit.has_all() && credit.films.len() == 1 && m.width >= m.px(620.);
     let art_width = if single && still { m.px(166.) } else { width };
     let height = art_width * if still { 9. / 16. } else { 1.5 };
     let image =
@@ -1141,6 +1169,20 @@ fn match_film<'a>(
         .spacing(m.px(16.))
         .into();
     }
+    let (image, height) = if still && portrait_row {
+        let height = width * 1.5;
+        let radius = corner((width, height).into());
+        let centered = container(image).center_x(width).center_y(height).style(
+            move |_| container::Style {
+                background: Some(tone::raised().into()),
+                border: Border::default().rounded(radius),
+                ..Default::default()
+            },
+        );
+        (centered.into(), height)
+    } else {
+        (image, height)
+    };
     let mut cell = column![
         picture(draw, image, None, false, focused, (width, height)),
         Space::new().height(m.px(3.)),

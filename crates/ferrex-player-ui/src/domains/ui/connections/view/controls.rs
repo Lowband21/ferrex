@@ -5,6 +5,7 @@ fn action_icon(command: &Command) -> Option<Icon> {
         Command::Back => Icon::ArrowLeft,
         Command::Close => Icon::X,
         Command::Refresh => Icon::RefreshCw,
+        Command::More => Icon::ChevronDown,
         Command::Keyboard => Icon::Keyboard,
         Command::Search => Icon::Search,
         Command::Read(r) => match r.view {

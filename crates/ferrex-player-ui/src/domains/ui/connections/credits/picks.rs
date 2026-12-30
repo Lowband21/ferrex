@@ -18,6 +18,64 @@ fn role(
         .map(|fact| fact.label.clone())
 }
 
+const PREVIEW: usize = 8;
+
+impl Batch {
+    pub fn new(
+        group: &ConnectionGroup,
+        origin: MediaID,
+        person: Option<i64>,
+        title: &str,
+        page: u16,
+    ) -> Self {
+        let mut films = Vec::<Film>::new();
+        for card in &group.items {
+            let Some(link) = card.open.as_ref() else {
+                continue;
+            };
+            if link.media_id == origin
+                || link.media_id.as_uuid().is_nil()
+                || matches!(link.media_id, MediaID::Season(_))
+                || (matches!(link.media_id, MediaID::Episode(_))
+                    && (link.series_id.is_none() || link.season_id.is_none()))
+                || card.title.trim().is_empty()
+                || films.iter().any(|item| item.link.media_id == link.media_id)
+            {
+                continue;
+            }
+            let mut link = link.clone();
+            link.poster_iid = link.poster_iid.filter(|iid| !iid.is_nil());
+            films.push(Film {
+                link,
+                title: card.title.clone(),
+                timing: card
+                    .subtitle
+                    .strip_prefix("Film · ")
+                    .unwrap_or(&card.subtitle)
+                    .to_owned(),
+                job: person.and_then(|_| role(card, group, title)),
+            });
+        }
+        // Only the next unfiltered page of this same person is admissible.
+        // Never parse a count or forward the action's credentials.
+        let next = person.and_then(|id| {
+            let number = page.checked_add(1)?;
+            let mut expected =
+                ConnectionRequest::new(ConnectionNode::Person(id));
+            expected.page = number;
+            group
+                .actions
+                .iter()
+                .any(|a| {
+                    expected.expected = a.request.expected.clone();
+                    a.request == expected
+                })
+                .then_some(number)
+        });
+        Self { films, next }
+    }
+}
+
 /// Preserve the server's ranking within a type of evidence. No facets,
 /// interests, filters or relationships are inferred from a poster or a name.
 impl Row {
@@ -26,20 +84,22 @@ impl Row {
         page: &ConnectionResponse,
         origin: MediaID,
     ) -> bool {
+        let person = self.person();
         let groups = &page.groups;
         let credits =
             groups.iter().filter(|g| g.kind == ConnectionKind::Credits);
-        let ordered = credits
-            .clone()
-            .filter(|g| self.person().is_some() || g.detail == "Shared credit")
-            .chain(credits.filter(|g| {
-                self.person().is_none() && g.detail != "Shared credit"
-            }))
-            .chain(groups.iter().filter(|g| {
-                self.person().is_none() && g.kind == ConnectionKind::Similarity
-            }));
+        let ordered =
+            credits
+                .clone()
+                .filter(|g| person.is_some() || g.detail == "Shared credit")
+                .chain(credits.filter(|g| {
+                    person.is_none() && g.detail != "Shared credit"
+                }))
+                .chain(groups.iter().filter(|g| {
+                    person.is_none() && g.kind == ConnectionKind::Similarity
+                }));
         for group in ordered {
-            let (lead, title) = if self.person().is_some() {
+            let (lead, title) = if person.is_some() {
                 ("More credits for", page.title.as_str())
             } else {
                 page::credit_heading(group.kind, &group.detail, &group.title)
@@ -61,45 +121,15 @@ impl Row {
             if title.trim().is_empty() {
                 continue;
             }
-            let mut films = Vec::<Film>::new();
-            for card in &group.items {
-                let Some(link) = card.open.as_ref() else {
-                    continue;
-                };
-                if link.media_id == origin
-                    || link.media_id.as_uuid().is_nil()
-                    || matches!(link.media_id, MediaID::Season(_))
-                    || (matches!(link.media_id, MediaID::Episode(_))
-                        && (link.series_id.is_none()
-                            || link.season_id.is_none()))
-                    || card.title.trim().is_empty()
-                    || films
-                        .iter()
-                        .any(|item| item.link.media_id == link.media_id)
-                {
-                    continue;
-                }
-                let mut link = link.clone();
-                link.poster_iid = link.poster_iid.filter(|iid| !iid.is_nil());
-                films.push(Film {
-                    link,
-                    title: card.title.clone(),
-                    timing: card
-                        .subtitle
-                        .strip_prefix("Film · ")
-                        .unwrap_or(&card.subtitle)
-                        .to_owned(),
-                    job: self
-                        .person()
-                        .and_then(|_| role(card, group, &page.title)),
-                });
-                if films.len() == 8 {
-                    break;
-                }
-            }
+            let batch = Batch::new(group, origin, person, &page.title, 0);
+            let mut films: Vec<_> =
+                batch.films.iter().take(PREVIEW).cloned().collect();
             if films.is_empty() {
                 continue;
             }
+            self.all = (person.is_some()
+                && (batch.next.is_some() || batch.films.len() > PREVIEW))
+                .then(|| std::sync::Arc::new(batch));
             self.lead =
                 if films.iter().all(|film| film.job.as_deref() == Some("Cast"))
                 {
@@ -110,7 +140,7 @@ impl Row {
                 } else {
                     lead
                 };
-            if self.person().is_none()
+            if person.is_none()
                 && let Some(shared) =
                     group.shared.first().filter(|s| s.facts.len() > 1)
             {

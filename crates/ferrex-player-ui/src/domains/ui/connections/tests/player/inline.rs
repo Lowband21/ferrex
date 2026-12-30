@@ -1,6 +1,7 @@
 //! Drive the same title through the watch bar, a cast portrait, the
 //! poster menu and Back. The transport checks each request in sequence.
 mod desktop;
+mod filmography;
 
 use super::*;
 use crate::domains::ui::views::tenfoot::detail::{

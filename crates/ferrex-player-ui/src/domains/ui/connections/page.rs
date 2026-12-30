@@ -8,6 +8,7 @@ pub(super) enum Command {
     Back,
     Close,
     Refresh,
+    More,
     Search,
     Keyboard,
     Section(usize),
@@ -339,6 +340,18 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
+    pub fn for_grid(items: usize, columns: usize, more: bool) -> Self {
+        let mut nav = Self::default();
+        let end = items + 2;
+        for start in (2..end).step_by(columns) {
+            nav.rows.push((start..(start + columns).min(end)).collect());
+        }
+        if more {
+            nav.rows.push(vec![end]);
+        }
+        nav
+    }
+
     pub fn for_panel(p: &Panel, wide: bool) -> Self {
         if p.loading {
             return Self::default();

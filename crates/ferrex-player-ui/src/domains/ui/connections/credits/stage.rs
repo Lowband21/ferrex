@@ -183,7 +183,7 @@ pub(crate) fn rail(
         let mut actions = Strip::new()
             .spacing(sizes.spacing.sm)
             .align_y(Alignment::Center);
-        if credit.offset() > 0 {
+        if credit.has_about() {
             let msg = UiMessage::from(credit.about());
             let action = button(label(
                 "About  ›",
@@ -201,8 +201,46 @@ pub(crate) fn rail(
                 credit.about_button(),
             ));
         }
+        if credit.has_all() {
+            let index = credit.films.len();
+            let msg = UiMessage::from(credit.press(index));
+            let arrow = crate::common::ui_utils::icon_text_with_size(
+                lucide_icons::Icon::ArrowRight,
+                17. * s,
+            )
+            .color(art::signal());
+            let action = button(
+                row![
+                    label("See all", 16. * s, Weight::Semibold, art::signal()),
+                    arrow
+                ]
+                .align_y(Alignment::Center)
+                .spacing(6. * s),
+            )
+            .style(button::text)
+            .padding([10. * s, 5. * s])
+            .on_press(msg.clone());
+            actions = actions.push(keyboard_action_with_id(
+                action,
+                msg,
+                s,
+                credit.target(index),
+            ));
+        }
         for i in credit.films.len()..credit.len() {
-            let msg = UiMessage::from(credit.press(i));
+            let (msg, title, target) = if credit.has_all() {
+                (
+                    UiMessage::from(credit.command(Action::Clear)),
+                    "Clear selection",
+                    credit.target(i + 1),
+                )
+            } else {
+                (
+                    UiMessage::from(credit.press(i)),
+                    credit.action_label(i),
+                    credit.target(i),
+                )
+            };
             let click = if credit.retry() && i == 0 {
                 credit
                     .portrait
@@ -211,21 +249,13 @@ pub(crate) fn rail(
             } else {
                 msg.clone()
             };
-            let action = button(label(
-                credit.action_label(i),
-                14. * s,
-                Weight::Medium,
-                word::soft(),
-            ))
-            .style(button::text)
-            .padding([10. * s, 4. * s])
-            .on_press(click);
-            actions = actions.push(keyboard_action_with_id(
-                action,
-                msg,
-                s,
-                credit.target(i),
-            ));
+            let action =
+                button(label(title, 14. * s, Weight::Medium, word::soft()))
+                    .style(button::text)
+                    .padding([10. * s, 4. * s])
+                    .on_press(click);
+            actions =
+                actions.push(keyboard_action_with_id(action, msg, s, target));
         }
         if width >= 700. * s {
             row![evidence.width(Length::Fill), actions]

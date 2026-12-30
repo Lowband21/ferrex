@@ -29,6 +29,7 @@ enum Action {
     Person(people::Portrait),
     Pointer(people::Portrait),
     About,
+    SeeAll,
     Clear,
     Retry,
     Focus(usize),
@@ -64,6 +65,7 @@ struct ReturnTo {
     film: MediaID,
     position: iced::Vector,
     suggestion: bool,
+    grid_page: Option<u16>,
 }
 
 impl Bookmark {
@@ -99,6 +101,12 @@ pub(crate) struct Film {
     pub(crate) job: Option<String>,
 }
 
+#[derive(Debug)]
+pub(super) struct Batch {
+    pub films: Vec<Film>,
+    pub next: Option<u16>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Side {
     Details,
@@ -130,6 +138,7 @@ pub(crate) struct Row {
     pub(crate) lead: &'static str,
     pub(crate) title: String,
     pub(crate) films: Vec<Film>,
+    pub(super) all: Option<std::sync::Arc<Batch>>,
     people: std::sync::Arc<[people::Person]>,
     quality: ferrex_model::ImageSize,
     reduce_motion: bool,
@@ -140,7 +149,7 @@ pub(crate) struct Row {
     phase: Phase,
     drawer: drawer::Motion,
     band_height: f32,
-    horizontal: f32,
+    pub(super) horizontal: f32,
     hovered: Option<usize>,
     pending: Option<usize>,
     failed: Option<usize>,
@@ -170,6 +179,7 @@ impl Row {
             team: vec![],
             phase: Phase::Loading,
             films: vec![],
+            all: None,
             drawer: drawer::Motion::Still,
             band_height: 0.,
             horizontal: 0.,
@@ -226,10 +236,17 @@ impl Row {
         self.profile.as_ref().map(profile::summary)
     }
 
-    // TV puts About to the left of the films. Keep the indices for
-    // artwork, turning and remembered films independent of this button.
+    pub(crate) fn has_all(&self) -> bool {
+        self.all.is_some()
+    }
+    pub(crate) fn has_about(&self) -> bool {
+        self.profile.as_ref().is_some_and(|p| p.about.is_some())
+    }
+
+    // On a long row Clear moves into the heading, leaving the last
+    // horizontal slot for See all. About stays adjacent to the first film.
     pub(crate) fn offset(&self) -> usize {
-        usize::from(self.profile.as_ref().is_some_and(|p| p.about.is_some()))
+        usize::from(self.has_about()) + usize::from(self.has_all())
     }
     pub(crate) fn tv_index(&self, index: usize) -> usize {
         if self.films.is_empty() {
@@ -239,6 +256,9 @@ impl Row {
         }
     }
     pub(crate) fn tv_press(&self, index: usize) -> Option<Message> {
+        if index == 0 && self.has_all() {
+            return Some(self.command(Action::Clear));
+        }
         if index < self.offset() {
             return Some(self.about());
         }
@@ -252,6 +272,8 @@ impl Row {
     pub(crate) fn action_label(&self, index: usize) -> &'static str {
         if self.retry() && index == 0 {
             "Try again"
+        } else if self.has_all() {
+            "See all"
         } else {
             "Clear selection"
         }
@@ -268,6 +290,8 @@ impl Row {
                 Some(Side::Back) => Action::Turn(index),
                 _ => Action::Open(index),
             }
+        } else if self.has_all() && index == self.films.len() {
+            Action::SeeAll
         } else if self.retry() && index == 0 {
             Action::Retry
         } else {
@@ -728,6 +752,39 @@ pub(crate) fn moved(state: &mut State) {
     }
 }
 
+pub(super) fn remember_grid(
+    state: &mut State,
+    film: MediaID,
+    page: u16,
+    position: iced::Vector,
+) {
+    if let Some(visit) =
+        state.domains.ui.state.connections.credits.active.as_mut()
+    {
+        visit.bookmark.reveal = Some(ReturnTo {
+            film,
+            position,
+            suggestion: false,
+            grid_page: Some(page),
+        });
+    }
+}
+
+pub(super) fn reveal_all(
+    state: &mut State,
+    position: iced::Vector,
+) -> Task<DomainMessage> {
+    let Some(visit) =
+        state.domains.ui.state.connections.credits.active.as_mut()
+    else {
+        return Task::none();
+    };
+    visit.follow = true;
+    visit.bookmark.reveal = None;
+    let index = visit.row.films.len();
+    reveal(state, false, index, Some(position))
+}
+
 fn reveal(
     state: &mut State,
     suggestion: bool,
@@ -817,6 +874,7 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
     let mut portrait = None;
     let mut explore = None;
     let mut about = false;
+    let mut grid = None;
     let mut open = None;
     match event {
         Message::Loaded(ticket, data, false)
@@ -840,6 +898,16 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                     let destination = saved_title.unwrap_or(&visit.row);
                     if destination.visible() {
                         let found = target.and_then(|t| {
+                            if let Some(page) = t.grid_page
+                                && destination.has_all()
+                                && !panel
+                            {
+                                grid = Some((
+                                    Some((t.film, page)),
+                                    Some(t.position),
+                                ));
+                                return None;
+                            }
                             destination
                                 .films
                                 .iter()
@@ -847,9 +915,11 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                                 .map(|index| (index, Some(t.position)))
                         });
                         let (index, position) = found.unwrap_or((0, None));
-                        focus = Some((title, index, position));
-                        task = destination
-                            .measure_portrait(state, visit.bookmark.origin);
+                        if grid.is_none() {
+                            focus = Some((title, index, position));
+                            task = destination
+                                .measure_portrait(state, visit.bookmark.origin);
+                        }
                     }
                 }
             }
@@ -936,7 +1006,11 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                     task = visit.select(state, action);
                 }
                 _ if visit.opening.is_some() => {}
-                Action::About if row.offset() > 0 => {
+                Action::SeeAll if !suggestion && row.has_all() => {
+                    row.close();
+                    grid = Some((None, None));
+                }
+                Action::About if row.has_about() => {
                     row.close();
                     about = true;
                 }
@@ -1010,6 +1084,7 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
                         film: expected.media_id,
                         position: iced::Vector::new(row.horizontal, y),
                         suggestion,
+                        grid_page: None,
                     });
                     open = Some(route);
                 } else {
@@ -1020,6 +1095,9 @@ pub(super) fn update(state: &mut State, event: Message) -> DomainUpdateResult {
         _ => {}
     }
     state.domains.ui.state.connections.credits.active = Some(visit);
+    if let Some((target, position)) = grid {
+        return grid::show(state, target, position);
+    }
     if about {
         return profile::show_inline(state);
     }

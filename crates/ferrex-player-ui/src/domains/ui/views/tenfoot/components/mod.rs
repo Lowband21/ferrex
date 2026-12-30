@@ -158,6 +158,49 @@ pub fn frame<'a>(
         .into()
 }
 
+/// The trailing action on Home collections and long person rows occupies
+/// exactly one art slot. Each caller retains its own button and focus id.
+pub fn see_all<'a>(
+    width: f32,
+    height: f32,
+    scale: f32,
+    focused: bool,
+) -> Element<'a, UiMessage> {
+    use crate::common::ui_utils::icon_text_with_size;
+    let ink = if focused { word::text() } else { word::soft() };
+    let size = (width / 6.0).min(height / 4.0).min(21.0 * scale);
+    let corner = picture::corner(Size::new(width, height));
+    container(
+        column![
+            icon_text_with_size(lucide_icons::Icon::ChevronRight, size * 2.)
+                .color(crate::domains::ui::theme::design_accent()),
+            label("See all", size).color(ink),
+        ]
+        .spacing(4.0 * scale)
+        .align_x(iced::Alignment::Center),
+    )
+    .center_x(width)
+    .center_y(height)
+    .style(move |_| container::Style {
+        background: Some(
+            (if focused {
+                tone::selected()
+            } else {
+                tone::raised()
+            })
+            .scale_alpha(0.9)
+            .into(),
+        ),
+        border: Border {
+            color: edge(),
+            width: scale,
+            radius: corner.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
 /// Wide cards keep their own caption/actions while the primary native target
 /// and focus outline remain bounded to the leading artwork plane, whose
 /// corners are those of the card.

@@ -27,8 +27,10 @@ use lucide_icons::Icon;
 
 mod cards;
 mod controls;
+mod grid;
 mod person;
 use controls::{buttons, control};
+pub(super) use grid::columns as grid_columns;
 
 /// What shows a connection takes the accent that somebody chose.
 fn live() -> Color {
@@ -445,12 +447,18 @@ fn panel<'a>(state: &'a State, p: &'a Panel) -> Element<'a, UiMessage> {
         let title = row![
             controls::cell(state, p, 0, s),
             seam(),
-            name("Connections"),
+            name(if p.grid.is_some() {
+                "Credits in your library"
+            } else {
+                "Connections"
+            }),
             seam(),
             controls::cell(state, p, 1, s)
         ];
         let content: Element<'a, UiMessage> = if p.loading {
             loading(&Kit::new(s), "Checking your library…", "").into()
+        } else if let Some(grid) = &p.grid {
+            grid::show(state, p, grid, s)
         } else {
             results(state, p, s)
         };

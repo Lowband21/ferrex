@@ -29,6 +29,7 @@ use crate::{
 };
 use ferrex_core::{
     api::types::{
+        collections::CollectionId,
         discovery::DiscoveryItem,
         home::{HomeRow, HomeRowKind, HomeRowSource, HomeRowState},
     },
@@ -55,6 +56,12 @@ pub enum LayoutFocusId {
         visit: Uuid,
         occurrence: home_layout::OccurrenceKey,
         menu: bool,
+    },
+    SeeAll {
+        visit: Uuid,
+        snapshot: home_layout::SnapshotKey,
+        row_key: String,
+        collection: CollectionId,
     },
     Info {
         visit: Uuid,
@@ -131,6 +138,11 @@ impl<'a> LayoutHome<'a> {
                 0
             }
     }
+    // Keep the terminal action outside the server's media/channel order.
+    // It has a place in the viewport but no image, counter or poster menu.
+    fn slots(&self, row: &HomeRow) -> usize {
+        self.total(row) + usize::from(end_collection(row).is_some())
+    }
     fn order(&self, row: &HomeRow) -> home_rows::presentation::RowOrder<'_> {
         home_rows::presentation::RowOrder::from_slot(self.channels.iter().find(
             |slot| {
@@ -148,11 +160,25 @@ impl<'a> LayoutHome<'a> {
                 self.order(self.row(&occurrence.row_key)?)
                     .media_index(occurrence.ordinal),
             ),
+            LayoutFocusId::SeeAll { .. } => {
+                Some(self.total(self.exact_row(focus)?))
+            }
             _ => Some(0),
         }
     }
     fn focus(&self, row: &HomeRow, index: usize, menu: bool) -> LayoutFocusId {
-        let index = index.min(self.total(row).saturating_sub(1));
+        let total = self.total(row);
+        if index >= total
+            && let Some(collection) = end_collection(row)
+        {
+            return LayoutFocusId::SeeAll {
+                visit: self.visit,
+                snapshot: self.snapshot.key.clone(),
+                row_key: row.row_key.clone(),
+                collection,
+            };
+        }
+        let index = index.min(total.saturating_sub(1));
         use home_rows::presentation::RowMember;
         let member = self.order(row).member(index);
         if let RowMember::Channel(ordinal) = member
@@ -208,6 +234,14 @@ impl<'a> LayoutHome<'a> {
                     }))
                 .then_some(row)
             }
+            LayoutFocusId::SeeAll {
+                visit,
+                snapshot,
+                row_key,
+                collection,
+            } if *visit == self.visit && *snapshot == self.snapshot.key => self
+                .row(row_key)
+                .filter(|row| end_collection(row) == Some(*collection)),
             LayoutFocusId::Info {
                 visit,
                 snapshot,
@@ -287,6 +321,12 @@ fn row_header_focus(data: &LayoutHome<'_>, row: &HomeRow) -> LayoutFocusId {
 fn layout_row_can_open(row: &HomeRow) -> bool {
     row.collection_id.is_some()
         && matches!(row.state, HomeRowState::Ready | HomeRowState::Empty)
+}
+
+fn end_collection(row: &HomeRow) -> Option<CollectionId> {
+    row.collection_id.filter(|_| {
+        row.kind != HomeRowKind::Channels && layout_row_has_items(row)
+    })
 }
 
 fn channel_row_ids(row: &HomeRow) -> &[Uuid] {
@@ -474,6 +514,23 @@ fn layout_resolved_focus(
                 }
                 _ => return Some(previous.clone()),
             }
+        }
+        if let LayoutFocusId::SeeAll {
+            visit: old,
+            collection,
+            row_key,
+            ..
+        } = previous
+            && *old == visit
+            && let Some(row) = data.row(row_key)
+        {
+            let last = data.total(row);
+            let same = end_collection(row) == Some(*collection);
+            return Some(data.focus(
+                row,
+                if same { last } else { last.saturating_sub(1) },
+                false,
+            ));
         }
         let old = match previous {
             LayoutFocusId::Item {
@@ -715,6 +772,24 @@ fn move_home_focus(
                     )));
                 }
                 _ => {}
+            }
+        }
+        if matches!(focus, LayoutFocusId::SeeAll { .. }) {
+            match direction {
+                SpatialDirection::Left => {
+                    return Some(TenFootFocusId::Layout(data.focus(
+                        row,
+                        data.total(row).saturating_sub(1),
+                        false,
+                    )));
+                }
+                SpatialDirection::Right => return Some(current),
+                SpatialDirection::Up => {
+                    return Some(TenFootFocusId::Layout(row_header_focus(
+                        &data, row,
+                    )));
+                }
+                SpatialDirection::Down => {}
             }
         }
         if matches!(focus, LayoutFocusId::Info { .. })
@@ -1050,7 +1125,7 @@ fn layout_window(
                 })
                 .and_then(|focus| data.ordinal(focus))
         });
-    bounded_window_start(old, focused, data.total(row), visible)
+    bounded_window_start(old, focused, data.slots(row), visible)
 }
 
 fn layout_card_geometry(layout: Layout, wide: bool) -> SurfaceGeometry {
@@ -1210,7 +1285,9 @@ fn set_layout_focus(
         .then(|| TenFootFocusId::Layout(focus.clone()));
     let remember_item = matches!(
         focus,
-        LayoutFocusId::Item { .. } | LayoutFocusId::Channel { .. }
+        LayoutFocusId::Item { .. }
+            | LayoutFocusId::Channel { .. }
+            | LayoutFocusId::SeeAll { .. }
     );
     let channel = match &focus {
         LayoutFocusId::Channel {
@@ -1261,7 +1338,7 @@ fn set_layout_focus(
             Some((
                 Some(row.row_key.clone()),
                 ordinal,
-                data.total(row),
+                data.slots(row),
                 row_index,
                 top,
                 layout_row_height(state, row, layout),
@@ -1463,12 +1540,8 @@ fn activate_layout(
         {
             Some(TenFootHomeMessage::ToggleRowInfo(focus.clone()).into())
         }
-        LayoutFocusId::Row { .. }
-            if action.is_none()
-                && matches!(
-                    row.state,
-                    HomeRowState::Ready | HomeRowState::Empty
-                ) =>
+        LayoutFocusId::Row { .. } | LayoutFocusId::SeeAll { .. }
+            if action.is_none() && layout_row_can_open(row) =>
         {
             row.collection_id
                 .map(|id| UiShellMessage::ViewCollection(id).into())
@@ -1545,6 +1618,7 @@ pub(crate) fn layout_ready(
         focus,
         TenFootFocusId::Layout(
             LayoutFocusId::Item { .. }
+                | LayoutFocusId::SeeAll { .. }
                 | LayoutFocusId::Row { .. }
                 | LayoutFocusId::Info { .. }
         )
@@ -2150,6 +2224,14 @@ pub fn update_tenfoot_home(
 pub(crate) fn focus_name(focus: &TenFootFocusId) -> String {
     format!("tenfoot-home-{focus:?}")
 }
+fn portrait_size(geometry: SurfaceGeometry, scale: f32) -> (f32, f32) {
+    let available = (geometry.card_height
+        - components::portrait_card_height(1.0, scale))
+    .max(1.0);
+    let width = geometry.card_width.min(available / 1.5);
+    (width, width * 1.5)
+}
+
 fn view_layout_card<'a>(
     state: &'a State,
     data: &LayoutHome<'_>,
@@ -2369,11 +2451,8 @@ fn view_layout_card<'a>(
                     .center_x(geometry.card_width)
                     .into()
             } else {
-                let art_height = (geometry.card_height
-                    - components::portrait_card_height(1.0, layout.scale))
-                .max(1.0);
-                let width = geometry.card_width.min(art_height / 1.5);
-                container(poster(width, width * 1.5, true))
+                let (width, height) = portrait_size(geometry, layout.scale);
+                container(poster(width, height, true))
                     .center_x(geometry.card_width)
                     .into()
             };
@@ -2578,7 +2657,11 @@ fn row_heading<'a>(
         let end = start.saturating_add(visible).min(data.total(row));
         heading = heading.push(
             label(
-                format!("{}–{} / {}", start + 1, end, data.total(row)),
+                if start < end {
+                    format!("{}–{} / {}", start + 1, end, data.total(row))
+                } else {
+                    "See all".to_owned()
+                },
                 20.0 * layout.scale,
             )
             .color(word::soft()),
@@ -2785,7 +2868,7 @@ fn view_layout_row<'a>(
     let body: Element<'a, UiMessage> = if data.total(row) > 0 {
         let geometry = layout.cards(row.kind == HomeRowKind::ContinueWatching);
         let start = layout_window(state, data, row, geometry.columns);
-        let end = start.saturating_add(geometry.columns).min(data.total(row));
+        let end = start.saturating_add(geometry.columns).min(data.slots(row));
         let order = data.order(row);
         let slots = data
             .channels
@@ -2794,6 +2877,65 @@ fn view_layout_row<'a>(
             .collect::<Vec<_>>();
         let cards = iced::widget::row((start..end).map(|index| {
             use home_rows::presentation::RowMember;
+            if index == data.total(row) {
+                let id = TenFootFocusId::Layout(data.focus(row, index, false));
+                let active = focused == Some(&id);
+                let wide = row.kind == HomeRowKind::ContinueWatching;
+                let (width, height) = if wide {
+                    (
+                        geometry.card_width,
+                        (geometry.card_width * 0.41)
+                            .clamp(130.0 * layout.scale, 220.0 * layout.scale),
+                    )
+                } else {
+                    // Home posters reserve the frame inside the available
+                    // height. Match the artwork and the outside focus ring.
+                    let (_, slot) = portrait_size(geometry, layout.scale);
+                    let height = (slot - 8.0 * layout.scale).max(1.0);
+                    (height / 1.5, height)
+                };
+                let message: UiMessage =
+                    TenFootHomeMessage::Activate(id.clone()).into();
+                let face =
+                    components::see_all(width, height, layout.scale, active);
+                let face = if wide {
+                    let border = iced::Border {
+                        color: if active {
+                            word::text()
+                        } else {
+                            iced::Color::TRANSPARENT
+                        },
+                        width: 3.0 * layout.scale,
+                        radius: library_surface::view::corner(state).into(),
+                    };
+                    container(face)
+                        .style(move |_| container::Style {
+                            border,
+                            ..Default::default()
+                        })
+                        .into()
+                } else {
+                    let corner = components::frame_corner(
+                        (width, height).into(),
+                        layout.scale,
+                    );
+                    components::frame(face, active, corner, layout.scale)
+                };
+                let button = iced::widget::button(face)
+                    .padding(0)
+                    .on_press(message.clone())
+                    .style(|_, _| iced::widget::button::Style::default());
+                return container(couch_action(
+                    button,
+                    message,
+                    layout.scale,
+                    focus_name(&id),
+                ))
+                .padding(if wide { 4.0 * layout.scale } else { 0.0 })
+                .id(reveal_id(&id))
+                .center_x(geometry.card_width)
+                .into();
+            }
             let ordinal = match order.member(index) {
                 RowMember::Media(ordinal) => {
                     return view_layout_card(
@@ -3213,6 +3355,99 @@ mod tests {
         );
         assert!(
             matches!(home_layout_output(result).await, UiMessage::Shell(UiShellMessage::ViewCollection(id)) if id == collection)
+        );
+    }
+
+    #[tokio::test]
+    async fn collection_end_card_is_a_real_destination_outside_the_media_window()
+     {
+        let mut state = home_layout::tests::fixture().await;
+        state.window_size.width = 1280.;
+        state.window_size.height = 720.;
+        home_layout::tests::mutate_projection(&mut state, |wire| {
+            wire.rows[0].items = (0..16)
+                .map(|i| {
+                    DiscoveryItem::new(
+                        MediaID::Movie(MovieID(Uuid::from_u128(400 + i))),
+                        format!("Collection item {i}"),
+                    )
+                })
+                .collect();
+        });
+        let (last, end, collection, key) = {
+            let data = LayoutHome::from_state(&state).unwrap();
+            let row = data.rows[0];
+            assert_eq!(data.slots(row), data.total(row) + 1);
+            let last = data.focus(row, data.total(row) - 1, false);
+            let end = data.focus(row, data.total(row), false);
+            assert!(matches!(end, LayoutFocusId::SeeAll { .. }));
+            assert!(!layout_can_turn(&state, &end));
+            assert!(layout_secondary(&state, &end).is_none());
+            assert!(
+                activate_layout(&state, &end, Some(Action::Play)).is_none()
+            );
+            (last, end, row.collection_id.unwrap(), row.row_key.clone())
+        };
+        drop(set_layout_focus(&mut state, last.clone()));
+        let step = |state: &mut State, direction| {
+            drop(update_tenfoot_home(
+                state,
+                TenFootHomeMessage::Move(direction),
+            ));
+        };
+        step(&mut state, SpatialDirection::Right);
+        let target = Some(TenFootFocusId::Layout(end.clone()));
+        assert_eq!(resolved_home_focus(&state), target);
+        let visible = Layout::new(&state, super::super::content_width(&state))
+            .cards(false)
+            .columns;
+        assert_eq!(
+            state.domains.ui.state.tenfoot_home.layout_windows[&key] + visible,
+            17
+        );
+        assert!(
+            layout_demands(&state)
+                .iter()
+                .all(|d| d.occurrence.row_key != key
+                    || d.occurrence.ordinal < 16)
+        );
+        drop(view_tenfoot_home(&state));
+        step(&mut state, SpatialDirection::Right);
+        assert_eq!(resolved_home_focus(&state), target);
+        step(&mut state, SpatialDirection::Up);
+        step(&mut state, SpatialDirection::Down);
+        assert_eq!(resolved_home_focus(&state), target);
+        let result = update_tenfoot_home(
+            &mut state,
+            TenFootHomeMessage::ActivateFocused,
+        );
+        let open = home_layout_output(result).await;
+        assert!(
+            matches!(&open, UiMessage::Shell(UiShellMessage::ViewCollection(id)) if *id == collection)
+        );
+        let parent = state.domains.ui.state.navigation.caller();
+        drop(crate::domains::ui::update::update_ui(&mut state, open));
+        assert!(matches!(state.domains.ui.state.view,
+            ViewState::CollectionDetail { collection_id } if collection_id == collection));
+        drop(crate::domains::ui::update::update_ui(
+            &mut state,
+            UiMessage::Shell(UiShellMessage::NavigateBack),
+        ));
+        assert_eq!(state.domains.ui.state.navigation.caller(), parent);
+        assert_eq!(resolved_home_focus(&state), target);
+        step(&mut state, SpatialDirection::Left);
+        assert_eq!(
+            resolved_home_focus(&state),
+            Some(TenFootFocusId::Layout(last.clone()))
+        );
+        home_layout::tests::mutate_projection(&mut state, |wire| {
+            wire.rows[0].collection_id = None;
+        });
+        assert!(activate_layout(&state, &end, None).is_none());
+        step(&mut state, SpatialDirection::Right);
+        assert_eq!(
+            resolved_home_focus(&state),
+            Some(TenFootFocusId::Layout(last))
         );
     }
 
