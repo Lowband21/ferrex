@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                mr.id,\n                mr.tmdb_id,\n                mr.title,\n                mr.theme_color,\n                mr.batch_id,\n                mf.id AS file_id,\n                mf.file_path,\n                mf.filename,\n                mf.file_size,\n                mf.discovered_at AS \"file_discovered_at!\",\n                mf.created_at AS \"file_created_at!\",\n                mf.technical_metadata,\n                mf.library_id\n            FROM movie_references mr\n            JOIN media_files mf ON mr.file_id = mf.id\n            WHERE mf.is_available = TRUE\n            ORDER BY LOWER(mr.title), mr.id\n            ",
+  "query": "\n            SELECT\n                mr.id,\n                mr.tmdb_id,\n                mr.title,\n                mr.theme_color,\n                mr.batch_id,\n                mf.id AS \"file_id!\",\n                mf.file_path AS \"file_path!\",\n                mf.filename AS \"filename!\",\n                mf.file_size AS \"file_size!\",\n                mf.discovered_at AS \"file_discovered_at!\",\n                mf.created_at AS \"file_created_at!\",\n                mf.technical_metadata,\n                mf.library_id AS \"library_id!\"\n            FROM movie_references mr\n            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id\n            WHERE mf.is_available = TRUE\n            ORDER BY LOWER(mr.title), mr.id\n            ",
   "describe": {
     "columns": [
       {
@@ -30,22 +30,22 @@
       },
       {
         "ordinal": 5,
-        "name": "file_id",
+        "name": "file_id!",
         "type_info": "Uuid"
       },
       {
         "ordinal": 6,
-        "name": "file_path",
+        "name": "file_path!",
         "type_info": "Text"
       },
       {
         "ordinal": 7,
-        "name": "filename",
+        "name": "filename!",
         "type_info": "Varchar"
       },
       {
         "ordinal": 8,
-        "name": "file_size",
+        "name": "file_size!",
         "type_info": "Int8"
       },
       {
@@ -65,7 +65,7 @@
       },
       {
         "ordinal": 12,
-        "name": "library_id",
+        "name": "library_id!",
         "type_info": "Uuid"
       }
     ],
@@ -78,15 +78,15 @@
       false,
       true,
       false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
       true,
-      false
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
     ]
   },
-  "hash": "1c1afd201f0c66b8dceee16339de5e0f46f1509cedca28abbc79a67c4ba03d9b"
+  "hash": "4960aabde1ab707264836feb065e287a54d3bf21567547988f4f013478c4e6e8"
 }

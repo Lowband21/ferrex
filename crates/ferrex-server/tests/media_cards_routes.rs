@@ -315,6 +315,200 @@ async fn native_poster_scalars_use_valid_owned_artwork_and_revision_fences(
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn inspected_video_refreshes_existing_sort_groups_cards_and_filters(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::types::content_access::UpdateContentAccessRequest;
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "inspection_owner")
+            .await?;
+    let auth = format!("Bearer {token}");
+    let (films, shows) = (Uuid::now_v7(), Uuid::now_v7());
+    for (library, kind) in [(films, "movies"), (shows, "tvshows")] {
+        sqlx::query("INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes)
+                     VALUES($1,$1::text,$2,ARRAY[$2],false,false)").bind(library).bind(kind).execute(&pool).await?;
+    }
+    sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,1,'Series')")
+        .bind(id(1)).bind(shows).execute(&pool).await?;
+    sqlx::query("INSERT INTO season_references(id,series_id,library_id,season_number,tmdb_series_id)
+                 VALUES($1,$2,$3,1,1)").bind(id(20)).bind(id(1)).bind(shows).execute(&pool).await?;
+    for n in 1..=4 {
+        let film = n == 1;
+        sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,fingerprint_mtime_ms,is_available)
+                     VALUES($1,$2,$3,$4::text::media_type,$5,$5,7200000000,5000,$6)")
+            .bind(id(100+n)).bind(if film {films} else {shows}).bind(id(n)).bind(if film {"movie"} else {"episode"})
+            .bind(format!("/fixture/{n}.mkv")).bind(n!=4).execute(&pool).await?;
+        if film {
+            sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title)
+                         VALUES($1,$2,$3,1,'Movie')")
+                .bind(id(1)).bind(films).bind(id(101)).execute(&pool).await?;
+        } else {
+            sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id)
+                         VALUES($1,$2,$3,$4,1,$5,1)")
+                .bind(id(n)).bind(id(1)).bind(id(20)).bind(id(100+n)).bind((n-1) as i32).execute(&pool).await?;
+        }
+    }
+    state
+        .unit_of_work()
+        .content_access
+        .update_policy(
+            owner,
+            owner,
+            UpdateContentAccessRequest {
+                expected_revision: 1,
+                all_libraries: false,
+                library_ids: vec![LibraryId(films), LibraryId(shows)],
+            },
+        )
+        .await?;
+
+    // No legacy scan metadata. Both typed owners are already published.
+    let wanted = [movie(1), MediaID::Series(SeriesID(id(1)))];
+    let blank = cards(&pool, &server, &auth, &wanted).await;
+    for card in &blank.items {
+        let facts = &card.summary.as_ref().unwrap().facts;
+        assert_eq!((facts.resolution, facts.bitrate), (None, None));
+    }
+    // Highest rate and height are on different episodes. The fourth file is unavailable.
+    for (file, height, rate) in [
+        (101, 1080, 5_200_000),
+        (102, 720, 14_000_000),
+        (103, 2160, 10_000_000),
+        (104, 4320, 60_000_000),
+    ] {
+        let facts = json!({"container":"matroska","bit_rate":rate,"video":[{"index":0,
+            "codec":"hevc","width":height*16/9,"height":height,"bit_depth":10,
+            "chroma":"4:2:0","pixel_format":"yuv420p10le","transfer":"pq"}]});
+        sqlx::query("INSERT INTO media_inspections(media_file_id,source_size,source_modified_ms,facts_version,complete,facts)
+                     SELECT id,file_size,fingerprint_mtime_ms,$2,false,$3 FROM media_files WHERE id=$1")
+            .bind(id(file)).bind(ferrex_transcode::inspect::FACTS_VERSION).bind(facts).execute(&pool).await?;
+    }
+    let filled = cards(&pool, &server, &auth, &wanted).await;
+    assert!(filled.stamp.catalog_sequence > blank.stamp.catalog_sequence);
+    for (item, (height, rate)) in filled
+        .items
+        .iter()
+        .zip([(1080, 5_200_000), (2160, 14_000_000)])
+    {
+        let facts = &item.summary.as_ref().unwrap().facts;
+        assert_eq!(
+            (facts.resolution, facts.bitrate),
+            (Some(height), Some(rate))
+        );
+    }
+    let mut stale = request(&wanted);
+    stale["expected"] = json!(blank.stamp);
+    server
+        .post(v1::media::RESOLVE_CARDS)
+        .add_header("authorization", &auth)
+        .json(&stale)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    for (sort, values, labels) in [
+        (
+            "bitrate",
+            [5_200_000, 14_000_000],
+            ["5–10 Mbps", "10–20 Mbps"],
+        ),
+        ("resolution", [1080, 2160], ["1080p+", "2160p+"]),
+    ] {
+        for (order, first) in [("ascending", 0), ("descending", 1)] {
+            let query = json!({"schema_version":1,"request_id":Uuid::now_v7(),
+                "filters":{"genres":[],"sort":sort,"order":order},"expected":null});
+            let response = server
+                .post(v1::libraries::ALL_INDICES)
+                .add_header("authorization", &auth)
+                .json(&query)
+                .await;
+            response.assert_status_ok();
+            let page: AllLibraryIndicesResponse = serde_json::from_value(
+                response.json::<Value>()["data"].clone(),
+            )?;
+            assert_eq!(page.stamp, filled.stamp);
+            assert_eq!(page.items[0].media_id, wanted[first]);
+            assert_eq!(
+                page.valid_sort_values(),
+                [Some(values[first]), Some(values[1 - first])]
+            );
+            assert_eq!(page.valid_sort_groups()[0].label, labels[first]);
+            assert_eq!(page.valid_sort_groups()[1].label, labels[1 - first]);
+        }
+    }
+    let query = json!({"schema_version":1,"request_id":Uuid::now_v7(),
+        "filters":{"genres":[],"sort":"bitrate","order":"ascending","resolution_range":{"min":2160,"max":2160}},"expected":null});
+    let filtered = server
+        .post(v1::libraries::ALL_INDICES)
+        .add_header("authorization", &auth)
+        .json(&query)
+        .await;
+    filtered.assert_status_ok();
+    let page: AllLibraryIndicesResponse =
+        serde_json::from_value(filtered.json::<Value>()["data"].clone())?;
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].media_id, wanted[1]);
+    assert_eq!(page.sort_values, [Some(14_000_000)]);
+    // The per-library endpoints address positions in the cached archive.
+    // They must support the same two series sorts and resolution filter.
+    for sort in ["bitrate", "resolution"] {
+        let path =
+            v1::libraries::SORTED_INDICES.replace("{id}", &shows.to_string());
+        let response = server
+            .get(&format!("{path}?sort={sort}&order=desc"))
+            .add_header("authorization", &auth)
+            .await;
+        response.assert_status_ok();
+        let path =
+            v1::libraries::FILTERED_INDICES.replace("{id}", &shows.to_string());
+        let filtered = server.post(&path).add_header("authorization",&auth)
+            .json(&json!({"genres":[],"sort":sort,"order":"descending","resolution_range":{"min":2160,"max":2160}}))
+            .await;
+        filtered.assert_status_ok();
+        let mut bytes = rkyv::util::AlignedVec::<16>::new();
+        bytes.extend_from_slice(filtered.as_bytes());
+        let answer = rkyv::from_bytes::<
+            ferrex_core::api::types::IndicesResponse,
+            rkyv::rancor::Error,
+        >(&bytes)?;
+        assert_eq!(answer.indices, [0]);
+    }
+
+    // Replacing the highest-rate episode with a same-size file retires
+    // only its inspection. Removing the remaining inspection then leaves
+    // no eligible video, even though an unavailable 4320p copy exists.
+    sqlx::query("UPDATE media_files SET fingerprint_mtime_ms=6000 WHERE id=$1")
+        .bind(id(102))
+        .execute(&pool)
+        .await?;
+    let changed = cards(&pool, &server, &auth, &wanted).await;
+    let series = &changed.items[1].summary.as_ref().unwrap().facts;
+    assert_eq!(
+        (series.resolution, series.bitrate),
+        (Some(2160), Some(10_000_000))
+    );
+    sqlx::query("DELETE FROM media_inspections WHERE media_file_id=$1")
+        .bind(id(103))
+        .execute(&pool)
+        .await?;
+    let changed = cards(&pool, &server, &auth, &wanted).await;
+    let series = &changed.items[1].summary.as_ref().unwrap().facts;
+    assert_eq!((series.resolution, series.bitrate), (None, None));
+    drop(server);
+    drop(state);
+    pool.close().await;
+    Ok(())
+}
+
 async fn wait_for_relation(pool: &PgPool, relation: &str) -> Result<()> {
     for _ in 0..200 {
         let waiting=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datname=current_database() AND l.relation=$1::regclass AND NOT l.granted)").bind(relation).fetch_one(pool).await?;

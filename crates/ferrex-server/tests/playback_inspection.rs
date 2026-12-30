@@ -58,9 +58,21 @@ async fn viewers_and_the_background_share_what_was_found(pool: PgPool) {
     let broken = add_file(&pool, library, &path("broken.mkv")).await;
     let gone = add_file(&pool, library, &path("gone.mkv")).await;
 
+    // Start with a scanned movie whose technical metadata is still empty.
+    let stamp = ferrex_transcode::inspect::Stamp::of(&path("indexed.mkv"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE media_files SET file_size=$2, fingerprint_mtime_ms=$3 WHERE id=$1")
+        .bind(indexed).bind(stamp.size as i64).bind(stamp.modified_ms)
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title)
+                 SELECT media_id,library_id,id,42,'Film' FROM media_files WHERE id=$1")
+        .bind(indexed).execute(&pool).await.unwrap();
     let store = MediaInspections::new(pool.clone());
-    let inspector =
-        Arc::new(Inspector::new(Tools::new("ffmpeg", "ffprobe"), pool));
+    let inspector = Arc::new(Inspector::new(
+        Tools::new("ffmpeg", "ffprobe"),
+        pool.clone(),
+    ));
 
     // A viewer gets an answer now, without the recording's keyframes, which
     // only reading all of it can find.
@@ -69,6 +81,12 @@ async fn viewers_and_the_background_share_what_was_found(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(facts.facts.main_video().unwrap().width, 320);
+    let (height, rate): (i32,i64) = sqlx::query_as(
+        "SELECT resolution,bitrate FROM catalog_index_source WHERE library_id=$1"
+    ).bind(library).fetch_one(&pool).await.unwrap();
+    assert_eq!(height, 180);
+    assert!(rate > 0);
+    assert_eq!(Some(rate as u64), facts.facts.bit_rate);
     assert_eq!(facts.keyframes.unwrap().points().len(), 3);
     assert!(store.get(indexed).await.unwrap().unwrap().complete);
     let facts = inspector

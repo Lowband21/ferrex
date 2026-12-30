@@ -2032,10 +2032,17 @@ async fn home_rows_fence_case_observed(pool: PgPool) -> Result<()> {
         .execute(&mut *blocker)
         .await?;
     let home = send(&server, &auth, &body);
-    let save = server
+    let save_request = server
         .post(v1::collections::BROWSE_CREATE)
         .add_header("authorization", &auth)
         .json(&save);
+    let save = async {
+        // Both readers lock the watch sequence FOR SHARE. PostgreSQL can
+        // report just the first transaction the episode writer waits on.
+        // Let Home acquire it first so we can check its specific backend.
+        wait_query(&pool, "%FROM catalog_index_entries e%", 1).await?;
+        Ok::<_, anyhow::Error>(save_request.await)
+    };
     let writes = async {
         // Both readers have reached the shared projection after capturing
         // authority/catalog; Home also holds its account watch fence.
@@ -2134,7 +2141,7 @@ async fn home_rows_fence_case_observed(pool: PgPool) -> Result<()> {
         .await?;
     writes?;
     home.assert_status_ok();
-    save.assert_status_ok();
+    save?.assert_status_ok();
     let data: ReadHomeRowsResponse =
         serde_json::from_value(home.json::<Value>()["data"].clone())?;
     assert_eq!(data.stamp, before.stamp);

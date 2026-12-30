@@ -280,12 +280,12 @@ impl PostgresQueryRepository {
                     CASE WHEN $11 THEN ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id) ELSE ARRAY[]::text[] END genres,
                     (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM movie_genres WHERE movie_id=mr.id AND name=ANY($3))) genre_ok,
                     CASE WHEN $12 THEN NULLIF(mm.original_title,mr.title::text) END original_title
-                FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
+                FROM movie_references mr JOIN ferrex.browse_video_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
                 WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL
                 UNION ALL
                 SELECT s.id,s.library_id,'series',NULL::uuid,s.title::text,NULL::text,NULL::smallint,NULL::smallint,
                     CASE WHEN $10 THEN sm.overview END,EXTRACT(YEAR FROM sm.first_air_date)::int,sm.vote_average,
-                    CASE WHEN $8::int IS NOT NULL THEN (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL) END,
+                    CASE WHEN $8::int IS NOT NULL THEN (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN ferrex.browse_video_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL) END,
                     CASE WHEN $11 THEN ARRAY(SELECT name FROM series_genres WHERE series_id=s.id) ELSE ARRAY[]::text[] END,
                     (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3))), CASE WHEN $12 THEN NULLIF(sm.original_name,s.title::text) END
                 FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id
@@ -295,7 +295,7 @@ impl PostgresQueryRepository {
                     CASE WHEN $10 THEN em.overview END,EXTRACT(YEAR FROM em.air_date)::int,em.vote_average,(mf.technical_metadata->>'height')::int,
                     CASE WHEN $11 THEN ARRAY(SELECT name FROM series_genres WHERE series_id=s.id) ELSE ARRAY[]::text[] END,
                     (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3))), NULL::text
-                FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id
+                FROM episode_references er JOIN series s ON s.id=er.series_id JOIN ferrex.browse_video_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id
                 WHERE s.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL
             )
             SELECT id AS "id!",kind AS "kind!",series_id,title AS "title!",series_title,season_number,episode_number,overview,genres AS "genres!",original_title

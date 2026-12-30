@@ -263,8 +263,12 @@ permutation to the values as to the keys.
 
 The bounded card response can include `summary.facts` for the visible titles.
 Runtime is in minutes, score in tenths out of ten, resolution in pixels of
-height, bitrate in bits per second and file size in bytes. Series resolution
-and size describe the highest resolution and total size of available episodes.
+height, bitrate in bits per second and file size in bytes. The server uses
+the playback inspector’s default video track and whole-file bitrate. If
+the container has no rate, it uses file size and duration, then the rate
+of that track. It ignores a mismatched file stamp. Older scan metadata
+can supply missing values. For series, resolution and bitrate are the
+independent maxima across available episodes. File size is their total.
 The optional genre list contains up to two short names for the Wide layout.
 Hosts can also use their local references. On mobile, read `cardSorts` with
 the same offset and limit as `window`, then use `catalogCardCaption` for

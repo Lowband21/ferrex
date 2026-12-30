@@ -532,10 +532,15 @@ impl IndicesRepository for PostgresIndicesRepository {
             .filter(|row| row.kind == kind_name)
             .map(|row| (row.id, row.position as u32))
             .collect();
-        // The catalog owns primary classification semantics for both media
-        // kinds. Translate its ordered IDs to the legacy archive positions.
+        // Translate catalog-owned classifications and series video maxima
+        // to the legacy archive positions.
         if !spec.content_ratings.is_empty()
             || spec.sort == Some(SortBy::ContentRating)
+            || (kind == MediaTypeFilter::Series
+                && matches!(
+                    spec.sort,
+                    Some(SortBy::Bitrate | SortBy::Resolution)
+                ))
         {
             if spec.media_type.is_some_and(|requested| requested != kind) {
                 return Err(MediaError::InvalidMedia(
@@ -655,6 +660,7 @@ impl IndicesRepository for PostgresIndicesRepository {
             r#"
             WITH available_movie_positions AS (
                 SELECT msp.*,
+                       CASE WHEN $4::int2 IN (14,15,20,21) THEN mf.technical_metadata END AS video,
                        (ROW_NUMBER() OVER (
                            PARTITION BY msp.library_id
                            ORDER BY msp.title_pos, msp.movie_id
@@ -663,7 +669,7 @@ impl IndicesRepository for PostgresIndicesRepository {
                   JOIN movie_references mr
                     ON mr.id = msp.movie_id
                    AND mr.library_id = msp.library_id
-                  JOIN media_files mf
+                  JOIN ferrex.browse_video_files mf
                     ON mf.id = mr.file_id
                    AND mf.library_id = mr.library_id
                  WHERE mf.is_available = TRUE
@@ -689,14 +695,15 @@ impl IndicesRepository for PostgresIndicesRepository {
                CASE WHEN $4::int2 = 11 THEN msp.runtime_pos_desc END ASC,
                CASE WHEN $4::int2 = 12 THEN msp.popularity_pos END ASC,
                CASE WHEN $4::int2 = 13 THEN msp.popularity_pos_desc END ASC,
-               CASE WHEN $4::int2 = 14 THEN msp.bitrate_pos END ASC,
-               CASE WHEN $4::int2 = 15 THEN msp.bitrate_pos_desc END ASC,
+               CASE WHEN $4::int2 = 14 THEN (msp.video->>'bitrate')::bigint END ASC NULLS LAST,
+               CASE WHEN $4::int2 = 15 THEN (msp.video->>'bitrate')::bigint END DESC NULLS LAST,
                CASE WHEN $4::int2 = 16 THEN msp.file_size_pos END ASC,
                CASE WHEN $4::int2 = 17 THEN msp.file_size_pos_desc END ASC,
                CASE WHEN $4::int2 = 18 THEN msp.content_rating_pos END ASC,
                CASE WHEN $4::int2 = 19 THEN msp.content_rating_pos_desc END ASC,
-               CASE WHEN $4::int2 = 20 THEN msp.resolution_pos END ASC,
-               CASE WHEN $4::int2 = 21 THEN msp.resolution_pos_desc END ASC
+               CASE WHEN $4::int2 = 20 THEN (msp.video->>'height')::integer END ASC NULLS LAST,
+               CASE WHEN $4::int2 = 21 THEN (msp.video->>'height')::integer END DESC NULLS LAST,
+               msp.title_pos ASC
              OFFSET $2::bigint
              LIMIT $3::bigint
             "#,
@@ -749,7 +756,7 @@ impl IndicesRepository for PostgresIndicesRepository {
             )
             SELECT amp.compact_title_idx AS "idx!"
               FROM movie_references mr
-              JOIN media_files mf
+              JOIN ferrex.browse_video_files mf
                 ON mr.file_id = mf.id
                AND mf.library_id = mr.library_id
               LEFT JOIN movie_metadata mm
@@ -811,14 +818,14 @@ impl IndicesRepository for PostgresIndicesRepository {
                CASE WHEN $13::int2 = 11 THEN msp.runtime_pos_desc END ASC,
                CASE WHEN $13::int2 = 12 THEN msp.popularity_pos END ASC,
                CASE WHEN $13::int2 = 13 THEN msp.popularity_pos_desc END ASC,
-               CASE WHEN $13::int2 = 14 THEN msp.bitrate_pos END ASC,
-               CASE WHEN $13::int2 = 15 THEN msp.bitrate_pos_desc END ASC,
+               CASE WHEN $13::int2 = 14 THEN (mf.technical_metadata->>'bitrate')::bigint END ASC NULLS LAST,
+               CASE WHEN $13::int2 = 15 THEN (mf.technical_metadata->>'bitrate')::bigint END DESC NULLS LAST,
                CASE WHEN $13::int2 = 16 THEN msp.file_size_pos END ASC,
                CASE WHEN $13::int2 = 17 THEN msp.file_size_pos_desc END ASC,
                CASE WHEN $13::int2 = 18 THEN msp.content_rating_pos END ASC,
                CASE WHEN $13::int2 = 19 THEN msp.content_rating_pos_desc END ASC,
-               CASE WHEN $13::int2 = 20 THEN msp.resolution_pos END ASC,
-               CASE WHEN $13::int2 = 21 THEN msp.resolution_pos_desc END ASC,
+               CASE WHEN $13::int2 = 20 THEN (mf.technical_metadata->>'height')::integer END ASC NULLS LAST,
+               CASE WHEN $13::int2 = 21 THEN (mf.technical_metadata->>'height')::integer END DESC NULLS LAST,
                CASE WHEN $13::int2 = 22 THEN CASE WHEN uwp.duration > 0 THEN (uwp.position::FLOAT8 / NULLIF(uwp.duration::FLOAT8, 0)) ELSE NULL END END ASC NULLS LAST,
                CASE WHEN $13::int2 = 23 THEN CASE WHEN uwp.duration > 0 THEN (uwp.position::FLOAT8 / NULLIF(uwp.duration::FLOAT8, 0)) ELSE NULL END END DESC NULLS LAST,
                CASE WHEN $13::int2 = 24 THEN (CASE WHEN ctx.global_watch_ready THEN global_watch.last_completed_at ELSE GREATEST(COALESCE(uwp.last_watched, 0), COALESCE(ucm.completed_at, 0)) END) END ASC NULLS LAST,

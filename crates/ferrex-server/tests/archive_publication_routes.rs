@@ -321,6 +321,58 @@ async fn archives_publish_changed_sources_atomically_and_reuse_warm_restart_byte
         .unwrap();
     assert!(final_state.is_current());
     assert_eq!(final_state.content_hash, Some(hash(&current)));
+    // A completed inspection alone must replace the warm phone caches,
+    // with the actual numbers embedded in both kinds of FlatBuffer.
+    sqlx::query("INSERT INTO media_inspections(media_file_id,source_size,source_modified_ms,facts_version,complete,facts)
+                 SELECT id,file_size,coalesce(fingerprint_mtime_ms,5000),$2,true,$3 FROM media_files WHERE id=ANY($1)")
+        .bind([fixture::movie_file(1),fixture::episode_file(1,1)].as_slice())
+        .bind(ferrex_transcode::inspect::FACTS_VERSION)
+        .bind(json!({"container":"matroska","bit_rate":8_220_000,"video":[{
+            "index":0,"codec":"hevc","width":2560,"height":1440,"bit_depth":10,
+            "chroma":"4:2:0","pixel_format":"yuv420p10le","transfer":"pq"
+        }]})).execute(&pool).await?;
+    let movie = server
+        .get(&movie_item)
+        .add_header("Authorization", &auth)
+        .add_header("Accept", ferrex_flatbuffers::FLATBUFFERS_MIME)
+        .await;
+    movie.assert_status_ok();
+    let updated = flatbuffers::root::<
+        ferrex_flatbuffers::fb::library::MediaBatchData,
+    >(movie.as_bytes())?;
+    assert!(updated.version() > final_state.version);
+    let video = updated
+        .items()
+        .unwrap()
+        .get(0)
+        .variant_as_movie_reference()
+        .unwrap()
+        .file()
+        .unwrap()
+        .metadata()
+        .unwrap();
+    assert_eq!((video.height(), video.bitrate()), (1440, 8_220_000));
+    let show = server
+        .post(&path(v1::libraries::series_bundles::FETCH, libs.series))
+        .add_header("Authorization", &auth)
+        .add_header("Accept", ferrex_flatbuffers::FLATBUFFERS_MIME)
+        .json(&json!({"series_ids":[series.0]}))
+        .await;
+    show.assert_status_ok();
+    let bundles = flatbuffers::root::<
+        ferrex_flatbuffers::fb::library::SeriesBundleFetchResponse,
+    >(show.as_bytes())?;
+    let bundle = bundles.bundles().unwrap().get(0);
+    assert!(bundle.version() > changed_series[0]["version"].as_u64().unwrap());
+    let first_episode = bundle
+        .items()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m.variant_as_episode_reference())
+        .find(|e| e.episode_number() == 1)
+        .unwrap();
+    let video = first_episode.file().unwrap().metadata().unwrap();
+    assert_eq!((video.height(), video.bitrate()), (1440, 8_220_000));
     // Reset under the same library identity may reuse batch 1, never its old
     // version for different bytes. Publication history deliberately survives.
     sqlx::query("DELETE FROM libraries WHERE id=$1")
@@ -337,7 +389,7 @@ async fn archives_publish_changed_sources_atomically_and_reuse_warm_restart_byte
         .map_err(|s| anyhow::anyhow!("{s}"))?;
     assert_eq!(reset.len(), 1);
     assert_eq!(reset[0].batch_id, batch);
-    assert!(reset[0].version > final_state.version);
+    assert!(reset[0].version > updated.version());
     Ok(())
 }
 

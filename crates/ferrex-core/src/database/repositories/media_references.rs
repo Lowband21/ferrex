@@ -121,15 +121,15 @@ impl PostgresMediaReferencesRepository {
                 mr.theme_color,
                 mr.batch_id,
                 mr.library_id,
-                mf.id AS file_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 COALESCE(mf.created_at,mf.discovered_at) AS "file_created_at!",
                 mf.technical_metadata
             FROM movie_references mr
-            JOIN media_files mf ON mr.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id
             WHERE mr.id = $1
               AND mf.is_available = TRUE
             "#,
@@ -359,16 +359,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                         mr.title,
                         mr.theme_color,
                         mr.batch_id,
-                        mf.id AS file_id,
-                        mf.library_id,
-                        mf.file_path,
-                        mf.filename,
-                        mf.file_size,
+                        mf.id AS "file_id!",
+                        mf.library_id AS "library_id!",
+                        mf.file_path AS "file_path!",
+                        mf.filename AS "filename!",
+                        mf.file_size AS "file_size!",
                         mf.discovered_at AS "file_discovered_at!",
                         mf.created_at AS "file_created_at!",
                         mf.technical_metadata
                     FROM movie_references mr
-                    JOIN media_files mf ON mr.file_id = mf.id
+                    JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id
                     WHERE mf.library_id = $1
                       AND mf.is_available = TRUE
                     ORDER BY LOWER(mr.title), mr.id
@@ -448,16 +448,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 mr.title,
                 mr.theme_color,
                 mr.batch_id,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM movie_references mr
-            JOIN media_files mf ON mr.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id
             WHERE mf.file_path = $1
               AND mf.is_available = TRUE
             LIMIT 1
@@ -500,16 +500,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 mr.title,
                 mr.theme_color,
                 mr.batch_id,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM movie_references mr
-            JOIN media_files mf ON mr.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id
             WHERE mr.id = ANY($1)
               AND mf.is_available = TRUE
             "#,
@@ -760,16 +760,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 er.tmdb_series_id,
                 er.discovered_at AS episode_discovered_at,
                 er.created_at AS episode_created_at,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
-            JOIN media_files mf ON er.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON er.file_id = mf.id
             WHERE er.id = ANY($1)
               AND mf.is_available = TRUE
             "#,
@@ -802,17 +802,17 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 er.tmdb_series_id,
                 er.discovered_at AS episode_discovered_at,
                 er.created_at AS episode_created_at,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
             JOIN series sr ON sr.id = er.series_id AND sr.library_id = $1
-            JOIN media_files mf ON er.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON er.file_id = mf.id
             WHERE mf.is_available = TRUE
             ORDER BY er.series_id ASC, er.season_number ASC, er.episode_number ASC
             "#,
@@ -843,16 +843,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 er.tmdb_series_id,
                 er.discovered_at AS episode_discovered_at,
                 er.created_at AS episode_created_at,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
-            JOIN media_files mf ON er.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON er.file_id = mf.id
             WHERE er.series_id = $1
               AND mf.is_available = TRUE
             ORDER BY er.season_number ASC, er.episode_number ASC
@@ -933,16 +933,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 er.tmdb_series_id,
                 er.discovered_at AS episode_discovered_at,
                 er.created_at AS episode_created_at,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
-            JOIN media_files mf ON er.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON er.file_id = mf.id
             WHERE er.series_id = ANY($1)
               AND mf.is_available = TRUE
             "#,
@@ -1209,16 +1209,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 er.tmdb_series_id,
                 er.discovered_at AS episode_discovered_at,
                 er.created_at AS episode_created_at,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 COALESCE(mf.created_at,mf.discovered_at) AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
-            JOIN media_files mf ON er.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON er.file_id = mf.id
             WHERE er.id = $1
               AND mf.is_available = TRUE
             "#,
@@ -1386,16 +1386,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 mr.title,
                 mr.theme_color,
                 mr.batch_id,
-                mf.id AS file_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata,
-                mf.library_id
+                mf.library_id AS "library_id!"
             FROM movie_references mr
-            JOIN media_files mf ON mr.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id
             WHERE mf.is_available = TRUE
             ORDER BY LOWER(mr.title), mr.id
             "#
@@ -1425,16 +1425,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 mr.title,
                 mr.theme_color,
                 mr.batch_id,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM movie_references mr
-            JOIN media_files mf ON mr.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id
             WHERE mr.library_id = $1
               AND mr.batch_id = $2
               AND mf.is_available = TRUE
@@ -1480,16 +1480,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 mr.title,
                 mr.theme_color,
                 mr.batch_id,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM movie_references mr
-            JOIN media_files mf ON mr.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id
             WHERE mr.library_id = $1
               AND mr.batch_id = ANY($2)
               AND mf.is_available = TRUE
@@ -1991,16 +1991,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 er.tmdb_series_id,
                 er.discovered_at AS episode_discovered_at,
                 er.created_at AS episode_created_at,
-                mf.id AS file_id,
-                mf.library_id,
-                mf.file_path,
-                mf.filename,
-                mf.file_size,
+                mf.id AS "file_id!",
+                mf.library_id AS "library_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
                 mf.discovered_at AS "file_discovered_at!",
                 mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
-            JOIN media_files mf ON er.file_id = mf.id
+            JOIN ferrex.browse_video_files mf ON er.file_id = mf.id
             WHERE er.season_id = $1
               AND mf.is_available = TRUE
             ORDER BY er.episode_number

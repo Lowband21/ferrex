@@ -88,19 +88,19 @@ async fn authorized_window(
     let mut rows=sqlx::query_as!(AuthorizedQueryRow,r#"
         WITH visible AS MATERIALIZED (
           (SELECT mr.id,'movie'::text kind,mr.title,EXTRACT(EPOCH FROM mr.discovered_at)::bigint discovered,EXTRACT(EPOCH FROM mr.created_at)::bigint created,(mf.technical_metadata->>'height')::int resolution,ARRAY[mr.id] watch_ids
-          FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
+          FROM movie_references mr JOIN ferrex.browse_video_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
           WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL AND ($3::uuid[] IS NULL OR mr.id=ANY($3))
           AND ($4::text IS NULL OR ('movie'::text,mr.id)>($4,$5::uuid)) ORDER BY mr.id LIMIT 256)
           UNION ALL
           (SELECT s.id,'series',s.title,EXTRACT(EPOCH FROM s.discovered_at)::bigint,EXTRACT(EPOCH FROM s.created_at)::bigint,
-            (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL),
+            (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN ferrex.browse_video_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL),
             ARRAY(SELECT er.id FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)
           FROM series s WHERE s.library_id=ANY($1) AND ($3::uuid[] IS NULL OR s.id=ANY($3))
           AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)
           AND ($4::text IS NULL OR ('series'::text,s.id)>($4,$5::uuid)) ORDER BY s.id LIMIT 256)
           UNION ALL
           (SELECT er.id,'episode',COALESCE(em.name,'Episode ' || er.episode_number),EXTRACT(EPOCH FROM er.discovered_at)::bigint,EXTRACT(EPOCH FROM er.created_at)::bigint,(mf.technical_metadata->>'height')::int,ARRAY[er.id]
-          FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id
+          FROM episode_references er JOIN series s ON s.id=er.series_id JOIN ferrex.browse_video_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id
           WHERE s.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL AND ($3::uuid[] IS NULL OR er.id=ANY($3))
           AND ($4::text IS NULL OR ('episode'::text,er.id)>($4,$5::uuid)) ORDER BY er.id LIMIT 256)
         )

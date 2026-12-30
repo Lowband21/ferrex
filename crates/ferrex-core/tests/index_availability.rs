@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use ferrex_core::{
-    api::types::FilterIndicesRequest,
+    api::types::{FilterIndicesRequest, ScalarRange},
     database::{
         repositories::indices::PostgresIndicesRepository,
         repository_ports::indices::IndicesRepository,
@@ -10,142 +10,11 @@ use ferrex_core::{
     query::types::{SortBy, SortOrder},
     types::LibraryId,
 };
-use sqlx::{Executor, PgPool, postgres::PgPoolOptions};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 fn fixture_library_id() -> LibraryId {
     LibraryId(Uuid::parse_str("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb").unwrap())
-}
-
-async fn public_schema_pool(pool: &PgPool) -> Result<PgPool> {
-    let options = (*pool.connect_options()).clone();
-
-    Ok(PgPoolOptions::new()
-        .max_connections(1)
-        .after_connect(|conn, _meta| {
-            Box::pin(async move {
-                conn.execute("SET search_path TO public").await?;
-                Ok(())
-            })
-        })
-        .connect_with(options)
-        .await?)
-}
-
-async fn create_minimal_index_schema(pool: &PgPool) -> Result<()> {
-    pool.execute(
-        r#"
-        CREATE TABLE public.media_files (
-            id uuid PRIMARY KEY,
-            library_id uuid NOT NULL,
-            media_id uuid NOT NULL,
-            media_type text NOT NULL,
-            file_path text NOT NULL UNIQUE,
-            filename character varying(1000) NOT NULL,
-            file_size bigint NOT NULL,
-            discovered_at timestamp with time zone DEFAULT now() NOT NULL,
-            created_at timestamp with time zone DEFAULT now() NOT NULL,
-            updated_at timestamp with time zone DEFAULT now() NOT NULL,
-            technical_metadata jsonb,
-            parsed_info jsonb
-        );
-
-        CREATE TABLE public.movie_references (
-            id uuid PRIMARY KEY,
-            library_id uuid NOT NULL,
-            file_id uuid NOT NULL,
-            tmdb_id bigint NOT NULL,
-            title character varying(1000) NOT NULL,
-            batch_id bigint NOT NULL,
-            theme_color character varying(7)
-        );
-
-        CREATE TABLE public.movie_metadata (
-            movie_id uuid PRIMARY KEY,
-            library_id uuid NOT NULL,
-            batch_id bigint NOT NULL,
-            release_date date,
-            vote_average real,
-            runtime integer,
-            popularity real,
-            overview text,
-            primary_certification text,
-            poster_path text
-        );
-
-        CREATE TABLE public.movie_genres (
-            movie_id uuid NOT NULL,
-            library_id uuid NOT NULL,
-            batch_id bigint NOT NULL,
-            name text NOT NULL
-        );
-
-        CREATE TABLE public.movie_sort_positions (
-            movie_id uuid PRIMARY KEY,
-            library_id uuid NOT NULL,
-            batch_id bigint NOT NULL,
-            title_pos integer NOT NULL,
-            title_pos_desc integer NOT NULL,
-            date_added_pos integer NOT NULL,
-            date_added_pos_desc integer NOT NULL,
-            created_at_pos integer NOT NULL,
-            created_at_pos_desc integer NOT NULL,
-            release_date_pos integer NOT NULL,
-            release_date_pos_desc integer NOT NULL,
-            rating_pos integer NOT NULL,
-            rating_pos_desc integer NOT NULL,
-            runtime_pos integer NOT NULL,
-            runtime_pos_desc integer NOT NULL,
-            popularity_pos integer NOT NULL,
-            popularity_pos_desc integer NOT NULL,
-            bitrate_pos integer NOT NULL,
-            bitrate_pos_desc integer NOT NULL,
-            file_size_pos integer NOT NULL,
-            file_size_pos_desc integer NOT NULL,
-            content_rating_pos integer NOT NULL,
-            content_rating_pos_desc integer NOT NULL,
-            resolution_pos integer NOT NULL,
-            resolution_pos_desc integer NOT NULL,
-            updated_at timestamp with time zone DEFAULT now() NOT NULL
-        );
-
-        CREATE TABLE public.user_watch_progress (
-            user_id uuid NOT NULL,
-            media_uuid uuid NOT NULL,
-            media_type smallint NOT NULL,
-            position double precision NOT NULL,
-            duration double precision NOT NULL,
-            last_watched bigint NOT NULL
-        );
-
-        CREATE TABLE public.user_completed_media (
-            user_id uuid NOT NULL,
-            media_uuid uuid NOT NULL,
-            media_type smallint NOT NULL,
-            completed_at bigint NOT NULL
-        );
-
-        CREATE TABLE public.catalog_index_watch_sequence (
-            account_id uuid PRIMARY KEY,
-            global_watch_ready boolean NOT NULL DEFAULT false
-        );
-        CREATE TABLE public.user_global_watch_state (
-            owner_id uuid NOT NULL,
-            canonical_media_key text NOT NULL,
-            is_watched boolean NOT NULL,
-            last_completed_at bigint,
-            PRIMARY KEY (owner_id, canonical_media_key)
-        );
-        "#,
-    )
-    .await?;
-
-    pool.execute(include_str!(
-        "../migrations/004_media_file_availability.sql"
-    ))
-    .await?;
-
-    Ok(())
 }
 
 async fn seed_movie(
@@ -162,7 +31,7 @@ async fn seed_movie(
 
     sqlx::query!(
         r#"
-        INSERT INTO public.media_files (
+        INSERT INTO media_files (
             id,
             library_id,
             media_id,
@@ -188,7 +57,7 @@ async fn seed_movie(
 
     sqlx::query!(
         r#"
-        INSERT INTO public.movie_references (
+        INSERT INTO movie_references (
             id,
             library_id,
             file_id,
@@ -226,14 +95,13 @@ fn filter_by_file_size_desc() -> FilterIndicesRequest {
     }
 }
 
-#[sqlx::test(migrations = false)]
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn sorted_and_filtered_indices_compact_around_tombstoned_media(
     pool: PgPool,
 ) -> Result<()> {
-    let pool = public_schema_pool(&pool).await?;
-    create_minimal_index_schema(&pool).await?;
-
     let library_id = fixture_library_id();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Films','movies',ARRAY['/fixture'])")
+        .bind(library_id.0).execute(&pool).await?;
     let repo = PostgresIndicesRepository::new(pool.clone());
 
     let alpha_file = Uuid::parse_str("10000000-0000-0000-0000-000000000001")?;
@@ -272,7 +140,7 @@ async fn sorted_and_filtered_indices_compact_around_tombstoned_media(
 
     sqlx::query!(
         r#"
-        UPDATE public.media_files
+        UPDATE media_files
            SET is_available = FALSE,
                tombstoned_at = NOW(),
                tombstone_reason = 'test tombstone'
@@ -284,7 +152,7 @@ async fn sorted_and_filtered_indices_compact_around_tombstoned_media(
     .await?;
 
     let stale_position_count = sqlx::query_scalar!(
-        r#"SELECT COUNT(*)::bigint AS "count!" FROM public.movie_sort_positions WHERE library_id = $1"#,
+        r#"SELECT COUNT(*)::bigint AS "count!" FROM movie_sort_positions WHERE library_id = $1"#,
         library_id.to_uuid()
     )
     .fetch_one(&pool)
@@ -294,11 +162,11 @@ async fn sorted_and_filtered_indices_compact_around_tombstoned_media(
     let available_position_count = sqlx::query_scalar!(
         r#"
         SELECT COUNT(*)::bigint AS "count!"
-          FROM public.movie_sort_positions msp
-          JOIN public.movie_references mr
+          FROM movie_sort_positions msp
+          JOIN movie_references mr
             ON mr.id = msp.movie_id
            AND mr.library_id = msp.library_id
-          JOIN public.media_files mf
+          JOIN media_files mf
             ON mf.id = mr.file_id
            AND mf.library_id = mr.library_id
          WHERE msp.library_id = $1
@@ -330,12 +198,61 @@ async fn sorted_and_filtered_indices_compact_around_tombstoned_media(
         .await?;
     assert_eq!(filtered, vec![1, 0]);
 
+    // The ranks predate both inspections. A tombstoned movie still has
+    // ranks too. Neither case should require another position rebuild.
+    for (file, height, rate) in [
+        (alpha_file, 2160, 4_000_000),
+        (beta_file, 4320, 30_000_000),
+        (gamma_file, 720, 8_000_000),
+    ] {
+        sqlx::query("INSERT INTO media_inspections(media_file_id,source_size,source_modified_ms,facts_version,complete,facts)
+                     SELECT id,file_size,5000,$2,true,$3 FROM media_files WHERE id=$1")
+            .bind(file).bind(ferrex_transcode::inspect::FACTS_VERSION)
+            .bind(serde_json::json!({"container":"matroska","bit_rate":rate,"video":[{
+                "index":0,"codec":"hevc","width":height*16/9,"height":height,"bit_depth":10,
+                "chroma":"4:2:0","pixel_format":"yuv420p10le","transfer":"pq"
+            }]})).execute(&pool).await?;
+    }
+    for (sort, positions) in [
+        (SortBy::Bitrate, vec![1, 0]),
+        (SortBy::Resolution, vec![0, 1]),
+    ] {
+        let by_video = repo
+            .fetch_sorted_movie_indices(
+                library_id,
+                sort,
+                SortOrder::Descending,
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(by_video, positions);
+        let spec = FilterIndicesRequest {
+            sort: Some(sort),
+            ..filter_by_file_size_desc()
+        };
+        assert_eq!(
+            repo.fetch_filtered_movie_indices(library_id, &spec, None)
+                .await?,
+            positions
+        );
+    }
+    let above_hd = FilterIndicesRequest {
+        resolution_range: Some(ScalarRange::new(2160, 4320)),
+        ..filter_by_file_size_desc()
+    };
+    assert_eq!(
+        repo.fetch_filtered_movie_indices(library_id, &above_hd, None)
+            .await?,
+        [0]
+    );
+
     repo.rebuild_movie_sort_positions(library_id).await?;
 
     let rows = sqlx::query!(
         r#"
         SELECT movie_id, title_pos
-          FROM public.movie_sort_positions
+          FROM movie_sort_positions
          WHERE library_id = $1
          ORDER BY title_pos
         "#,

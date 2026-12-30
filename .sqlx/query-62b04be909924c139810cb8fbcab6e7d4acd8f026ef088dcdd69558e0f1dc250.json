@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                er.id,\n                er.episode_number,\n                er.season_number,\n                er.season_id,\n                er.series_id,\n                er.tmdb_series_id,\n                er.discovered_at AS episode_discovered_at,\n                er.created_at AS episode_created_at,\n                mf.id AS file_id,\n                mf.library_id,\n                mf.file_path,\n                mf.filename,\n                mf.file_size,\n                mf.discovered_at AS \"file_discovered_at!\",\n                mf.created_at AS \"file_created_at!\",\n                mf.technical_metadata\n            FROM episode_references er\n            JOIN media_files mf ON er.file_id = mf.id\n            WHERE er.season_id = $1\n              AND mf.is_available = TRUE\n            ORDER BY er.episode_number\n            ",
+  "query": "\n            SELECT\n                er.id,\n                er.episode_number,\n                er.season_number,\n                er.season_id,\n                er.series_id,\n                er.tmdb_series_id,\n                er.discovered_at AS episode_discovered_at,\n                er.created_at AS episode_created_at,\n                mf.id AS \"file_id!\",\n                mf.library_id AS \"library_id!\",\n                mf.file_path AS \"file_path!\",\n                mf.filename AS \"filename!\",\n                mf.file_size AS \"file_size!\",\n                mf.discovered_at AS \"file_discovered_at!\",\n                mf.created_at AS \"file_created_at!\",\n                mf.technical_metadata\n            FROM episode_references er\n            JOIN ferrex.browse_video_files mf ON er.file_id = mf.id\n            WHERE er.id = ANY($1)\n              AND mf.is_available = TRUE\n            ",
   "describe": {
     "columns": [
       {
@@ -45,27 +45,27 @@
       },
       {
         "ordinal": 8,
-        "name": "file_id",
+        "name": "file_id!",
         "type_info": "Uuid"
       },
       {
         "ordinal": 9,
-        "name": "library_id",
+        "name": "library_id!",
         "type_info": "Uuid"
       },
       {
         "ordinal": 10,
-        "name": "file_path",
+        "name": "file_path!",
         "type_info": "Text"
       },
       {
         "ordinal": 11,
-        "name": "filename",
+        "name": "filename!",
         "type_info": "Varchar"
       },
       {
         "ordinal": 12,
-        "name": "file_size",
+        "name": "file_size!",
         "type_info": "Int8"
       },
       {
@@ -86,7 +86,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -98,15 +98,15 @@
       true,
       false,
       true,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "af1135fbe35edff58ed39f16c102532e3e39d71f142af285047253dc265f431c"
+  "hash": "62b04be909924c139810cb8fbcab6e7d4acd8f026ef088dcdd69558e0f1dc250"
 }

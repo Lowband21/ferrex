@@ -740,8 +740,11 @@ pub async fn get_library_sorted_indices_handler(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    // Use the same classification order as filtered and combined reads.
-    if sort_field == SortBy::ContentRating {
+    // Use the same series video maxima and classification order as Browse.
+    if sort_field == SortBy::ContentRating
+        || (library_ref.library_type == LibraryType::Series
+            && matches!(sort_field, SortBy::Bitrate | SortBy::Resolution))
+    {
         use ferrex_core::query::types::MediaTypeFilter;
         let kind = match library_ref.library_type {
             LibraryType::Movies => MediaTypeFilter::Movie,

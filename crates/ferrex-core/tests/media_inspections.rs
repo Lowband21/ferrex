@@ -236,3 +236,215 @@ async fn failures_are_kept_and_retried_only_when_due(
     assert_eq!(inspections.get(file).await?, None);
     Ok(())
 }
+
+/// Updating a server must repair already published titles even when the
+/// inspector has nothing left to do and the files are never opened again.
+#[sqlx::test(migrations = false)]
+async fn upgrade_republishes_an_already_inspected_movie(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        MIGRATOR,
+        database::catalog_projection::{publish, stage_next},
+    };
+    use sqlx::migrate::Migrator;
+    use std::borrow::Cow;
+
+    let mut conn = pool.acquire().await?;
+    sqlx::raw_sql("CREATE SCHEMA ferrex; SET search_path = ferrex, public")
+        .execute(&mut *conn)
+        .await?;
+    let previous = Migrator {
+        migrations: Cow::Owned(
+            MIGRATOR
+                .iter()
+                .filter(|m| m.version < 134)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    previous.run(&mut *conn).await?;
+    let library = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Films','movies',ARRAY['/films'])")
+        .bind(library).execute(&pool).await?;
+    let file = add_file(&pool, library, "already-seen.mkv").await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id)
+                 SELECT media_id,library_id,id,42,'Film',1 FROM media_files WHERE id=$1")
+        .bind(file).execute(&pool).await?;
+    let store = MediaInspections::new(pool.clone());
+    let mut found = inspection(1000, 5000);
+    found.facts.bit_rate = Some(8_272_000);
+    store.store(file, &found, true).await?;
+    let cold = stage_next(&mut conn).await?.expect("initial projection");
+    assert!(publish(&pool, cold).await?);
+    sqlx::query("UPDATE archive_publications SET payload='old'")
+        .execute(&pool)
+        .await?;
+    let card = || {
+        sqlx::query_as::<_, (Option<i32>, Option<i64>)>(
+            "SELECT resolution, bitrate FROM catalog_index_entries e
+             JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation"
+        ).fetch_one(&pool)
+    };
+    assert_eq!(card().await?, (None, None));
+    assert!(waiting(&store).await?.is_empty());
+
+    MIGRATOR.run(&mut *conn).await?;
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT payload IS NULL FROM archive_publications WHERE archive_key='1'"
+    ).fetch_one(&pool).await?);
+    let repair = stage_next(&mut conn).await?.expect("queued by upgrade");
+    assert!(repair.warm);
+    assert_eq!(repair.storage_generation, cold.storage_generation);
+    assert!(publish(&pool, repair).await?);
+    assert_eq!(card().await?, (Some(2160), Some(8_272_000)));
+    assert!(stage_next(&mut conn).await?.is_none());
+    assert!(waiting(&store).await?.is_empty());
+    Ok(())
+}
+
+async fn video_metadata(
+    pool: &PgPool,
+    file: Uuid,
+) -> Result<Option<ferrex_model::MediaFileMetadata>> {
+    let payload: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT technical_metadata FROM browse_video_files WHERE id=$1",
+    )
+    .bind(file)
+    .fetch_one(pool)
+    .await?;
+    Ok(payload.map(serde_json::from_value).transpose()?)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn browse_uses_the_current_inspection_without_rewriting_the_scan(
+    pool: PgPool,
+) -> Result<()> {
+    let library = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries (id,name,library_type,paths) VALUES ($1,'Films','movies',ARRAY['/films'])")
+        .bind(library).execute(&pool).await?;
+    let file = add_file(&pool, library, "film.mkv").await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id)
+                 SELECT media_id,library_id,id,42,'Film',1 FROM media_files WHERE id=$1")
+        .bind(file).execute(&pool).await?;
+    let store = MediaInspections::new(pool.clone());
+    let mut found = inspection(1000, 5000);
+    let mut preferred = found.facts.video[0].clone();
+    preferred.index = 3;
+    preferred.default = true;
+    preferred.width = 1920;
+    preferred.height = 1080;
+    preferred.bit_rate = Some(4_800_000);
+    found.facts.video.push(preferred);
+    found.facts.bit_rate = Some(5_200_000);
+    assert!(video_metadata(&pool, file).await?.is_none());
+    // The quick pass already knows the selected track and the total rate.
+    sqlx::query("DELETE FROM catalog_index_journal")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE archive_publications SET payload='old'")
+        .execute(&pool)
+        .await?;
+    store.store(file, &found, false).await?;
+    let video = video_metadata(&pool, file).await?.unwrap();
+    let main = found.facts.main_video().unwrap();
+    assert_eq!(
+        (video.width, video.height),
+        (Some(main.width), Some(main.height))
+    );
+    assert_eq!((video.bitrate, video.file_size), (Some(5_200_000), 1000));
+    let revision = || {
+        sqlx::query_scalar::<_, i64>(
+        "SELECT revision FROM catalog_index_journal WHERE library_id=$1 AND kind='movie'"
+    ).bind(library).fetch_one(&pool)
+    };
+    let quick = revision().await?;
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT payload IS NULL FROM archive_publications WHERE library_id=$1 AND archive_key='1'"
+    ).bind(library).fetch_one(&pool).await?);
+
+    // Completing the index or changing audio must not evict the new archive.
+    sqlx::query("UPDATE archive_publications SET payload='new'")
+        .execute(&pool)
+        .await?;
+    found.facts.audio = serde_json::from_value(serde_json::json!([
+        {"index": 1, "codec": "aac", "channels": 2, "sample_rate": 48000}
+    ]))?;
+    store.store(file, &found, true).await?;
+    assert_eq!(revision().await?, quick);
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT payload IS NOT NULL FROM archive_publications WHERE library_id=$1 AND archive_key='1'"
+    ).bind(library).fetch_one(&pool).await?);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT technical_metadata IS NULL FROM media_files WHERE id=$1"
+        )
+        .bind(file)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(waiting(&store).await?.is_empty());
+
+    // A same-length replacement must lose the previous file's picture.
+    sqlx::query("UPDATE media_files SET fingerprint_mtime_ms=6000 WHERE id=$1")
+        .bind(file)
+        .execute(&pool)
+        .await?;
+    assert!(revision().await? > quick);
+    assert!(video_metadata(&pool, file).await?.is_none());
+    found.stamp.modified_ms = 6000;
+    found.facts.bit_rate = None;
+    found.facts.duration = Some(2.0);
+    store.store(file, &found, true).await?;
+    assert_eq!(
+        video_metadata(&pool, file).await?.unwrap().bitrate,
+        Some(4000)
+    );
+    found.facts.duration = None;
+    store.store(file, &found, true).await?;
+    assert_eq!(
+        video_metadata(&pool, file).await?.unwrap().bitrate,
+        Some(4_800_000)
+    );
+    found.facts.video[1].default = false;
+    store.store(file, &found, true).await?;
+    let largest = video_metadata(&pool, file).await?.unwrap();
+    assert_eq!((largest.height, largest.bitrate), (Some(2160), None));
+
+    // Older clients can still use the legacy file payload. Failed, outdated
+    // and mismatched inspections cannot replace it.
+    sqlx::query(r#"UPDATE media_files SET technical_metadata='{"file_size":1000,"width":1280,"height":720,"bitrate":900000,"video_codec":"h264"}' WHERE id=$1"#)
+        .bind(file).execute(&pool).await?;
+    let merged = video_metadata(&pool, file).await?.unwrap();
+    assert_eq!(
+        (merged.height, merged.video_codec.as_deref()),
+        (Some(2160), Some("h264"))
+    );
+    sqlx::query(
+        "UPDATE media_inspections SET facts_version=0 WHERE media_file_id=$1",
+    )
+    .bind(file)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        video_metadata(&pool, file).await?.unwrap().height,
+        Some(720)
+    );
+    found.stamp.size += 1;
+    store.store(file, &found, true).await?;
+    assert_eq!(
+        video_metadata(&pool, file).await?.unwrap().height,
+        Some(720)
+    );
+    found.stamp.size -= 1;
+    store.store(file, &found, true).await?;
+    store
+        .store_failure(file, found.stamp, "unreadable", None)
+        .await?;
+    assert_eq!(
+        video_metadata(&pool, file).await?.unwrap().height,
+        Some(720)
+    );
+    Ok(())
+}

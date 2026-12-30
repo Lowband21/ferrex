@@ -555,6 +555,28 @@ async fn grouped_search_does_not_pad_descendants_or_starve_exact_works(
             .total_groups,
         0
     );
+    // After inspection the exact same search should find both the movie
+    // and the series whose single high-resolution episode now qualifies.
+    sqlx::query(
+        "INSERT INTO media_inspections(media_file_id,source_size,source_modified_ms,facts_version,complete,facts)
+         SELECT id,file_size,5000,$2,true,$3 FROM media_files WHERE media_id=ANY($1)",
+    )
+    .bind([signal, exact_episode].as_slice())
+    .bind(ferrex_transcode::inspect::FACTS_VERSION)
+    .bind(serde_json::json!({"container":"matroska","video":[{
+        "index":0,"codec":"hevc","width":3840,"height":2160,"bit_depth":10,
+        "chroma":"4:2:0","pixel_format":"yuv420p10le","transfer":"pq"
+    }]}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let inspected = repository.global_search(&query, &corpus).await.unwrap();
+    for id in [
+        MediaID::Movie(MovieID(signal)),
+        MediaID::Series(ferrex_model::SeriesID(series)),
+    ] {
+        assert!(inspected.groups.iter().any(|g| g.card.media_id == id));
+    }
     query.filters.resolution_range = None;
     query.filters.watch_status = Some(WatchStatusFilter::Completed);
     assert_eq!(

@@ -1,25 +1,5 @@
 SELECT e.kind AS "kind!", e.media_id AS "media_id!", e.library_id AS "library_id!",
--- A single scalar from the very same row as the primary sort. Keep labels,
--- ranges and formatting out of the sort and out of the identity proof.
-CASE $16::text
-    WHEN 'e.title_key' THEN ascii(left(alphabetical.title, 1))
-    WHEN 'e.discovered_at' THEN CASE WHEN isfinite(e.discovered_at)
-        THEN floor(extract(epoch FROM e.discovered_at) * 1000)::bigint END
-    WHEN 'e.created_at' THEN CASE WHEN isfinite(e.created_at)
-        THEN floor(extract(epoch FROM e.created_at) * 1000)::bigint END
-    WHEN 'e.release_date' THEN CASE WHEN e.release_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'
-        THEN (e.release_date - DATE '1970-01-01')::bigint * 86400000 END
-    WHEN 'w.last_watched' THEN w.last_watched
-    WHEN 'e.rating' THEN CASE WHEN e.rating BETWEEN 0 AND 10 THEN floor(e.rating * 1000)::bigint END
-    WHEN 'e.runtime' THEN e.runtime
-    WHEN 'e.popularity' THEN CASE WHEN e.popularity >= 0 AND e.popularity < 9e15
-        THEN floor(e.popularity * 1000)::bigint END
-    WHEN 'e.bitrate' THEN e.bitrate
-    WHEN 'e.file_size' THEN e.file_size
-    WHEN 'e.content_rating' THEN CASE parental.label WHEN 'UNRATED' THEN -1 WHEN 'OTHER' THEN 0
-        ELSE array_position($21, parental.label) END
-    WHEN 'e.resolution' THEN e.resolution
-END AS "sort_value?"
+    selected.value AS "sort_value?"
 FROM catalog_index_entries e
 JOIN catalog_index_ready ready ON ready.library_id=e.library_id AND ready.storage_generation=e.generation
 -- The stored lowercase key also powers full-title search. Skip exactly one
@@ -71,6 +51,29 @@ LEFT JOIN LATERAL (
         WHERE ctx.global_watch_ready AND $19::boolean
     ) g ON true
 ) w ON $19::boolean
+-- A single scalar from the very same row as the primary sort. Keep labels,
+-- ranges and formatting out of the sort and out of the identity proof.
+CROSS JOIN LATERAL (
+    SELECT CASE $16::text
+        WHEN 'e.title_key' THEN ascii(left(alphabetical.title, 1))
+        WHEN 'e.discovered_at' THEN CASE WHEN isfinite(e.discovered_at)
+            THEN floor(extract(epoch FROM e.discovered_at) * 1000)::bigint END
+        WHEN 'e.created_at' THEN CASE WHEN isfinite(e.created_at)
+            THEN floor(extract(epoch FROM e.created_at) * 1000)::bigint END
+        WHEN 'e.release_date' THEN CASE WHEN e.release_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'
+            THEN (e.release_date - DATE '1970-01-01')::bigint * 86400000 END
+        WHEN 'w.last_watched' THEN w.last_watched
+        WHEN 'e.rating' THEN CASE WHEN e.rating BETWEEN 0 AND 10 THEN floor(e.rating * 1000)::bigint END
+        WHEN 'e.runtime' THEN e.runtime
+        WHEN 'e.popularity' THEN CASE WHEN e.popularity >= 0 AND e.popularity < 9e15
+            THEN floor(e.popularity * 1000)::bigint END
+        WHEN 'e.bitrate' THEN e.bitrate
+        WHEN 'e.file_size' THEN e.file_size
+        WHEN 'e.content_rating' THEN CASE parental.label WHEN 'UNRATED' THEN -1 WHEN 'OTHER' THEN 0
+            ELSE array_position($21, parental.label) END
+        WHEN 'e.resolution' THEN e.resolution
+    END AS value
+) selected
 WHERE e.library_id=ANY($1)
   AND ($3::text IS NULL OR e.kind=$3)
   AND (cardinality($4::text[])=0 OR e.genres && $4)

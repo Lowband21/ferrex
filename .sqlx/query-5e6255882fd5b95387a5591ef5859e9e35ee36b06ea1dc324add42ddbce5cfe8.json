@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO movie_references (\n            id,\n            library_id,\n            file_id,\n            tmdb_id,\n            title,\n            batch_id,\n            theme_color\n        )\n        VALUES ($1, $2, $3, $4, $5, 1, '#000000')\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e6255882fd5b95387a5591ef5859e9e35ee36b06ea1dc324add42ddbce5cfe8"
+}

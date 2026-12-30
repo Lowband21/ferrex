@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                mr.id,\n                mr.tmdb_id,\n                mr.title,\n                mr.theme_color,\n                mr.batch_id,\n                mf.id AS file_id,\n                mf.library_id,\n                mf.file_path,\n                mf.filename,\n                mf.file_size,\n                mf.discovered_at AS \"file_discovered_at!\",\n                mf.created_at AS \"file_created_at!\",\n                mf.technical_metadata\n            FROM movie_references mr\n            JOIN media_files mf ON mr.file_id = mf.id\n            WHERE mf.file_path = $1\n              AND mf.is_available = TRUE\n            LIMIT 1\n            ",
+  "query": "\n            SELECT\n                mr.id,\n                mr.tmdb_id,\n                mr.title,\n                mr.theme_color,\n                mr.batch_id,\n                mr.library_id,\n                mf.id AS \"file_id!\",\n                mf.file_path AS \"file_path!\",\n                mf.filename AS \"filename!\",\n                mf.file_size AS \"file_size!\",\n                mf.discovered_at AS \"file_discovered_at!\",\n                COALESCE(mf.created_at,mf.discovered_at) AS \"file_created_at!\",\n                mf.technical_metadata\n            FROM movie_references mr\n            JOIN ferrex.browse_video_files mf ON mr.file_id = mf.id\n            WHERE mr.id = $1\n              AND mf.is_available = TRUE\n            ",
   "describe": {
     "columns": [
       {
@@ -30,27 +30,27 @@
       },
       {
         "ordinal": 5,
-        "name": "file_id",
-        "type_info": "Uuid"
-      },
-      {
-        "ordinal": 6,
         "name": "library_id",
         "type_info": "Uuid"
       },
       {
+        "ordinal": 6,
+        "name": "file_id!",
+        "type_info": "Uuid"
+      },
+      {
         "ordinal": 7,
-        "name": "file_path",
+        "name": "file_path!",
         "type_info": "Text"
       },
       {
         "ordinal": 8,
-        "name": "filename",
+        "name": "filename!",
         "type_info": "Varchar"
       },
       {
         "ordinal": 9,
-        "name": "file_size",
+        "name": "file_size!",
         "type_info": "Int8"
       },
       {
@@ -71,7 +71,7 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -81,14 +81,14 @@
       true,
       false,
       false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
       true
     ]
   },
-  "hash": "1e985758686acfcadae5dd89ab939d3ba73b2f35f094510c39f09240c86634c6"
+  "hash": "ab516b627b6d42a3f80285410834e14d758ed292f205786e2dc6d550e28945a6"
 }
