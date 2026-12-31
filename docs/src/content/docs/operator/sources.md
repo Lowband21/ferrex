@@ -26,7 +26,7 @@ Players talk to your server alone. It signs in to the source, fetches the video 
 
 Ferrex looks through the catalogue right away and then once a day. This adds nothing to your libraries yet.
 
-If other apps use the same login, enter a smaller number under **Most streams at once**. Ferrex then leaves the rest to them.
+If other apps use the same login, enter a smaller number under **Most streams at once**. Ferrex then leaves the rest to them. Every screen needs a stream of its own, also those of a [watch party](/start/watch-parties/).
 
 ## Choose what to take
 
