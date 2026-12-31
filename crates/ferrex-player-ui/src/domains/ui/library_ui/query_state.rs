@@ -1,4 +1,5 @@
 //! Per-library filter editing and submitted query ownership.
+use super::super::UIDomainState;
 use super::LibraryUiMessage;
 use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
@@ -38,6 +39,24 @@ impl Default for FilterDraft {
     }
 }
 impl FilterDraft {
+    pub(crate) fn from_ui(ui: &UIDomainState) -> Self {
+        Self {
+            content_ratings: ui.selected_content_ratings.clone(),
+            genres: ui.selected_genres.clone(),
+            decade: ui.selected_decade,
+            resolution: ui.selected_resolution,
+            watch_status: ui.selected_watch_status,
+        }
+    }
+
+    pub(crate) fn project(self, ui: &mut UIDomainState) {
+        ui.selected_genres = self.genres;
+        ui.selected_content_ratings = self.content_ratings;
+        ui.selected_decade = self.decade;
+        ui.selected_resolution = self.resolution;
+        ui.selected_watch_status = self.watch_status;
+    }
+
     pub(crate) fn spec(
         &self,
         kind: LibraryType,
@@ -182,16 +201,8 @@ pub(crate) fn capture(state: &mut State) {
         super::all_libraries::capture(state);
         return;
     }
-    let ui = &state.domains.ui.state;
-    let draft = FilterDraft {
-        content_ratings: ui.selected_content_ratings.clone(),
-        genres: ui.selected_genres.clone(),
-        decade: ui.selected_decade,
-        resolution: ui.selected_resolution,
-        watch_status: ui.selected_watch_status,
-    };
     if let TabState::Library(tab) = state.tab_manager.get_active_tab() {
-        tab.query.draft = draft;
+        tab.query.draft = FilterDraft::from_ui(&state.domains.ui.state);
     }
 }
 pub(crate) fn project(state: &mut State) {
@@ -210,11 +221,7 @@ pub(crate) fn project(state: &mut State) {
     }
     if let TabState::Library(tab) = state.tab_manager.active_tab() {
         (ui.sort_by, ui.sort_order) = tab.sort();
-        ui.selected_genres = tab.query.draft.genres.clone();
-        ui.selected_content_ratings = tab.query.draft.content_ratings.clone();
-        ui.selected_decade = tab.query.draft.decade;
-        ui.selected_resolution = tab.query.draft.resolution;
-        ui.selected_watch_status = tab.query.draft.watch_status;
+        tab.query.draft.clone().project(ui);
         if let Some(error) = &tab.query.error {
             ui.error_message =
                 Some(format!("Unable to apply sort/filter: {error}"));

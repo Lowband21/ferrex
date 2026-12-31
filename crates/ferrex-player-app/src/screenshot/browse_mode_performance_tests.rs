@@ -123,7 +123,12 @@ fn ordered_ids(state: &State, id: SurfaceId) -> Vec<uuid::Uuid> {
         _ => unreachable!(),
     }
 }
-fn set_viewport(state: &mut State, id: SurfaceId, size: Size, offset: f32) {
+pub(super) fn set_viewport(
+    state: &mut State,
+    id: SurfaceId,
+    size: Size,
+    offset: f32,
+) {
     state.window_size = size;
     let surface = state.domains.ui.state.library_surfaces.surface_mut(id);
     surface.scroll_y = offset;
@@ -145,7 +150,7 @@ fn set_viewport(state: &mut State, id: SurfaceId, size: Size, offset: f32) {
         tab.grid_state.calculate_visible_range();
     }
 }
-fn scroll_id(
+pub(super) fn scroll_id(
     state: &State,
     id: SurfaceId,
     mode: ViewMode,

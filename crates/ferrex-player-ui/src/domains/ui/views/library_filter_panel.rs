@@ -1,159 +1,443 @@
-//! The filters above a library.
+//! The editor that opens from the desktop Browse header.
 
+use super::browse_controls::{Message, message};
 use crate::{
-    domains::ui::{library_ui::LibraryUiMessage, messages::UiMessage},
+    common::messages::DomainMessage,
+    domains::ui::{
+        library_ui::query_state::FilterDraft, messages::UiMessage,
+        shell_ui::Scope, tabs::TabState,
+    },
     state::State,
 };
 use ferrex_core::{
     api::types::filters::PARENTAL_RATINGS,
-    player_prelude::{UiDecade, UiGenre, UiResolution, UiWatchStatus},
+    player_prelude::{
+        LibraryType, UiDecade, UiGenre, UiResolution, UiWatchStatus,
+    },
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Type, action, bar, choice, footer, label,
-    paint::{Edges, Paint},
-    scroll, space, surface, toggle, tone,
+    Icon, Ink, Kit, Type, action, bar, footer, height, icon, item, label, menu,
+    paint::Paint, pinned::PinnedPanel, ruled, scroll, space, surface, toggle,
+    tone,
 };
 use iced::{
-    Element, Length,
-    widget::{Column, Row, container},
+    Alignment, Element, Length, Size, Task,
+    widget::{
+        Column, Row, column, container, operation::scroll_to, row,
+        scrollable::AbsoluteOffset,
+    },
 };
 
-/// The band with the filters, for whoever looks for a control in it.
-pub(super) const FILTERS: &str = "browse-filter-panel";
+pub(super) const FIRST: &str = "browse-filter-genres";
+// Room for both bars and two rows before overlapping the opener.
+pub(super) const MIN_ROOM: f32 =
+    height::BAR + height::ACTIONS + 2.0 * height::ENTRY + space::TINY;
+const BODY: &str = "browse-filter-body";
 
-/// The band with the filters. It reaches across the library, so that it takes
-/// as little of its height as it can.
-pub fn library_filter_panel(state: &State) -> Element<'_, UiMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
-    let kit = &sizes.kit();
-    let ui = &state.domains.ui.state;
-    let send = |message: LibraryUiMessage| UiMessage::from(message);
+#[derive(Clone, Copy)]
+struct Layout {
+    stacked: bool,
+    tight: bool,
+    pin_header: bool,
+}
 
-    let genres = match state.tab_manager.active_tab() {
-        crate::domains::ui::tabs::TabState::Library(tab) => {
-            UiGenre::for_library_type(tab.library_type)
+impl Layout {
+    fn new(kit: &Kit, size: Size) -> Self {
+        Self {
+            stacked: size.width < kit.px(320.),
+            tight: size.width < kit.px(215.),
+            pin_header: size.height >= kit.px(MIN_ROOM),
         }
-        _ => UiGenre::all(),
-    };
-    let genres = genres.iter().map(|genre| {
-        let on = ui.selected_genres.contains(genre);
-        let turn = send(LibraryUiMessage::ToggleFilterGenre(*genre));
-        toggle(kit, genre.to_string(), on, turn)
-            .id(format!("browse-genre-{genre}"))
-            .into()
-    });
-    let ratings = PARENTAL_RATINGS.iter().copied();
-    let ratings = ratings.chain(["OTHER", "UNRATED"]).map(|rating| {
-        let on = ui.selected_content_ratings.iter().any(|one| one == rating);
-        let turn = send(LibraryUiMessage::ToggleFilterContentRating(rating));
-        let word = match rating {
-            "OTHER" => "Other",
-            "UNRATED" => "Not rated",
-            rating => rating,
-        };
-        toggle(kit, word, on, turn)
-            .id(format!("browse-rating-{rating}"))
-            .into()
-    });
+    }
 
-    let any = std::iter::once((None, "Any"));
-    let decades = UiDecade::all().iter().map(|one| (Some(*one), one.label()));
-    let decade = choice(
-        kit,
-        any.chain(decades),
-        Some(&ui.selected_decade),
-        move |decade| {
-            send(match decade {
-                Some(decade) => LibraryUiMessage::SetFilterDecade(decade),
-                None => LibraryUiMessage::ClearFilterDecade,
-            })
-        },
-    )
-    .id("browse-decade")
-    .width(Length::Fill);
-    let sharp = UiResolution::all().iter().map(|one| (*one, one.label()));
-    let sharp = choice(kit, sharp, Some(&ui.selected_resolution), move |one| {
-        send(LibraryUiMessage::SetFilterResolution(one))
-    })
-    .id("browse-resolution")
-    .width(Length::Fill);
-    let seen = UiWatchStatus::all().iter().map(|one| (*one, one.label()));
-    let seen = choice(kit, seen, Some(&ui.selected_watch_status), move |one| {
-        send(LibraryUiMessage::SetFilterWatchStatus(one))
-    })
-    .id("browse-watched")
-    .width(Length::Fill);
+    fn row_height(self) -> f32 {
+        if self.stacked {
+            height::ENTRY
+        } else {
+            height::ROW
+        }
+    }
+}
 
-    let genres = group(kit, "Genre", words(kit, genres));
-    let ratings = group(kit, "Parental rating", words(kit, ratings));
-    let rest = Column::new()
-        .push(group(kit, "Decade", decade))
-        .push(group(kit, "Resolution", sharp))
-        .push(group(kit, "Watched", seen))
-        .spacing(kit.px(space::GAP));
-    // Side by side where the words still have room for a few in a row.
-    let wide = state.window_size.width >= kit.px(1000.0);
-    let body: Element<'_, UiMessage> = if wide {
-        Row::new()
-            .push(container(genres).width(Length::FillPortion(3)))
-            .push(container(ratings).width(Length::FillPortion(2)))
-            .push(container(rest).width(kit.px(260.0)))
-            .spacing(kit.px(28.0))
-            .into()
+/// Edits belong to this opening of the popup. Only Apply transfers them to
+/// the library's query, even if a refresh completes while it is open.
+#[derive(Debug)]
+pub(super) struct Editor {
+    scope: Scope,
+    epoch: u64,
+    expanded: Option<Group>,
+    pub(super) draft: FilterDraft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Genres,
+    ParentalRating,
+    Decade,
+    Resolution,
+    WatchStatus,
+}
+
+const GROUPS: [Group; 5] = [
+    Group::Genres,
+    Group::ParentalRating,
+    Group::Decade,
+    Group::Resolution,
+    Group::WatchStatus,
+];
+
+#[derive(Debug, Clone, Copy)]
+pub enum Edit {
+    Expand(Group),
+    Genre(UiGenre),
+    ParentalRating(&'static str),
+    Decade(Option<UiDecade>),
+    Resolution(UiResolution),
+    WatchStatus(UiWatchStatus),
+    Clear,
+}
+
+impl Editor {
+    pub(super) fn new(state: &State) -> Self {
+        let ui = &state.domains.ui.state;
+        Self {
+            scope: ui.scope,
+            epoch: state.connection.epoch(),
+            expanded: None,
+            draft: FilterDraft::from_ui(ui),
+        }
+    }
+
+    pub(super) fn current(&self, state: &State) -> bool {
+        self.scope == state.domains.ui.state.scope
+            && self.epoch == state.connection.epoch()
+    }
+
+    pub(super) fn edit(
+        &mut self,
+        edit: Edit,
+        kit: &Kit,
+        size: Size,
+    ) -> Task<DomainMessage> {
+        let draft = &mut self.draft;
+        match edit {
+            Edit::Expand(group) => {
+                self.expanded = (self.expanded != Some(group)).then_some(group);
+                // Only this group can be expanded. Bring its first choices
+                // into view even when another long group just folded away.
+                if self.expanded.is_some() {
+                    let above =
+                        GROUPS.iter().take_while(|&&one| one != group).count();
+                    let layout = Layout::new(kit, size);
+                    let top = if layout.pin_header {
+                        0.
+                    } else {
+                        kit.px(height::BAR)
+                    };
+                    let y = top + above as f32 * kit.px(layout.row_height());
+                    return scroll_to(BODY, AbsoluteOffset { x: 0.0, y });
+                }
+            }
+            Edit::Genre(genre) => change(&mut draft.genres, genre),
+            Edit::ParentalRating(rating) => {
+                change(&mut draft.content_ratings, rating.to_owned());
+                draft.content_ratings.sort_unstable();
+            }
+            Edit::Decade(decade) => draft.decade = decade,
+            Edit::Resolution(resolution) => draft.resolution = resolution,
+            Edit::WatchStatus(status) => draft.watch_status = status,
+            Edit::Clear => *draft = FilterDraft::default(),
+        }
+        Task::none()
+    }
+}
+
+fn change<T: PartialEq>(values: &mut Vec<T>, value: T) {
+    if let Some(index) = values.iter().position(|one| *one == value) {
+        values.remove(index);
     } else {
-        Column::new()
-            .push(genres)
-            .push(ratings)
-            .push(rest)
-            .spacing(kit.px(space::EDGE))
-            .into()
-    };
-    let body = surface(Paint::none(), body)
-        .padding(kit.pad(16.0, space::EDGE))
-        .width(Length::Fill);
+        values.push(value);
+    }
+}
 
-    let close = action(kit, "Close")
-        .only_icon(Icon::X)
-        .id("browse-filter-close")
-        .on_press(send(LibraryUiMessage::ToggleFilterPanel));
-    let steps = [
-        action(kit, "Clear")
-            .id("browse-filter-clear")
-            .on_press(send(LibraryUiMessage::ClearFilters)),
+fn edit(action: Edit) -> UiMessage {
+    message(Message::EditFilters(action))
+}
+
+pub(super) fn view<'a>(
+    state: &'a State,
+    editor: &'a Editor,
+) -> Element<'a, UiMessage> {
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let layout = Layout::new(kit, state.window_size);
+    let draft = &editor.draft;
+    let count = draft.genres.len()
+        + draft.content_ratings.len()
+        + usize::from(draft.decade.is_some())
+        + usize::from(draft.resolution != UiResolution::Any)
+        + usize::from(draft.watch_status != UiWatchStatus::Any);
+
+    let mut heading = bar(kit, "Filters");
+    if count != 0 {
+        heading = heading.note(format!("{count} selected"));
+    }
+    let clear = action(kit, "Clear all")
+        .bare()
+        .id("browse-filter-clear")
+        .disabled(count == 0)
+        .on_press(edit(Edit::Clear));
+    let actions = [
+        action(kit, "Cancel")
+            .id("browse-filter-close")
+            .on_press(message(Message::Close)),
         action(kit, "Apply")
             .lead()
             .id("browse-filter-apply")
-            .on_press(send(LibraryUiMessage::ApplyFilters)),
+            .on_press(message(Message::ApplyFilters)),
     ];
-    let panel = super::components::primitives::PinnedPanel::new(
-        scroll(kit, body)
-            .id("browse-filter-body")
-            .height(Length::Shrink),
-        footer(kit, steps),
-    )
-    .header(bar(kit, "Filters").action(close));
-    let frame =
-        Paint::fill(tone::raised()).edges(Edges::all(tone::seam_strong()));
-    // Some of the library stays in view below it.
-    let most =
-        (state.window_size.height - super::header::actual_height(state)) * 0.8;
-    container(surface(frame, panel).padding(1.0).width(Length::Fill))
-        .id(FILTERS)
-        .max_height(most.max(1.0))
+    let (clear, actions) = if layout.tight {
+        let [cancel, apply] = actions;
+        (
+            clear.only_icon(Icon::RotateCcw),
+            [cancel.only_icon(Icon::X), apply.only_icon(Icon::Check)],
+        )
+    } else {
+        (clear, actions)
+    };
+    let header = heading.action(clear);
+    let body = Column::with_children(GROUPS.map(|group| {
+        let expanded = editor.expanded == Some(group);
+        let line = group.line(kit, draft, expanded, layout);
+        // Keep one column per group so inserting choices never moves the
+        // keyboard to a different group.
+        let choices = expanded.then(|| group.choices(kit, state, draft));
+        Column::new().push(line).push(choices).into()
+    }));
+    let panel = |body| {
+        PinnedPanel::new(
+            scroll(kit, body).id(BODY).height(Length::Shrink),
+            footer(kit, actions),
+        )
+    };
+    // At very large text sizes the header can scroll away, leaving space
+    // for an entire option above Cancel and Apply.
+    let panel = if layout.pin_header {
+        panel(body).header(header)
+    } else {
+        panel(column![header, body])
+    };
+    container(menu::panel(kit, 388.0, panel))
+        .id("browse-filter-panel")
         .into()
 }
 
-/// What some of the filters are about, above them.
-fn group<'a>(
-    kit: &Kit,
-    name: &'static str,
-    content: impl Into<Element<'a, UiMessage>>,
-) -> Element<'a, UiMessage> {
-    Column::new()
-        .push(label(kit, name).size(Type::Small).ink(Ink::Dim))
-        .push(content)
-        .spacing(kit.px(space::SMALL))
-        .into()
+impl Group {
+    fn line<'a>(
+        self,
+        kit: &Kit,
+        draft: &FilterDraft,
+        expanded: bool,
+        layout: Layout,
+    ) -> Element<'a, UiMessage> {
+        let (id, title, sign) = match self {
+            Self::Genres => (FIRST, "Genres", Icon::Clapperboard),
+            Self::ParentalRating => {
+                ("browse-filter-ratings", "Parental rating", Icon::Shield)
+            }
+            Self::Decade => ("browse-decade", "Decade", Icon::Calendar),
+            Self::Resolution => {
+                ("browse-resolution", "Resolution", Icon::Monitor)
+            }
+            Self::WatchStatus => ("browse-watched", "Watch status", Icon::Eye),
+        };
+        let lit = kit.lit(expanded);
+        let title = label(&lit, title).medium();
+        let summary = self.summary(draft);
+        let color = if summary.is_some() {
+            Ink::Live
+        } else {
+            Ink::Dim
+        };
+        let summary = label(&lit, summary.unwrap_or_else(|| "Any".into()))
+            .size(Type::Small)
+            .ink(color)
+            .fill();
+        let words: Element<'a, UiMessage> = if layout.stacked {
+            column![title, summary].into()
+        } else {
+            row![title, summary.right()]
+                .spacing(kit.px(space::GAP))
+                .align_y(Alignment::Center)
+                .into()
+        };
+        let arrow = if expanded {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let content = Row::new()
+            .push(
+                (!layout.tight)
+                    .then(|| icon(&lit, sign).size(17.0).ink(Ink::Soft)),
+            )
+            .push(words)
+            .push(icon(&lit, arrow).size(16.0).ink(Ink::Soft))
+            .align_y(Alignment::Center)
+            .spacing(kit.px(space::GAP));
+        let line = ruled(kit, content)
+            .height(layout.row_height())
+            .selected(expanded)
+            .id(id)
+            .on_press(edit(Edit::Expand(self)));
+        let line = if layout.tight {
+            line.padding(kit.pad(0., space::SMALL))
+        } else {
+            line
+        };
+        if self == Self::Genres {
+            line.first().into()
+        } else {
+            line.into()
+        }
+    }
+
+    fn summary(self, draft: &FilterDraft) -> Option<String> {
+        match self {
+            Self::Genres => match draft.genres.as_slice() {
+                [] => None,
+                [one] => Some(one.to_string()),
+                [one, two] => Some(format!("{one} · {two}")),
+                many => Some(format!("{} selected", many.len())),
+            },
+            Self::ParentalRating => match draft.content_ratings.as_slice() {
+                [] => None,
+                many if many.len() > 3 => {
+                    Some(format!("{} selected", many.len()))
+                }
+                few => Some(
+                    few.iter()
+                        .map(|s| rating_label(s))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+            },
+            Self::Decade => draft.decade.map(|one| one.to_string()),
+            Self::Resolution => (draft.resolution != UiResolution::Any)
+                .then(|| draft.resolution.to_string()),
+            Self::WatchStatus => (draft.watch_status != UiWatchStatus::Any)
+                .then(|| draft.watch_status.to_string()),
+        }
+    }
+
+    fn choices<'a>(
+        self,
+        kit: &Kit,
+        state: &State,
+        draft: &FilterDraft,
+    ) -> Element<'a, UiMessage> {
+        let single = |prefix: &str, word: &'static str, on, choice| {
+            item(kit, word)
+                .selected(on)
+                .id(format!("browse-{prefix}-{word}"))
+                .on_press(edit(choice))
+                .into()
+        };
+        let choices: Element<'a, UiMessage> = match self {
+            Self::Genres => words(
+                kit,
+                genres(state).into_iter().map(|genre| {
+                    let on = draft.genres.contains(&genre);
+                    toggle(kit, genre.api_name(), on, edit(Edit::Genre(genre)))
+                        .id(format!("browse-genre-{genre}"))
+                        .into()
+                }),
+            ),
+            Self::ParentalRating => {
+                let ratings = PARENTAL_RATINGS
+                    .iter()
+                    .copied()
+                    .chain(["OTHER", "UNRATED"]);
+                words(
+                    kit,
+                    ratings.map(|rating| {
+                        let on = draft
+                            .content_ratings
+                            .iter()
+                            .any(|one| one == rating);
+                        toggle(
+                            kit,
+                            rating_label(rating),
+                            on,
+                            edit(Edit::ParentalRating(rating)),
+                        )
+                        .id(format!("browse-rating-{rating}"))
+                        .into()
+                    }),
+                )
+            }
+            Self::Decade => {
+                let values = std::iter::once(None)
+                    .chain(UiDecade::all().iter().copied().map(Some));
+                Column::with_children(values.map(|one| {
+                    let word = one.map_or("Any", |decade| decade.label());
+                    single(
+                        "decade",
+                        word,
+                        draft.decade == one,
+                        Edit::Decade(one),
+                    )
+                }))
+                .into()
+            }
+            Self::Resolution => {
+                Column::with_children(UiResolution::all().iter().map(|&one| {
+                    single(
+                        "resolution",
+                        one.label(),
+                        draft.resolution == one,
+                        Edit::Resolution(one),
+                    )
+                }))
+                .into()
+            }
+            Self::WatchStatus => {
+                Column::with_children(UiWatchStatus::all().iter().map(|&one| {
+                    single(
+                        "watched",
+                        one.label(),
+                        draft.watch_status == one,
+                        Edit::WatchStatus(one),
+                    )
+                }))
+                .into()
+            }
+        };
+        surface(Paint::fill(tone::panel()), choices)
+            .width(Length::Fill)
+            .into()
+    }
+}
+
+fn genres(state: &State) -> Vec<UiGenre> {
+    if let Scope::Library(_) = state.domains.ui.state.scope
+        && let TabState::Library(tab) = state.tab_manager.active_tab()
+    {
+        return UiGenre::for_library_type(tab.library_type).to_vec();
+    }
+    // All libraries includes both movie and series labels.
+    let mut genres = UiGenre::for_library_type(LibraryType::Movies).to_vec();
+    genres.extend_from_slice(UiGenre::for_library_type(LibraryType::Series));
+    genres.sort_unstable_by_key(UiGenre::api_name);
+    genres.dedup();
+    genres
+}
+
+fn rating_label(rating: &str) -> &str {
+    match rating {
+        "OTHER" => "Other",
+        "UNRATED" => "Not rated",
+        rating => rating,
+    }
 }
 
 fn words<'a>(
@@ -161,9 +445,15 @@ fn words<'a>(
     words: impl IntoIterator<Item = Element<'a, UiMessage>>,
 ) -> Element<'a, UiMessage> {
     let gap = kit.px(space::SMALL);
-    Row::with_children(words)
+    let words = Row::with_children(words)
         .spacing(gap)
         .wrap()
-        .vertical_spacing(gap)
+        .vertical_spacing(gap);
+    container(words)
+        .padding(kit.pad(space::SMALL, space::EDGE))
+        .width(Length::Fill)
         .into()
 }
+
+#[cfg(test)]
+mod tests;

@@ -289,15 +289,24 @@ impl<'a, Message: Clone + 'static> From<Menu<'a, Message>>
                 .into(),
             None => lines.into(),
         };
-        let content = iced::widget::container(content).max_height(kit.px(MOST));
-        let paint =
-            Paint::fill(tone::raised()).edges(Edges::all(tone::seam_strong()));
-        surface(paint, content)
-            .width(kit.px(menu.width))
-            .padding(1.0)
-            .floats(kit.px(12.0))
-            .into()
+        panel(&kit, menu.width, content)
     }
+}
+
+/// The same frame and size limits as a menu for a popup with its own body.
+pub fn panel<'a, Message: 'a>(
+    kit: &Kit,
+    width: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let content = iced::widget::container(content).max_height(kit.px(MOST));
+    let paint =
+        Paint::fill(tone::raised()).edges(Edges::all(tone::seam_strong()));
+    surface(paint, content)
+        .width(kit.px(width))
+        .padding(1.0)
+        .floats(kit.px(12.0))
+        .into()
 }
 
 /// Opens something below a control, such as a [`menu`].
@@ -318,6 +327,8 @@ pub fn popup<'a, Message: 'a>(
         children: [control.into(), open.unwrap_or_else(|| Space::new().into())],
         on_close,
         below: Vec::new(),
+        least: 3.0 * LINE,
+        initial: None,
     }
 }
 
@@ -329,6 +340,8 @@ pub struct Popup<'a, Message> {
     open: bool,
     on_close: Message,
     below: Vec<Id>,
+    least: f32,
+    initial: Option<Id>,
 }
 
 crate::opaque_debug!(Popup);
@@ -341,6 +354,22 @@ impl<Message> Popup<'_, Message> {
     #[must_use]
     pub fn below(mut self, id: impl Into<Id>) -> Self {
         self.below.push(id.into());
+        self
+    }
+
+    /// Allow the popup to overlap its control when less than this many
+    /// units remain. A fixed header and footer need room in addition to
+    /// the part that scrolls.
+    #[must_use]
+    pub fn min_room(mut self, units: f32) -> Self {
+        self.least = units;
+        self
+    }
+
+    /// Give the keyboard to this control on opening, if it is available.
+    #[must_use]
+    pub fn initial_focus(mut self, id: impl Into<Id>) -> Self {
+        self.initial = Some(id.into());
         self
     }
 }
@@ -538,7 +567,8 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer>
         Some(overlay::Element::new(Box::new(Open {
             anchor: anchor + translation,
             gap: self.kit.px(space::TINY),
-            least: self.kit.px(3.0 * LINE),
+            least: self.kit.px(self.least),
+            initial: self.initial.as_ref(),
             content,
             tree: content_tree,
             on_close: self.on_close.clone(),
@@ -561,6 +591,7 @@ struct Open<'a, 'b, Message> {
     gap: f32,
     /// How little room above or below its control is still enough for it.
     least: f32,
+    initial: Option<&'b Id>,
     content: &'b mut Element<'a, Message>,
     tree: &'b mut Tree,
     on_close: Message,
@@ -607,7 +638,17 @@ impl<Message: Clone> Overlay<Message, Theme, Renderer>
         // chose another one.
         let layout = Layout::new(&node);
         if holder(self.walk(layout, renderer)).is_none() {
-            complete(next::<()>(), self.walk(layout, renderer));
+            if let Some(id) = self.initial {
+                complete(
+                    crate::focus::on::<()>(id.clone()),
+                    self.walk(layout, renderer),
+                );
+            }
+            if self.initial.is_none()
+                || holder(self.walk(layout, renderer)).is_none()
+            {
+                complete(next::<()>(), self.walk(layout, renderer));
+            }
         }
         node
     }

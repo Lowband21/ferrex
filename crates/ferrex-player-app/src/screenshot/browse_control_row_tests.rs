@@ -1,5 +1,5 @@
 //! Production Browse header and input checks over isolated catalogue data.
-use super::collection_save_tests::{Step, stage};
+use super::collection_save_tests::{Step, stage, stage_live};
 use super::*;
 use ferrex_core::{
     api::types::{catalog_indices::*, collection_authoring::*},
@@ -22,11 +22,15 @@ use iced_test::{
     runtime::{UserInterface, user_interface},
 };
 
-fn indexed_fixture(count: usize) -> State {
-    indexed_fixture_counts(count * 4 / 5, count - count * 4 / 5)
+pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
+    indexed_fixture(movies, series, None)
 }
 
-pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
+fn indexed_fixture(
+    movies: usize,
+    series: usize,
+    next_genre: Option<&str>,
+) -> State {
     let count = movies + series;
     let mut state =
         super::browse_performance_tests::fixture_counts(movies, series);
@@ -114,7 +118,7 @@ pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
             corpus_revision: grant.corpus_revision,
         },
     };
-    let response = AllLibraryIndicesResponse {
+    let mut response = AllLibraryIndicesResponse {
         sort_groups: vec![],
         sort_values: vec![],
         schema_version: 1,
@@ -137,20 +141,41 @@ pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
         normalized_query: Some(query),
         observation: Some(observation),
     };
-    api.set_all_library_indices_fixture(response.clone());
     drop(all_libraries::loaded(
         &mut state,
         request,
         authority,
-        Ok(response),
+        Ok(response.clone()),
     ));
     assert!(all_libraries::applied(&state).is_some());
+    // Give the filter action a smaller, matching server reply so the header
+    // and results can both be checked after Apply.
+    if let Some(genre) = next_genre {
+        use ferrex_core::application::lab_selection::{
+            canonical_hash, canonical_hash_media_ids,
+        };
+        let matched = movies / 2;
+        response.items.truncate(matched);
+        response.movies.truncate(matched);
+        response.series.clear();
+        response.counts.movies.matched = matched;
+        response.counts.series.matched = 0;
+        let query = response.normalized_query.as_mut().unwrap();
+        query.filters.genres.push(genre.to_owned());
+        let observation = response.observation.as_mut().unwrap();
+        observation.query_hash = canonical_hash(query).unwrap();
+        observation.member_count = matched;
+        observation.ordered_membership_hash =
+            canonical_hash_media_ids(&ids[..matched]).unwrap();
+    }
+    api.set_all_library_indices_fixture(response);
     state
 }
 #[derive(Default)]
 struct Probe {
     targets: Vec<(Id, Rectangle, bool)>,
     outer: Option<(Rectangle, f32)>,
+    scrolls: Vec<(Id, Rectangle, Vector)>,
 }
 impl Operation for Probe {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
@@ -179,6 +204,9 @@ impl Operation for Probe {
     ) {
         if id == Some(&Id::new("browse-controls-scroll")) {
             self.outer = Some((bounds, translation.x));
+        }
+        if let Some(id) = id {
+            self.scrolls.push((id.clone(), bounds, translation));
         }
     }
 }
@@ -238,6 +266,131 @@ fn capture(
     }
     write_png(path, &window::Screenshot::new(rgba, physical, 1.0)).unwrap();
 }
+/// Use one retained tree per layout. Rebuilding the grid at its saved offset
+/// between steps would hide a jump back to the top.
+#[tokio::test]
+#[ignore = "native renderer and isolated XDG required"]
+async fn browse_filter_popup_keeps_the_scrolled_results_in_place() {
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    for scope in ["All", "Movies", "Series"] {
+        check_filter_viewport(&mut renderer, scope);
+    }
+}
+
+fn check_filter_viewport(renderer: &mut iced::Renderer, scope: &str) {
+    use super::browse_mode_performance_tests::{
+        scroll_id, set_viewport, setup,
+    };
+    use ferrex_player_ui::domains::ui::views::{
+        browse_controls::{self, Menu, Message},
+        library_filter_panel::{Edit, Group},
+    };
+    use iced::advanced::widget::operation::scrollable::{
+        AbsoluteOffset, scroll_to,
+    };
+    let (mut state, id, _) = setup(100, scope);
+    let window = window::Id::unique();
+    state.windows.set(
+        ferrex_player_ui::domains::ui::windows::WindowKind::Main,
+        window,
+    );
+    let size = Size::new(1280., 540.);
+    set_viewport(&mut state, id, size, 600.);
+    for mode in [ViewMode::Posters, ViewMode::Wide] {
+        state
+            .domains
+            .ui
+            .state
+            .library_surfaces
+            .preferences
+            .set(id, mode);
+        let scroll = scroll_id(&state, id, mode);
+        let mut previous = None;
+        let mut cache = user_interface::Cache::default();
+        for step in [
+            None,
+            Some(Message::Toggle(Menu::Filters)),
+            Some(Message::EditFilters(Edit::Expand(Group::Genres))),
+            Some(Message::EditFilters(Edit::Genre(
+                ferrex_core::player_prelude::UiGenre::Drama,
+            ))),
+            Some(Message::Close),
+        ] {
+            let expanded =
+                matches!(step, Some(Message::EditFilters(Edit::Expand(_))));
+            if let Some(message) = step {
+                drop(browse_controls::update(&mut state, message));
+            }
+            let mut ui = UserInterface::build(
+                crate::view::view(&state, window),
+                size,
+                cache,
+                renderer,
+            );
+            if previous.is_none() {
+                operate(
+                    &mut ui,
+                    renderer,
+                    Box::new(scroll_to(
+                        scroll.clone(),
+                        AbsoluteOffset {
+                            x: None,
+                            y: Some(600.),
+                        },
+                    )),
+                );
+            }
+            if expanded {
+                // The pointer is over both the choices and the grid below.
+                let pointer =
+                    mouse::Cursor::Available(iced::Point::new(1100., 310.));
+                let wheel = mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0., y: -3. },
+                };
+                ui.update(
+                    &[iced::Event::Mouse(wheel)],
+                    pointer,
+                    renderer,
+                    &mut clipboard::Null,
+                    &mut vec![],
+                );
+            }
+            let p = probe(&mut ui, renderer);
+            if expanded {
+                assert!(p.scrolls.iter().any(|(id, _, delta)| id
+                    == &Id::new("browse-filter-body")
+                    && delta.y > 0.));
+            }
+            let (_, bounds, offset) = p
+                .scrolls
+                .iter()
+                .find(|(id, _, _)| id == &scroll)
+                .expect("Browse results viewport");
+            assert!(offset.y > 0.);
+            assert_eq!(
+                p.targets
+                    .iter()
+                    .any(|(id, _, _)| id == &Id::new("browse-filter-apply")),
+                state.domains.ui.state.library_surfaces.browse_controls.menu
+                    == Some(Menu::Filters)
+            );
+            let current = (*bounds, *offset);
+            assert_eq!(
+                *previous.get_or_insert(current),
+                current,
+                "{scope} {mode:?}"
+            );
+            cache = ui.into_cache();
+        }
+    }
+}
+
 #[test]
 #[ignore = "native renderer and isolated XDG required"]
 fn native_browse_header_fits_and_preserves_actions_and_focus() {
@@ -247,7 +400,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
     fs::create_dir_all(&output).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
-    let mut state = indexed_fixture(1000);
+    let mut state = indexed_fixture(800, 200, Some("Drama"));
     state = stage(
         state,
         &[Step::Input("move (10,150)")],
@@ -315,25 +468,44 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     );
     state = stage(
         state,
-        &[Step::Input("click \"Filters\""), Step::Input("type enter")],
+        &[Step::Input("click \"Filters\"")],
         &output.join("04-native-open-filter-panel.png"),
         Size::new(650., 900.),
     );
-    assert!(
-        state.domains.ui.state.show_filter_panel,
-        "toolbar popup must call existing Open filters"
+    use ferrex_player_ui::domains::ui::views::browse_controls::Menu;
+    assert_eq!(
+        state.domains.ui.state.library_surfaces.browse_controls.menu,
+        Some(Menu::Filters),
+        "one click opens the editor"
     );
     let old_request = all_libraries::applied(&state).unwrap().request;
+    state = stage(
+        state,
+        &[
+            Step::Input("click \"Genres\""),
+            Step::Input("click \"Drama\""),
+        ],
+        &output.join("04b-native-genres.png"),
+        Size::new(1280., 720.),
+    );
+    assert_eq!(all_libraries::applied(&state).unwrap().request, old_request);
+    assert!(all_libraries::pending_request(&state).is_none());
     state = stage(
         state,
         &[Step::Input("click \"Apply\"")],
         &output.join("05-native-filter-apply.png"),
         Size::new(650., 900.),
     );
-    assert!(
-        state.domains.ui.state.show_filter_panel,
-        "Apply preserves the existing open panel behavior"
+    assert_eq!(
+        state.domains.ui.state.library_surfaces.browse_controls.menu, None,
+        "Apply returns to Browse"
     );
+    assert_eq!(
+        all_libraries::applied(&state).unwrap().filters.genres,
+        ["Drama"]
+    );
+    let counts = &all_libraries::applied(&state).unwrap().counts;
+    assert_eq!((counts.movies.matched, counts.series.matched), (400, 0));
     assert_ne!(
         all_libraries::applied(&state).unwrap().request,
         old_request,
@@ -342,10 +514,8 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     state = stage(
         state,
         &[
-            Step::Message(DomainMessage::Ui(
-                LibraryUiMessage::ToggleFilterPanel.into(),
-            )),
             Step::Input("click \"Filters\""),
+            Step::Input("click \"Clear all\""),
             Step::Input("type escape"),
         ],
         &output.join("06-native-popup-escape.png"),
@@ -361,6 +531,69 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
             .menu
             .is_none()
     );
+    assert_eq!(
+        all_libraries::applied(&state).unwrap().filters.genres,
+        ["Drama"]
+    );
+    let applied = all_libraries::applied(&state).unwrap().request;
+    state = stage(
+        state,
+        &[
+            Step::Input("click \"Filters\""),
+            Step::Input("click \"Parental rating\""),
+            Step::Input("click \"PG-13\""),
+            Step::Input("click \"Not rated\""),
+            Step::Input("click \"Decade\""),
+            Step::Input("click \"1990s\""),
+            Step::Input("click \"Resolution\""),
+            Step::Input("click \"1080p\""),
+            Step::Input("click \"Watch status\""),
+            Step::Input("click \"In Progress\""),
+            Step::Input("click \"Watch status\""),
+        ],
+        &output.join("06a-native-draft.png"),
+        Size::new(1280., 800.),
+    );
+    assert_eq!(all_libraries::applied(&state).unwrap().request, applied);
+    state = stage_live(
+        state,
+        &[
+            Step::Input("click \"Cancel\""),
+            // Cancel returns the keyboard to the opener.
+            Step::Input("type enter"),
+            Step::Input("click \"Watch status\""),
+            Step::Input("click \"In Progress\""),
+        ],
+        &output.join("06b-native-watch-status.png"),
+        Size::new(860., 500.),
+    );
+    assert_eq!(
+        state.domains.ui.state.library_surfaces.browse_controls.menu,
+        Some(Menu::Filters)
+    );
+    state = stage(
+        state,
+        &[Step::Input("click (20,32)")],
+        &output.join("06c-native-outside.png"),
+        Size::new(860., 500.),
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .library_surfaces
+            .browse_controls
+            .menu
+            .is_none()
+    );
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ferrex_player_ui::domains::ui::types::ViewState::Library
+    ));
+    assert_eq!(all_libraries::applied(&state).unwrap().request, applied);
+    assert_eq!(all_libraries::draft_spec(&state).genres, ["Drama"]);
+    assert!(all_libraries::draft_spec(&state).watch_status.is_none());
     // Use the exact whole-window native operations dispatched by Browse Tab,
     // retaining one widget tree so focus and scroll cannot be manufactured by
     // rebuilding the scene between assertions.
@@ -578,5 +811,30 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         selected.domains.ui.state.scope,
         ferrex_player_ui::domains::ui::shell_ui::Scope::Library(other.id)
     );
-    fs::write(output.join("verification.json"),serde_json::to_vec_pretty(&serde_json::json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok(),"verified":["authoritative All count projection","two-row desktop and compact Browse header captures","native popup Open filters and Apply","popup Escape","focused Save remains visible without horizontal scrolling","whole-window Tab and Shift-Tab enter and leave toolbar","window-edge scrollbar click","selected-library Posters and scoped header picker"],"limits":["isolated prepared server responses","real service/filter/Save journey belongs to integration owner","headless native input and renderer, not physical device acceptance"],"outer_scroll_x_at_focused_save":x,"focused_after_save_tab":format!("{next:?}")})).unwrap()).unwrap();
+    let report = serde_json::json!({
+        "source_revision": std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok(),
+        "verified": [
+            "All libraries shows the accepted result counts",
+            "The Browse header fits desktop and compact windows",
+            "Filters opens directly and Apply installs the filtered results",
+            "Escape discards Clear all",
+            "Cancel returns keyboard focus to Filters",
+            "Clicking outside dismisses pending edits and keeps Browse open",
+            "Save stays visible without horizontal scrolling",
+            "Tab and Shift-Tab enter and leave the toolbar",
+            "The scrollbar works at the window edge",
+            "The library picker changes the scope in Posters view"
+        ],
+        "limits": [
+            "Isolated catalogue responses",
+            "Headless rendering and scripted native input"
+        ],
+        "outer_scroll_x_at_focused_save": x,
+        "focused_after_save_tab": format!("{next:?}")
+    });
+    fs::write(
+        output.join("verification.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
 }

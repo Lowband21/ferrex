@@ -1,4 +1,3 @@
-use super::library_filter_panel::library_filter_panel;
 use super::library_surface::cursor::{Sweep, View as Cursor};
 use crate::{
     domains::ui::{
@@ -17,10 +16,7 @@ use crate::{
     state::State,
 };
 use ferrex_player_kit::{Icon, action, empty, failed, framed};
-use iced::{
-    Element, Length,
-    widget::{column, container},
-};
+use iced::{Element, Length, widget::container};
 
 /// A verified empty response differs from a missing index or an account
 /// that is still connecting. Keep any current, populated results on screen.
@@ -130,27 +126,7 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
             Scope::Library(_) => library_results(state),
         };
 
-        let filter_panel: Option<Element<UiMessage>> =
-            if state.domains.ui.state.show_filter_panel {
-                Some(library_filter_panel(state))
-            } else {
-                None
-            };
-
-        let mut main_col = column![];
-        if let Some(panel) = filter_panel {
-            // Results own a full-width viewport so its vertical scrollbar
-            // remains at the window edge.
-            let inset = desktop_content_inset(state);
-            let sides = iced::Padding::ZERO.left(inset).right(inset);
-            main_col = main_col.push(container(panel).padding(sides));
-        }
-        main_col
-            .push(
-                container(library_content)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            )
+        container(library_content)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

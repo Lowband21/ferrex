@@ -919,11 +919,6 @@ fn long_page(app: &State) -> Element<'_, DomainMessage> {
     scene(app, crate::domains::ui::views::settings::view(app))
 }
 
-fn filters(app: &State) -> Element<'_, DomainMessage> {
-    use crate::domains::ui::views::library_filter_panel::library_filter_panel;
-    scene(app, library_filter_panel(app))
-}
-
 #[tokio::test]
 async fn tab_brings_into_sight_what_it_reaches() {
     use crate::{
@@ -940,35 +935,27 @@ async fn tab_brings_into_sight_what_it_reaches() {
     let mut stage = Stage::new(900.0, 560.0);
     let size = stage.size;
     app.window_size = size;
-    let pages: [(ViewState, fn(&State) -> Element<'_, DomainMessage>); 2] = [
-        (ViewState::UserSettings, long_page),
-        (ViewState::Library, filters),
-    ];
-    for (view, page) in pages {
-        app.domains.ui.state.view = view;
-        input_focus::synchronize(&mut app);
-        stage.reset(size);
-        let mut reached = 0;
-        for backwards in [false, true] {
-            for _ in 0..30 {
-                let step = FocusMessage::Traverse { backwards };
-                let step = DomainMessage::Focus(step);
-                let task = crate::update::update(&mut app, step);
-                let task = iced_runtime::task::into_stream(task);
-                let mut steps = task.expect("the keyboard moves");
-                while let Some(step) = steps.next().await {
-                    if let iced_runtime::Action::Widget(step) = step {
-                        stage.operate(page(&app), step);
-                    }
+    input_focus::synchronize(&mut app);
+    let mut reached = 0;
+    for backwards in [false, true] {
+        for _ in 0..30 {
+            let step = FocusMessage::Traverse { backwards };
+            let step = DomainMessage::Focus(step);
+            let task = crate::update::update(&mut app, step);
+            let task = iced_runtime::task::into_stream(task);
+            let mut steps = task.expect("the keyboard moves");
+            while let Some(step) = steps.next().await {
+                if let iced_runtime::Action::Widget(step) = step {
+                    stage.operate(long_page(&app), step);
                 }
-                let seen = stage.with(page(&app), |page, renderer, _| {
-                    Walk::new(page, renderer, size).sees()
-                });
-                let view = &app.domains.ui.state.view;
-                assert_ne!(seen, Some(false), "{view:?}, back: {backwards}");
-                reached += usize::from(seen.is_some());
             }
+            let seen = stage.with(long_page(&app), |page, renderer, _| {
+                Walk::new(page, renderer, size).sees()
+            });
+            let view = &app.domains.ui.state.view;
+            assert_ne!(seen, Some(false), "{view:?}, back: {backwards}");
+            reached += usize::from(seen.is_some());
         }
-        assert!(reached > 40, "{reached}");
     }
+    assert!(reached > 40, "{reached}");
 }

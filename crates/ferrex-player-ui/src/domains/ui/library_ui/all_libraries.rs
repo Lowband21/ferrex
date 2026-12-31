@@ -97,15 +97,7 @@ pub(crate) fn capture(state: &mut State) {
     if state.domains.ui.state.scope != Scope::BrowseAll {
         return;
     }
-    let ui = &state.domains.ui.state;
-    let draft = FilterDraft {
-        content_ratings: ui.selected_content_ratings.clone(),
-        genres: ui.selected_genres.clone(),
-        decade: ui.selected_decade,
-        resolution: ui.selected_resolution,
-        watch_status: ui.selected_watch_status,
-    };
-    retained_mut(state).draft = draft;
+    retained_mut(state).draft = FilterDraft::from_ui(&state.domains.ui.state);
 }
 pub(crate) fn project(state: &mut State) {
     let all = retained(state);
@@ -113,11 +105,7 @@ pub(crate) fn project(state: &mut State) {
     let ui = &mut state.domains.ui.state;
     ui.sort_by = sort;
     ui.sort_order = order;
-    ui.selected_genres = draft.genres;
-    ui.selected_content_ratings = draft.content_ratings;
-    ui.selected_decade = draft.decade;
-    ui.selected_resolution = draft.resolution;
-    ui.selected_watch_status = draft.watch_status;
+    draft.project(ui);
 }
 pub fn draft_spec(state: &State) -> FilterIndicesRequest {
     let all = retained(state);

@@ -3,7 +3,7 @@ pub(crate) mod native;
 use super::{
     components::primitives,
     header,
-    library_filter_panel::FILTERS,
+    library_filter_panel::{self, Editor},
     library_surface::{self, ViewMode},
 };
 use crate::domains::ui::catalog;
@@ -13,7 +13,7 @@ use crate::{
         messages::{DomainMessage, DomainUpdateResult},
     },
     domains::ui::{
-        library_ui::LibraryUiMessage,
+        library_ui::{LibraryUiMessage, update_library_ui},
         messages::UiMessage,
         shell_ui::{
             Destination, Scope, UiShellMessage, destinations, update_shell_ui,
@@ -25,11 +25,11 @@ use crate::{
     },
     state::State,
 };
-use ferrex_player_kit::{focus, item, menu, popup, word};
+use ferrex_player_kit::{item, menu, popup, word};
 use iced::{
     Element, Length, Task,
     advanced::widget::{operate, operation::scope},
-    widget::{Id, Space, button, container, row, scrollable, text, tooltip},
+    widget::{Space, button, container, row, scrollable, text, tooltip},
 };
 use lucide_icons::Icon;
 
@@ -47,28 +47,24 @@ impl Menu {
             Self::Filters => "browse-filter-open",
         }
     }
-    fn first(self) -> &'static str {
-        match self {
-            Self::Library => "browse-library-option-0",
-            Self::Sort => "browse-sort-option-0",
-            Self::Filters => "browse-filter-option-0",
-        }
-    }
 }
 #[derive(Debug, Default)]
 pub struct BarState {
     pub height: f32,
     pub menu: Option<Menu>,
+    filters: Option<Editor>,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
     Toggle(Menu),
+    EditFilters(library_filter_panel::Edit),
+    ApplyFilters,
     Close,
     Pick(Box<LibraryUiMessage>),
     SelectLibrary(Destination),
     Measured(f32),
 }
-fn message(m: Message) -> UiMessage {
+pub(super) fn message(m: Message) -> UiMessage {
     LibraryUiMessage::BrowseControls(m).into()
 }
 pub fn active(state: &State) -> bool {
@@ -81,9 +77,20 @@ pub fn active(state: &State) -> bool {
 }
 pub fn synchronize(state: &mut State) {
     let content_start = active(state).then(|| header::actual_height(state));
+    let bar = &library_surface::retained(state).browse_controls;
+    let dismiss = content_start.is_none()
+        || bar.filters.as_ref().is_some_and(|editor| {
+            !editor.current(state)
+                || catalog::visible(state)
+                || destinations::awaiting_choice(state)
+        });
     let ui = &mut state.domains.ui.state;
-    if content_start.is_none() {
-        ui.library_surfaces.browse_controls.menu = None;
+    let bar = &mut ui.library_surfaces.browse_controls;
+    if dismiss {
+        bar.menu = None;
+    }
+    if bar.menu != Some(Menu::Filters) {
+        bar.filters = None;
     }
     ui.background_shader_state.browse_content_start = content_start;
     if content_start.is_some() {
@@ -102,7 +109,10 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
     if (catalog::visible(state) || destinations::awaiting_choice(state))
         && matches!(
             m,
-            Message::Toggle(Menu::Filters | Menu::Sort) | Message::Pick(_)
+            Message::Toggle(Menu::Filters | Menu::Sort)
+                | Message::EditFilters(_)
+                | Message::ApplyFilters
+                | Message::Pick(_)
         )
     {
         return DomainUpdateResult::task(Task::none());
@@ -114,29 +124,52 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
             DomainUpdateResult::task(Task::none())
         }
         Message::Toggle(menu) => {
+            let open = library_surface::retained(state).browse_controls.menu
+                != Some(menu);
+            let filters =
+                (open && menu == Menu::Filters).then(|| Editor::new(state));
             let bar = &mut library_surface::retained_mut(state).browse_controls;
-            let target = if bar.menu == Some(menu) {
-                bar.menu = None;
-                menu.opener()
+            bar.menu = open.then_some(menu);
+            bar.filters = filters;
+            // The popup itself owns initial focus. Its opener is in the main scene.
+            DomainUpdateResult::task(if open {
+                Task::none()
             } else {
-                bar.menu = Some(menu);
-                menu.first()
-            };
-            DomainUpdateResult::task(input_focus::main(target))
+                input_focus::main(menu.opener())
+            })
         }
-        Message::Close | Message::Pick(_) | Message::SelectLibrary(_) => {
-            let opener = library_surface::retained_mut(state)
-                .browse_controls
-                .menu
-                .take()
-                .map(Menu::opener);
-            let mut result = match m {
-                Message::Pick(action) => {
-                    crate::domains::ui::library_ui::update::update_library_ui(
-                        state, *action,
-                    )
+        Message::EditFilters(edit) => {
+            let ui = &mut state.domains.ui.state;
+            let Some(editor) = &mut ui.library_surfaces.browse_controls.filters
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            DomainUpdateResult::task(editor.edit(
+                edit,
+                &ui.size_provider.kit(),
+                state.window_size,
+            ))
+        }
+        Message::Close
+        | Message::ApplyFilters
+        | Message::Pick(_)
+        | Message::SelectLibrary(_) => {
+            let bar = &mut library_surface::retained_mut(state).browse_controls;
+            if matches!(m, Message::ApplyFilters)
+                && bar.menu != Some(Menu::Filters)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let opener = bar.menu.take().map(Menu::opener);
+            let mut result = match (m, bar.filters.take()) {
+                (Message::ApplyFilters, Some(editor))
+                    if editor.current(state) =>
+                {
+                    editor.draft.project(&mut state.domains.ui.state);
+                    update_library_ui(state, LibraryUiMessage::ApplyFilters)
                 }
-                Message::SelectLibrary(destination) => update_shell_ui(
+                (Message::Pick(action), _) => update_library_ui(state, *action),
+                (Message::SelectLibrary(destination), _) => update_shell_ui(
                     state,
                     UiShellMessage::SelectDestination(destination),
                 ),
@@ -305,9 +338,14 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     let bar =
         native::host(bar.into(), |height| message(Message::Measured(height)));
     let kit = &state.domains.ui.state.size_provider.kit();
-    let list = open.map(|open| lines(state, open));
+    let list = open.and_then(|open| lines(state, open));
     let bar = popup(kit, bar, list, message(Message::Close));
     match open {
+        Some(Menu::Filters) => bar
+            .below(Menu::Filters.opener())
+            .initial_focus(library_filter_panel::FIRST)
+            .min_room(library_filter_panel::MIN_ROOM)
+            .into(),
         Some(open) => bar.below(open.opener()).into(),
         None => bar.into(),
     }
@@ -579,7 +617,7 @@ fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
     .into()
 }
 
-fn lines(state: &State, open: Menu) -> Element<'_, UiMessage> {
+fn lines(state: &State, open: Menu) -> Option<Element<'_, UiMessage>> {
     let kit = &state.domains.ui.state.size_provider.kit();
     let ui = &state.domains.ui.state;
     let pick = |pick| message(Message::Pick(Box::new(pick)));
@@ -632,18 +670,14 @@ fn lines(state: &State, open: Menu) -> Element<'_, UiMessage> {
             menu(kit, orders).then(fields).width(280.0)
         }
         Menu::Filters => {
-            let clear = item(kit, "Clear filters").id("browse-filter-option-1");
-            let clear = match filters_in_use(state) {
-                0 => clear,
-                _ => clear.on_press(pick(LibraryUiMessage::ClearFilters)),
-            };
-            let all = item(kit, "Open filters")
-                .id("browse-filter-option-0")
-                .on_press(pick(LibraryUiMessage::ToggleFilterPanel));
-            menu(kit, [all, clear])
+            let bar = &library_surface::retained(state).browse_controls;
+            return Some(library_filter_panel::view(
+                state,
+                bar.filters.as_ref()?,
+            ));
         }
     };
-    list.id("browse-menu-scroll").into()
+    Some(list.id("browse-menu-scroll").into())
 }
 
 /// Ordinary Browse controls participate in the existing whole-window focus order.
@@ -665,10 +699,5 @@ pub fn traverse_task(state: &State, backwards: bool) -> Task<DomainMessage> {
             Box::new(iced::advanced::widget::operation::focusable::focus_next())
         };
     let scene = input_focus::scope_id(window, state.focus.input_generation());
-    let step = operate(scope(scene.clone(), operation));
-    // The filters scroll to what the keyboard reached. The titles below them
-    // stay where they are, see [`input_focus::is_whole`].
-    let reveal = scope(Id::new(FILTERS), focus::reveal::<()>());
-    step.chain(operate(scope(scene, reveal)))
-        .map(|()| DomainMessage::NoOp)
+    operate(scope(scene, operation)).map(|()| DomainMessage::NoOp)
 }

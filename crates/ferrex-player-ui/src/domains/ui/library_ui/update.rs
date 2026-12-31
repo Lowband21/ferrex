@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::query_state;
-use ferrex_core::player_prelude::{SortOrder, UiResolution, UiWatchStatus};
+use ferrex_core::player_prelude::SortOrder;
 
 fn loaded_page(
     state: &mut State,
@@ -481,6 +481,10 @@ pub fn update_library_ui(
             DomainUpdateResult::task(query_state::submit(state, true))
         }
         LibraryUiMessage::ToggleFilterPanel => {
+            if !state.interface_mode.is_tenfoot() {
+                use crate::domains::ui::views::browse_controls::{self, Menu, Message};
+                return browse_controls::update(state, Message::Toggle(Menu::Filters));
+            }
             state.domains.ui.state.show_filter_panel =
                 !state.domains.ui.state.show_filter_panel;
             DomainUpdateResult::task(Task::none())
@@ -533,11 +537,7 @@ pub fn update_library_ui(
         }
         LibraryUiMessage::ClearFilters => {
             bump_keep_alive(state);
-            state.domains.ui.state.selected_genres.clear();
-            state.domains.ui.state.selected_content_ratings.clear();
-            state.domains.ui.state.selected_decade = None;
-            state.domains.ui.state.selected_resolution = UiResolution::Any;
-            state.domains.ui.state.selected_watch_status = UiWatchStatus::Any;
+            query_state::FilterDraft::default().project(&mut state.domains.ui.state);
             DomainUpdateResult::task(query_state::submit(state, true))
         }
         LibraryUiMessage::ApplySortedPositions(
