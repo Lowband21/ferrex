@@ -12,6 +12,7 @@ import com.ferrex.connectivity.FilmPlaybackHandle
 import com.ferrex.connectivity.FilmQuality
 import com.ferrex.connectivity.FilmRecovery
 import com.ferrex.connectivity.FilmScale
+import com.ferrex.connectivity.FilmSource
 import com.ferrex.connectivity.FilmSubtitleChoice
 import com.ferrex.connectivity.FilmSubtitleMode
 import com.ferrex.connectivity.FilmTrouble
@@ -44,7 +45,16 @@ internal data class FilmView(
     val details: List<FilmDetail>,
     /** Null where there is nothing to choose from. */
     val scale: FilmScale?,
-)
+    /** The files that can play the title. Empty where that is one, or where another one would put people out of step. */
+    val sources: List<FilmSource> = emptyList(),
+) {
+    /** The name of the control that opens what there is to choose. Null where that is nothing. */
+    val choices: String? get() = when {
+        sources.isEmpty() -> "Quality".takeIf { scale != null }
+        scale == null -> "Source"
+        else -> "Quality and source"
+    }
+}
 
 /**
  * One film or episode from its launch to its end: asks the server how this device plays it, and for another way
@@ -80,12 +90,23 @@ class FilmOpening internal constructor(
     @Volatile internal var unchanged = false
         private set
 
-    /** What plays may not go on either: it takes more than the viewer allows by now. */
+    /** What plays may not go on either: it takes more than the viewer allows by now, or others watch along and see another cut. */
     @Volatile internal var ends = false
         private set
 
     /** The server refused the film only because it has too much to do. */
     internal val busy: Boolean get() = film.busy()
+
+    /** What would play if the viewer agreed. The refusal says how it differs from what they expect. */
+    @Volatile internal var offer: FilmSource? = null
+        private set
+
+    /** The file that played last. */
+    @Volatile internal var file: String = film.file()
+        private set
+
+    /** Whether the title's own file plays, and no other in its place. */
+    internal val playsOwnFile: Boolean get() = film.playsOwnFile()
 
     /** Another film, opened after this one. What this one showed about the connection still holds. */
     internal fun next(media: String) = FilmOpening(film.next(clock().toULong(), media), clock, limits, prefersAudioDescription, device)
@@ -99,6 +120,7 @@ class FilmOpening internal constructor(
     /** The film from [positionMs] on, once [ticket] has admitted it. Both requests go out together. */
     internal suspend fun open(positionMs: Long, ticket: suspend () -> ApiResult<PreparedPlayback>): ApiResult<PreparedPlayback> = coroutineScope {
         ends = false
+        offer = null
         val asked = async { ask(positionMs) }
         val admitted = ticket()
         if (admitted !is ApiResult.Success) {
@@ -112,10 +134,19 @@ class FilmOpening internal constructor(
             is FilmAnswer.Play -> {
                 PlaybackDiagnosticLog.info(FILM_TAG, "plays ${if (how.start.stream == null) "the original" else "a stream"}: ${how.start.note ?: "as it is"}${if (how.same) ", as before" else ""}")
                 unchanged = how.same
-                ApiResult.Success(admitted.data.copy(film = how.start))
+                if (film.file() != file) {
+                    // Another file counts its tracks anew.
+                    file = film.file()
+                    shown = null
+                    settled = null
+                }
+                // The ticket knows the opening and the credits of the title's own file. In another one they are elsewhere.
+                val sequence = admitted.data.episodeSequence.let { if (playsOwnFile) it else it?.copy(markers = emptyList()) }
+                ApiResult.Success(admitted.data.copy(film = how.start, episodeSequence = sequence))
             }
             is FilmAnswer.Unplayable -> {
                 ends = how.ends
+                offer = film.offered()?.let { offered -> film.sources().firstOrNull { it.file == offered } }
                 ApiResult.HttpError(422, how.message)
             }
             is FilmAnswer.NoAnswer -> "The server did not say how to play this video.".let {
@@ -189,6 +220,19 @@ class FilmOpening internal constructor(
         return film.chooseQuality(quality)
     }
 
+    /**
+     * Others watch along, or where the film has to be is known in the title's own cut only, as on a channel. Then that one
+     * plays, whatever the viewer picked for themselves. The next film would go on like that. Whether to ask again how to play
+     * this one.
+     */
+    internal fun watchTogether(together: Boolean): Boolean = film.watchTogether(together)
+
+    /** The viewer picked one of the files that can play the title. The next request says so. */
+    internal fun pick(file: String) = film.pick(file)
+
+    /** Whether this one of them plays. */
+    internal fun plays(file: String): Boolean = film.sources().any { it.plays && it.file == file }
+
     /** What a viewer should know about how the film plays, in a few words. Null for the original. */
     internal fun note(): String? = film.note()
 
@@ -197,7 +241,7 @@ class FilmOpening internal constructor(
      * [speed] bits a second, and with the [soundtrack] at this place in the file.
      */
     internal fun view(size: Pair<Int, Int>?, speed: Long?, soundtrack: UInt?) = FilmView(film.details(soundtrack),
-        film.scale(size?.first?.toUInt(), size?.second?.toUInt(), speed?.toULong()))
+        film.scale(size?.first?.toUInt(), size?.second?.toUInt(), speed?.toULong()), film.sources())
 
     /** The stream that was asked for plays. */
     internal fun replaced() { settled = shown }

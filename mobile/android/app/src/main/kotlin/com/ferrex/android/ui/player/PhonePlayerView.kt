@@ -77,6 +77,9 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private var compact = false
     private var safeBottom = 0
 
+    /** Something lies over the buttons in the middle, and would leave half of them. */
+    private var covered = false
+
     /** Hears how far the time bar and what is below it reach up from the bottom. */
     var onBarHeight: (Int) -> Unit = {}
 
@@ -201,18 +204,26 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         onOpenQueue: (() -> Unit)? = null,
         onPictureInPicture: (() -> Unit)? = null,
         onQuality: (() -> Unit)? = null,
+        choices: String = "Quality",
         onDetails: (() -> Unit)? = null,
         open: FilmPanel? = null,
+        covered: Boolean = false,
         onStory: (() -> Unit)? = null,
         onExchange: (() -> Unit)? = null,
     ) {
+        if (this.covered != covered) {
+            this.covered = covered
+            if (covered) center.visibility = View.INVISIBLE
+            // Media3 does that by itself when the controls come back.
+            else if (isControllerFullyVisible) center.visibility = View.VISIBLE
+        }
         exchange.visibility = if (onExchange != null) View.VISIBLE else View.GONE
         exchange.onAction { onExchange?.invoke() }
         story.visibility = if (onStory != null) View.VISIBLE else View.GONE
         story.describe("Story replays")
         story.onAction { onStory?.invoke() }
         quality.visibility = if (onQuality != null) View.VISIBLE else View.GONE
-        quality.describe("Quality")
+        quality.describe(choices)
         quality.onAction { onQuality?.invoke() }
         details.visibility = if (onDetails != null) View.VISIBLE else View.GONE
         details.describe("About this playback")

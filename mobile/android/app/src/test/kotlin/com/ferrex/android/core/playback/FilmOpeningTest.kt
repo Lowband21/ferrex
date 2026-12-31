@@ -4,7 +4,11 @@ import android.app.Application
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.channels.ChannelPlaybackContext
+import com.ferrex.android.core.channels.channelBinding
+import com.ferrex.android.core.channels.personalTicket
 import com.ferrex.android.core.clientcore.ClientCoreCorpus
+import com.ferrex.android.core.playback.cut.ExcerptSource
 import com.ferrex.connectivity.FilmDevice
 import com.ferrex.connectivity.FilmLoading
 import com.ferrex.connectivity.FilmPlaybackHandle
@@ -67,6 +71,8 @@ class FilmOpeningTest {
     private var silent = false
     /** What the player says. */
     private var place: Long? = null
+    /** What the ticket says about the series of the file that was asked for. */
+    private var series: EpisodeSequence? = null
     private var nowMs = 0L
     private val media = "a0000000-0000-4000-8000-000000000001"
 
@@ -94,7 +100,7 @@ class FilmOpeningTest {
         override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
             if (silent) delay(60_000)
             if (!admitted) { delay(100); return ApiResult.HttpError(503, "busy") }
-            return if (online) ApiResult.Success(PlaybackTicket("ticket-${++tickets}", 60)) else ApiResult.NetworkError("offline")
+            return if (online) ApiResult.Success(PlaybackTicket("ticket-${++tickets}", 60, episodeSequence = series)) else ApiResult.NetworkError("offline")
         }
     }
     private fun TestScope.controller(film: FilmOpening, halt: () -> Unit = { error("What plays is all right") }) = PlaybackController(
@@ -555,6 +561,367 @@ class FilmOpeningTest {
         assertEquals(60_000L, controller.prepared.startPositionMs)
     }
 
+    private fun JsonObject.said(name: String) = get(name)?.jsonPrimitive?.content
+
+    @Test fun anotherFileOfTheTitleTakesOverWhereTheViewerIs() = runTest {
+        answer(200, played("original", TitleFile.Here))
+        val gate = MutableStateFlow(true)
+        val film = film { gate.first { it }; FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) }
+        val controller = controller(film)
+        controller.prepare()
+        advanceUntilIdle()
+        val shown = film.view(null, null, null)
+        assertEquals(listOf("This server" to true, "Aunt Olive" to false, "Uncle Bob" to false), shown.sources.map { it.name to it.plays })
+        controller.pick(TitleFile.Here.id) { error("It plays") }
+        advanceUntilIdle()
+        assertEquals("It plays already", 1, requests.size)
+
+        // Both are originals. The player finds the other one under the same address.
+        answers.clear(); answer(200, played("original", TitleFile.Olive))
+        val before = controller.state.value
+        gate.value = false
+        controller.pick(TitleFile.Olive.id) { error("It comes") }
+        runCurrent()
+        assertEquals("What plays goes on", before, controller.state.value)
+        place = 95_000
+        gate.value = true
+        advanceUntilIdle()
+        assertEquals(listOf(TitleFile.Olive.id, "0.0", "true"), listOf("pick", "position", "still_playing").map { body(1).said(it) })
+        assertTrue(before != controller.state.value)
+        assertEquals("It has played on meanwhile", 95_000L, controller.prepared.startPositionMs)
+        assertTrue(film.plays(TitleFile.Olive.id))
+
+        controller.choose(FilmQuality.P480) { }
+        advanceUntilIdle()
+        assertNull("The server knows by now", body(2)["pick"])
+    }
+
+    @Test fun anotherCutStartsWhereTheServerSays() = runTest {
+        answer(200, played("original", TitleFile.Olive, startsAt = 1_800.5))
+        val controller = controller(film())
+        controller.prepare()
+        advanceUntilIdle()
+        assertEquals("The launch had 0 in mind", "0.0" to 1_800_500L, body(0).said("position") to controller.prepared.startPositionMs)
+
+        answers.clear(); answer(200, played("original", TitleFile.Here, startsAt = 0.0))
+        place = 2_000_000
+        controller.pick(TitleFile.Here.id) { error("It comes") }
+        advanceUntilIdle()
+        assertEquals("The player was at 2000", "2000.0" to 0L, body(1).said("position") to controller.prepared.startPositionMs)
+
+        // Within one file the player knows best.
+        answers.clear(); answer(200, played("converted", TitleFile.Here, startsAt = 0.0))
+        place = 60_000
+        controller.choose(FilmQuality.P720) { error("It comes") }
+        advanceUntilIdle()
+        assertEquals(60_000L, controller.prepared.startPositionMs)
+    }
+
+    private val sentence = "Nothing comes from Aunt Olive right now. Uncle Bob has it in 720p."
+
+    @Test fun aSourceThatDoesNotComeLeavesWhatPlaysAndTheViewerHearsOfIt() = runTest {
+        answer(200, played("original", TitleFile.Here))
+        val film = film()
+        val controller = controller(film)
+        controller.prepare()
+        advanceUntilIdle()
+        val before = controller.state.value
+        val refusals = mutableListOf<String?>()
+        for ((answer, said) in listOf((503 to """{"status":"error","error":"busy"}""") to null, (0 to "") to null,
+            (422 to refused(sentence, TitleFile.Bob)) to sentence,
+            // What plays is as good as the one that does not come.
+            (200 to played("original", TitleFile.Here, fails = TitleFile.Olive)) to null)) {
+            answers.clear(); answers += answer
+            controller.pick(TitleFile.Olive.id, refusals::add)
+            advanceUntilIdle()
+            assertEquals("What plays goes on", before, controller.state.value)
+            assertEquals("Told once after $answer", listOf(said), refusals)
+            assertTrue("It keeps its mark", film.plays(TitleFile.Here.id))
+            refusals.clear()
+        }
+        assertEquals(listOf(null, "Does not answer", null), film.view(null, null, null).sources.map { it.trouble })
+
+        // Another one can take the place of the one they picked.
+        answers.clear(); answer(200, played("original", TitleFile.Bob, fails = TitleFile.Olive))
+        controller.pick(TitleFile.Olive.id, refusals::add)
+        advanceUntilIdle()
+        assertTrue(before != controller.state.value && film.plays(TitleFile.Bob.id))
+        assertEquals(listOf<String?>(null), refusals)
+    }
+
+    @Test fun whoGoesBackToWhatPlaysStaysWithIt() = runTest {
+        answer(200, played("original", TitleFile.Here))
+        val gate = MutableStateFlow(true)
+        val controller = controller(film { gate.first { it }; FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) })
+        controller.prepare()
+        advanceUntilIdle()
+        val before = controller.state.value
+        gate.value = false
+        controller.pick(TitleFile.Olive.id) { error("Nobody waits for it any more") }
+        runCurrent()
+        controller.pick(TitleFile.Here.id) { error("It plays") }
+        gate.value = true
+        advanceUntilIdle()
+        assertEquals(before to TitleFile.Here.id, controller.state.value to body(requests.lastIndex).said("pick"))
+    }
+
+    @Test fun whatTheServerOffersPlaysOnceTheViewerAgrees() = runTest {
+        answer(422, refused(sentence, offer = null))
+        val controller = controller(film())
+        controller.prepare()
+        advanceUntilIdle()
+        assertNull("There are others, but none is offered", (controller.state.value as PlaybackPlayerState.Error).offer)
+        assertEquals(PlaybackFailureKind.UnsupportedFormat, controller.failure.kind)
+
+        answers.clear(); answer(200, played("original", TitleFile.Olive))
+        controller.retry()
+        advanceUntilIdle()
+        answers.clear(); answer(422, refused(sentence, TitleFile.Bob))
+        controller.onPlayerError(PlaybackFailureMapper.fromHttpStatus(503, mediaError = "internal"), 41_000)
+        advanceUntilIdle()
+        assertEquals(sentence to PlaybackFailureKind.Unavailable, controller.failure.message to controller.failure.kind)
+        val offer = (controller.state.value as PlaybackPlayerState.Error).offer!!
+        assertEquals("Uncle Bob", offer.name)
+
+        answers.clear(); answer(200, played("original", TitleFile.Bob))
+        controller.pick(offer.file) { error("It comes") }
+        advanceUntilIdle()
+        assertEquals(listOf(TitleFile.Bob.id, "41.0"), listOf("pick", "position").map { body(requests.lastIndex).said(it) })
+        assertEquals(41_000L, controller.prepared.startPositionMs)
+    }
+
+    /** The ticket is asked for at the same time, and knows only the file that it is for. */
+    @Test fun theOpeningOfOneFileIsNotWhereItIsInAnother() = runTest {
+        val opening = EpisodeMarker("opening", 2_000, 92_000)
+        series = EpisodeSequence(listOf("b", "a"), markers = listOf(opening))
+        answer(200, played("original", TitleFile.Olive))
+        val controller = controller(film())
+        fun known() = controller.prepared.episodeSequence!!.let { it.episodes to it.markers }
+        controller.prepare()
+        advanceUntilIdle()
+        assertEquals("The order is that of the series", listOf("b", "a") to emptyList<EpisodeMarker>(), known())
+
+        for ((file, markers) in listOf(TitleFile.Here to listOf(opening), TitleFile.Bob to emptyList<EpisodeMarker>(), TitleFile.Here to listOf(opening))) {
+            answers.clear(); answer(200, played("original", file))
+            controller.pick(file.id) { error("It comes") }
+            advanceUntilIdle()
+            assertEquals("$file", listOf("b", "a") to markers, known())
+        }
+        answers.clear(); answer(422, refused(sentence, TitleFile.Bob))
+        controller.pick(TitleFile.Olive.id) { }
+        advanceUntilIdle()
+        assertEquals("Its own file goes on", listOf(opening), known().second)
+    }
+
+    @Test fun aSubtitleOfOneFileIsNotTheOneWithItsNumberInAnother() = runTest {
+        answer(200, played("original", TitleFile.Here))
+        val film = film()
+        val controller = controller(film)
+        controller.prepare()
+        advanceUntilIdle()
+        assertEquals(false, film.choose(FilmSubtitleChoice.Track(3u)))
+        assertNull("On the screen already", film.choose(FilmSubtitleChoice.Track(3u)))
+
+        answers.clear(); answer(200, played("original", TitleFile.Bob))
+        controller.pick(TitleFile.Bob.id) { error("It comes") }
+        advanceUntilIdle()
+        assertEquals("New in this file", false, film.choose(FilmSubtitleChoice.Track(3u)))
+        controller.choose(FilmQuality.P480) { }
+        advanceUntilIdle()
+        assertEquals("3", body(2).getValue("subtitle").jsonObject.said("track"))
+    }
+
+    @Test fun peopleWhoWatchTogetherStayWithOneFile() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        answer(200, fixture("original"))
+        val player = Player()
+        val host = host(player, film()) { _, _ -> film() }
+        try {
+            assertTrue(host.launch(route)); runCurrent()
+            assertEquals("One file is no choice", 0 to "Quality", host.film()!!.let { it.sources.size to it.choices })
+
+            answers.clear(); answer(200, played("original", TitleFile.Here))
+            assertTrue(host.launch(route)); runCurrent()
+            assertEquals(3 to "Quality and source", host.film()!!.let { it.sources.size to it.choices })
+            val asked = requests.size
+            host.sharedPlayback = { true }
+            assertEquals(0 to "Quality", host.film()!!.let { it.sources.size to it.choices })
+            host.pickSource(TitleFile.Olive.id); runCurrent()
+            assertEquals("Nobody asks for another one", asked, requests.size)
+
+            host.sharedPlayback = { false }
+            answers.clear(); answer(503, """{"status":"error","error":"busy"}""")
+            host.pickSource(TitleFile.Olive.id); runCurrent()
+            assertEquals(2 to "This source is not available right now.", player.preparations to host.controlProblem.value)
+            advanceTimeBy(6_001)
+            assertNull(host.controlProblem.value)
+
+            answers.clear(); answer(200, played("original", TitleFile.Olive))
+            host.pickSource(TitleFile.Olive.id); runCurrent()
+            assertEquals(3 to null, player.preparations to host.controlProblem.value)
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
+    /** The last time that the app asked how to play a film. It also says when it leaves one. */
+    private val asked get() = body(requests.indexOfLast { it.method == "POST" })
+
+    @Test fun whoeverWatchesWithOthersSeesTheirCut() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        answer(200, played("original", TitleFile.Here))
+        val player = Player()
+        val host = host(player, film()) { _, before -> before?.next(media) ?: film() }
+        try {
+            host.inParty = { true }
+            assertTrue(host.launch(route)); runCurrent()
+            assertEquals("true" to 0, asked.said("together") to host.film()!!.sources.size)
+
+            // The next film is their own again, and goes on where they were in the longer cut.
+            host.inParty = { false }
+            answers.clear(); answer(200, played("original", TitleFile.Olive, startsAt = 1_800.0))
+            assertTrue(host.launch(route)); runCurrent()
+            assertEquals(null to 3, asked.said("together") to host.film()!!.sources.size)
+            assertFalse(host.playsOwnFile)
+
+            // A party begins around it.
+            host.inParty = { true }
+            answers.clear(); answer(200, played("original", TitleFile.Here))
+            val preparations = player.preparations
+            advanceTimeBy(251); runCurrent()
+            assertEquals(listOf("true", "42.0", null), listOf("together", "position", "pick").map { asked.said(it) })
+            assertEquals(preparations + 1 to 42_000L, player.preparations to (host.state.value as PlaybackPlayerState.Ready).prepared.startPositionMs)
+            assertTrue(host.playsOwnFile)
+
+            val before = requests.size
+            host.inParty = { false }
+            advanceTimeBy(1_000)
+            assertEquals("What plays goes on", before to preparations + 1, requests.size to player.preparations)
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun aPickThatIsOnItsWayGivesWayToAParty() = runTest {
+        answer(200, played("original", TitleFile.Here))
+        val gate = MutableStateFlow(true)
+        val controller = controller(film { gate.first { it }; FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) })
+        controller.prepare()
+        advanceUntilIdle()
+        val before = controller.state.value
+        gate.value = false
+        controller.pick(TitleFile.Olive.id) { error("Nobody waits for it any more") }
+        runCurrent()
+        controller.watchTogether(true)
+        gate.value = true
+        advanceUntilIdle()
+        assertEquals("true" to null, asked.said("together") to asked.said("pick"))
+        assertEquals(before, controller.state.value)
+    }
+
+    @Test fun anotherCutDoesNotGoOnInAPartyThatHasNone() = runTest {
+        answer(200, played("original", TitleFile.Olive))
+        var halted = 0
+        val controller = controller(film(), halt = { halted++ })
+        controller.prepare()
+        advanceUntilIdle()
+        val gone = "This is on Aunt Olive, which does not answer right now."
+        answers.clear(); answer(422, """{"status":"error","error":"$gone"}""")
+        controller.watchTogether(true)
+        advanceUntilIdle()
+        assertEquals(gone to 1, controller.failure.message to halted)
+        assertTrue("It can be back in a while", controller.failure.userRetryable)
+        val before = requests.size
+        load(controller, 10, waiting = false)
+        assertEquals("Nobody asks again by themselves", before, requests.size)
+    }
+
+    /** Also for a single viewer: others can join it at any time, and the channel goes on without them. */
+    @Test fun aChannelPlaysTheTitlesOwnCut() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        answer(200, played("original", TitleFile.Here))
+        val film = film()
+        val host = host(Player(), film)
+        val binding = BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> }, filmCalls = film.calls,
+            preparationSource = PlaybackPreparationSource { position ->
+                kotlinx.coroutines.currentCoroutineContext()[FilmOpening]!!.open(position ?: 7_000) {
+                    ApiResult.Success(PreparedPlayback(route, "https://ferrex.example/api/v1/stream/$media?access_token=t", 7_000, 60))
+                }
+            })
+        val channel = ChannelExecutionContext(ChannelPlaybackContext.Personal(channelBinding(), 3, 2, personalTicket()))
+        try {
+            assertTrue(host.launchExecution(PlaybackExecution(channel, route, binding, MutableStateFlow(0)))); runCurrent()
+            assertEquals("true" to "7.0", asked.said("together") to asked.said("position"))
+            assertEquals(0 to "Quality", host.film()!!.let { it.sources.size to it.choices })
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
+    /** Its pictures are from that one. A remembered pick would begin with another scene. */
+    @Test fun aPlaceThatTheViewerFoundIsInTheTitlesOwnCut() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val found = route.copy(startPositionSeconds = 1_351.0, startOver = false)
+        answer(422, """{"status":"error","error":"The file on this server is not there."}""")
+        answer(200, played("original", TitleFile.Here))
+        val host = host(Player(), film())
+        try {
+            assertTrue(host.launch(found))
+            host.startsAtFoundPlace(found)
+            runCurrent()
+            assertTrue(host.state.value is PlaybackPlayerState.Error)
+            advanceTimeBy(1_000)
+            host.retry(host.launchId); runCurrent()
+            assertEquals("Also when they try again", List(2) { "true" to "1351.0" }, List(2) { body(it).said("together") to body(it).said("position") })
+            assertEquals(2 to 1_351_000L, requests.size to (host.state.value as PlaybackPlayerState.Ready).prepared.startPositionMs)
+
+            // From here on they can choose.
+            advanceTimeBy(251); runCurrent()
+            assertEquals(3, host.film()!!.sources.size)
+            answers.clear(); answer(200, played("original", TitleFile.Olive))
+            host.pickSource(TitleFile.Olive.id); runCurrent()
+            assertEquals(null to TitleFile.Olive.id, asked.said("together") to asked.said("pick"))
+            host.startsAtFoundPlace(found)
+            advanceTimeBy(1_000)
+            assertFalse("It has begun long ago", host.playsOwnFile)
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
+    /** Story knows its scenes by their time in the title's own file. */
+    @Test fun anotherFileOfTheTitleHasNoStory() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        answer(200, played("original", TitleFile.Olive))
+        val film = film()
+        val host = host(Player(), film)
+        val alone = object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary }
+        val binding = BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> }, filmCalls = film.calls,
+            preparationSource = PlaybackPreparationSource { position ->
+                kotlinx.coroutines.currentCoroutineContext()[FilmOpening]!!.open(position ?: 7_000) {
+                    ApiResult.Success(PreparedPlayback(route, "https://ferrex.example/api/v1/stream/$media?access_token=t", 7_000, 60))
+                }
+            }, onInstalled = { host.armStoryEntry(route) })
+        try {
+            val paused = PlaybackStartState(false, PlaybackTrackPreferences())
+            assertTrue(host.launchExecution(PlaybackExecution(alone, route, binding, MutableStateFlow(0), paused))); runCurrent()
+            assertEquals("Whoever asked for it has to hear that", true to true, host.storySourcePin.let { it.retired to (it.entry != null) })
+            for ((file, known) in listOf(TitleFile.Here to true, TitleFile.Bob to false, TitleFile.Here to true)) {
+                answers.clear(); answer(200, played("original", file))
+                host.pickSource(file.id); runCurrent()
+                assertEquals("$file", file.id to known, host.playingFile to !host.storySourcePin.retired)
+            }
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
+    /** A remembered pick would show another scene at the same time. */
+    @Test fun aReplayedMomentIsFromTheFileThatPlayed() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        answer(200, played("original", TitleFile.Here))
+        val host = host(Player(), film()) { _, before -> before?.next(media) ?: film() }
+        try {
+            assertTrue(host.launch(route)); runCurrent()
+            val source = ExcerptSource({ true }, film().calls) { error("Nobody opens it here") }
+            for (own in listOf(true, false, true)) {
+                val moment = host.filmAgain(route, source, null, own)!!
+                moment.open(60_000) { ApiResult.Success(PreparedPlayback(route, "https://ferrex.example/", 60_000, 60)) }
+                assertEquals("true".takeIf { own } to "60.0", asked.said("together") to asked.said("position"))
+            }
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
     @Test fun leavingEndsTheServersWork() = runTest {
         answer(200, fixture("converted"))
         val controller = controller(film())
@@ -727,7 +1094,7 @@ class FilmOpeningTest {
     }
 
     /** OkHttp's callbacks then run before a call returns, in the test's own order. */
-    private class Immediately : AbstractExecutorService() {
+    internal class Immediately : AbstractExecutorService() {
         override fun execute(command: Runnable) = command.run()
         override fun shutdown() = Unit
         override fun shutdownNow() = emptyList<Runnable>()

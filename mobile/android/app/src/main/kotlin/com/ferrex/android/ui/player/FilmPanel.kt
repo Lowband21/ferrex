@@ -3,6 +3,8 @@ package com.ferrex.android.ui.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,12 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -41,24 +48,27 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ferrex.android.core.playback.FilmView
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.connectivity.FilmDetail
 import com.ferrex.connectivity.FilmQuality
 import com.ferrex.connectivity.FilmScale
+import com.ferrex.connectivity.FilmSource
 import kotlinx.coroutines.delay
 
 /** What the player shows about a film on request. */
 internal enum class FilmPanel { Quality, Details }
 
-/** What the connection does not carry. */
+/** What the connection does not carry, or what does not come at all. */
 private val Beyond get() = ModernBrowseTheme.Unseen
 
 /** What the line leaves for Auto in front of it. */
@@ -141,26 +151,102 @@ private fun ScaleText(text: String, color: Color, size: Int, strong: Boolean = f
     fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Normal,
     style = MaterialTheme.typography.bodySmall.copy(fontSize = size.sp, lineHeight = (size + 4).sp))
 
-/** The same for a remote control: left and right move along the line, and OK chooses. */
+/** The same for a remote control: left and right move along the line, up leaves it, and OK chooses. */
 @Composable
-internal fun RemoteQualityScale(film: FilmScale, onChoose: (FilmQuality) -> Unit, modifier: Modifier = Modifier) {
+internal fun RemoteQualityScale(film: FilmScale, onChoose: (FilmQuality) -> Unit, modifier: Modifier = Modifier,
+    focus: FocusRequester = remember { FocusRequester() }, onUp: () -> Unit = {}) {
     val choices = listOf(FilmQuality.AUTO) + film.steps.map { it.quality }
     var place by remember { mutableIntStateOf(choices.indexOf(film.chosen).coerceAtLeast(0)) }
     val at = place.coerceAtMost(choices.lastIndex)
-    val focus = remember { FocusRequester() }
+    var here by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    QualityScale(film, onChoose, modifier.focusRequester(focus).onKeyEvent { event ->
+    QualityScale(film, onChoose, modifier.focusRequester(focus).onFocusChanged { here = it.isFocused }.onKeyEvent { event ->
         val down = event.type == KeyEventType.KeyDown
         when (event.key) {
             Key.DirectionLeft -> if (down) place = (at - 1).coerceAtLeast(0)
             Key.DirectionRight -> if (down) place = (at + 1).coerceAtMost(choices.lastIndex)
-            Key.DirectionUp, Key.DirectionDown -> Unit
+            Key.DirectionUp -> if (down) onUp()
+            Key.DirectionDown -> Unit
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (!down) onChoose(choices[at])
             else -> return@onKeyEvent false
         }
         true
-    }.focusable(), choices[at])
+    }.focusable(), choices[at].takeIf { here })
 }
+
+/**
+ * The files that can play the title, with a mark at the one that does. One that does not come can be picked as well, which
+ * tries it again. A remote control moves along the [rows], and [below] the last of them.
+ */
+@Composable
+internal fun FilmSources(sources: List<FilmSource>, onPick: (String) -> Unit, modifier: Modifier = Modifier,
+    rows: List<FocusRequester> = emptyList(), below: () -> Unit = {}) = ModernBrowseTypography {
+    Column(modifier.widthIn(max = 440.dp).background(ModernBrowseTheme.Canvas).verticalScroll(rememberScrollState())
+        .selectableGroup().padding(vertical = 10.dp)) {
+        Text("Source", Modifier.padding(horizontal = 18.dp, vertical = 4.dp).semantics { heading() }, color = ModernBrowseTheme.Muted,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp))
+        sources.forEachIndexed { index, source ->
+            key(source.file) {
+                val row = if (index in rows.indices) Modifier.remoteRow(rows, index, below) else Modifier
+                val beyond = source.trouble != null
+                val color = when { source.plays -> ModernBrowseTheme.Teal; beyond -> Beyond; else -> ModernBrowseTheme.Text }
+                val weight = if (source.plays) FontWeight.SemiBold else FontWeight.Normal
+                val style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = weight)
+                Row(row.fillMaxWidth().heightIn(min = 48.dp)
+                    .selectable(source.plays, role = Role.RadioButton) { onPick(source.file) }
+                    .padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (source.plays) "✓" else "", Modifier.width(24.dp).clearAndSetSemantics {}, style = style, color = color)
+                    Column(Modifier.weight(1f)) {
+                        Text(source.name, style = style, color = color)
+                        val line = source.trouble ?: listOfNotNull(source.cut, source.about.ifEmpty { null }).joinToString(" · ")
+                        if (line.isNotEmpty()) Text(line, color = if (beyond) Beyond else ModernBrowseTheme.Muted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Shows where the remote is, and keeps it among the [rows] until it leaves them [below]. */
+@Composable
+private fun Modifier.remoteRow(rows: List<FocusRequester>, index: Int, below: () -> Unit): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    // It can be focused right after somebody has touched the screen as well.
+    return focusRequester(rows[index]).focusProperties { canFocus = true }.onFocusChanged { focused = it.isFocused }
+        .then(if (focused) Modifier.border(2.dp, ModernBrowseTheme.Teal, RoundedCornerShape(4.dp)) else Modifier)
+        .onKeyEvent { event ->
+            val down = event.type == KeyEventType.KeyDown
+            when (event.key) {
+                Key.DirectionUp -> if (down) rows.getOrNull(index - 1)?.requestFocus()
+                Key.DirectionDown -> if (down) rows.getOrNull(index + 1)?.requestFocus() ?: below()
+                Key.DirectionLeft, Key.DirectionRight -> Unit
+                else -> return@onKeyEvent false
+            }
+            true
+        }
+}
+
+/** Everything there is to choose about a film for a remote control: its sources, and the line of qualities below them. */
+@Composable
+internal fun RemoteFilmChoices(film: FilmView, onPick: (String) -> Unit, onChoose: (FilmQuality) -> Unit, modifier: Modifier = Modifier) {
+    val sources = film.sources
+    val line = remember { FocusRequester() }
+    val rows = remember(sources.size) { List(sources.size) { FocusRequester() } }
+    LaunchedEffect(film.scale == null, sources.isEmpty()) {
+        if (film.scale != null) line.requestFocus()
+        else rows.getOrNull(sources.indexOfFirst { it.plays }.coerceAtLeast(0))?.requestFocus()
+    }
+    Column(modifier) {
+        if (sources.isNotEmpty()) FilmSources(sources, onPick, Modifier.weight(1f, fill = false).align(Alignment.End), rows) {
+            if (film.scale != null) line.requestFocus()
+        }
+        film.scale?.let { RemoteQualityScale(it, onChoose, focus = line) { rows.lastOrNull()?.requestFocus() } }
+    }
+}
+
+/** What a button says that plays the title from here. */
+internal val FilmSource.playLabel get() = "Play from " + if (name == "This server") "this server" else name
 
 /** A few words that say what the server makes of the film: when it begins or goes on in another form, and with the controls. */
 @Composable

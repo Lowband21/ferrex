@@ -39,6 +39,7 @@ class MomentSamplerTest {
     private var truly = true
     private var duration = 1_440_000L
     private var credits: Long? = null
+    private var file = "own"
     private var copies = 0
     private var refuses = false
 
@@ -59,7 +60,7 @@ class MomentSamplerTest {
                     Canvas(into).drawBitmap(shown, null, Rect(0, 0, into.width, into.height), null)
                     true
                 }
-            }, film = { if (playing) RunningFilm(position(), duration, 1f, 16f / 9, truly) else null },
+            }, film = { if (playing) RunningFilm(position(), duration, 1f, 16f / 9, truly, file) else null },
                 creditsAtMs = { credits }, clock = SystemClock::elapsedRealtime, reader = Dispatchers.Main.immediate).run()
         }
     }
@@ -80,6 +81,19 @@ class MomentSamplerTest {
         assertEquals(540, moments.first().picture.height)
         // A few frames a minute, not a few a second.
         assertTrue("$copies", copies in 6..60)
+    }
+
+    @Test fun whatWasSeenInAnotherFileOfTheTitleIsForgotten() {
+        run(from = 600_000)
+        pass(60_000)
+        assertTrue(sitting.reel.size > 0 && sitting.runs.covers(601_000, 650_000))
+        file = "longer"
+        pass(1_000)
+        assertEquals(0, sitting.reel.size)
+        assertFalse(sitting.runs.covers(601_000, 650_000))
+        pass(60_000)
+        val moments = sitting.reel.moments(sitting.runs, duration)
+        assertTrue("${moments.map { it.atMs }}", moments.isNotEmpty() && moments.all { it.atMs >= 660_000 })
     }
 
     @Test fun nothingIsTakenWhileNobodyLooksOrWhereACopyWouldLie() {

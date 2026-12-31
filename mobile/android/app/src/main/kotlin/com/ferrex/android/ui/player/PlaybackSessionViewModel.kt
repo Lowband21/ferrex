@@ -27,6 +27,7 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
     internal val note get() = host.note
     internal fun film() = host.film()
     internal fun chooseQuality(quality: FilmQuality) = host.chooseQuality(quality)
+    internal fun pickSource(file: String) = host.pickSource(file)
     val updates get() = host.updates
     val queue get() = host.queue
     internal val queueReturnRequest get() = host.queueReturnRequest

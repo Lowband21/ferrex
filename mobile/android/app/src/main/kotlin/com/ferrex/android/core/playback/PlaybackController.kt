@@ -3,6 +3,7 @@ package com.ferrex.android.core.playback
 import com.ferrex.connectivity.FilmAdvice
 import com.ferrex.connectivity.FilmLoading
 import com.ferrex.connectivity.FilmQuality
+import com.ferrex.connectivity.FilmSource
 import com.ferrex.presentation.ffi.resolvingCopy
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.mapSuccess
@@ -69,9 +70,15 @@ class PlaybackController(
     /** Since when the film has not gone on. */
     private var stoppedAtMs: Long? = null
 
-    /** Tell a viewer that what they chose does not come. Both get what the server has to say about it, if anything. */
+    /** Tell a viewer that what they chose does not come. Each gets what the server has to say about it, if anything. */
     private var noSubtitles: ((String?) -> Unit)? = null
     private var noQuality: ((String?) -> Unit)? = null
+
+    /** The same for the file that they picked, until the server has answered. */
+    private var noSource: Pair<String, (String?) -> Unit>? = null
+
+    /** Null once that one plays. Another file can be as good and take its place. */
+    private val missedSource get() = noSource?.takeUnless { film?.plays(it.first) == true }?.second
 
     /** A film plays, and no other form of it is on its way. */
     private val plays get() = !closed && isCurrent() && _state.value is PlaybackPlayerState.Ready && workJob?.isActive != true
@@ -95,7 +102,7 @@ class PlaybackController(
 
     /**
      * Another stream of the same film. Until the server has it the film plays on. When there is none it stays with this
-     * one, unless that takes more than the viewer allows.
+     * one, unless that takes more than the viewer allows, or is not what others see who watch along.
      */
     private fun change() {
         if (closed || !isCurrent()) return
@@ -108,12 +115,12 @@ class PlaybackController(
             val lacking = film?.kept() == true
             if (film?.ends == true) {
                 halt()
-                // They can allow more, or leave the connection that costs them.
-                return@launch handleFailure(PlaybackFailureMapper.fromApiResult(result).copy(userRetryable = true))
+                // They can allow more, leave the connection that costs them, or leave the others.
+                return@launch handleFailure(PlaybackFailureMapper.fromApiResult(result).copy(userRetryable = true), offer = film.offer)
             }
             // What plays already can be just what the viewer chose.
-            val refuse = if (lacking) noSubtitles else noQuality.takeIf { result !is ApiResult.Success }
-            noSubtitles = null; noQuality = null
+            val refuse = if (lacking) noSubtitles else missedSource ?: noQuality.takeIf { result !is ApiResult.Success }
+            forgetChoices()
             // Only what the server says about the film is meant for the viewer.
             refuse?.invoke((result as? ApiResult.HttpError)?.takeIf { it.code == 422 }?.message?.takeIf { it.isNotBlank() })
         }
@@ -138,6 +145,24 @@ class PlaybackController(
         noQuality = refused
         change()
     }
+
+    /** The viewer picked one of the files that can play the title. It can be the one that plays, to stay with that after all. */
+    internal fun pick(file: String, refused: (String?) -> Unit) {
+        if (film == null || noSource == null && film.plays(file)) return
+        film.pick(file)
+        stoppedAtMs = null
+        noSource = file to refused
+        change()
+    }
+
+    /** Others watch along from now on, or nobody does any more. Whoever has another cut, or one on its way, changes to theirs. */
+    internal fun watchTogether(together: Boolean) {
+        val picks = together && noSource != null
+        if (picks) noSource = null
+        if (film?.watchTogether(together) == true || picks) change()
+    }
+
+    private fun forgetChoices() { noSubtitles = null; noQuality = null; noSource = null }
 
     /**
      * How the film loads, about once a second. It changes when the connection is too slow for it, and again when more
@@ -171,7 +196,7 @@ class PlaybackController(
     fun stay(): Boolean {
         if (_state.value !is PlaybackPlayerState.Ready || workJob?.isActive != true) return false
         workJob?.cancel()
-        noSubtitles = null; noQuality = null
+        forgetChoices()
         film?.forget()
         film?.kept()
         return true
@@ -339,7 +364,7 @@ class PlaybackController(
         // What the server refuses now can be due to what has failed here before. Trying again starts over.
         handleFailure(failure.copy(message = said ?: failure.message,
             kind = if (busy) PlaybackFailureKind.Unavailable else failure.kind,
-            userRetryable = failure.userRetryable || interruption?.userRetryable == true || busy))
+            userRetryable = failure.userRetryable || interruption?.userRetryable == true || busy), offer = film?.offer)
     }
 
     /** What to play from [positionMs] on. Null when nobody waits for it any more. */
@@ -382,8 +407,10 @@ class PlaybackController(
     }
 
     private fun publish(answer: PreparedPlayback) {
-        // The film may have played on, or been moved, while the server prepared this.
-        val prepared = position()?.let { answer.copy(startPositionMs = it) } ?: answer
+        // The film may have played on, or been moved, while the server prepared this. That place means nothing in
+        // another cut, for which the server names one.
+        val place = answer.film?.startsAtMs?.toLong() ?: position()
+        val prepared = place?.let { answer.copy(startPositionMs = it) } ?: answer
         PlaybackDiagnosticLog.info(
             PLAYBACK_CONTROLLER_TAG,
             "Playback ready url=${prepared.redactedStreamUrl} start=${prepared.startPositionMs}ms ticketTtl=${prepared.ticketExpiresInSeconds}s",
@@ -391,12 +418,15 @@ class PlaybackController(
         lastKnownPositionMs = prepared.startPositionMs
         placed = true
         interruption = null
-        noSubtitles = null; noQuality = null
+        val missed = missedSource
+        forgetChoices()
         film?.replaced()
         _state.value = PlaybackPlayerState.Ready(prepared, ++preparationId)
+        missed?.invoke(null)
     }
 
-    private fun handleFailure(failure: PlaybackFailure, interruptedPlayback: Boolean = false) {
+    /** [offer] would play if the viewer agreed. */
+    private fun handleFailure(failure: PlaybackFailure, interruptedPlayback: Boolean = false, offer: FilmSource? = null) {
         if (closed || !isCurrent()) return
         if (failure.isAuthFailure) {
             if (!authRetryUsed) {
@@ -410,7 +440,9 @@ class PlaybackController(
             return
         }
 
-        _state.value = PlaybackPlayerState.Error(failure)
+        // Nothing is wrong with the format of a file that does not come.
+        _state.value = if (offer == null) PlaybackPlayerState.Error(failure)
+            else PlaybackPlayerState.Error(failure.copy(kind = PlaybackFailureKind.Unavailable), offer = offer)
     }
 
     private fun scheduleRetry(failure: PlaybackFailure, interruptedPlayback: Boolean = false) {

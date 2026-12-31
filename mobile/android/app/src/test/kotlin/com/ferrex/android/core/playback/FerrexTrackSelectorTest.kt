@@ -299,6 +299,8 @@ class FerrexTrackSelectorTest {
             selector.parameters = selector.buildUponParameters()
                 .setOverrideForType(TrackSelectionOverride(drawn(1, 3, "de"), 0)).build()
             assertEquals("en" to "2:ferrex-drawn:track:3", select(selector, audio, drawn(1, 5, "de"), drawn(2, 3, "de")))
+            // Another file of the title has others under that number.
+            assertEquals("en" to "2:ferrex-drawn:track:5", select(selector, audio, drawn(1, 3, "en"), drawn(2, 5, "de")))
             // Off ends even what is in the picture.
             selector.prepare(PlaybackDefaults("en", null, "auto"), null, start(drawn = 3))
             selector.parameters = selector.buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()

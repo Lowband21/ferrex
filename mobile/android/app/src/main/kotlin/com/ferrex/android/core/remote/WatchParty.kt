@@ -151,6 +151,7 @@ internal class WatchParty(
     val continuous get() = current?.programme != null
     val invitation get() = continuous && current?.programme?.live == null
     val watching get() = active && !mutable.value.browsing
+    init { host.inParty = { watching } }
     private val returning get() = mutable.value.run { joining && browsing && !reconnecting }
     val retained get() = active || tune != null || mutable.value.publishing != null || host.context is ChannelExecutionContext ||
         mutable.value.joining || mutable.value.routing != null || visible.value
@@ -500,6 +501,7 @@ internal class WatchParty(
         cancelTrackChange()
         mutable.value = empty
         host.channelControls = null
+        host.inParty = { false }
         visible.value = false
         offered.value = null
         client.close()

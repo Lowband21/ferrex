@@ -143,6 +143,9 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     private var downTime = 0L
 
+    /** What Compose does not draw, such as the buttons of Media3. */
+    fun views() = root.allViews
+
     @androidx.annotation.RequiresApi(29)
     fun gestureExclusions() = root.allViews.flatMap { it.systemGestureExclusionRects }.toList()
 

@@ -3,6 +3,9 @@ package com.ferrex.android.core.remote
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.playback.*
+import com.ferrex.connectivity.FilmDevice
+import com.ferrex.connectivity.FilmPlaybackHandle
+import com.ferrex.connectivity.FilmScreen
 import com.ferrex.remote.core.*
 import com.ferrex.remote.core.Command
 import com.ferrex.remote.core.Item
@@ -32,14 +35,19 @@ class RemoteAdapterCancellationTest {
     @Before fun main() { Dispatchers.setMain(dispatcher) }
     @After fun close() { hosts.forEach { it.close() }; Dispatchers.resetMain() }
     private val binders=mutableMapOf<PlaybackSessionHost,(PlaybackRouteContract)->BoundPlaybackSession>()
-    private fun host(scope: CoroutineScope,gate: CompletableDeferred<Unit>?=null,native: Boolean=false): PlaybackSessionHost {
+    private fun host(scope: CoroutineScope,gate: CompletableDeferred<Unit>?=null,native: Boolean=false,
+        /** What the server is asked about each film, which never answers. */
+        asked: MutableList<String>?=null): PlaybackSessionHost {
         val bind: (PlaybackRouteContract)->BoundPlaybackSession = { route ->
             BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},preparationSource=PlaybackPreparationSource {
                 if(gate!=null) withContext(NonCancellable) { gate.await() }
-                ApiResult.Success(PreparedPlayback(route,"https://example.test/synthetic",0,60))
-            })
+                val prepared=ApiResult.Success(PreparedPlayback(route,"https://example.test/synthetic",0,60))
+                currentCoroutineContext()[FilmOpening]?.open(0) { prepared } ?: prepared
+            },filmCalls={ request -> request.body?.let { asked?.add(it.decodeToString()) };null })
         }
-        return PlaybackSessionHost(bind=bind,changes=MutableStateFlow(Unit),makePlayer={FakePlayer(native).also(made::add)},ownerScope=scope)
+        return PlaybackSessionHost(bind=bind,changes=MutableStateFlow(Unit),makePlayer={FakePlayer(native).also(made::add)},ownerScope=scope,
+            openFilm={ route,before -> if(asked==null) null else before?.next(route.targetMediaId)
+                ?: FilmOpening(FilmPlaybackHandle(route.targetMediaId)) { FilmDevice(emptyList(),FilmScreen(1920u,1080u),2u) } })
             .also { hosts+=it;binders[it]=bind }
     }
     private fun admitted(host: PlaybackSessionHost,route: PlaybackRouteContract)=
@@ -829,6 +837,36 @@ class RemoteAdapterCancellationTest {
             assertFalse(party.active)
             assertTrue(host.dispatchControl(PlaybackControl.Seek(5_000)))
             assertEquals(5_000L, player.seekPositions.last())
+        } finally {
+            party.close()
+            clock.close()
+        }
+    }
+
+    @Test fun aFilmOfThePartyIsTheCutThatTheOthersSee() = runTest(dispatcher) {
+        val asked = mutableListOf<String>()
+        val host = host(backgroundScope, native = true, asked = asked)
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        val media = PartyMedia(id(), id(), false, "Movie", 60_000_000u)
+        val room = PartySnapshot(id(), media, null, null, screens(), true, false, PlaybackTimeline(boot, 0u, 13_000_000u, 0), 4u, 10u)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val party = WatchParty(host, backgroundScope, { clock }, { 1_000_000L }, playerPort(host) {
+            PlaybackRouteContract(it.file, it.item, BrowseMediaType.Movie, 13.0, false, "synthetic")
+        }, { sent.add(it as ClientFrame.Intent) }, adapter(host, backgroundScope) { error("No handoff") })
+        fun together() = asked.last().contains("\"together\":true")
+        try {
+            party.welcome(boot, 1u)
+            assertTrue(host.launch(route(Item(id(), Kind.VIDEO)))); runCurrent()
+            assertFalse("Not in one yet", together())
+            party.join("ABC234")
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            runCurrent()
+            assertEquals(media.file, host.activeRoute!!.targetMediaId)
+            assertTrue(together())
+
+            party.leave()
+            assertTrue(host.launch(route(Item(id(), Kind.VIDEO)))); runCurrent()
+            assertFalse("Theirs alone again", together())
         } finally {
             party.close()
             clock.close()

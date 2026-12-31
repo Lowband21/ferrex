@@ -63,6 +63,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -146,6 +147,7 @@ import com.ferrex.android.ui.player.cut.press
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.android.ui.theme.ModernBrowseTheme as T
+import com.ferrex.connectivity.FilmSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.ferrex.android.core.playback.PlaybackFeedback
@@ -213,6 +215,7 @@ internal data class PhonePlaybackRecoveryPresentation(
 }
 
 internal object PhonePlaybackRecoveryPresenter {
+    const val OfferKey = "offer"
     const val RetryKey = "retry"
     const val BackKey = "back"
     const val ChangeServerKey = "change-server"
@@ -255,6 +258,7 @@ internal object PhonePlaybackRecoveryPresenter {
         failure: PlaybackFailure,
         actions: PlaybackRecoveryActions,
         diagnosticsAvailable: Boolean,
+        offer: FilmSource? = null,
     ): PhonePlaybackRecoveryPresentation = PhonePlaybackRecoveryPresentation(
         title = failure.tvPanelTitle(),
         supportingText = buildString {
@@ -266,6 +270,16 @@ internal object PhonePlaybackRecoveryPresenter {
         },
         tone = FerrexStatusTone.Error,
         actions = buildList {
+            if (offer != null) {
+                add(
+                    action(
+                        key = OfferKey,
+                        label = offer.playLabel,
+                        role = FerrexActionRole.Primary,
+                        contentDescription = offer.playLabel,
+                    ),
+                )
+            }
             if (actions.retry) {
                 add(
                     action(
@@ -349,6 +363,8 @@ class FilmQueueActions(
 class FilmPanelActions(
     val quality: (() -> Unit)?, val details: (() -> Unit)?,
     val story: (() -> Unit)? = null, val exchange: (() -> Unit)? = null,
+    /** What [quality] opens, in words. */
+    val choices: String = "Quality",
 )
 
 @Composable
@@ -449,6 +465,8 @@ fun PlayerScreen(
                 failure = state.failure,
                 actions = state.actions,
                 chrome = chrome,
+                offer = state.offer?.takeIf { isAlone(session) },
+                onOffer = { file -> attachedAction { session.pickSource(file) } },
                 onRetry = { attachedAction { session.retry(launchId) } },
                 onBack = ::exitPlayback,
                 onChangeServer = onChangeServer,
@@ -724,6 +742,8 @@ private fun PlaybackErrorPanel(
     onChangeServer: () -> Unit,
     onSignOut: () -> Unit,
     onOpenDiagnostics: (() -> Unit)?,
+    offer: FilmSource? = null,
+    onOffer: (String) -> Unit = {},
 ) {
     if (chrome == PlayerChrome.Tv) {
         TvPlaybackActionPanel(
@@ -734,6 +754,16 @@ private fun PlaybackErrorPanel(
             },
             tone = FerrexStatusTone.Error,
             actions = buildList {
+                if (offer != null) {
+                    add(
+                        TvPlaybackPanelAction(
+                            key = "offer",
+                            label = offer.playLabel,
+                            role = FerrexActionRole.Primary,
+                            onSelect = { onOffer(offer.file) },
+                        ),
+                    )
+                }
                 if (actions.retry) {
                     add(
                         TvPlaybackPanelAction(
@@ -799,9 +829,11 @@ private fun PlaybackErrorPanel(
             failure = failure,
             actions = actions,
             diagnosticsAvailable = onOpenDiagnostics != null,
+            offer = offer,
         ),
         onAction = { key ->
             when (key) {
+                PhonePlaybackRecoveryPresenter.OfferKey -> offer?.let { onOffer(it.file) }
                 PhonePlaybackRecoveryPresenter.RetryKey -> onRetry()
                 PhonePlaybackRecoveryPresenter.BackKey -> onBack()
                 PhonePlaybackRecoveryPresenter.ChangeServerKey -> onChangeServer()
@@ -1119,9 +1151,11 @@ private fun PlayerContent(
                         val modes = AspectRatioMode.entries
                         aspectRatioMode = modes[(aspectRatioMode.ordinal + 1) % modes.size]
                     },
-                    onQuality = film?.scale?.let { { filmPanel = FilmPanel.Quality.takeIf { filmPanel != it } } },
+                    onQuality = film?.choices?.let { { filmPanel = FilmPanel.Quality.takeIf { filmPanel != it } } },
+                    choices = film?.choices ?: "Quality",
                     onDetails = film?.details?.ifEmpty { null }?.let { { filmPanel = FilmPanel.Details.takeIf { filmPanel != it } } },
                     open = filmPanel,
+                    covered = filmPanel == FilmPanel.Quality && film?.sources?.isNotEmpty() == true,
                     onStory = onStory,
                     onExchange = if (story?.exchangeAvailable == true && !tvDialogVisible) ({
                         filmPanel = null
@@ -1186,11 +1220,20 @@ private fun PlayerContent(
                 storyCard?.let { StoryPauseCard(it, tv = false, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(8.dp)) }
             }
             when (filmPanel) {
-                FilmPanel.Quality -> film?.scale?.let { scale ->
-                    QualityScale(scale, { quality ->
-                        filmPanel = null
-                        if (attachment?.let(session::attached) == true) session.chooseQuality(quality)
-                    }, Modifier.align(Alignment.BottomCenter).then(overBar).padding(horizontal = 24.dp))
+                FilmPanel.Quality -> Column(Modifier.align(Alignment.BottomCenter).then(overBar)
+                    .windowInsetsPadding(safe.only(WindowInsetsSides.Top)).padding(horizontal = 24.dp)) {
+                    film?.sources?.ifEmpty { null }?.let { sources ->
+                        FilmSources(sources, { file ->
+                            filmPanel = null
+                            if (attachment?.let(session::attached) == true) session.pickSource(file)
+                        }, Modifier.weight(1f, fill = false).align(Alignment.End))
+                    }
+                    film?.scale?.let { scale ->
+                        QualityScale(scale, { quality ->
+                            filmPanel = null
+                            if (attachment?.let(session::attached) == true) session.chooseQuality(quality)
+                        })
+                    }
                 }
                 FilmPanel.Details -> FilmDetails(film?.details.orEmpty(), Modifier.align(Alignment.BottomEnd).then(overBar).padding(horizontal = 16.dp)) {
                     Box(Modifier.size(48.dp).clickable(role = Role.Button) { filmPanel = null }.semantics { contentDescription = "Close" },
@@ -1298,6 +1341,16 @@ private fun PlayerContent(
 
     }
 }
+
+/** Whether nobody watches along any more. They can still be there when a film fails, and gone a moment later. */
+@Composable
+private fun isAlone(session: PlaybackSessionViewModel): Boolean =
+    produceState(!session.host.sharedPlayback(), session.launchId) {
+        while (true) {
+            delay(500)
+            value = !session.host.sharedPlayback()
+        }
+    }.value
 
 /** How the film plays, kept up to date while somebody looks. */
 @Composable
@@ -1483,7 +1536,7 @@ internal fun TvPlayerOverlay(
         TvTrackPickerKind.Details -> FilmPanel.Details
         else -> null
     }
-    val nothingToShow = filmPanel == FilmPanel.Quality && film?.scale == null || filmPanel == FilmPanel.Details && film == null
+    val nothingToShow = filmPanel == FilmPanel.Quality && film?.choices == null || filmPanel == FilmPanel.Details && film == null
     LaunchedEffect(nothingToShow) { if (nothingToShow) dispatch(TvPlaybackOverlayEvent.PickerDismissed) }
 
     Box(
@@ -1601,11 +1654,14 @@ internal fun TvPlayerOverlay(
             val shade = T.Canvas.copy(alpha = .72f)
             if (tvControlsContent != null) Column(if (filmPanel == null) Modifier else Modifier
                 .background(Brush.verticalGradient(0f to Color.Transparent, .25f to shade, 1f to shade)).padding(top = 48.dp)) {
-                if (filmPanel == FilmPanel.Quality) film?.scale?.let { scale ->
-                    RemoteQualityScale(scale, { quality ->
+                if (filmPanel == FilmPanel.Quality) film?.let { shown ->
+                    RemoteFilmChoices(shown, { file ->
+                        if (attached()) session.pickSource(file)
+                        dispatch(TvPlaybackOverlayEvent.PickerSelected)
+                    }, { quality ->
                         if (attached()) session.chooseQuality(quality)
                         dispatch(TvPlaybackOverlayEvent.PickerSelected)
-                    }, Modifier.padding(horizontal = 48.dp))
+                    }, Modifier.weight(1f, fill = false).padding(horizontal = 48.dp))
                 }
                 if (filmPanel == FilmPanel.Details) RemoteFilmDetails(film?.details.orEmpty(), { dispatch(TvPlaybackOverlayEvent.PickerDismissed) },
                     Modifier.align(Alignment.End).padding(end = 48.dp, bottom = 12.dp))
@@ -1620,9 +1676,10 @@ internal fun TvPlayerOverlay(
                     { action -> if (attached()) { action(); interactionTick += 1 } },
                     FilmQueueActions(queue, { player.seekToPreviousMediaItem() }, { player.seekToNextMediaItem() }, onOpenQueue),
                     FilmPanelActions(
-                        film?.scale?.let { { dispatch(TvPlaybackOverlayEvent.OpenQuality) } },
+                        film?.choices?.let { { dispatch(TvPlaybackOverlayEvent.OpenQuality) } },
                         film?.details?.ifEmpty { null }?.let { { dispatch(TvPlaybackOverlayEvent.OpenDetails) } },
-                        onOpenStory, if (story?.exchangeAvailable == true) story::exchange else null))
+                        onOpenStory, if (story?.exchangeAvailable == true) story::exchange else null,
+                        choices = film?.choices ?: "Quality"))
             } else {
             Column(
                 modifier = Modifier.padding(

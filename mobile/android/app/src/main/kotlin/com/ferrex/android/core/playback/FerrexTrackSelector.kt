@@ -111,7 +111,8 @@ internal class FerrexTrackSelector(context: Context,
         val chosenAudio = manual(audio) ?: audio.firstOrNull { it.playable && known[it.format]?.chosen == true }?.id
             ?: before(C.TRACK_TYPE_AUDIO)?.let { audio.closestTo(it, ::audioRole) }?.id
         val chosenText = manual(text) ?: before(C.TRACK_TYPE_TEXT)?.let { chosen ->
-            added(addedSubtitle(chosen.id)?.key) ?: drawn ?: text.closestTo(chosen) {
+            // In another file of the same title their number can belong to others.
+            added(addedSubtitle(chosen.id)?.key)?.takeIf { it.format.isLabeledLike(chosen) } ?: drawn ?: text.closestTo(chosen) {
                 (it.selectionFlags and C.SELECTION_FLAG_FORCED) to (it.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND)
             }
         }?.id
@@ -188,6 +189,9 @@ internal class FerrexTrackSelector(context: Context,
         return definitions
     }
 }
+
+private fun Format.isLabeledLike(other: Format) = language == other.language && label == other.label &&
+    selectionFlags == other.selectionFlags && roleFlags == other.roleFlags
 
 internal fun Context.prefersAudioDescription(): Boolean = Build.VERSION.SDK_INT >= 33 &&
     getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isAudioDescriptionRequested == true

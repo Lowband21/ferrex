@@ -3,6 +3,7 @@ package com.ferrex.android.ui.player
 import com.ferrex.android.core.playback.PlaybackFailure
 import com.ferrex.android.core.playback.PlaybackFailureKind
 import com.ferrex.android.core.playback.PlaybackRecoveryActions
+import com.ferrex.connectivity.FilmSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,6 +67,18 @@ class PhonePlayerRecoveryPresentationTest {
         assertTrue(presentation.actions.any { it.label == "Change server" })
         assertTrue(presentation.actions.any { it.label == "Sign out" })
         assertTrue(presentation.actions.any { it.label == "Diagnostics / Export diagnostics" })
+    }
+
+    @Test
+    fun whatIsOfferedComesFirstAndNamesWhoHasIt() {
+        val sentence = "Nothing comes from Aunt Olive right now. Uncle Bob has it in 720p."
+        val failure = PlaybackFailure(PlaybackFailureKind.Unavailable, sentence, httpStatusCode = 422, userRetryable = false)
+        fun shown(name: String?) = PhonePlaybackRecoveryPresenter.error(failure, PlaybackRecoveryActions.forFailure(failure),
+            diagnosticsAvailable = false, offer = name?.let { FilmSource(file = "b3", name = it, about = "720p") })
+
+        assertEquals("Media unavailable. $sentence\nHTTP 422. Recovery actions: Play from Uncle Bob, Back", shown("Uncle Bob").contentDescription)
+        assertEquals(listOf("Play from this server", "Back"), shown("This server").actions.map { it.label })
+        assertEquals(listOf("Back"), shown(null).actions.map { it.label })
     }
 
     @Test

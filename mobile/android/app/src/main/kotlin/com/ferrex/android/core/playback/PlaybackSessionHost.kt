@@ -96,6 +96,16 @@ internal class PlaybackSessionHost(
         ) return
         session.storyEntry = StoryEntry(route.initialStartPositionMs, localMutationSequence)
     }
+
+    /**
+     * The viewer found the start of this launch in the pictures of the title's own file. Another cut has something else
+     * there, so that one plays, whatever they picked before. Once it does, they can pick again.
+     */
+    internal fun startsAtFoundPlace(route: PlaybackRouteContract) {
+        val session = live?.takeIf { route == activeRoute && it.preparation < 0 } ?: return
+        session.foundPlace = true
+        watchTogether(session, true)
+    }
     internal val activeStory get() = storyScreen?.takeIf { !remoteSelected && it.owns(screenPlayer) }
 
     /** The pause where a title of this visit has ended, and the way back to it. */
@@ -109,12 +119,18 @@ internal class PlaybackSessionHost(
     /** An ordinary start from the pause after a title, whose own player is gone. */
     internal var startAfterCut: (PlaybackRouteContract, () -> Boolean, (String?) -> Unit) -> Boolean = { _, _, _ -> false }
 
-    /** Asks how to show a little of [route] again, within what the viewer allows on this connection. */
-    internal fun filmAgain(route: PlaybackRouteContract, source: ExcerptSource, tracks: PlaybackTrackPreferences?): FilmOpening? =
+    /** Whether the title's own file plays here, and no other in its place. */
+    internal val playsOwnFile get() = live?.film?.playsOwnFile != false
+    /** The file of the title that plays here. */
+    internal val playingFile get() = live?.film?.file
+
+    /** Asks how to show a little of [route] again, within what the viewer allows on this connection. [own]: from its own file. */
+    internal fun filmAgain(route: PlaybackRouteContract, source: ExcerptSource, tracks: PlaybackTrackPreferences?, own: Boolean): FilmOpening? =
         openFilm(route, lastFilm?.second)?.also { film ->
             film.calls = source.calls
             film.tracks = { tracks }
             film.allow(allowed.value)
+            film.watchTogether(own)
         }
 
     /** The viewer leaves the pause after a title. Its player is gone, so only the visit is left to end. */
@@ -125,6 +141,8 @@ internal class PlaybackSessionHost(
         return true
     }
     internal var sharedPlayback: () -> Boolean = { false }
+    /** This screen follows a party. A move between two devices of one viewer is shared as well, but goes on with their file. */
+    internal var inParty: () -> Boolean = { false }
     internal var sharedObservation: () -> Boolean = { false }
     internal var storyRoom: () -> StoryRoom? = { null }
 
@@ -388,9 +406,12 @@ internal class PlaybackSessionHost(
         val initialPreparationAuthorized: () -> Boolean = { true },
         val startState: PlaybackStartState? = null,
         val film: FilmOpening? = null,
+        /** Only the title's own cut will do: others are at the same place in it, or the start was found there. */
+        var together: Boolean = false,
     ) {
         var screenPlayer: Player? = null
         var storyEntry: StoryEntry? = null
+        var foundPlace = false
         var sourceEpoch = 0L
         var preparation = -1L
         var terminalReported = false
@@ -495,10 +516,12 @@ internal class PlaybackSessionHost(
         val id = ++launchId
         if (reserved == null) rotateNativeOwnership()
         val scope = CoroutineScope(ownerScope.coroutineContext + SupervisorJob(ownerScope.coroutineContext[Job]))
+        val together = context is ChannelExecutionContext || inParty()
         val film = openFilm(route, lastFilm?.takeIf { it.first == dependencies.sessionKey }?.second)?.apply {
             calls = dependencies.filmCalls
             tracks = { live?.takeIf { it.id == id }?.player?.trackIntent ?: startState?.tracks }
             allow(allowed.value)
+            watchTogether(together)
         }
         lastFilm = film?.let { dependencies.sessionKey to it }
         val controller = PlaybackController(
@@ -523,7 +546,7 @@ internal class PlaybackSessionHost(
             halt = { live?.takeIf { it.id == id }?.player?.media3?.stop() },
             clock = clock,
         )
-        val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState, film)
+        val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState, film, together)
         live = session
         presentationVisit = visit
         transition?.let { it.installed = context; it.installedLaunch = id }
@@ -698,6 +721,8 @@ internal class PlaybackSessionHost(
                         session.preparation = state.preparationId
                         val before = nativeGeneration
                         if (!(first && session.allocatedGeneration != null)) rotateNativeOwnership()
+                        // Story knows its scenes by their time in the title's own file.
+                        if (!playsOwnFile) storySourcePin.retire()
                         if (first) {
                             storySourcePin.entry = session.storyEntry?.takeIf {
                                 it.intent == localMutationSequence && !remoteSelected && !sharedPlayback()
@@ -742,6 +767,8 @@ internal class PlaybackSessionHost(
                     feedbackMemory = step.memory
                     _feedback.value = step.feedback
                     if (state is PlaybackPlayerState.Ready) _note.value = session.film?.note()
+                    watchTogether(session, session.context is ChannelExecutionContext || inParty() ||
+                        session.foundPlace && session.preparation < 0)
                     if (step.reconnect && accepts(id)) session.controller.prepare()
                     step.fail?.let { failure ->
                         if (accepts(id)) {
@@ -764,7 +791,15 @@ internal class PlaybackSessionHost(
         val session = live?.takeIf { accepts(it.id) && !remoteSelected } ?: return null
         (_state.value as? PlaybackPlayerState.Ready)?.prepared?.film ?: return null
         val player = session.player ?: return null
-        return session.film?.view(player.pictureSize, player.connectionSpeed, player.soundtrack)
+        val view = session.film?.view(player.pictureSize, player.connectionSpeed, player.soundtrack) ?: return null
+        return if (sharedPlayback()) view.copy(sources = emptyList()) else view
+    }
+
+    /** A party can begin and end around a film that is on the screen already. */
+    private fun watchTogether(session: Live, together: Boolean) {
+        if (session.together == together || !accepts(session.id)) return
+        session.together = together
+        session.controller.watchTogether(together)
     }
 
     /** The viewer chose how much of the film to get. */
@@ -773,9 +808,19 @@ internal class PlaybackSessionHost(
         session.controller.choose(quality) { said -> refused(session, said ?: "This quality is not available right now.") }
     }
 
+    /** The viewer picked one of the files that can play the title. It can be another cut, so nobody else may watch along. */
+    internal fun pickSource(file: String) {
+        val session = live?.takeIf { accepts(it.id) && !remoteSelected && !transferSuspended && !sharedPlayback() } ?: return
+        session.controller.pick(file) { said -> tell(session, said ?: "This source is not available right now.") }
+    }
+
     /** The film goes on without what the viewer chose. */
     private fun refused(session: Live, problem: String) {
         session.player?.restoreSubtitles()
+        tell(session, problem)
+    }
+
+    private fun tell(session: Live, problem: String) {
         _controlProblem.value = problem
         session.scope.launch { delay(6_000); _controlProblem.compareAndSet(problem, null) }
     }

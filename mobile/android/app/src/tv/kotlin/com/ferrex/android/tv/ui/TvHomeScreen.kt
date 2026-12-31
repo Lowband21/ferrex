@@ -1049,6 +1049,7 @@ internal fun TvHomeScreen(
                             startPaused = catchUp,
                             installed = {
                                 if (catchUp && it == resolved) playbackSession?.host?.armStoryEntry(it)
+                                if (recovered && it == resolved) playbackSession?.host?.startsAtFoundPlace(it)
                                 if (recovered && it == resolved && prior != null && playbackSession != null) {
                                     placeReturns.install(playbackSession.launchId, it, prior)
                                 }

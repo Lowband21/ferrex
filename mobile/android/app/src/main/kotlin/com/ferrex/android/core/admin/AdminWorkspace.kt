@@ -378,7 +378,9 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         val page = route; val id = targetId; val d = drafts[page] ?: throw AdminFailure(null, "Reload this form before saving."); val creating = id == "new"
         requirePermission(if (creating) "libraries:create" else "libraries:update")
         val paths = d.text("paths").lines().map { it.trim() }.filter { it.isNotEmpty() }
-        if (d.text("name").isBlank() || paths.isEmpty()) throw AdminFailure(null, "Enter a name and at least one folder.")
+        // One that has no folder gets its titles from elsewhere.
+        val needsNone = libraries.any { it.id == id && it.paths.isEmpty() }
+        if (d.text("name").isBlank() || paths.isEmpty() && !needsNone) throw AdminFailure(null, "Enter a name and at least one folder.")
         fun number(key: String) = d.text(key).toIntOrNull()?.takeIf { it >= 0 } ?: throw AdminFailure(null, "Enter a valid number for ${key.replace('_', ' ')}.")
         if (creating && d.text("saved_id").isNotBlank()) { createMatch = d.text("saved_id"); throw AdminFailure(null, "This library is already saved. Open it to continue.") }
         if (creating && pendingLibrary) {

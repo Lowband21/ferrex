@@ -1033,6 +1033,20 @@ class StorySessionTest {
         } finally { story.stop(); observation.cancelAndJoin() }
     }
 
+    @Test fun detailsHearsOnceThatAnotherFileOfTheTitleHasNoStory() = runBlocking {
+        playing = false
+        val notices = mutableListOf<String>()
+        val pin = StorySourcePin().also { it.retire(); it.entry = StoryEntry(position, intent) }
+        // The second screen is the same player after a turn of the phone.
+        repeat(2) {
+            val story = StorySession(connection, parent, this, { admitted }, { true }, { intent }, sourcePin = pin, playerNotice = { notices += it })
+            story.observe()
+            assertFalse(story.available || story.exchangeAvailable || story.open)
+        }
+        assertEquals(listOf("Story isn’t available here. Press play to continue."), notices)
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun onlyAConfirmedSettingChangeCanRotateAnActivePin() {
         val pin = StorySourcePin()
         assertTrue(pin.accept(StorySource(file, "disabled", false, fileRevision = "edition")))

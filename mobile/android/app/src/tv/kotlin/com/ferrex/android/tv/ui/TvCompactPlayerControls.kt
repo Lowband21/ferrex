@@ -38,7 +38,7 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs,
     onDevices: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false,
     onQuality: (() -> Unit)? = null, onDetails: (() -> Unit)? = null, onStory: (() -> Unit)? = null,
-    onExchange: (() -> Unit)? = null) {
+    onExchange: (() -> Unit)? = null, choices: String = "Quality") {
 
     ModernBrowseTypography {
         // Allow room for Devices alongside quality, diagnostics and the
@@ -74,7 +74,7 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
                 PlayerDivider()
                 PlayerIconControl("audio", "Audio track picker. Current audio: $audioSummary", onAudio)
                 PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
-                if (onQuality != null) PlayerIconControl("quality", "Quality", onQuality)
+                if (onQuality != null) PlayerIconControl("quality", choices, onQuality)
                 if (onDetails != null) PlayerIconControl("status", "About this playback", onDetails)
                 if (onStory != null) PlayerIconControl("story", "Story replays", onStory)
                 if (onDevices != null) {

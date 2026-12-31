@@ -1036,6 +1036,7 @@ internal fun PhoneHomeScreen(
                             startPaused = catchUp,
                             installed = {
                                 if (catchUp && it == route) playbackSession?.host?.armStoryEntry(it)
+                                if (recovered && it == route) playbackSession?.host?.startsAtFoundPlace(it)
                                 if (recovered && it == route && prior != null && playbackSession != null) {
                                     placeReturns.install(playbackSession.launchId, it, prior)
                                 }

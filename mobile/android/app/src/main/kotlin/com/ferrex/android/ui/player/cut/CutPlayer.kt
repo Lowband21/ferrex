@@ -102,7 +102,8 @@ private fun PlaybackSessionHost.running(launch: Long, large: Boolean): RunningFi
     val size = player.videoSize
     val aspect = if (size.width > 0 && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else 0f
     return RunningFilm(player.currentPosition, player.duration, player.playbackParameters.speed, aspect.takeIf { it in .4f..4f } ?: (16f / 9),
-        copies = large && player.isPlaying && aspect in .4f..4f && !sharedPlayback() && copiesTruly((player as? ExoPlayer)?.videoFormat?.colorInfo))
+        copies = large && player.isPlaying && aspect in .4f..4f && !sharedPlayback() && copiesTruly((player as? ExoPlayer)?.videoFormat?.colorInfo),
+        file = playingFile)
 }
 
 /**

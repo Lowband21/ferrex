@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -68,6 +69,7 @@ import com.ferrex.android.ui.home.SearchDestinationContent
 import com.ferrex.android.ui.library.PhoneBrowseQueryEditor
 import com.ferrex.android.ui.player.FilmDetails
 import com.ferrex.android.ui.player.FilmNote
+import com.ferrex.android.ui.player.FilmSources
 import com.ferrex.android.ui.player.QualityScale
 import com.ferrex.android.ui.qa.FerrexVisualQaFixtures
 import com.ferrex.android.ui.recovery.ConnectionActions
@@ -84,6 +86,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.connectivity.FilmDetail
 import com.ferrex.connectivity.FilmQuality
 import com.ferrex.connectivity.FilmScale
+import com.ferrex.connectivity.FilmSource
 import com.ferrex.connectivity.FilmSpeed
 import com.ferrex.connectivity.FilmStep
 import com.ferrex.presentation.core.ConnectionState
@@ -357,6 +360,9 @@ internal class PhoneLookTest {
             FerrexTheme {
                 Box(Modifier.fillMaxSize().background(Color.DarkGray)) {
                     FilmNote("Converted to 1080p", true, Modifier.align(Alignment.TopStart).padding(8.dp))
+                    FilmSources(listOf(FilmSource(file = "1", name = "This server", about = "1080p · H.264 · 12 Mb/s", plays = true),
+                        FilmSource(file = "2", name = "Aunt Olive", about = "", trouble = "Does not answer"),
+                        FilmSource(file = "3", name = "Uncle Bob", about = "720p · HEVC")), {}, Modifier.align(Alignment.CenterStart).width(300.dp))
                     FilmDetails(listOf(FilmDetail("Picture", "1080p H.264"), FilmDetail("Sound", "English, 5.1"),
                         FilmDetail("Speed", "2.4 times as fast as it plays")), Modifier.align(Alignment.CenterEnd))
                     QualityScale(FilmScale(listOf(

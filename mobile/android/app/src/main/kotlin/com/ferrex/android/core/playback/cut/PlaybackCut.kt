@@ -56,6 +56,8 @@ internal class CutEnding(
     val sameLogin: () -> Boolean,
     /** The viewer's own order of the series, which came with this episode. */
     val order: EpisodeSequence? = null,
+    /** The title's own file has played. The moments of another one are elsewhere in it. */
+    val own: Boolean = true,
 ) {
     val next get() = about.following as? Following.Episode
 
@@ -63,7 +65,7 @@ internal class CutEnding(
     val lost get() = about.following == Following.Unknown
 
     /** The same end, now that more is known of what follows. */
-    fun knowing(about: EndedTitle) = CutEnding(launch, route, about, durationMs, moments, tracks, sameLogin, order)
+    fun knowing(about: EndedTitle) = CutEnding(launch, route, about, durationMs, moments, tracks, sameLogin, order, own)
 }
 
 /**
@@ -218,7 +220,7 @@ internal class PlaybackCut(
         val moments = seen.reel.moments(seen.runs, duration).map { CutMoment(it.atMs, excerptMs(it.atMs, duration), it.picture) }
         val order = host.episodeSequence(end.route)
         ending = CutEnding(end.launch, end.route, about, duration, moments,
-            ChosenTracks(host.trackIntent, host.player?.trackSelectionParameters, order?.dialogue), host.login(), order)
+            ChosenTracks(host.trackIntent, host.player?.trackSelectionParameters, order?.dialogue), host.login(), order, host.playsOwnFile)
         chosen = moments.lastIndex.coerceAtLeast(0)
         val next = about.following as? Following.Episode
         way = if (next != null && !next.waits && !stops) Way.ByItself else Way.Waits
@@ -561,7 +563,7 @@ internal class PlaybackCut(
         problem = null
         // Asked for every time: the connection and the grant come and go while somebody sits here.
         val source = host.excerpts(over.route)?.takeIf { over.sameLogin() && it.current() } ?: return unavailable()
-        val next = CutReplay(moment.atMs, moment.lengthMs, source, host.filmAgain(over.route, source, over.tracks.intent), over.tracks,
+        val next = CutReplay(moment.atMs, moment.lengthMs, source, host.filmAgain(over.route, source, over.tracks.intent, over.own), over.tracks,
             host.reportedVolume(1f), host.makeExcerptPlayer, scope, clock) { failed ->
             replay = null
             visit(true)

@@ -13,10 +13,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import com.ferrex.android.core.playback.FilmView
 import com.ferrex.android.ui.theme.FerrexTheme
 import com.ferrex.connectivity.FilmDetail
 import com.ferrex.connectivity.FilmQuality
 import com.ferrex.connectivity.FilmScale
+import com.ferrex.connectivity.FilmSource
 import com.ferrex.connectivity.FilmSpeed
 import com.ferrex.connectivity.FilmStep
 import java.time.Duration
@@ -91,6 +93,42 @@ class FilmPanelTest {
             film = line.copy(steps = line.steps.drop(1))
             press(KeyEvent.KEYCODE_DPAD_UP); press(KeyEvent.KEYCODE_DPAD_LEFT); press(KeyEvent.KEYCODE_DPAD_CENTER)
             assertEquals(FilmQuality.P1080, chosen.last())
+        }
+    }
+
+    private fun source(name: String, plays: Boolean = false, trouble: String? = null) =
+        FilmSource(file = name, name = name, about = "1080p · HEVC", plays = plays, trouble = trouble)
+
+    @Test fun aRemoteControlGoesUpFromTheLineToTheSourcesAndComesBack() {
+        val chosen = mutableListOf<Any>()
+        val here = source("This server", plays = true)
+        var film by mutableStateOf(FilmView(emptyList(), line, listOf(here, source("Aunt Olive", trouble = "Does not answer"), source("Uncle Bob"))))
+        show({ RemoteFilmChoices(film, { chosen += it }, { chosen += it }) }) { press ->
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            press(KeyEvent.KEYCODE_DPAD_UP); press(KeyEvent.KEYCODE_DPAD_CENTER)
+            press(KeyEvent.KEYCODE_DPAD_LEFT); press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            press(KeyEvent.KEYCODE_DPAD_UP); press(KeyEvent.KEYCODE_DPAD_CENTER)
+            repeat(3) { press(KeyEvent.KEYCODE_DPAD_UP) }
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            repeat(5) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+            press(KeyEvent.KEYCODE_DPAD_RIGHT); press(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(listOf<Any>(FilmQuality.AUTO, "Uncle Bob", "Aunt Olive", "This server", FilmQuality.P480), chosen)
+
+            // Somebody has joined, and the sources are gone from under the remote.
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            film = FilmView(emptyList(), line)
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            press(KeyEvent.KEYCODE_DPAD_LEFT); press(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(FilmQuality.AUTO, chosen.last())
+        }
+        // Without another quality it begins at the one that plays.
+        chosen.clear()
+        film = FilmView(emptyList(), null, listOf(source("Aunt Olive"), here, source("Uncle Bob")))
+        show({ RemoteFilmChoices(film, { chosen += it }, { chosen += it }) }) { press ->
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            repeat(3) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(listOf<Any>("This server", "Uncle Bob"), chosen)
         }
     }
 

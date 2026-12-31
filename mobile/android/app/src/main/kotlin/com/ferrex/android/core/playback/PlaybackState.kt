@@ -1,6 +1,7 @@
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.connectivity.FilmSource
 import com.ferrex.connectivity.FilmStart
 
 sealed interface PlaybackPlayerState {
@@ -22,6 +23,8 @@ sealed interface PlaybackPlayerState {
     data class Error(
         val failure: PlaybackFailure,
         val actions: PlaybackRecoveryActions = PlaybackRecoveryActions.forFailure(failure),
+        /** Would play if the viewer agreed. The failure's message says how it differs. */
+        val offer: FilmSource? = null,
     ) : PlaybackPlayerState
 
     data class SessionInvalidated(

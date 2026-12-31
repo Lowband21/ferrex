@@ -26,11 +26,23 @@ internal fun copiesTruly(color: ColorInfo?, sdk: Int = Build.VERSION.SDK_INT): B
 
 /** One title from its start to its end on this screen. Its pictures never leave the memory of the app. */
 internal class Sitting(val launch: Long) {
-    val runs = WatchedRuns()
-    val reel = ShotReel<Bitmap>()
+    var runs = WatchedRuns()
+        private set
+    var reel = ShotReel<Bitmap>()
+        private set
+    private var file: String? = null
 
     /** Somebody looks at its pictures now. None of them is drawn over any more. */
     var over = false
+
+    /** It goes on in this [file] of the title. Another one can be another cut, where the same time is another scene. */
+    fun goesOnIn(file: String?) {
+        if (this.file != null && this.file != file) {
+            runs = WatchedRuns()
+            reel = ShotReel()
+        }
+        this.file = file
+    }
 }
 
 /** What the sampler has to know of a film that runs. */
@@ -42,6 +54,8 @@ internal class RunningFilm(
     val aspect: Float,
     /** Whether somebody can see it large enough for a picture of it, and whether a copy looks the same. */
     val copies: Boolean,
+    /** Which file of the title it is. */
+    val file: String?,
 )
 
 /**
@@ -79,7 +93,9 @@ internal class MomentSampler(
     }
 
     private fun watch(): RunningFilm? = film().also {
-        if (it == null) sitting.runs.interrupt() else sitting.runs.observe(it.positionMs, clock(), it.speed)
+        if (it == null) return@also sitting.runs.interrupt()
+        sitting.goesOnIn(it.file)
+        sitting.runs.observe(it.positionMs, clock(), it.speed)
     }
 
     /** Near the end every few seconds: the last clear shot can be long before the last frame. Elsewhere far less often. */

@@ -411,7 +411,12 @@ internal class StorySession(
     /** A missing source route on an older server hides Story for this visit.
      * The ordinary player neither waits for this probe nor handles its errors. */
     suspend fun observe() {
-        if (sourceChanged) return
+        if (sourceChanged) {
+            // Details could not know that another file of the title would play.
+            if (sourcePin.entry != null) entryUnavailable()
+            sourcePin.entry = null
+            return
+        }
         while (!eligible() && !stopped && connection.current()) delay(300)
         if (!eligible() || sourceChanged) return
         val entry = sourcePin.entry
