@@ -45,8 +45,9 @@ struct PlayerFailurePanel: View {
             .accessibilityIdentifier("player-offer")
         }
         if canRetry {
-            Button("Retry", action: retry)
-                .buttonStyle(.ferrexFilled)
+            let again = Button("Retry", action: retry)
+            // One of them leads. What the server proposes is more likely to play than another try.
+            if offer == nil { again.buttonStyle(.ferrexFilled) } else { again.buttonStyle(.bordered) }
         }
         Button("Close", action: close)
             .buttonStyle(.bordered)

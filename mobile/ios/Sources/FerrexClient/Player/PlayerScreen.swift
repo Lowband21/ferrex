@@ -214,6 +214,11 @@ struct PlayerScreen: View {
 
     private var sources: [FilmSource] { film?.sources ?? [] }
 
+    /// A phone held sideways has no room for a list of sources below the buttons.
+    private var listTakesTheMiddle: Bool {
+        panel == .quality && verticalSize == .compact && !sources.isEmpty && !needsAudioRetry
+    }
+
     private func choose(_ quality: FilmQuality) {
         change("This quality is not available right now.") { try await controller.chooseQuality(quality, generation: $0) }
     }
@@ -382,7 +387,7 @@ struct PlayerScreen: View {
                     .font(.callout.weight(.medium))
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            } else {
+            } else if !listTakesTheMiddle {
                 transportWithReplay
                     .disabled(controller.channel?.changing == true)
             }

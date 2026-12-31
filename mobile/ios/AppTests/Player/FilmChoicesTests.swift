@@ -91,6 +91,21 @@ final class FilmChoicesTests: XCTestCase {
         XCTAssertLessThanOrEqual(height(SourceSample.all, low: true), 150)
     }
 
+    /// Three of them fit above the time bar of a phone held sideways, with the line of qualities as wide as it needs to be.
+    func testALowScreenShowsThreeSourcesAtOnce() {
+        let scale = FilmScale(steps: [
+            FilmStep(quality: .p480, name: "480p", about: nil, rate: "1.5", at: 100, plays: false),
+            FilmStep(quality: .original, name: "Original", about: "4K HDR", rate: "62", at: 900, plays: true),
+        ], connection: nil, chosen: .auto)
+        let film = NativeFilmView(details: [], scale: scale, sources: SourceSample.all)
+        for width in [639.0, 722] {
+            let choices = FilmChoices(film: film, low: true, pick: { _ in }, choose: { _ in })
+            let size = UIHostingController(rootView: choices).sizeThatFits(in: CGSize(width: width, height: 800))
+            XCTAssertLessThanOrEqual(size.height, 200, "\(width)")
+            XCTAssertLessThanOrEqual(size.width, width)
+        }
+    }
+
     /// The name is what the viewer agrees to.
     func testALongNameIsNeverCutOffInTheOffer() {
         func height(_ name: String, _ text: DynamicTypeSize) -> Double {

@@ -31,44 +31,69 @@ struct FilmChoices: View {
         let layout = low ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 16)) : AnyLayout(VStackLayout(spacing: 12))
         layout {
             if !film.sources.isEmpty {
+                // Beside the line, wide enough for most of what there is to say about a file.
                 FilmSources(sources: film.sources, choose: pick)
-                    .frame(maxWidth: low && film.scale != nil ? 280 : 440)
+                    .frame(maxWidth: low && film.scale != nil ? 372 : 440)
+                    .layoutPriority(1)
             }
-            if let scale = film.scale { QualityScale(film: scale, choose: choose) }
+            if let scale = film.scale {
+                QualityScale(film: scale, choose: choose).frame(minWidth: low && !film.sources.isEmpty ? 334 : nil)
+            }
         }
     }
 }
 
 /// Everything that can play the title, with a mark at what does. A source that does not answer can be chosen as well:
-/// that tries it again.
+/// that tries it again. Where there is no room for all of them, it says how many there are and begins at the one that plays.
 struct FilmSources: View {
     let sources: [FilmSource]
     let choose: (FilmSource) -> Void
 
+    /// Over this much, what goes on below fades. The rows keep as much free at the end.
+    private static let below: CGFloat = 16
+
     var body: some View {
         ViewThatFits(in: .vertical) {
-            rows
-            ScrollViewReader { proxy in
-                ScrollView { rows }
-                    .scrollIndicatorsFlash(onAppear: true)
-                    .onAppear {
-                        if let playing = sources.first(where: \.plays) { proxy.scrollTo(playing.file, anchor: .center) }
-                    }
+            VStack(alignment: .leading, spacing: 0) {
+                heading("Source")
+                rows.padding(.bottom, 6)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                heading("\(sources.count) sources").padding(.bottom, 8)
+                // The rows go under it.
+                Color.ferrex(.line).frame(height: 1)
+                ScrollViewReader { proxy in
+                    ScrollView { rows.padding(.bottom, Self.below) }
+                        .scrollIndicatorsFlash(onAppear: true)
+                        .mask {
+                            VStack(spacing: 0) {
+                                Color.black
+                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Self.below)
+                            }
+                        }
+                        .onAppear {
+                            if let playing = sources.first(where: \.plays) { proxy.scrollTo(playing.file, anchor: .top) }
+                        }
+                }
             }
         }
+        .font(.subheadline)
         .foregroundStyle(.white)
         .background(Color.ferrex(.canvas))
     }
 
+    private func heading(_ words: String) -> some View {
+        Text(verbatim: words).font(.footnote).foregroundStyle(.ferrex(.muted)).accessibilityAddTraits(.isHeader)
+            .padding(EdgeInsets(top: 12, leading: 18, bottom: 0, trailing: 18))
+    }
+
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Source").font(.footnote).foregroundStyle(.ferrex(.muted)).accessibilityAddTraits(.isHeader)
             ForEach(sources, id: \.file) { source in
                 PlayerChoice(label: source.name, detail: source.line, selected: source.plays) { choose(source) }
             }
         }
-        .font(.subheadline)
-        .padding(EdgeInsets(top: 12, leading: 18, bottom: 6, trailing: 18))
+        .padding(.horizontal, 18)
     }
 }
 

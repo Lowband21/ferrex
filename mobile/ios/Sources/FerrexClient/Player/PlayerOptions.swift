@@ -180,6 +180,8 @@ struct PlayerChoice: View {
     var detail = ""
     let selected: Bool
     let action: () -> Void
+    /// Above and below a choice, so that its details stay closer to its own name than to the next one, however large the text is.
+    @ScaledMetric(relativeTo: .caption) private var gap: CGFloat = 2.5
 
     var body: some View {
         Button(action: action) {
@@ -191,7 +193,7 @@ struct PlayerChoice: View {
                 Spacer()
                 if selected { Image(systemName: "checkmark").foregroundStyle(.ferrex(.accent)) }
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .padding(.vertical, gap).frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
