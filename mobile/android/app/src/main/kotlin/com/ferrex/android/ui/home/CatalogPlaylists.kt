@@ -28,7 +28,7 @@ internal fun PlaylistButton(libraries: PersonalLibraries) {
 }
 
 @Composable
-private fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
+internal fun PlaylistEditor(libraries: PersonalLibraries, close: () -> Unit) {
     val browser = libraries.browser
     val screen = libraries.screen
     val visit = screen.visit

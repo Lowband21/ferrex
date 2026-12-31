@@ -98,7 +98,7 @@ internal fun libraryChoices(indexed: List<LibraryInfo>, screen: CatalogScreen?):
 /** Open the first regular library for accounts without indexed video. Never
  * open a private folder or override a title selected in Home or Search. */
 @Composable
-internal fun OpenRegularLibrary(choices: PersonalLibraries?, noIndexedLibraries: Boolean) {
+internal fun OpenRegularLibrary(choices: PersonalLibraries?, noIndexedLibraries: Boolean, albumsFirst: Boolean = false) {
     val current = choices?.screen ?: return
     val first = current.firstRegularLibrary
     var attempted by remember(choices.browser) { mutableStateOf(current.selected != null) }
@@ -106,7 +106,7 @@ internal fun OpenRegularLibrary(choices: PersonalLibraries?, noIndexedLibraries:
         if (first != null && noIndexedLibraries && !attempted &&
             choices.browser.state.value.firstRegularLibrary == first) {
             attempted = true
-            choices.select(first)
+            choices.select(first, albumsFirst)
         }
     }
 }
@@ -141,7 +141,7 @@ internal class PersonalLibraries(
         scope.launch { browser.addToQueue(visit) { rows -> output.insert(playing, rows, next) } }
     }
     fun reveal(title: CatalogTitle, play: Boolean = false) { scope.launch { browser.reveal(title, play) } }
-    fun select(folder: CatalogFolder) { scope.launch { browser.select(folder) } }
+    fun select(folder: CatalogFolder, albumsFirst: Boolean = false) { scope.launch { browser.select(folder, albumsFirst) } }
     fun open(visit: CatalogVisit, title: CatalogTitle, play: Boolean = false) {
         scope.launch { browser.show(visit, title, play) }
     }

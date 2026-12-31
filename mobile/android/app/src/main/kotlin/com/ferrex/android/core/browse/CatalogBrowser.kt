@@ -313,9 +313,10 @@ internal class CatalogBrowser(
         mutable.value = CatalogScreen(nav.reset(), old.controls, old.libraries)
     }
 
-    suspend fun select(folder: CatalogFolder) {
+    suspend fun select(folder: CatalogFolder, albumsFirst: Boolean = false) {
         if (!network.current() || closed || (folder !in state.value.browseLibraries && folder != state.value.animeProfile(folder.id)) || state.value.playback != null) return
         deselect()
+        if (albumsFirst && folder.family == "music") mutable.value = state.value.copy(shelf = "albums")
         act(nav.visit(), CatalogCommand.Go(CatalogRoute.Titles(folder.id)))
     }
 
