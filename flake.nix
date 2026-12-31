@@ -691,11 +691,14 @@
           });
           vulkanTestCommonArgs = vulkanTestArgs // {
             cargoArtifacts = vulkanTestArtifacts;
-            # Test-only include_str! and include_bytes! inputs stay out of
-            # the binary and the renderer-independent check.
+            # Compile-time and runtime fixtures stay out of the player
+            # binary and the renderer-independent check.
             postPatch = ''
               ${nixpkgs.lib.concatMapStringsSep "\n" (file:
                 "install -Dm644 ${./. + "/${file}"} ${file}") [
+                "design/assets/curated-cinema-001/annihilation/poster.jpg"
+                "design/assets/curated-cinema-001/arrival/poster.jpg"
+                "design/assets/curated-cinema-001/blade-runner-2049/poster.jpg"
                 "design/assets/curated-cinema-001/stalker/poster.jpg"
                 "crates/ferrex-api-types/fixtures/broadcast/series.json"
                 "crates/ferrex-client-core/fixtures/catalog_directory/permitted.json"
@@ -705,6 +708,7 @@
                 "crates/ferrex-server/tests/fixtures/channels/personal-needs-attention.json"
                 "fixtures/remote/server-v1.json"
               ]}
+              install -Dm644 -t fixtures/presentation/play-intent ${./fixtures/presentation/play-intent}/*.json
             '';
           };
           ferrexPlayerVulkanTests = craneLibPlayer.cargoTest (vulkanTestCommonArgs // {
