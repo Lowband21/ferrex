@@ -6,6 +6,8 @@ mod watch;
 pub use covers::*;
 pub use watch::WatchChange;
 mod exchange;
+mod orders;
+pub use orders::RecoveredOrder;
 mod subtitles;
 pub use subtitles::CatalogTextFile;
 pub mod story;

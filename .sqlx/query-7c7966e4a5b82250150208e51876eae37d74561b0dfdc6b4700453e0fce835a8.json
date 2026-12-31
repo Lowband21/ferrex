@@ -1,0 +1,72 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,revision,target,cursor_state,total,cursor_index,\n                      snapshot->'source' AS \"source!\",\n                      coalesce(protected_until>now(),false) AS \"active!\",\n                      (extract(epoch FROM updated_at)*1000)::bigint AS \"updated!\"\n                 FROM ferrex.working_orders\n                WHERE account_id=$1 AND libraries <@ $2::uuid[] AND show_recent\n                  AND NOT (cursor_index=total-1 AND coalesce((cursor_state->>'finished')::bool,false))\n                ORDER BY updated_at DESC,id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "target",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "cursor_state",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "total",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "cursor_index",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "source!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "active!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "updated!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "7c7966e4a5b82250150208e51876eae37d74561b0dfdc6b4700453e0fce835a8"
+}

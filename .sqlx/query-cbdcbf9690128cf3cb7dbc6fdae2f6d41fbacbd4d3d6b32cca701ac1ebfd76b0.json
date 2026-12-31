@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.working_order_pages\n                WHERE account_id=$1 AND id=$2 AND page >= $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cbdcbf9690128cf3cb7dbc6fdae2f6d41fbacbd4d3d6b32cca701ac1ebfd76b0"
+}

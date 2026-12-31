@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT library_id AS \"library!\",library_type AS \"family!\"\n                 FROM ferrex.catalog_directory WHERE enabled AND library_id=ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "family!",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "84381e77b3a230c3b69e63a528445bbd20dbf67961472305e86dc1b60f9fdcb9"
+}

@@ -234,9 +234,22 @@ impl CatalogImage {
         title: &CatalogTitle,
         card: &CatalogCard,
     ) -> Option<Self> {
+        if title.kind != "tv.episode" {
+            return None;
+        }
+        Self::video_still(title, card)
+    }
+
+    /// A music recording may use the same signed thumbnail slot as an
+    /// episode only when its recording card identifies a video.
+    pub fn video_still(
+        title: &CatalogTitle,
+        card: &CatalogCard,
+    ) -> Option<Self> {
         let info = card.still.as_ref()?;
         if !title.available
-            || title.kind != "tv.episode"
+            || !(title.kind == "tv.episode"
+                || title.kind == "music.recording" && card.video)
             || info.slot != ArtSlot::Thumbnail
             || info.width == 0
             || info.height == 0

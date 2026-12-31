@@ -419,6 +419,7 @@ impl CatalogLineup {
         if !self.rows.is_empty() {
             return Err(Refusal::Invalid);
         }
+        let collection = id(&list.id)?;
         self.publication = if let Some(access) = list
             .access
             .as_ref()
@@ -431,7 +432,26 @@ impl CatalogLineup {
         } else {
             None
         };
+        self.source = Some(OrderSource {
+            collection: Some(collection),
+            revision: Some(list.revision),
+            record_history: self.publication.is_none_or(|p| p.record_listens),
+            station: self.publication.map(|p| p.station),
+        });
         Ok(())
+    }
+
+    /// Pin the source separately from its publication policy. Queues from a
+    /// previous player can have a station without the new revision metadata.
+    pub fn order_source(&self) -> Option<OrderSource> {
+        self.source.or_else(|| {
+            self.publication.map(|p| OrderSource {
+                collection: None,
+                revision: None,
+                record_history: p.record_listens,
+                station: Some(p.station),
+            })
+        })
     }
 
     /// Captured by a preload so a newer queue cannot change its policy.

@@ -314,20 +314,38 @@ impl Repository {
     ) -> Result<bool> {
         bounded(async {
             let mut tx = self.authoring_tx().await?;
-            let corpus = channel_source::corpus_on(&mut tx, account).await?;
-            let head = match header(&mut tx, &corpus, id).await {
-                Err(MediaError::NotFound(_)) => {
-                    playlist(&mut tx, &corpus, features, id, false).await?.0
-                }
-                result => result?,
-            };
-            if expected_revision.is_some_and(|v| v != head.revision) {
-                return Err(conflict("collection_order_changed"));
-            }
+            let result = Self::ordered_record_history_on(
+                &mut tx,
+                account,
+                id,
+                expected_revision,
+                features,
+            )
+            .await?;
             tx.commit().await?;
-            Ok(head.access.is_none_or(|a| a.record_listens))
+            Ok(result)
         })
         .await
+    }
+
+    pub(crate) async fn ordered_record_history_on(
+        tx: &mut PgConnection,
+        account: Uuid,
+        id: CollectionId,
+        expected_revision: Option<u64>,
+        features: CatalogFeatures,
+    ) -> Result<bool> {
+        let corpus = channel_source::corpus_on(tx, account).await?;
+        let head = match header(tx, &corpus, id).await {
+            Err(MediaError::NotFound(_)) => {
+                playlist(tx, &corpus, features, id, false).await?.0
+            }
+            result => result?,
+        };
+        if expected_revision.is_some_and(|v| v != head.revision) {
+            return Err(conflict("collection_order_changed"));
+        }
+        Ok(head.access.is_none_or(|a| a.record_listens))
     }
 
     pub async fn ordered_page(
@@ -339,66 +357,78 @@ impl Repository {
     ) -> Result<OrderedCollectionPage> {
         bounded(async {
             let mut tx = self.authoring_tx().await?;
-            let corpus = channel_source::corpus_on(&mut tx, account).await?;
-            let (head, mut entries) =
-                self.source_on(&mut tx, &corpus, features, id).await?;
-            // Only the owner may see an inaccessible slot. Shared orders
-            // filter first, so counts and offsets cannot disclose private rows.
-            let all = !head.owner;
-            let targets = entries
-                .iter()
-                .skip(if all { 0 } else { offset })
-                .take(if all { entries.len() } else { ORDERED_PAGE })
-                .filter_map(|v| v.target)
-                .collect();
-            let labels = resolve(&mut tx, &corpus, features, targets).await?;
-            if all {
-                entries.retain(|v| {
-                    v.target.is_some_and(|t| labels.contains_key(&t))
-                });
-            }
-            let total = entries.len();
-            let requires_ordered = entries.iter().any(|entry| !entry.native);
-            if offset > total || total > ORDERED_COLLECTION_LIMIT {
-                return Err(conflict("collection_page_changed"));
-            }
-            let observation = observation(&corpus, id, &head, &entries)?;
-            let entries = entries
-                .into_iter()
-                .skip(offset)
-                .take(ORDERED_PAGE)
-                .map(|row| {
-                    let label = row.target.and_then(|t| labels.get(&t));
-                    OrderedCollectionEntry {
-                        id: row.id,
-                        catalog_kind: label
-                            .and_then(|v| v.catalog_kind.clone()),
-                        target: row.target.filter(|_| label.is_some()),
-                        title: label.map_or_else(
-                            || "Unavailable".into(),
-                            |v| v.title.clone(),
-                        ),
-                        available: label.is_some_and(|v| v.available),
-                    }
-                })
-                .collect();
+            let result = self
+                .ordered_page_on(&mut tx, account, id, offset, features)
+                .await?;
             tx.commit().await?;
-            Ok(OrderedCollectionPage {
-                requires_ordered,
-                access: head.access,
-                collection_id: id,
-                revision: head.revision,
-                title: head.title,
-                editable: head.owner && !head.generated,
-                duplicate_policy: head.policy,
-                entries,
-                next: (offset + ORDERED_PAGE < total)
-                    .then_some(offset + ORDERED_PAGE),
-                total,
-                observation,
-            })
+            Ok(result)
         })
         .await
+    }
+
+    pub(crate) async fn ordered_page_on(
+        &self,
+        tx: &mut PgConnection,
+        account: Uuid,
+        id: CollectionId,
+        offset: usize,
+        features: CatalogFeatures,
+    ) -> Result<OrderedCollectionPage> {
+        let corpus = channel_source::corpus_on(tx, account).await?;
+        let (head, mut entries) =
+            self.source_on(tx, &corpus, features, id).await?;
+        // Only the owner may see an inaccessible slot. Shared orders
+        // filter first, so counts and offsets cannot disclose private rows.
+        let all = !head.owner;
+        let targets = entries
+            .iter()
+            .skip(if all { 0 } else { offset })
+            .take(if all { entries.len() } else { ORDERED_PAGE })
+            .filter_map(|v| v.target)
+            .collect();
+        let labels = resolve(tx, &corpus, features, targets).await?;
+        if all {
+            entries
+                .retain(|v| v.target.is_some_and(|t| labels.contains_key(&t)));
+        }
+        let total = entries.len();
+        let requires_ordered = entries.iter().any(|entry| !entry.native);
+        if offset > total || total > ORDERED_COLLECTION_LIMIT {
+            return Err(conflict("collection_page_changed"));
+        }
+        let observation = observation(&corpus, id, &head, &entries)?;
+        let entries = entries
+            .into_iter()
+            .skip(offset)
+            .take(ORDERED_PAGE)
+            .map(|row| {
+                let label = row.target.and_then(|t| labels.get(&t));
+                OrderedCollectionEntry {
+                    id: row.id,
+                    catalog_kind: label.and_then(|v| v.catalog_kind.clone()),
+                    target: row.target.filter(|_| label.is_some()),
+                    title: label.map_or_else(
+                        || "Unavailable".into(),
+                        |v| v.title.clone(),
+                    ),
+                    available: label.is_some_and(|v| v.available),
+                }
+            })
+            .collect();
+        Ok(OrderedCollectionPage {
+            requires_ordered,
+            access: head.access,
+            collection_id: id,
+            revision: head.revision,
+            title: head.title,
+            editable: head.owner && !head.generated,
+            duplicate_policy: head.policy,
+            entries,
+            next: (offset + ORDERED_PAGE < total)
+                .then_some(offset + ORDERED_PAGE),
+            total,
+            observation,
+        })
     }
 
     pub(crate) async fn require_unique_members(

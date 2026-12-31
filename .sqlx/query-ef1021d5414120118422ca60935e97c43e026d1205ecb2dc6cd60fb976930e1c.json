@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.working_orders\n                        WHERE account_id=$1 AND id=$2 AND revision=$3\n                          AND (writer=$4 OR protected_until IS NULL OR protected_until<=now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ef1021d5414120118422ca60935e97c43e026d1205ecb2dc6cd60fb976930e1c"
+}

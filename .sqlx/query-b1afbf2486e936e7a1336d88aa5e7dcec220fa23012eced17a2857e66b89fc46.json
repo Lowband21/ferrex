@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.working_orders AS q\n               (account_id,id,revision,change_id,writer,libraries,snapshot,cursor_state,\n                target,cursor_index,total,show_recent,protected_until)\n               SELECT $1,$2,1,$3,$4,$5,$6,$7,$8,$9,$10,$11,\n                      CASE WHEN $12 THEN now()+interval '3 minutes' END\n                WHERE $13::bigint=0 OR EXISTS (\n                   SELECT FROM ferrex.working_orders WHERE account_id=$1 AND id=$2\n                )\n               ON CONFLICT (account_id,id) DO UPDATE SET\n                  revision=q.revision+1,change_id=excluded.change_id,writer=excluded.writer,\n                  libraries=excluded.libraries,snapshot=excluded.snapshot,\n                  cursor_state=excluded.cursor_state,target=excluded.target,\n                  cursor_index=excluded.cursor_index,total=excluded.total,\n                  show_recent=excluded.show_recent,protected_until=excluded.protected_until,\n                  updated_at=clock_timestamp()\n               WHERE q.revision=$13 AND q.change_id<>excluded.change_id\n                 AND (q.writer=excluded.writer OR q.protected_until IS NULL OR q.protected_until<=now())\n                 AND q.snapshot->'source'=excluded.snapshot->'source'\n               RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Int4",
+        "Int4",
+        "Bool",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b1afbf2486e936e7a1336d88aa5e7dcec220fa23012eced17a2857e66b89fc46"
+}

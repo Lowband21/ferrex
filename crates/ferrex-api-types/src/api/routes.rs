@@ -39,6 +39,7 @@ pub mod v1 {
         pub const MUSIC_COVERS: &str = v1_path!("/catalog/music-covers");
         pub const DISCOVERY: &str = v1_path!("/catalog/discovery");
         pub const PLAY_QUEUE: &str = v1_path!("/catalog/play-queue");
+        pub const WORKING_ORDER: &str = v1_path!("/catalog/working-order");
         pub const PLAYLISTS: &str = v1_path!("/catalog/playlists");
         pub const PERSONAL_OPEN: &str = v1_path!("/catalog/playlists/personal");
         pub const PLAYLIST_OPEN: &str = v1_path!("/catalog/playlists/open");

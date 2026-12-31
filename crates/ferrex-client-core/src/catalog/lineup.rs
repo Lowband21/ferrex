@@ -95,6 +95,7 @@ enum Sleep {
 #[derive(Clone, Default)]
 pub struct CatalogLineup {
     pub(super) publication: Option<super::PersonalPlaylist>,
+    pub(super) source: Option<ferrex_api_types::api::types::catalog::OrderSource>,
     pub(super) rows: Vec<CatalogSlot>,
     pub(super) index: usize,
     pub(super) serial: u64,
@@ -112,6 +113,11 @@ pub struct CatalogLineup {
 impl CatalogLineup {
     /// Upper bound for one in-memory queue. Load larger shelves in windows.
     pub const LIMIT: usize = 32_768;
+
+    /// Occurrence numbers in pre-shuffle order, for restoring an exact queue.
+    pub fn initial_order(&self) -> Vec<u64> {
+        self.original.clone().unwrap_or_default()
+    }
 
     /// The currently selected occurrence, even for two copies in succession.
     pub fn current(&self) -> Option<&CatalogSlot> {

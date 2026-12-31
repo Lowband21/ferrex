@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.working_order_pages AS p (account_id,id,page,body)\n               SELECT $1, $2, (n-1)::integer, body\n                 FROM jsonb_array_elements($3) WITH ORDINALITY AS input(body,n)\n               ON CONFLICT (account_id,id,page)\n               DO UPDATE SET body=excluded.body WHERE p.body<>excluded.body",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "665b00935194b969d0e0c44f5c734bcb226ca550daf2fcddad2680910ed21018"
+}

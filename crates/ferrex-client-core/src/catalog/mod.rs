@@ -327,16 +327,28 @@ impl CatalogSession {
         &self,
         query: Option<&str>,
     ) -> Result<CatalogCall, Refusal> {
+        self.discovery_for(query, true)
+    }
+
+    /// Default visual Home. Music appears only through explicit placements,
+    /// so no recording metadata or artwork enters this read.
+    pub fn video_home(&self) -> Result<CatalogCall, Refusal> {
+        self.discovery_for(None, false)
+    }
+
+    fn discovery_for(
+        &self,
+        query: Option<&str>,
+        music: bool,
+    ) -> Result<CatalogCall, Refusal> {
         let families = self
             .libraries
             .iter()
             .filter(|l| {
                 l.enabled
                     && !l.private
-                    && matches!(
-                        l.family,
-                        LibraryFamily::Music | LibraryFamily::MixedVideo
-                    )
+                    && (l.family == LibraryFamily::MixedVideo
+                        || (music && l.family == LibraryFamily::Music))
             })
             .map(|l| (l.id, l.family))
             .collect::<Vec<_>>();

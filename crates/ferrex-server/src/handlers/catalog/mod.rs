@@ -79,6 +79,10 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(route::VIEWER, post(edit_viewer))
         .route(route::VIDEO_WATCH, post(video_watch))
         .route(
+            route::WORKING_ORDER,
+            post(working_order).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .route(
             route::PLAY_QUEUE,
             post(play_queue).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
@@ -115,7 +119,10 @@ async fn protocol(
     next: Next,
 ) -> Response {
     let mut versions = request.headers().get_all(VERSION_HEADER).iter();
-    let mut response = if !catalog_features(state.config()).any()
+    // Ordinary movie and episode queues also exist on servers without any
+    // catalog previews. The repository still checks every referenced family.
+    let preview = request.uri().path() != route::WORKING_ORDER;
+    let mut response = if (preview && !catalog_features(state.config()).any())
         || demo_mode::is_demo_mode(&state)
     {
         StatusCode::NOT_FOUND.into_response()
@@ -502,6 +509,25 @@ async fn discovery(
 #[derive(serde::Deserialize)]
 struct PlaylistClient {
     listening: Option<u8>,
+}
+
+async fn working_order(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Json(request): Json<OrderRequest>,
+) -> Result<Response, StatusCode> {
+    if session != SessionScope::Full {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if request.expected != scope(&corpus) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let reply = repository(&state)
+        .working_order(&corpus, request.action)
+        .await
+        .map_err(status)?;
+    success(&corpus, reply, MAX_PAGE_BYTES)
 }
 
 async fn play_queue(

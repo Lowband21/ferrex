@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH idle AS (\n                  SELECT id, updated_at, show_recent,\n                         count(*) FILTER (WHERE show_recent) OVER\n                           (ORDER BY updated_at DESC,id) AS rank\n                    FROM ferrex.working_orders\n                   WHERE account_id=$1 AND (protected_until IS NULL OR protected_until<=now())\n               )\n               DELETE FROM ferrex.working_orders o USING idle i\n                WHERE o.account_id=$1 AND o.id=i.id\n                  AND (i.updated_at < now() - make_interval(days => $2)\n                       OR (i.rank>$3 AND i.show_recent)\n                       OR (NOT i.show_recent AND i.updated_at < now() - interval '5 minutes'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e7de30b4033300ef93dc74bf5ec6ea81454ef70bf949040d396fbe68e37c8a13"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n                    SELECT FROM ferrex.catalog_playlists p\n                    CROSS JOIN LATERAL ferrex.readable_playlists($1,p.library_id) v\n                     WHERE p.station=$2 AND p.library_id=ANY($3::uuid[])\n                       AND v.station=p.station AND v.owner_id IS NOT NULL\n                       AND v.record_listens=$4 AND ($5::uuid IS NULL OR v.id=$5)\n                ) AS \"visible!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "visible!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "17454e586a7dcdbda18d17312ca33a38012ea512c133ccab2a756db8e106e1de"
+}

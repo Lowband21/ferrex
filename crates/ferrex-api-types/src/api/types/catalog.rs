@@ -41,6 +41,8 @@ mod discovery;
 pub use discovery::*;
 mod queues;
 pub use queues::*;
+mod working_order;
+pub use working_order::*;
 mod scrobble;
 pub use scrobble::*;
 mod exchange;

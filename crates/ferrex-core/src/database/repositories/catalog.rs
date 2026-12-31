@@ -52,6 +52,7 @@ pub use music_index::{MusicImport, MusicIndexQuery, MusicRow};
 mod playlists;
 pub use playlists::group::{PlaylistChange, PlaylistProgramme, PlaylistSeat};
 mod queues;
+mod working_order;
 mod resources;
 mod soundtracks;
 pub use resources::{CueWindow, Resource};
