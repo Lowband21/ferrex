@@ -323,9 +323,11 @@ internal fun TvHomeScreen(
     val browseTab = selectedTab
     val activeBrowseLibrary = if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val gridVisible = childScreen is TvHomeChild.Grid && !playerVisible && collectionState.inspection == null
-    val discovering = (childScreen == null || childScreen == TvHomeChild.Search) &&
+    // The remote party binding needs the directory on Home, even when
+    // nobody is searching. It does not contribute a row or claim focus.
+    val directoryVisible = (childScreen == null || childScreen == TvHomeChild.Search) &&
         !playerVisible && collectionState.inspection == null
-    val catalogs = if ((gridVisible || discovering || childScreen == TvHomeChild.Collections) && state.online) com.ferrex.android.ui.home.rememberPersonalLibraries(
+    val catalogs = if ((gridVisible || directoryVisible || childScreen == TvHomeChild.Collections) && state.online) com.ferrex.android.ui.home.rememberPersonalLibraries(
         indexBinding, libraryIndexTransport, collectionSaveController,
     ) { com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope) } else null
 
@@ -1442,14 +1444,15 @@ internal fun TvHomeScreen(
             }
         }
     }
-    val suggestions = if (discovering && !modalVisible) com.ferrex.android.ui.home.rememberCatalogSuggestions(
-        catalogs, searchQuery.takeIf { childScreen == TvHomeChild.Search }) { title ->
-        if (admittedCollectionAuthority() != null) {
-            selectRoot("browse")
-            catalogs?.reveal(title)
+    val searchVisible = childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible
+    val suggestions = if (searchVisible && directoryVisible) {
+        com.ferrex.android.ui.home.rememberCatalogSuggestions(catalogs, searchQuery) { title ->
+            if (admittedCollectionAuthority() != null) {
+                selectRoot("browse")
+                catalogs?.reveal(title)
+            }
         }
     } else null
-    val searchVisible = childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible
     val openSearchResult: (com.ferrex.android.core.search.SearchDetailTarget) -> Unit = { target ->
         if(childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible &&
             com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope))
@@ -1566,7 +1569,6 @@ internal fun TvHomeScreen(
                 channelRows = homeChannelRows,
                 scrollState = scroll,
                 railStates = rails,
-                suggestions = suggestions.takeIf { childScreen == null },
                 homeHeaderKeys = tvHomeHeaderKeys(channelFeature != null, watchParty != null),
                 onFocusHeader = focusHeader,
                 onRetryLibraries = { syncSelectedLibrary(selectedTab) },

@@ -133,7 +133,6 @@ internal fun TvHomeContent(
     onFocusHeader: (() -> Boolean)? = null,
     channelRows: Map<String, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding> = emptyMap(),
     homeHeaderKeys: List<String> = emptyList(),
-    suggestions: com.ferrex.android.ui.home.CatalogSuggestions? = null,
     /** Shelves per Home window: the TV's rows-on-Home choice. */
     rows: Int = TvRowDensity.DefaultRows,
 ) {
@@ -178,12 +177,10 @@ internal fun TvHomeContent(
     TvFullScreenSurface(paintBackground = !sharedBackground, contentPadding = contentPadding,
         allowCompactFocusOverflow = sharedBackground) {
         val sections = buildList {
-            if (suggestions != null) add("catalog-suggestions")
             if (statusVisible) add("home-service-status")
             addAll(renderedHome.rows.map { it.surfaceKey })
         }
         val admittedShelves = buildSet {
-            if (suggestions != null) add("catalog-suggestions")
             if (statusVisible) add("home-service-status")
             renderedHome.rows.forEach { row ->
                 // Only rows with a focus target: a row's header takes no focus, so a row with no cards is passive.
@@ -197,11 +194,6 @@ internal fun TvHomeContent(
         val focusedSection = last?.takeIf { it in sections }
         TvHomeViewport(sections, focusedSection, sections.firstOrNull { it in admittedShelves },
             scrollState, focusAllowed, onFocusHeader, rows) { shelfLayout ->
-            if (suggestions != null) TvHomeViewportSection("catalog-suggestions", shelfLayout, pitchAligned = false) {
-                com.ferrex.android.ui.home.SuggestedMedia(suggestions) { item ->
-                    focusRestorer.record("catalog-suggestions", item)
-                }
-            }
             if (statusVisible) TvHomeViewportSection("home-service-status", shelfLayout, pitchAligned = false) {
                 TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
                     modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
