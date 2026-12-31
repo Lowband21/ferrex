@@ -2,7 +2,8 @@
 //!
 //! The server's environment holds its database password, token keys and API
 //! keys. A child gets only what a graphics driver or the font lookup reads,
-//! it may only open local files and its own pipes, and it has no network.
+//! it may only open local files and its own pipes, and it has no network. A
+//! film that somebody else has reaches it over one port of this machine.
 
 use std::{
     collections::HashSet,
@@ -95,24 +96,41 @@ impl Tools {
     }
 
     pub fn ffmpeg(&self) -> Command {
-        self.command(&self.ffmpeg)
+        self.command(&self.ffmpeg, None)
     }
 
     pub fn ffprobe(&self) -> Command {
-        self.command(&self.ffprobe)
+        self.command(&self.ffprobe, None)
     }
 
-    /// A command with a cleared environment, no input and no network. The
-    /// child is killed when its handle is dropped.
-    fn command(&self, program: &Path) -> Command {
+    /// One that reaches this port of the machine, and nothing else.
+    pub(crate) fn ffmpeg_reading(&self, port: Option<u16>) -> Command {
+        self.command(&self.ffmpeg, port)
+    }
+
+    pub(crate) fn ffprobe_reading(&self, port: Option<u16>) -> Command {
+        self.command(&self.ffprobe, port)
+    }
+
+    /// A command with a cleared environment, no input, and no network but for
+    /// a `port` of this machine. The child is killed when its handle is
+    /// dropped.
+    fn command(&self, program: &Path, port: Option<u16>) -> Command {
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = port;
         #[cfg(not(target_os = "macos"))]
         let mut command = Command::new(program);
         #[cfg(target_os = "macos")]
         let mut command = {
             let mut command = Command::new("/usr/bin/sandbox-exec");
-            command
-                .args(["-p", "(version 1)(allow default)(deny network*)"])
-                .arg(program);
+            let mut rules =
+                String::from("(version 1)(allow default)(deny network*)");
+            if let Some(port) = port {
+                rules.push_str(&format!(
+                    "(allow network-outbound (remote tcp \"localhost:{port}\"))"
+                ));
+            }
+            command.args(["-p", &rules]).arg(program);
             command
         };
         command
@@ -131,7 +149,7 @@ impl Tools {
         // SAFETY: the closure runs between fork and exec and only makes
         // async-signal-safe system calls. Their failure changes nothing.
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
                 // The server itself and its database come first.
                 libc::setpriority(libc::PRIO_PROCESS, 0, 5);
                 // It crashes when a device cannot read a film at all, which a
@@ -142,7 +160,7 @@ impl Tools {
                 };
                 libc::setrlimit(libc::RLIMIT_CORE, &none);
                 #[cfg(target_os = "linux")]
-                leave_network();
+                leave_network(port);
                 Ok(())
             });
         }
@@ -255,11 +273,12 @@ impl Tools {
 }
 
 /// Takes the network away from this process and all it starts, for good. A
-/// file that was made to trick FFmpeg then reaches no other machine.
+/// file that was made to trick FFmpeg then reaches no other machine. Only a
+/// `port` stays, for a film that comes from this server itself.
 ///
 /// Where a kernel refuses, FFmpeg's own list of protocols still holds.
 #[cfg(target_os = "linux")]
-fn leave_network() {
+fn leave_network(port: Option<u16>) {
     #[cfg(target_arch = "x86_64")]
     const ARCHITECTURE: u32 = 0xc000_003e;
     #[cfg(target_arch = "aarch64")]
@@ -272,23 +291,39 @@ fn leave_network() {
         const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
         const IS: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
         const FROM: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
+        const ONLY: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
         const ANSWER: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
         let refusal = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
+        let words = offset_of!(seccomp_data, args) as u32;
+        // There is no family with the other number.
+        let internet = match port {
+            Some(_) => libc::AF_INET as u32,
+            None => u32::MAX,
+        };
         // The last two numbers of a jump are how many lines to skip when the
         // comparison holds and when it does not.
         let mut filter = [
             BPF_STMT(LOAD, offset_of!(seccomp_data, arch) as u32),
-            BPF_JUMP(IS, ARCHITECTURE, 0, 7),
+            BPF_JUMP(IS, ARCHITECTURE, 0, 14),
             BPF_STMT(LOAD, offset_of!(seccomp_data, nr) as u32),
             // Another set of numbers for the same calls.
-            BPF_JUMP(FROM, 0x4000_0000, 5, 0),
+            BPF_JUMP(FROM, 0x4000_0000, 12, 0),
             // Could open a socket without the call for it.
-            BPF_JUMP(IS, libc::SYS_io_uring_setup as u32, 4, 0),
-            BPF_JUMP(IS, libc::SYS_socket as u32, 0, 4),
-            BPF_STMT(LOAD, offset_of!(seccomp_data, args) as u32),
+            BPF_JUMP(IS, libc::SYS_io_uring_setup as u32, 11, 0),
+            BPF_JUMP(IS, libc::SYS_socket as u32, 0, 11),
+            BPF_STMT(LOAD, words),
             // What stays inside the machine.
-            BPF_JUMP(IS, libc::AF_UNIX as u32, 2, 0),
-            BPF_JUMP(IS, libc::AF_NETLINK as u32, 1, 0),
+            BPF_JUMP(IS, libc::AF_UNIX as u32, 9, 0),
+            BPF_JUMP(IS, libc::AF_NETLINK as u32, 8, 0),
+            BPF_JUMP(IS, internet, 0, 6),
+            // Not for names, which would tell another machine something.
+            BPF_STMT(LOAD, words + size_of::<u64>() as u32),
+            BPF_STMT(ONLY, 0xf),
+            BPF_JUMP(IS, libc::SOCK_STREAM as u32, 0, 3),
+            // Plain TCP. Others can reach ports that nobody watches.
+            BPF_STMT(LOAD, words + 2 * size_of::<u64>() as u32),
+            BPF_JUMP(IS, 0, 2, 0),
+            BPF_JUMP(IS, libc::IPPROTO_TCP as u32, 1, 0),
             BPF_STMT(ANSWER, refusal),
             BPF_STMT(ANSWER, libc::SECCOMP_RET_ALLOW),
         ];
@@ -297,11 +332,63 @@ fn leave_network() {
             filter: filter.as_mut_ptr(),
         };
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        if let Some(port) = port {
+            keep_to_port(port);
+        }
         libc::prctl(
             libc::PR_SET_SECCOMP,
             libc::SECCOMP_MODE_FILTER,
             &raw const program,
         );
+    }
+}
+
+/// Lets this process and all it starts connect to one port only. Kernels
+/// before 6.7 cannot say that, and leave it at what [`leave_network`] says.
+///
+/// # Safety
+///
+/// Only makes system calls that read numbers of its own, so it can run
+/// between fork and exec.
+#[cfg(target_os = "linux")]
+unsafe fn keep_to_port(port: u16) {
+    const BIND: u64 = 1 << 0;
+    const CONNECT: u64 = 1 << 1;
+    const TO_PORT: libc::c_int = 2;
+    #[repr(C)]
+    struct Handled {
+        files: u64,
+        network: u64,
+    }
+    #[repr(C)]
+    struct Allowed {
+        what: u64,
+        port: u64,
+    }
+    let handled = Handled {
+        files: 0,
+        network: BIND | CONNECT,
+    };
+    let allowed = Allowed {
+        what: CONNECT,
+        port: port.into(),
+    };
+    // SAFETY: each call gets what the kernel's manual says it reads.
+    unsafe {
+        let rules = libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            &raw const handled,
+            size_of::<Handled>(),
+            0,
+        ) as libc::c_int;
+        if rules < 0 {
+            return;
+        }
+        let call = libc::SYS_landlock_add_rule;
+        if libc::syscall(call, rules, TO_PORT, &raw const allowed, 0) == 0 {
+            libc::syscall(libc::SYS_landlock_restrict_self, rules, 0);
+        }
+        libc::close(rules);
     }
 }
 
@@ -542,6 +629,56 @@ mod tests {
             assert!(release(version).unwrap() >= OLDEST, "{version}");
         }
         assert_eq!(release("N-118000-gdeadbeef12"), None);
+    }
+
+    /// Whether this kernel can keep a process to one port.
+    #[cfg(target_os = "linux")]
+    fn knows_ports() -> bool {
+        const VERSION: libc::c_uint = 1;
+        let nothing = std::ptr::null::<libc::c_void>();
+        let call = libc::SYS_landlock_create_ruleset;
+        // SAFETY: asks for a number and gives nothing to read.
+        unsafe { libc::syscall(call, nothing, 0_usize, VERSION) >= 4 }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn ffmpeg_reaches_the_port_it_reads_from_and_no_other() {
+        use std::net::{TcpListener, UdpSocket};
+        let [own, other] = [(); 2].map(|()| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let nobody = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = own.local_addr().unwrap().port();
+        let tools = Tools::new("ffmpeg", "ffprobe");
+        let ask = async |address: String| {
+            let mut command = tools.ffmpeg_reading(Some(port));
+            // Whoever answers says nothing, so it gives up soon.
+            command.args(["-v", "error", "-rw_timeout", "500000", "-i"]);
+            command.arg(address);
+            Tools::messages(command, Duration::from_secs(20)).await
+        };
+        let refused = |said: &str| {
+            said.contains("Permission denied")
+                || said.contains("Operation not permitted")
+        };
+        let said = ask(format!("tcp://{}", own.local_addr().unwrap())).await;
+        assert!(!refused(&said), "{said}");
+        assert!(own.accept().is_ok(), "{said}");
+
+        let said = ask(format!("udp://{}", nobody.local_addr().unwrap())).await;
+        assert!(refused(&said), "{said}");
+        let said = ask("tcp://[::1]:9".into()).await;
+        assert!(refused(&said), "{said}");
+        #[cfg(target_os = "linux")]
+        if !knows_ports() {
+            return;
+        }
+        let said = ask(format!("tcp://{}", other.local_addr().unwrap())).await;
+        assert!(refused(&said), "{said}");
+        assert!(other.accept().is_err(), "{said}");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

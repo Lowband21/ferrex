@@ -2,6 +2,7 @@
 //! carries them, and few players show them.
 
 use super::{Beside, inside::Inside};
+use crate::input::Input;
 use ferrex_model::playback::{
     facts::{MediaFacts, Transfer},
     plan::SubtitleChoice,
@@ -69,7 +70,7 @@ fn usual_white(transfer: Transfer) -> f64 {
 impl Pictures {
     /// `files` are those that [`super::find`] found.
     pub fn open(
-        film: &Path,
+        film: &Input,
         facts: &MediaFacts,
         files: &[Beside],
         choice: &SubtitleChoice,
@@ -440,6 +441,7 @@ pub(crate) mod tests {
         assert!(made.unwrap().success());
         let choice = SubtitleChoice::Track(1);
         let film = place("film.mkv");
+        let film = film.into();
         let words = Pictures::open(&film, &facts(), &[], &choice).unwrap();
         assert_eq!((words.file(), words.stream), (None, 1));
         assert_eq!(words.screen, Some((1920, 1080)));
@@ -466,6 +468,7 @@ pub(crate) mod tests {
             fs::write(&film, "").unwrap();
             let files = super::super::find(&film);
             let choice = SubtitleChoice::File("film.sup".into());
+            let film = film.as_path().into();
             let words = Pictures::open(&film, &facts(), &files, &choice);
             let words = words.unwrap();
             assert_eq!(words.file(), Some(path.as_path()));

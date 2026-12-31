@@ -15,6 +15,7 @@ pub mod codec_string;
 mod editing;
 pub mod engine;
 pub mod hardware;
+pub mod input;
 pub mod inspect;
 pub mod keyframes;
 pub mod language;

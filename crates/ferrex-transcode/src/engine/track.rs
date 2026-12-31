@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     hardware::{Busy, Routes},
+    input::Input,
     keyframes::KeyframeIndex,
     subtitles::{Beside, Pictures},
     tools::{Features, complaint, read_tail},
@@ -23,7 +24,6 @@ use futures_util::{Stream, StreamExt, stream};
 use std::{
     collections::BTreeMap,
     io,
-    path::PathBuf,
     pin::pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -112,7 +112,7 @@ pub(super) struct VerifiedInput {
 #[derive(Debug)]
 pub(super) struct Film {
     pub handle: Option<VerifiedInput>,
-    pub path: PathBuf,
+    pub input: Input,
     pub facts: MediaFacts,
     /// Subtitles beside it.
     pub files: Vec<Beside>,
@@ -460,8 +460,8 @@ impl Track {
         let Err(TrackError::Stopped(_) | TrackError::Stalled) = &result else {
             return result;
         };
-        match tokio::fs::File::open(&self.setup.film.path).await {
-            Ok(_) => result,
+        match self.setup.film.input.check().await {
+            Ok(()) => result,
             Err(error) => Err(TrackError::Unreadable(Arc::new(error))),
         }
     }
@@ -501,7 +501,7 @@ impl Track {
             return self.begin_run(&mut state, next, wanted);
         }
         if stopped && let Work::EncodePicture { route, .. } = &self.work {
-            routes.failed(route, &film.path);
+            routes.failed(route, film.input.path());
         }
         state.end_run(&error);
         state.failure = Some(error);
@@ -542,7 +542,7 @@ impl Track {
         let job = Job {
             tools: setup.routes.tools(),
             features: &setup.features,
-            path: &setup.film.path,
+            film: &setup.film.input,
             container: &facts.container,
             start: facts.start,
             keyframes: setup.keyframes.as_ref(),
@@ -626,12 +626,13 @@ impl Track {
         let choice = target.burn.clone()?;
         let film = Arc::clone(&self.setup.film);
         let open = move || {
-            Pictures::open(&film.path, &film.facts, &film.files, &choice)
+            Pictures::open(&film.input, &film.facts, &film.files, &choice)
         };
         let found = spawn_blocking(open).await.map_err(io::Error::other);
         let found = found.and_then(|found| found);
         let found = found.inspect_err(|error| {
-            tracing::warn!(film = %self.setup.film.path.display(), %error,
+            let film = self.setup.film.input.path().display();
+            tracing::warn!(%film, %error,
                 "subtitles are not drawn");
         });
         found.ok().map(Arc::new)
@@ -923,7 +924,8 @@ impl Track {
         let waits = run.next <= *run.wanted.borrow() + 1;
         let Setup { features, film, .. } = &*self.setup;
         let better = run.busy.as_ref().is_some_and(|busy| {
-            busy.fell_behind(speed, features, &film.path, track, target)
+            let film = film.input.path();
+            busy.fell_behind(speed, features, film, track, target)
         });
         if waits && better {
             return Err(TrackError::TooSlow);

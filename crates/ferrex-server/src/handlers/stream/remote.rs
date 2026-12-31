@@ -21,23 +21,14 @@ use ferrex_core::{
     api::types::ApiResponse,
     database::{
         repositories::{
-            origins::{
-                REMOTE,
-                taken::{self, RemoteFile},
-            },
+            origins::taken::{self, RemoteFile},
             playbacks::Viewer,
         },
         repository_ports::media_files::PlaybackMediaSource,
     },
 };
 use ferrex_sources::{SourceError, provider::Part};
-use std::path::Path;
-use tracing::{error, warn};
-
-/// Whether an origin has the file. Its path is made up.
-pub(super) fn is_remote(path: &Path) -> bool {
-    path.to_str().is_some_and(|path| path.starts_with(REMOTE))
-}
+use tracing::error;
 
 /// The file of an origin that is behind `source`.
 pub(super) async fn find(
@@ -88,24 +79,6 @@ pub(super) fn trouble(name: &str, error: &GetError) -> Response {
     let no_store = header::HeaderValue::from_static("private, no-store");
     answer.headers_mut().insert(header::CACHE_CONTROL, no_store);
     answer
-}
-
-/// Looks whether a title can play now, before a player gets ready for it.
-pub(super) async fn ready(
-    state: &AppState,
-    file: &RemoteFile,
-) -> Result<(), GetError> {
-    let connection = state.origins().get(file.origin).await?;
-    // Asking takes a stream of the origin, so only the size is worth it, once.
-    if file.size.is_none() {
-        let holder = Holder::Shared(file.id);
-        let size = state.origins().size_of(file, holder).await?;
-        if size.is_none() {
-            warn!(file = %file.id, name = connection.name,
-                "a source does not say how large a file is");
-        }
-    }
-    Ok(())
 }
 
 /// Sends a part of the file, or all of it.

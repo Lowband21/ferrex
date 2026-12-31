@@ -5,6 +5,7 @@
 
 use crate::{
     keyframes::{KeyPoint, KeyframeIndex},
+    probe::MAX_TRACKS,
     read_at::{ReadAt, exact, up_to},
 };
 use std::io;
@@ -22,6 +23,12 @@ type Result<T> = std::result::Result<T, Mp4Error>;
 /// Four hours at 60 frames a second need about 10 MB for each track.
 const MOOV_LIMIT: u64 = 256 << 20;
 const MAX_SAMPLES: u64 = 20_000_000;
+/// Keyframes of a film, and lines of text in all its tracks together. Three
+/// hours in which every picture is a keyframe have fewer.
+const MAX_POINTS: usize = 1 << 20;
+const MAX_LINES: usize = 1 << 20;
+/// A track holds its tables in a box in a box in a box.
+const MAX_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mp4Track {
@@ -112,13 +119,16 @@ pub(crate) fn text_samples<R: ReadAt + ?Sized>(
 ) -> Result<Vec<(u32, Vec<Sample>)>> {
     let mut found = Vec::new();
     let mut index = 0;
+    let mut left = MAX_LINES;
     each_track(&moov(source)?, |tables, movie_scale| {
         let (kind, _) = describe(tables.description)?;
         if selected.is_none_or(|track| track == index)
             && TEXT_ENTRIES.contains(&&kind)
         {
-            let samples = samples(tables, movie_scale, selected.is_some())
-                .unwrap_or_default();
+            let complete = selected.is_some();
+            let samples = samples(tables, movie_scale, complete, left);
+            let samples = samples.unwrap_or_default();
+            left -= samples.len();
             found.push((index, samples));
         }
         index += 1;
@@ -139,13 +149,16 @@ fn each_track<T>(
     for child in boxes(moov) {
         match child? {
             (b"mvhd", body) => movie_scale = time_scale(body)?,
+            (b"trak", _) if tracks.len() >= MAX_TRACKS => {
+                return Err(Mp4Error::Damaged("too many tracks"));
+            }
             (b"trak", body) => tracks.push(body),
             _ => {}
         }
     }
     let tracks = tracks.into_iter().map(|track| {
         let mut tables = Tables::default();
-        collect(track, &mut tables)?;
+        collect(track, &mut tables, MAX_DEPTH)?;
         read(&tables, movie_scale)
     });
     tracks.collect()
@@ -262,11 +275,22 @@ struct Tables<'a> {
     edits: Option<&'a [u8]>,
 }
 
-fn collect<'a>(bytes: &'a [u8], tables: &mut Tables<'a>) -> Result<()> {
+/// `depth` says how many boxes can still lie in each other. Nothing else ends
+/// a file that is made of them.
+fn collect<'a>(
+    bytes: &'a [u8],
+    tables: &mut Tables<'a>,
+    depth: usize,
+) -> Result<()> {
+    let Some(deeper) = depth.checked_sub(1) else {
+        return Err(Mp4Error::Damaged("the boxes of a track lie too deep"));
+    };
     for child in boxes(bytes) {
         let (kind, body) = child?;
         match kind {
-            b"mdia" | b"minf" | b"stbl" | b"edts" => collect(body, tables)?,
+            b"mdia" | b"minf" | b"stbl" | b"edts" => {
+                collect(body, tables, deeper)?;
+            }
             b"mdhd" => tables.scale = time_scale(body)?,
             // QuickTime has a second handler inside `minf` for the data.
             b"hdlr" if tables.handler == [0; 4] => {
@@ -450,6 +474,9 @@ fn keyframes(tables: &Tables<'_>, movie_scale: u32) -> Option<KeyframeIndex> {
         };
         if key {
             let time = decode as i128 + i128::from(offset + shift);
+            if points.len() >= MAX_POINTS {
+                return None;
+            }
             // Keyframes before the first shown frame only prepare for it.
             if time >= 0 {
                 points.push(KeyPoint {
@@ -467,6 +494,7 @@ fn samples(
     tables: &Tables<'_>,
     movie_scale: u32,
     complete: bool,
+    most: usize,
 ) -> Option<Vec<Sample>> {
     if complete && tables.offsets.is_some() {
         return None;
@@ -477,7 +505,7 @@ fn samples(
     let ms = |time: i128| u64::try_from(time * 1000 / scale).unwrap_or(0);
     // Selected dialogue needs an upper bound on the end, including the
     // fractional last millisecond. A clipped negative start is unusable.
-    let limit = if complete { 128_000 } else { MAX_SAMPLES };
+    let limit = if complete { most.min(128_000) } else { most };
     // Either one size for all of them, or a list that follows their number.
     let size = |n: usize| match u32_at(tables.sizes, 4)? {
         0 => u32_at(tables.sizes, 12 + n * 4),
@@ -493,6 +521,9 @@ fn samples(
         let place = places.step()?;
         if places.chunk != chunk {
             (chunk, passed) = (places.chunk, 0);
+        }
+        if samples.len() >= limit {
+            return None;
         }
         let end = time + i128::from(duration);
         let size = size(samples.len())?;
@@ -510,9 +541,6 @@ fn samples(
         });
         passed += u64::from(size);
         time = end;
-        if samples.len() as u64 > limit {
-            return None;
-        }
     }
     Some(samples)
 }
@@ -571,6 +599,17 @@ pub(crate) mod tests {
         bytes.extend(kind);
         bytes.extend(body);
         bytes
+    }
+
+    #[test]
+    fn boxes_in_boxes_come_to_an_end() {
+        // Eight bytes each are enough to lead down as far as anybody likes.
+        let boxes = (1..=200_000_u32).rev().map(|left| left * 8);
+        let nested: Vec<u8> = boxes
+            .flat_map(|size| [size.to_be_bytes(), *b"mdia"].concat())
+            .collect();
+        let found = collect(&nested, &mut Tables::default(), MAX_DEPTH);
+        assert!(matches!(found, Err(Mp4Error::Damaged(_))));
     }
 
     fn table(kind: &[u8; 4], entries: &[u32], width: usize) -> Vec<u8> {
@@ -655,7 +694,7 @@ pub(crate) mod tests {
             edits: Some(&edit[8..]),
             ..Tables::default()
         };
-        let words = samples(&tables, 1000, true).unwrap();
+        let words = samples(&tables, 1000, true, MAX_LINES).unwrap();
         assert_eq!(words.len(), 6);
         assert_eq!(
             words.iter().map(|s| s.end_ms).collect::<Vec<_>>(),
@@ -666,7 +705,7 @@ pub(crate) mod tests {
         // No inexact guesses when the text track itself changes speed.
         let fast = table(b"elst", &[300, 0, 2 << 16], 3);
         tables.edits = Some(&fast[8..]);
-        assert!(samples(&tables, 1000, true).is_none());
+        assert!(samples(&tables, 1000, true, MAX_LINES).is_none());
     }
 
     #[test]

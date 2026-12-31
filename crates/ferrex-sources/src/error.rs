@@ -30,6 +30,9 @@ pub enum SourceError {
     /// The origin no longer has the title.
     #[error("the source no longer has this title")]
     Gone,
+    /// The same viewer needs the stream for something newer.
+    #[error("the stream has gone to something newer")]
+    Replaced,
     /// The origin sends a title only from its beginning.
     #[error("the source cannot start in the middle")]
     CannotSeek,
@@ -61,6 +64,7 @@ impl SourceError {
             Self::Busy => "source-busy",
             Self::SlowDown(_) => "source-slow-down",
             Self::Gone => "source-gone",
+            Self::Replaced => "source-replaced",
             Self::CannotSeek => "source-cannot-seek",
             Self::Unexpected => "source-unexpected",
             Self::Forbidden => "source-forbidden",

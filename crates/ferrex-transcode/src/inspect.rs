@@ -4,20 +4,22 @@ mod mixes;
 
 use crate::{
     codec_string,
+    input::{Input, Reader},
     keyframes::{KeyPoint, KeyframeIndex},
     matroska::{self, Matroska, TrackKind},
     mp4,
     probe::{Probe, add_hdr_metadata},
     read_at::up_to,
-    tools::{ToolError, Tools, local_file},
+    tools::{ToolError, Tools},
 };
 use ferrex_model::playback::facts::{
     MediaFacts, SubtitleTrack, Transfer, VideoTrack,
 };
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::{
-    fs::File,
     io,
-    path::{Path, PathBuf},
+    path::Path,
     process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -255,7 +257,7 @@ pub async fn inspect_with_chapters(
     tools: &Tools,
     path: &Path,
 ) -> Result<(Inspection, Option<Vec<Chapter>>), InspectError> {
-    inspect_inner(tools, path, Effort::Thorough, true).await
+    inspect_inner(tools, &path.into(), Effort::Thorough, true).await
 }
 
 /// Inspects one file. Only background inspection may sample audio with FFmpeg.
@@ -264,25 +266,34 @@ pub async fn inspect(
     path: &Path,
     effort: Effort,
 ) -> Result<Inspection, InspectError> {
-    Ok(inspect_inner(tools, path, effort, false).await?.0)
+    Ok(inspect_inner(tools, &path.into(), effort, false).await?.0)
+}
+
+/// Inspects a film that may be somewhere else, for someone who waits to watch
+/// it. Nobody reads all of such a film only to learn more about it.
+pub async fn inspect_input(
+    tools: &Tools,
+    film: &Input,
+) -> Result<Inspection, InspectError> {
+    Ok(inspect_inner(tools, film, Effort::Quick, false).await?.0)
 }
 
 async fn inspect_inner(
     tools: &Tools,
-    path: &Path,
+    film: &Input,
     effort: Effort,
     chapters: bool,
 ) -> Result<(Inspection, Option<Vec<Chapter>>), InspectError> {
     let probe = Probe {
         tools,
-        path,
+        film,
         timeout: match effort {
             Effort::Quick => QUICK,
             Effort::Thorough => PATIENT,
         },
         background: effort == Effort::Thorough,
     };
-    let stamp = Stamp::of(path).await?;
+    let stamp = film.stamp().await?;
     let mut report = if chapters {
         probe.streams_with_chapters().await?
     } else {
@@ -291,7 +302,7 @@ async fn inspect_inner(
     let chapters = report.take_chapters();
     let mut facts = report.facts().ok_or(InspectError::NotVideo)?;
     let mut keyframes;
-    (facts, keyframes) = structure(path.to_owned(), facts).await?;
+    (facts, keyframes) = structure(film.clone(), facts).await?;
 
     let main = facts.main_video().map(|track| track.index);
     for track in &mut facts.video {
@@ -321,9 +332,9 @@ async fn inspect_inner(
         }
     }
     if effort == Effort::Thorough {
-        mixes::compare(tools, path, &mut facts).await;
+        mixes::compare(tools, film.path(), &mut facts).await;
     }
-    if Stamp::of(path).await? != stamp {
+    if film.stamp().await? != stamp {
         return Err(InspectError::Changed);
     }
     Ok((
@@ -342,11 +353,11 @@ fn has_hdr_metadata(track: &VideoTrack) -> bool {
 
 /// What the container itself says beyond FFprobe's report.
 async fn structure(
-    path: PathBuf,
+    film: Input,
     mut facts: MediaFacts,
 ) -> Result<(MediaFacts, Option<KeyframeIndex>), InspectError> {
     let read = move || {
-        let file = File::open(path)?;
+        let file = film.open()?;
         let mut keyframes = None;
         match facts.container.as_str() {
             "matroska" => match read_matroska(&file, &mut facts) {
@@ -370,7 +381,7 @@ async fn structure(
 }
 
 fn read_matroska(
-    file: &File,
+    file: &Reader,
     facts: &mut MediaFacts,
 ) -> Result<Option<KeyframeIndex>, matroska::MatroskaError> {
     let structure = Matroska::open(file)?;
@@ -443,7 +454,7 @@ fn use_config(track: &mut VideoTrack, config: &[u8]) {
 
 /// Blu-ray streams put four bytes in front of every packet, which most
 /// players of ordinary transport streams cannot skip.
-fn has_timestamped_packets(file: &File) -> io::Result<bool> {
+fn has_timestamped_packets(file: &Reader) -> io::Result<bool> {
     let start = up_to(file, 0, 192 * 4)?;
     Ok(start.len() >= 192 * 3
         && start.iter().skip(4).step_by(192).all(|byte| *byte == 0x47)
@@ -456,12 +467,13 @@ async fn read_to_the_end(
     probe: &Probe<'_>,
     stream: u32,
 ) -> Result<Option<(Option<KeyframeIndex>, f64)>, ToolError> {
-    let mut child = probe
-        .command()
+    let mut command = probe.command();
+    command
         .args(["-select_streams", &stream.to_string()])
         .args(["-show_entries", "packet=pts_time,pos,flags"])
-        .args(["-of", "compact=p=0"])
-        .arg(local_file(probe.path))
+        .args(["-of", "compact=p=0"]);
+    probe.film.name_to(&mut command);
+    let mut child = command
         .stdout(Stdio::piped())
         .spawn()
         .map_err(ToolError::Start)?;
@@ -521,7 +533,9 @@ fn packet(line: &str) -> Option<(f64, Option<KeyPoint>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{Remote, tests::Elsewhere};
     use ferrex_model::playback::facts::Chroma;
+    use std::path::PathBuf;
 
     fn tools() -> Tools {
         Tools::new("ffmpeg", "ffprobe")
@@ -665,6 +679,28 @@ mod tests {
             std::fs::remove_file(&path).unwrap();
             let checked = chapters_from_handle(&tools(), &input).await.unwrap();
             assert_eq!(checked, rows);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_film_that_is_elsewhere_is_understood_as_well() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, extra) in [
+            ("film.mkv", &["-map", "2:s", "-c:s", "srt"][..]),
+            ("film.mp4", &["-map", "2:s", "-c:s", "mov_text"][..]),
+        ] {
+            let path =
+                film(directory.path(), name, &[VIDEO, extra].concat()).await;
+            let here = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+            let (film, elsewhere) = Elsewhere::of(&path);
+            let there = inspect_input(&tools(), &film).await.unwrap();
+            assert_eq!(there.facts, here.facts, "{name}");
+            assert_eq!(times(&there), times(&here), "{name}");
+            assert_eq!(there.stamp, elsewhere.stamp());
+            elsewhere
+                .gone
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(inspect_input(&tools(), &film).await.is_err());
         }
     }
 

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     hardware::{Now, Routes},
+    input::tests::Elsewhere,
     inspect::{Effort, Inspection, inspect},
     plan::{
         AudioCodec, AudioForm, AudioTarget, Stream, VideoCodec, VideoForm,
@@ -23,7 +24,7 @@ use ferrex_model::playback::{
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -111,7 +112,7 @@ const AAC: &[&str] = &["-c:a", "aac", "-b:a", "128k"];
 
 fn source<'a>(path: &Path, found: &'a Inspection) -> Source<'a> {
     Source {
-        path: path.to_owned(),
+        film: path.into(),
         facts: &found.facts,
         keyframes: found.keyframes.as_ref(),
         files: Vec::new(),
@@ -292,6 +293,51 @@ async fn samples(piece: &[u8]) -> Vec<Sample> {
         }
     }
     samples
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_film_that_is_elsewhere_gives_the_same_stream() {
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["film.mkv", "film.mp4"] {
+        let path = directory.path().join(name);
+        film(&path, H264, AC3);
+        let (found, here) = session(&path, VideoForm::Copy, Some(STEREO)).await;
+        let (film, elsewhere) = Elsewhere::of(&path);
+        let now = now().await;
+        let there = || {
+            let stream = Stream {
+                video: vec![VideoForm::Copy],
+                first: 0,
+                audio: vec![AudioForm {
+                    track: found.facts.main_audio().unwrap().index,
+                    encode: Some(STEREO),
+                }],
+                subtitles: Vec::new(),
+                subtitle: None,
+                one_variant: false,
+            };
+            let film = film.clone();
+            let source = Source {
+                film,
+                ..source(&path, &found)
+            };
+            Session::new(source, stream, &now).unwrap()
+        };
+        let session = there();
+        for track in ["v0", "a0"] {
+            let own = head(&here, track).await;
+            assert_eq!(head(&session, track).await, own, "{name} {track}");
+            // From the middle first, as after a jump.
+            for n in [4, 5, 0, 1] {
+                let own = piece(&here, track, n).await;
+                let same = piece(&session, track, n).await == own;
+                assert!(same, "{name} {track} {n}");
+            }
+        }
+        elsewhere.gone.store(true, Ordering::SeqCst);
+        let lost = there().asset("v0.mp4", &|_| String::new()).await;
+        assert!(matches!(lost, Err(TrackError::Unreadable(_))), "{lost:?}");
+    }
 }
 
 async fn session_again(path: &Path) -> (Inspection, Session) {

@@ -8,16 +8,17 @@ mod complete;
 use super::markup::{Event, Line, Script, script_line, subrip_line, tidy};
 use super::markup::{timed_text, webvtt_line};
 use crate::{
+    input::{Input, Reader},
     matroska::{IndexEntry, Matroska, MatroskaError, Packet, Track},
     mp4::{self, Mp4Error, Sample},
     read_at::{ReadAt, exact},
 };
-use std::{collections::HashMap, fs::File, io, ops::Range, path::Path};
+use std::{collections::HashMap, io, ops::Range};
 
 /// The subtitle tracks of one film.
 #[derive(Debug)]
 pub(crate) struct Inside {
-    file: File,
+    file: Reader,
     form: Form,
     /// When the film's own clock starts.
     start_ms: u64,
@@ -65,12 +66,12 @@ const LARGEST: usize = 1 << 20;
 const READERS: usize = 4;
 
 impl Inside {
-    pub fn open(path: &Path, container: &str, start: f64) -> io::Result<Self> {
-        Self::from_file(File::open(path)?, container, start, None)
+    pub fn open(film: &Input, container: &str, start: f64) -> io::Result<Self> {
+        Self::from_file(film.open()?, container, start, None)
     }
 
     fn from_file(
-        file: File,
+        file: Reader,
         container: &str,
         start: f64,
         private: Option<(u32, &complete::Budget<'_>)>,
@@ -459,7 +460,7 @@ mod tests {
             ("mov_text", "film.mp4", "mp4"),
         ] {
             let (_directory, path) = film(codec, name);
-            let mut film = Inside::open(&path, container, 0.0).unwrap();
+            let mut film = Inside::open(&path.into(), container, 0.0).unwrap();
             if let Form::Matroska { entries, .. } = &film.form {
                 assert_eq!(entries[&2].len(), 3, "{codec}");
             }
@@ -503,7 +504,7 @@ mod tests {
     #[test]
     fn a_script_comes_out_as_it_went_in() {
         let (_directory, path) = film("ass", "film.mkv");
-        let film = Inside::open(&path, "matroska", 0.0).unwrap();
+        let film = Inside::open(&path.into(), "matroska", 0.0).unwrap();
         let script = film.script(1).unwrap().unwrap();
         assert!(script.contains("\nStyle: Default,"), "{script}");
         assert_eq!(

@@ -13,9 +13,10 @@ use ferrex_core::{
 };
 use ferrex_model::playback::facts::MediaFacts;
 use ferrex_transcode::{
+    input::Input,
     inspect::{
         Effort, InspectError, Inspection, Stamp, chapter_duration_ms, inspect,
-        inspect_with_chapters,
+        inspect_input, inspect_with_chapters,
     },
     tools::{ToolError, Tools},
 };
@@ -36,6 +37,8 @@ pub struct Inspector {
     markers: PlaybackMarkers,
     /// A burst of requests must not start dozens of programs at once.
     slots: Semaphore,
+    /// The same for films that are elsewhere. None of ours waits for them.
+    elsewhere: Semaphore,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +58,8 @@ pub enum InspectorError {
 const BATCH: i64 = 32;
 /// Longest a viewer waits behind other inspections.
 const QUEUE_TIME: Duration = Duration::from_secs(10);
+/// Longest look into a film that somebody else has. Others wait for a place.
+const ELSEWHERE_TIME: Duration = Duration::from_secs(120);
 
 impl Inspector {
     pub(crate) fn marker_tools(&self) -> &Tools {
@@ -67,6 +72,7 @@ impl Inspector {
             markers: PlaybackMarkers::new(pool.clone()),
             store: MediaInspections::new(pool),
             slots: Semaphore::new(4),
+            elsewhere: Semaphore::new(4),
         }
     }
 
@@ -96,9 +102,10 @@ impl Inspector {
     pub async fn facts(
         &self,
         media_file_id: Uuid,
-        path: &Path,
+        film: impl Into<Input>,
     ) -> Result<Facts, InspectorError> {
-        let stamp = Stamp::of(path).await?;
+        let film = &film.into();
+        let stamp = film.stamp().await?;
         if let Some(stored) = self.store.get(media_file_id).await?
             && stored.stamp == stamp
         {
@@ -110,11 +117,25 @@ impl Inspector {
                 Err(_) => {}
             }
         }
-        let _slot = tokio::time::timeout(QUEUE_TIME, self.slots.acquire())
+        let slots = match film.is_remote() {
+            true => &self.elsewhere,
+            false => &self.slots,
+        };
+        let _slot = tokio::time::timeout(QUEUE_TIME, slots.acquire())
             .await
             .map_err(|_| InspectorError::Busy)?
             .map_err(|_| InspectorError::Busy)?;
-        let inspection = inspect(&self.tools, path, Effort::Quick).await?;
+        let look = inspect_input(&self.tools, film);
+        let inspection = match film.is_remote() {
+            true => {
+                let look = tokio::time::timeout(ELSEWHERE_TIME, look).await;
+                look.map_err(|_| {
+                    let late = std::io::ErrorKind::TimedOut;
+                    InspectError::Unavailable(late.into())
+                })??
+            }
+            false => look.await?,
+        };
         let complete = inspection.complete_after_quick();
         if let Err(error) =
             self.store.store(media_file_id, &inspection, complete).await

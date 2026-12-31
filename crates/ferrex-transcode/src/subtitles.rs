@@ -11,6 +11,7 @@ pub use beside::{Beside, find};
 pub(crate) use pictures::tests as made;
 pub(crate) use pictures::{Pictures, screen};
 
+use crate::input::Input;
 use ferrex_model::playback::{
     device::SubtitleFormat,
     facts::{MediaFacts, SubtitleForm},
@@ -57,7 +58,7 @@ pub(crate) enum Words {
 impl Words {
     /// `files` are those that [`find`] found.
     pub fn open(
-        film: &Path,
+        film: &Input,
         facts: &MediaFacts,
         files: &[Beside],
         choice: &SubtitleChoice,
@@ -123,7 +124,8 @@ impl Document {
     ) -> io::Result<Self> {
         match choice {
             SubtitleChoice::Track(track) => {
-                let film = Inside::open(film, &facts.container, facts.start)?;
+                let film = film.into();
+                let film = Inside::open(&film, &facts.container, facts.start)?;
                 Ok(Self {
                     lines: film.lines(*track, 0..u64::MAX)?,
                     script: film.script(*track)?,

@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
     net::SocketAddr,
+    path::Path,
+    process::Command,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -179,8 +181,39 @@ impl House {
             "screen": { "width": 1920, "height": 1080 },
             "audio_channels": 2,
         }});
+        self.plan_for(who, file, body).await
+    }
+
+    async fn plan_for(
+        &self,
+        who: &str,
+        file: Uuid,
+        device: Value,
+    ) -> TestResponse {
         let path = format!("/api/v1/stream/{file}/playback");
-        self.ask(who, Method::POST, &path, body).await
+        self.ask(who, Method::POST, &path, device).await
+    }
+
+    /// Follows an address of a converted stream, relative to the film's own.
+    async fn follow(
+        &self,
+        who: &str,
+        file: Uuid,
+        address: &str,
+    ) -> TestResponse {
+        let path = format!("/api/v1/stream/{file}{address}");
+        self.ask(who, Method::GET, &path, json!(null)).await
+    }
+
+    /// Nobody reads from the provider any more.
+    async fn rests(&self) {
+        for _ in 0..200 {
+            if self.provider.running().0 == 0 {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the provider still sends something");
     }
 
     /// Asks for a part of a file, and reads nothing of the answer yet.
@@ -243,14 +276,158 @@ async fn a_film_plays_from_anywhere_and_says_where_it_is(
     let beyond = house.part(&house.ben, file, "bytes=300000-").await?;
     assert_eq!(beyond.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     // Nobody reads any more, so nothing of it is in use.
-    for _ in 0..100 {
-        if house.provider.running().0 == 0 {
-            break;
-        }
-        sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(house.provider.running().0, 0);
+    house.rests().await;
     assert_eq!(house.origin().await?.streams_in_use, 0);
+    Ok(())
+}
+
+/// A film with Dolby Digital and a line of subtitles, and nothing at its start
+/// that tells where anything is.
+fn made(path: &Path) -> Vec<u8> {
+    const WORDS: &str = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n";
+    let words = path.with_extension("srt");
+    std::fs::write(&words, WORDS).unwrap();
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi"])
+        .args(["-i", "testsrc2=s=640x360:r=24:d=20", "-f", "lavfi"])
+        .args(["-i", "sine=f=440:b=4:r=48000:d=20", "-i"])
+        .arg(&words)
+        .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264"])
+        .args(["-preset", "veryfast", "-g", "48", "-c:a", "ac3", "-ac", "6"])
+        .args(["-c:s", "srt"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::read(path).unwrap()
+}
+
+/// A television that plays the picture, and only this kind of sound.
+fn television(sound: &str) -> Value {
+    json!({ "device": {
+        "players": [{
+            "name": "player",
+            "containers": ["matroska", "mp4"],
+            "video": [
+                { "codec": "h264", "max_width": 1920, "max_height": 1080 },
+            ],
+            "audio": [{ "codec": sound, "max_channels": 6 }],
+            "subtitle_files": ["srt"],
+            "stream": {
+                "video": ["h264"], "audio": [sound], "adaptive": true,
+                "subtitles": true,
+            },
+        }],
+        "screen": { "width": 1920, "height": 1080 },
+        "audio_channels": 2,
+    }})
+}
+
+/// Everything a playlist refers to.
+fn addresses(playlist: &str) -> Vec<String> {
+    let quoted = playlist.split("URI=\"").skip(1);
+    let quoted = quoted.filter_map(|rest| rest.split('"').next());
+    let lines = playlist.lines().filter(|line| line.starts_with('?'));
+    quoted.chain(lines).map(str::to_owned).collect()
+}
+
+fn packets(path: &Path) -> usize {
+    let read = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=pts",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(read.stderr.is_empty(), "{read:?}");
+    String::from_utf8(read.stdout).unwrap().lines().count()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_a_device_lacks_is_converted_here(pool: PgPool) -> Result<()> {
+    let house = House::new(pool, Some(1)).await?;
+    let films = tempfile::tempdir()?;
+    let bytes = made(&films.path().join("film.mkv"));
+    let file = house.film(1, bytes).await?;
+
+    // Somebody looks into it once, and then it plays as it is.
+    let plan = house.plan_for(&house.ben, file, television("ac3")).await;
+    let plan: Value = plan.json();
+    let plan = &plan["data"];
+    assert_eq!(plan["method"], "original", "{plan}");
+    assert_eq!(plan["source"]["audio"][0]["channels"], 6);
+    let details = plan["details"].as_array().context("no details")?;
+    let source = json!({ "label": "Source", "value": "Aunt Olive" });
+    assert_eq!(details.last(), Some(&source));
+    // Its words would cost a whole film, so nobody is sent for them.
+    assert!(
+        !plan["subtitles"].to_string().contains("?subtitle="),
+        "{plan}"
+    );
+    house.rests().await;
+    let looked = house.provider.opened().len();
+    house.plan_for(&house.ben, file, television("ac3")).await;
+    assert_eq!(house.provider.opened().len(), looked);
+
+    // This one lacks the sound. A break on the way changes nothing.
+    house.provider.break_next(1, 200_000);
+    let plan = house.plan_for(&house.ben, file, television("aac")).await;
+    plan.assert_status_success();
+    let plan: Value = plan.json();
+    let plan = &plan["data"];
+    assert_eq!(plan["method"], "audio_converted", "{plan}");
+    let details = plan["details"].as_array().context("no details")?;
+    assert_eq!(details.last(), Some(&source));
+    let main = plan["stream"].as_str().context("no stream")?;
+    let main = house.follow(&house.ben, file, main).await.text();
+    let tracks = addresses(&main);
+    assert_eq!(tracks.len(), 3, "{main}");
+    let whole = films.path().join("whole.mp4");
+    let mut found = Vec::new();
+    for track in &tracks {
+        let list = house.follow(&house.ben, file, track).await.text();
+        let mut all = Vec::new();
+        for part in addresses(&list) {
+            let part = house.follow(&house.ben, file, &part).await;
+            part.assert_status_success();
+            all.extend_from_slice(part.as_bytes());
+        }
+        if all.starts_with(b"WEBVTT") {
+            let words = String::from_utf8(all)?;
+            assert!(words.contains("Hello"), "{words}");
+            continue;
+        }
+        std::fs::write(&whole, all)?;
+        found.push(packets(&whole));
+    }
+    found.sort_unstable();
+    assert_eq!(found, [480, 939], "pictures and blocks of sound");
+    assert_eq!(house.provider.running().1, 1, "never two at once");
+
+    // Whoever has no luck with the provider hears it before anything plays.
+    let playback = plan["session"].as_str().context("no session")?;
+    let closed = format!("/api/v1/stream/{file}/playback/{playback}");
+    let closed = house
+        .ask(&house.ben, Method::DELETE, &closed, json!(null))
+        .await;
+    closed.assert_status_success();
+    house.rests().await;
+    house.provider.go_down(true);
+    let began = Instant::now();
+    let plan = house.plan_for(&house.ann, file, television("aac")).await;
+    assert_eq!(plan.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(plan.header("x-media-error"), "source-offline");
+    assert!(began.elapsed() < Duration::from_secs(20));
+    let broken = house.state.playbacks().broken();
+    assert!(
+        broken.is_empty(),
+        "nothing is wrong with the film: {broken:?}"
+    );
     Ok(())
 }
 

@@ -54,7 +54,7 @@ impl Text {
             spawn_blocking(read).await.map_err(io::Error::other)?
         };
         let text = read.await.unwrap_or_else(|error| {
-            tracing::warn!(film = %self.film.path.display(),
+            tracing::warn!(film = %self.film.input.path().display(),
                 track = ?self.choice, %error, "subtitles were not read");
             "WEBVTT\n".to_owned()
         });
@@ -65,7 +65,7 @@ impl Text {
         let film = Arc::clone(&self.film);
         let choice = self.choice.clone();
         let open =
-            move || Words::open(&film.path, &film.facts, &film.files, &choice);
+            move || Words::open(&film.input, &film.facts, &film.files, &choice);
         let words = spawn_blocking(open).await.map_err(io::Error::other)?;
         words.map(Arc::new)
     }

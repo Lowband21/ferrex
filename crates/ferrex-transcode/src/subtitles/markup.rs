@@ -193,9 +193,11 @@ pub(super) fn subrip_line(
     let mut place = Place::default();
     let mut markup = Markup::default();
     let mut rest = text;
+    let last = after_last_block(text);
     while let Some(letter) = rest.chars().next() {
         let skipped = match letter {
             '<' => tag(rest, &mut markup),
+            '{' if rest.len() <= last => None,
             '{' => override_block(rest).map(|(codes, length)| {
                 for (name, value) in overrides(codes) {
                     apply(name, value, &mut markup, &mut place);
@@ -217,6 +219,12 @@ pub(super) fn subrip_line(
     line(start_ms, end_ms, place, markup)
 }
 
+/// How much of a text follows its last block. Nobody has to look there for the
+/// end of another one, which would take ever longer in a text full of brackets.
+fn after_last_block(text: &str) -> usize {
+    text.rfind('}').map_or(usize::MAX, |at| text.len() - at)
+}
+
 fn line(
     start_ms: u64,
     end_ms: u64,
@@ -235,7 +243,7 @@ fn line(
 /// Follows a tag at the start of `text`. How long it is, unless this is only
 /// a `<` in what somebody says.
 fn tag(text: &str, markup: &mut Markup) -> Option<usize> {
-    let end = text.get(..text.len().min(400)).unwrap_or(text).find('>')?;
+    let end = text.bytes().take(400).position(|one| one == b'>')?;
     let inside = &text[1..end];
     let closes = inside.starts_with('/');
     let name = inside.trim_start_matches('/');
@@ -276,9 +284,11 @@ fn entity(text: &str) -> Option<(char, usize)> {
 
 /// The codes in a block such as `{\an8}` at the start of `text`.
 fn override_block(text: &str) -> Option<(&str, usize)> {
+    if !text[1..].trim_start().starts_with('\\') {
+        return None;
+    }
     let end = text.find('}')?;
-    let codes = text[1..end].trim_start();
-    codes.starts_with('\\').then_some((codes, end + 1))
+    Some((text[1..end].trim_start(), end + 1))
 }
 
 /// Each code of a block, as its name and what follows it.
@@ -431,9 +441,11 @@ impl Script {
         };
         let mut drawing = false;
         let mut rest = event.text;
+        let last = after_last_block(rest);
         while let Some(letter) = rest.chars().next() {
             let mut length = letter.len_utf8();
             if letter == '{'
+                && rest.len() > last
                 && let Some(end) = rest.find('}')
             {
                 // Anything else in brackets is a note for its makers.
@@ -667,6 +679,18 @@ pub(super) fn script_line(start_ms: u64, end_ms: u64, fields: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_full_of_brackets_takes_no_longer_than_others() {
+        let start = std::time::Instant::now();
+        for one in ["{\\", "{", "{}", "<\u{e9}", "{ ", "&"] {
+            let text = one.repeat((1 << 20) / one.len());
+            subrip_line(0, 1, &text);
+        }
+        // Each of them would take minutes if every bracket was looked for in
+        // all of the rest. A busy machine needs some seconds for them.
+        assert!(start.elapsed().as_secs() < 60);
+    }
 
     fn told(lines: &[Line]) -> Vec<(u64, u64, u8, &str)> {
         let lines = lines.iter();

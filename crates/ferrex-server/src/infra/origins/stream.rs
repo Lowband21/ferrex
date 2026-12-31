@@ -14,7 +14,10 @@ use ferrex_sources::{
 };
 use futures_util::{StreamExt, stream::BoxStream};
 use std::{fmt, io, sync::Arc, time::Duration};
-use tokio::{sync::mpsc, time::sleep};
+use tokio::{
+    sync::mpsc,
+    time::{sleep, timeout},
+};
 use tracing::{debug, info, warn};
 
 /// Parts of a body that wait for a slow player. They have some ten kilobytes
@@ -24,6 +27,8 @@ const AHEAD: usize = 64;
 const TRIES: u32 = 3;
 /// An origin can take a moment to notice that a stream has ended.
 const BUSY_TRIES: u32 = 4;
+/// Somebody who does not read for so long need not know why it ended.
+const HEARS: Duration = Duration::from_secs(60);
 
 /// A part of a remote file on its way to a player.
 pub struct Passing {
@@ -31,6 +36,8 @@ pub struct Passing {
     pub total: Option<u64>,
     /// Whether the origin can start in the middle.
     pub seekable: bool,
+    /// What the origin calls this version of the file, if it says.
+    pub tag: Option<String>,
     /// The bytes. The stream of the origin is free once this is dropped.
     pub body: BoxStream<'static, io::Result<Bytes>>,
 }
@@ -89,6 +96,7 @@ impl Origins {
             taken::found_size(self.pool(), file.id, total).await?;
         }
         let (total, seekable) = (opened.total, opened.seekable);
+        let tag = opened.tag.clone();
         let (parts, body) = mpsc::channel(AHEAD);
         let pump = Pump {
             origins: self.clone(),
@@ -110,6 +118,7 @@ impl Origins {
         Ok(Passing {
             total,
             seekable,
+            tag,
             body: body.boxed(),
         })
     }
@@ -169,8 +178,7 @@ impl Pump {
             biased;
             // The player is gone.
             () = self.parts.closed() => None,
-            // The same viewer needs the stream for something newer.
-            () = self.slot.ends() => None,
+            () = self.slot.ends() => Some(Err(SourceError::Replaced)),
             () = self.connection.ends() => Some(Err(SourceError::Ended)),
             sent = self.pump(opened) => {
                 if let Err(error) = &sent {
@@ -179,12 +187,16 @@ impl Pump {
                 Some(sent)
             }
         };
+        let Self {
+            file, slot, parts, ..
+        } = self;
+        // Others can have it while this one still hears why.
+        drop(slot);
         if let Some(Err(error)) = sent {
-            info!(file = %self.file.id, origin = %self.file.origin,
+            info!(file = %file.id, origin = %file.origin,
                 reason = error.code(), "a stream of a source broke off");
-            let error = io::Error::other(error);
-            // Nobody has to wait for a player that does not read.
-            let _ = self.parts.try_send(Err(error));
+            let error = parts.send(Err(io::Error::other(error)));
+            let _ = timeout(HEARS, error).await;
         }
     }
 

@@ -3,6 +3,7 @@
 use super::grid::Grid;
 use crate::{
     hardware::{Route, burn, colours},
+    input::Input,
     keyframes::KeyframeIndex,
     plan::{AudioCodec, AudioTarget, VideoTarget},
     subtitles::Pictures,
@@ -72,7 +73,7 @@ pub(crate) enum Script {
 pub(crate) struct Job<'a> {
     pub tools: &'a Tools,
     pub features: &'a Features,
-    pub path: &'a Path,
+    pub film: &'a Input,
     pub inherited: bool,
     pub script: Option<Script>,
     pub container: &'a str,
@@ -181,7 +182,7 @@ impl Job<'_> {
 
     /// Makes everything from piece `first` on, reading from `place`.
     pub(crate) fn command(&self, first: usize, place: f64) -> Command {
-        let mut command = self.tools.ffmpeg();
+        let mut command = self.film.ffmpeg(self.tools);
         command.args(["-v", "error", "-protocol_whitelist", "file,pipe"]);
         if self.inherited {
             command.args([
@@ -340,12 +341,13 @@ impl Job<'_> {
         if place > 0.0 {
             command.args(["-noaccurate_seek", "-ss", &format!("{place:.3}")]);
         }
-        let path = if self.inherited {
-            Path::new("/proc/self/fd/0")
+        command.args(options);
+        if self.inherited {
+            let path = Path::new("/proc/self/fd/0");
+            command.arg("-i").arg(local_file(path));
         } else {
-            self.path
-        };
-        command.args(options).arg("-i").arg(local_file(path));
+            self.film.name_to(command);
+        }
     }
 
     /// Times at which an encoder has to start afresh, if any are left.

@@ -180,7 +180,7 @@ impl Bench {
     ) -> Result<(Vec<u8>, f64), String> {
         const NOTHING: &str = "it made nothing in time";
         let source = Source {
-            path: path.to_owned(),
+            film: path.into(),
             facts: &film.facts,
             keyframes: film.keyframes.as_ref(),
             files: Vec::new(),

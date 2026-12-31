@@ -8,11 +8,12 @@ pub mod refresh;
 pub mod stream;
 pub mod take;
 pub mod vault;
+pub mod window;
 
 use crate::infra::{direct_identity, log};
 use ferrex_connect::{Bridge, ConnectionDescriptor, SecretKey};
 use ferrex_core::{
-    database::repositories::origins::{self, Kind, Origin},
+    database::repositories::origins::{self, Kind, Origin, REMOTE},
     error::MediaError,
 };
 use ferrex_sources::{
@@ -68,6 +69,8 @@ struct Inner {
     storing: tokio::sync::Mutex<()>,
     /// Somebody changed something that the background sees to.
     changed: Notify,
+    /// Where the converter reads films, once it has to.
+    window: OnceCell<Arc<window::Window>>,
 }
 
 /// An origin that is ready to be asked.
@@ -154,6 +157,7 @@ impl Origins {
             taking: Mutex::default(),
             storing: tokio::sync::Mutex::default(),
             changed: Notify::new(),
+            window: OnceCell::new(),
         }))
     }
 
@@ -314,6 +318,11 @@ impl Origins {
             Err(_) => Ok(()),
         }
     }
+}
+
+/// Whether an origin has the file. Its path is made up.
+pub fn is_remote(path: &Path) -> bool {
+    path.to_str().is_some_and(|path| path.starts_with(REMOTE))
 }
 
 /// Gets ready to ask a provider at `address`, which was at `home` or outside

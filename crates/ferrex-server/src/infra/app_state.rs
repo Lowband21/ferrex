@@ -132,6 +132,7 @@ impl AppState {
             Routes::new(tools),
             cache.join("hardware.json"),
             pool,
+            origins.clone(),
         ));
         Self {
             media_connections: ferrex_core::database::repositories::connections::ConnectionRepository::new(context.postgres().pool().clone()),

@@ -6,6 +6,7 @@ use super::{
     documents::Documents,
     inspector::{Inspector, InspectorError},
 };
+use crate::infra::origins::{self, GetError, Holder, Origins, window::Film};
 use chrono::{DateTime, Duration as Interval, Utc};
 use ferrex_core::{
     api::types::playback::{
@@ -14,6 +15,7 @@ use ferrex_core::{
     },
     database::repositories::{
         media_inspections::Facts,
+        origins::taken::{self, RemoteFile},
         playbacks::{
             KnownDevice, NewPlayback, Playbacks as Store, StoredStream, Viewer,
             Watched,
@@ -32,10 +34,12 @@ use ferrex_model::playback::{
         SubtitleChoice,
     },
 };
+use ferrex_sources::SourceError;
 use ferrex_transcode::{
     answer::{Addresses, answer, summary},
     engine::{Asset, Saved, Session, Source, TrackError},
     hardware::Routes,
+    input::Input,
     inspect::InspectError,
     plan::{Situation, plan_or_try},
     subtitles::{self, Beside},
@@ -77,6 +81,8 @@ pub struct Playbacks {
     pub(crate) stories: super::story::Reels,
     cue_reports: Mutex<super::markers::ReportWindow>,
     inspector: Arc<Inspector>,
+    /// Who has the films that are not here.
+    origins: Origins,
     store: Store,
     viewings: Viewings,
     records: AtomicBool,
@@ -120,6 +126,8 @@ pub struct Broken {
 struct Live {
     viewer: Viewer,
     session: Session,
+    /// Whether the film is one that an origin has.
+    is_remote: bool,
     /// Where it was opened, until its player asks for a part of it.
     unplayed: Mutex<Option<Uuid>>,
     used: Mutex<Instant>,
@@ -184,8 +192,8 @@ pub struct Viewing {
     pub device: Option<Uuid>,
     pub media: Uuid,
     pub path: PathBuf,
-    /// The origin that has the file, if it is not on this server.
-    pub from: Option<String>,
+    /// The file as an origin has it, if it is not on this server.
+    pub from: Option<RemoteFile>,
     /// What they usually hear and read.
     pub defaults: PlaybackDefaults,
 }
@@ -198,6 +206,14 @@ impl Viewing {
             media_file_id: self.media,
         }
     }
+
+    /// Tells where the film comes from, beside its picture and its sound.
+    fn says(&self) -> Option<Detail> {
+        Some(Detail {
+            label: "Source".into(),
+            value: self.from.as_ref()?.origin_name.clone(),
+        })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -208,6 +224,9 @@ pub enum OpenError {
     NoPlayer,
     #[error("the file is not there: {0}")]
     Unavailable(std::io::Error),
+    /// The one who has the film does not send it.
+    #[error(transparent)]
+    Source(#[from] GetError),
     #[error("too many files are being inspected")]
     Busy,
     #[error("an administrator stopped this film")]
@@ -235,11 +254,13 @@ impl Playbacks {
         routes: Routes,
         survey: PathBuf,
         pool: PgPool,
+        origins: Origins,
     ) -> Self {
         Self {
             stories: Default::default(),
             cue_reports: Mutex::default(),
             inspector,
+            origins,
             store: Store::new(pool.clone()),
             viewings: Viewings::new(pool),
             records: AtomicBool::new(true),
@@ -270,10 +291,17 @@ impl Playbacks {
         if self.is_stopped(&viewing.viewer()) {
             return Err(OpenError::Stopped);
         }
-        if let Some(from) = &viewing.from {
-            return self.open_remote(id, &viewing, &request, from).await;
-        }
-        let looked = self.inspector.facts(viewing.media, &viewing.path).await;
+        let from = viewing.from.as_ref();
+        let found = self.find(viewing.viewer(), &viewing.path, from).await;
+        let (film, remote) = match found {
+            // Some origins send a film only from its start, or do not say how
+            // long it is. A player may make do with that.
+            Err(GetError::Source(SourceError::CannotSeek)) => {
+                return self.open_as_it_is(id, &viewing, &request).await;
+            }
+            found => found?,
+        };
+        let looked = self.inspector.facts(viewing.media, &film).await;
         let known = match looked {
             Ok(known) => known,
             Err(InspectorError::Busy) => return Err(OpenError::Busy),
@@ -285,28 +313,34 @@ impl Playbacks {
                 error @ (InspectorError::Inspect(_)
                 | InspectorError::KnownFailure(_)),
             ) => {
-                // A player may understand what FFprobe does not.
-                let mut players = request.device.players.iter();
-                let untried = players.find(|player| {
-                    let mut failed = request.failed.iter();
-                    !failed.any(|one| one.player == player.name)
-                });
-                let untried = untried.ok_or(OpenError::Unplayable(vec![]))?;
+                let trouble = remote.as_ref().and_then(Film::trouble);
+                let trouble = trouble
+                    .filter(|one| !matches!(one, SourceError::CannotSeek));
+                if let Some(trouble) = trouble {
+                    // That says nothing about the film.
+                    return Err(GetError::from(trouble).into());
+                }
                 tracing::info!(media = %viewing.media, %error,
                     "playing a file that could not be inspected");
-                let original = original(id, untried.name.clone());
-                self.add(id, &viewing, &request, None, None).await?;
-                self.replace(&viewing, &request).await;
-                return Ok(original);
+                return self.open_as_it_is(id, &viewing, &request).await;
             }
         };
-        let files = beside(&viewing.path).await;
+        let files = match remote {
+            Some(_) => Vec::new(),
+            None => beside(&viewing.path).await,
+        };
+        let without = remote.as_ref().map(|_| without_files(&request));
         let situation = Situation {
             facts: &known.facts,
             keyframes: known.keyframes.as_ref(),
             files: &files,
             defaults: &viewing.defaults,
-            request: &request,
+            request: without.as_ref().unwrap_or(&request),
+        };
+        let answered = |id, plan: &_, now: &_| {
+            let mut playback = answer(id, &situation, plan, now, &Relative(id));
+            playback.details.extend(viewing.says());
+            playback
         };
         let old = self.replaced(&viewing, &request).await?;
         self.end_unplayed(&viewing, request.replaces).await?;
@@ -326,7 +360,7 @@ impl Playbacks {
             && same(old)
             && old.session.is(stream)
         {
-            return Ok(answer(*id, &situation, &plan, &now, &Relative(*id)));
+            return Ok(answered(*id, &plan, &now));
         }
         if let Some((_, old)) = old {
             // It makes room, and goes on if it is not replaced after all.
@@ -336,7 +370,7 @@ impl Playbacks {
             Some(stream) => {
                 let start = request.position.unwrap_or(0.0).max(0.0) * 1000.0;
                 let session = Session::new(
-                    source(viewing.path.clone(), &known, files.clone()),
+                    source(film, &known, files.clone()),
                     stream.clone(),
                     &now,
                 );
@@ -348,29 +382,35 @@ impl Playbacks {
             None => None,
         };
         drop(turn);
-        let added = self
-            .add(id, &viewing, &request, Some(&plan), saved.as_ref())
-            .await;
-        if let Err(error) = added {
+        let added = async {
+            // Its viewer has to hear now that nothing comes, not from a
+            // player that waits for the first picture.
+            if let (Some(film), Some(_)) = (&remote, &saved) {
+                film.ready().await.map_err(GetError::from)?;
+            }
+            self.add(id, &viewing, &request, Some(&plan), saved.as_ref())
+                .await
+                .map_err(OpenError::from)
+        };
+        if let Err(error) = added.await {
             // Nobody would ever ask for it.
             lock(&self.live).remove(&id);
-            return Err(error.into());
+            return Err(error);
         }
         self.replace(&viewing, &request).await;
         tracing::info!(playback = %id, media = %viewing.media,
             player = %plan.player, method = ?plan.method,
             reasons = ?plan.reasons, "playback opened");
-        Ok(answer(id, &situation, &plan, &now, &Relative(id)))
+        Ok(answered(id, &plan, &now))
     }
 
-    /// Has a player try the file of an origin as it is. Whoever wants to know
-    /// where it comes from finds that beside the picture and the sound.
-    async fn open_remote(
+    /// Has a player try a file that nobody here can look into. It may
+    /// understand what FFprobe does not.
+    async fn open_as_it_is(
         &self,
         id: Uuid,
         viewing: &Viewing,
         request: &PlaybackRequest,
-        from: &str,
     ) -> Result<Playback, OpenError> {
         let mut players = request.device.players.iter();
         let untried = players.find(|player| {
@@ -379,21 +419,36 @@ impl Playbacks {
         });
         let untried = untried.ok_or(OpenError::Unplayable(vec![]))?;
         let mut original = original(id, untried.name.clone());
-        original.details.push(Detail {
-            label: "Source".into(),
-            value: from.into(),
-        });
-        self.rest_what_was_left(viewing, request.replaces);
+        original.details.extend(viewing.says());
         self.add(id, viewing, request, None, None).await?;
         self.replace(viewing, request).await;
-        tracing::info!(playback = %id, media = %viewing.media,
-            player = untried.name, "playback of a source's file opened");
         Ok(original)
+    }
+
+    /// What a film is read from, and the way to who has it if that is not this
+    /// server.
+    async fn find(
+        &self,
+        viewer: Viewer,
+        path: &Path,
+        from: Option<&RemoteFile>,
+    ) -> Result<(Input, Option<Film>), GetError> {
+        let Some(file) = from else {
+            return Ok((path.into(), None));
+        };
+        let holder = Holder::Viewer {
+            user: viewer.user_id,
+            device: viewer.device_session_id,
+            file: viewer.media_file_id,
+        };
+        let film = self.origins.film(path.to_owned(), file, holder).await?;
+        Ok((film.input(), Some(film)))
     }
 
     fn start(&self, id: Uuid, viewing: &Viewing, session: Session) -> Saved {
         let saved = session.saved();
-        let live = self.keep(id, viewing.viewer(), session, saved.clone());
+        let (viewer, is_remote) = (viewing.viewer(), viewing.from.is_some());
+        let live = self.keep(id, viewer, session, is_remote, saved.clone());
         *lock(&live.unplayed) = viewing.device;
         saved
     }
@@ -456,11 +511,13 @@ impl Playbacks {
         id: Uuid,
         viewer: Viewer,
         session: Session,
+        is_remote: bool,
         saved: Saved,
     ) -> Arc<Live> {
         let new = Arc::new(Live {
             viewer,
             session,
+            is_remote,
             unplayed: Mutex::default(),
             used: Mutex::new(Instant::now()),
             saved: Mutex::new(saved),
@@ -557,7 +614,12 @@ impl Playbacks {
             Ok(asset) => asset,
             Err(TrackError::NoSuchPiece) => return Err(AssetError::NotFound),
             Err(error) => {
-                self.note_failure(id, live.viewer, &error).await;
+                // One that its origin does not send is not broken.
+                let is_away = live.is_remote
+                    && matches!(error, TrackError::Unreadable(_));
+                if !is_away {
+                    self.note_failure(id, live.viewer, &error).await;
+                }
                 return Err(AssetError::Failed(error));
             }
         };
@@ -645,14 +707,28 @@ impl Playbacks {
             device_session_id,
             media_file_id,
         };
-        let known = self.inspector.facts(media_file_id, &path).await.ok()?;
+        let is_remote = origins::is_remote(&path);
+        let from = match is_remote {
+            true => {
+                let file =
+                    taken::remote_file(self.origins.pool(), media_file_id);
+                Some(file.await.ok()??)
+            }
+            false => None,
+        };
+        let found = self.find(viewer, &path, from.as_ref()).await;
+        let (film, _) = found.ok()?;
+        let known = self.inspector.facts(media_file_id, &film).await.ok()?;
         let now = self.routes.now(&path).await;
-        let files = beside(&path).await;
-        let source = source(path, &known, files);
+        let files = match is_remote {
+            true => Vec::new(),
+            false => beside(&path).await,
+        };
+        let source = source(film, &known, files);
         match Session::restore(source, stream.clone(), &now) {
             Ok(session) => {
                 tracing::info!(playback = %id, "a stream goes on");
-                Some(self.keep(id, viewer, session, stream))
+                Some(self.keep(id, viewer, session, is_remote, stream))
             }
             Err(error) => {
                 tracing::info!(playback = %id, %error, "a stream cannot go on");
@@ -684,6 +760,11 @@ impl Playbacks {
         choice: SubtitleChoice,
         format: SubtitleFormat,
     ) -> Option<String> {
+        // No player is told to ask for any of a film that is elsewhere. All
+        // of it would have to be read for its words.
+        if origins::is_remote(&film) {
+            return None;
+        }
         let known = self.inspector.facts(media, &film).await.ok()?;
         let reading = self.documents.read(film, known.facts, choice);
         reading.await?.write(format)
@@ -1044,13 +1125,24 @@ pub fn explore(
     })
 }
 
-fn source(path: PathBuf, known: &Facts, files: Vec<Beside>) -> Source<'_> {
+fn source(film: Input, known: &Facts, files: Vec<Beside>) -> Source<'_> {
     Source {
-        path,
+        film,
         facts: &known.facts,
         keyframes: known.keyframes.as_ref(),
         files,
     }
+}
+
+/// The same request from a device whose players take no subtitles beside the
+/// picture. Where there are only those inside a film that is elsewhere, all of
+/// it would have to be read for them.
+fn without_files(request: &PlaybackRequest) -> PlaybackRequest {
+    let mut request = request.clone();
+    for player in &mut request.device.players {
+        player.subtitle_files.clear();
+    }
+    request
 }
 
 /// The subtitle files that belong to a film.

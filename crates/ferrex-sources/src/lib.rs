@@ -28,6 +28,7 @@ pub mod offer;
 pub mod peer;
 pub mod provider;
 pub mod secret;
+pub mod shared;
 pub mod slots;
 pub mod xtream;
 

@@ -130,6 +130,8 @@ impl MediaInspections {
               AND i.facts_version = $1
               AND mf.is_available
               AND mf.tombstoned_at IS NULL
+              -- Of what others have, only a few were ever inspected.
+              AND mf.origin_id IS NULL
               AND ($2::uuid IS NULL OR mf.id > $2)
             ORDER BY mf.id
             LIMIT $3

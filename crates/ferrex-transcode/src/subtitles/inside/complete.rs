@@ -3,7 +3,10 @@
 //! synthesize its end. Bound the work before accumulating any one track.
 
 use super::{Form, Inside, Line, Packet, Timed, matroska};
-use crate::read_at::{ReadAt, exact};
+use crate::{
+    input::Reader,
+    read_at::{ReadAt, exact},
+};
 use std::{cell::Cell, fs::File, io, ops::Range};
 
 const TEXT_BYTES: usize = 4 << 20;
@@ -80,7 +83,7 @@ impl<'a> Budget<'a> {
         }
     }
 
-    pub(super) fn index<'b>(&'b self, file: &'b File) -> Limited<'b> {
+    pub(super) fn index<'b>(&'b self, file: &'b Reader) -> Limited<'b> {
         Limited {
             file,
             remaining: &self.index,
@@ -91,7 +94,7 @@ impl<'a> Budget<'a> {
 
 /// Even with no subtitle index, do not walk an unbounded number of blocks.
 pub(super) struct Limited<'a> {
-    file: &'a File,
+    file: &'a Reader,
     // None only when our disk budget stopped the read. Keep file errors,
     // packet size limits and cancellation distinct.
     remaining: &'a Cell<Option<usize>>,
@@ -170,7 +173,7 @@ impl Inside {
         let mut budget = Budget::new(cancelled);
         for &index in tracks {
             let inside = Self::from_file(
-                file.try_clone()?,
+                Reader::File(file.try_clone()?),
                 container,
                 start,
                 Some((index, &budget)),
@@ -309,7 +312,7 @@ mod tests {
     #[test]
     fn a_long_film_with_only_a_picture_index_keeps_recent_complete_lines() {
         let (_dir, path) = super::super::tests::film("srt", "film.mkv");
-        let mut film = Inside::open(&path, "matroska", 0.0).unwrap();
+        let mut film = Inside::open(&path.into(), "matroska", 0.0).unwrap();
         let Form::Matroska { entries, .. } = &mut film.form else {
             unreachable!()
         };

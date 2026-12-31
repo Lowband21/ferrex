@@ -192,12 +192,13 @@ impl Matroska {
             for field in children(point) {
                 match field? {
                     (0xB3, value) => time = number(value),
+                    (0xB7, _) if entries.len() >= MAX_ENTRIES => {
+                        let why = "the index is too long";
+                        return Err(MatroskaError::Damaged(why));
+                    }
                     (0xB7, value) => entries.push(self.entry(time, value)?),
                     _ => {}
                 }
-            }
-            if entries.len() > MAX_ENTRIES {
-                return Err(MatroskaError::Damaged("the index is too long"));
             }
         }
         Ok(entries)

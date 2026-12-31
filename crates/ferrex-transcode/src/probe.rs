@@ -2,8 +2,9 @@
 
 use crate::{
     codec_string,
+    input::Input,
     inspect::{Chapter, ChapterTicks, chapters_from_ticks},
-    tools::{ToolError, Tools, local_file},
+    tools::{ToolError, Tools},
 };
 use ferrex_model::playback::facts::{
     AudioTrack, Chroma, Color, DolbyVision, Label, LightLevel, Mastering,
@@ -13,7 +14,7 @@ use ferrex_presentation::track_selection::{
     AudioTrackRole, resolve_audio_track_role,
 };
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use tokio::process::Command;
 
 const OUTPUT_LIMIT: usize = 8 << 20;
@@ -24,7 +25,7 @@ const CHAPTERS: &str = "chapter=time_base,start,end:chapter_tags=title";
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Probe<'a> {
     pub tools: &'a Tools,
-    pub path: &'a Path,
+    pub film: &'a Input,
     pub timeout: Duration,
     /// Give way to everything else the machine does.
     pub background: bool,
@@ -32,11 +33,20 @@ pub(crate) struct Probe<'a> {
 
 impl Probe<'_> {
     pub(crate) fn command(&self) -> Command {
-        let mut command = self.tools.ffprobe();
+        let mut command = self.film.ffprobe(self.tools);
         if self.background {
             Tools::in_background(&mut command);
         }
         command.args(["-v", "error", "-protocol_whitelist", "file"]);
+        if self.film.is_remote() {
+            // A few bytes of a file that nobody here has made can ask for a
+            // lot of memory and time.
+            command
+                .args(["-probesize", "8388608"])
+                .args(["-analyzeduration", "5000000"])
+                .args(["-max_alloc", "268435456"])
+                .args(["-max_streams", &MAX_TRACKS.to_string()]);
+        }
         command
     }
 
@@ -45,10 +55,8 @@ impl Probe<'_> {
         arguments: &[&str],
     ) -> Result<T, ToolError> {
         let mut command = self.command();
-        command
-            .args(arguments)
-            .args(["-of", "json"])
-            .arg(local_file(self.path));
+        command.args(arguments).args(["-of", "json"]);
+        self.film.name_to(&mut command);
         let output = Tools::output(command, OUTPUT_LIMIT, self.timeout).await?;
         serde_json::from_slice(&output)
             .map_err(|error| ToolError::Failed(error.to_string()))

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT mf.id, mf.library_id, mf.filename, i.facts AS \"facts!\",\n                   i.keyframes\n            FROM media_inspections i\n            JOIN media_files mf ON mf.id = i.media_file_id\n            WHERE i.facts IS NOT NULL\n              AND i.facts_version = $1\n              AND mf.is_available\n              AND mf.tombstoned_at IS NULL\n              AND ($2::uuid IS NULL OR mf.id > $2)\n            ORDER BY mf.id\n            LIMIT $3\n            ",
+  "query": "\n            SELECT mf.id, mf.library_id, mf.filename, i.facts AS \"facts!\",\n                   i.keyframes\n            FROM media_inspections i\n            JOIN media_files mf ON mf.id = i.media_file_id\n            WHERE i.facts IS NOT NULL\n              AND i.facts_version = $1\n              AND mf.is_available\n              AND mf.tombstoned_at IS NULL\n              -- Of what others have, only a few were ever inspected.\n              AND mf.origin_id IS NULL\n              AND ($2::uuid IS NULL OR mf.id > $2)\n            ORDER BY mf.id\n            LIMIT $3\n            ",
   "describe": {
     "columns": [
       {
@@ -44,5 +44,5 @@
       true
     ]
   },
-  "hash": "8f0881e8b85971f84489084dc948c958dfac52aed72d90acd66061e2ec7160c6"
+  "hash": "676f5bb7adb24a814911ce17cda9c5c542f4fdd7a983808acb00eb8fcd8f368e"
 }

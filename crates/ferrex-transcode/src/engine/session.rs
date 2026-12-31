@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     hardware::{Now, Route},
+    input::Input,
     keyframes::KeyframeIndex,
     plan::{AudioForm, Stream, VideoCodec, VideoForm, VideoTarget},
     subtitles::Beside,
@@ -20,7 +21,6 @@ use ferrex_model::playback::facts::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -85,7 +85,7 @@ pub enum Asset {
 /// What a stream is made from.
 #[derive(Debug)]
 pub struct Source<'a> {
-    pub path: PathBuf,
+    pub film: Input,
     pub facts: &'a MediaFacts,
     pub keyframes: Option<&'a KeyframeIndex>,
     /// Subtitle files beside the film.
@@ -144,7 +144,7 @@ impl Session {
             .transpose()
             .map_err(|_| SessionError::SourceChanged)?;
         let source = Source {
-            path: format!("/proc/self/fd/{}", file.as_raw_fd()).into(),
+            film: format!("/proc/self/fd/{}", file.as_raw_fd()).into(),
             facts,
             keyframes: None,
             files: Vec::new(),
@@ -234,7 +234,7 @@ impl Session {
         handle: Option<super::track::VerifiedInput>,
     ) -> Result<Self, SessionError> {
         let Source {
-            path,
+            film: input,
             facts,
             keyframes,
             files,
@@ -247,7 +247,7 @@ impl Session {
         } = saved;
         let video = facts.main_video().ok_or(SessionError::SourceChanged)?;
         let film = Arc::new(Film {
-            path,
+            input,
             handle,
             facts: facts.clone(),
             files,

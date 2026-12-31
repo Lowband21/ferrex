@@ -275,7 +275,7 @@ pub(super) async fn ensure_playback_source_available(
         return Err(PlaybackHttpError::media_unavailable());
     }
 
-    if super::remote::is_remote(&source.path) {
+    if crate::infra::origins::is_remote(&source.path) {
         return Ok(());
     }
 
@@ -468,7 +468,7 @@ pub async fn stream_with_progress_handler(
         });
         axum::body::Body::from_stream(body)
     };
-    if super::remote::is_remote(&media_file.path) {
+    if crate::infra::origins::is_remote(&media_file.path) {
         return super::remote::deliver(
             &state,
             &media_file,

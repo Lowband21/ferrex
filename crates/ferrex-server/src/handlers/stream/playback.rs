@@ -7,6 +7,7 @@ use super::stream_handlers::{
 use crate::infra::{
     app_state::AppState,
     middleware::PLAYLIST_TYPE,
+    origins::{GetError, is_remote},
     playback::service::{AssetError, OpenError, Viewing},
 };
 use axum::{
@@ -172,15 +173,11 @@ pub async fn open(
     ensure_access(&state, &corpus, media).await?;
     let source = load_playback_source(&state, media).await?;
     ensure_playback_source_available(&state, &source).await?;
-    let mut from = None;
-    if super::remote::is_remote(&source.path) {
-        let file = super::remote::find(&state, &source).await?;
-        if let Err(error) = super::remote::ready(&state, &file).await {
-            tracing::info!(%media, %error, "a source cannot play a title");
-            return Ok(super::remote::trouble(&file.origin_name, &error));
-        }
-        from = Some(file.origin_name);
-    }
+    let from = match is_remote(&source.path) {
+        true => Some(super::remote::find(&state, &source).await?),
+        false => None,
+    };
+    let name = from.as_ref().map(|file| file.origin_name.clone());
     let viewing = Viewing {
         user: user.id,
         device,
@@ -213,6 +210,18 @@ pub async fn open(
             Json(ApiResponse::<()>::error(STOPPED.into())),
         )
             .into_response()),
+        Err(OpenError::Source(GetError::Store(error))) => {
+            tracing::error!(%media, %error, "cannot find out who has a title");
+            Err(PlaybackHttpError::internal())
+        }
+        Err(OpenError::Source(GetError::Vault(error))) => {
+            tracing::error!(%media, %error, "cannot get at a source");
+            Err(PlaybackHttpError::internal())
+        }
+        Err(OpenError::Source(error)) => {
+            tracing::info!(%media, %error, "a source cannot play a title");
+            Ok(super::remote::trouble(&name.unwrap_or_default(), &error))
+        }
         Err(OpenError::NoPlayer) => Err(PlaybackHttpError::plain(
             StatusCode::BAD_REQUEST,
             "The request names no player.",
