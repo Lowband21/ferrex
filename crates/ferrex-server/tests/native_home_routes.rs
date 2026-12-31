@@ -122,6 +122,13 @@ async fn home_continue_uses_authorized_parent_backdrops_without_changing_playbac
         cold.rows[0]
             .items
             .iter()
+            .any(|item| item.poster_iid == Some(series_poster)),
+        "a cold backdrop index must not discard an authorized poster"
+    );
+    assert!(
+        cold.rows[0]
+            .items
+            .iter()
             .all(|item| item.backdrop_iid.is_none())
     );
     home_fixture::refresh(&pool).await?;
@@ -165,6 +172,7 @@ async fn home_continue_uses_authorized_parent_backdrops_without_changing_playbac
         .find(|item| item.media_id == MediaID::Series(SeriesID(id(1))))
         .unwrap();
     assert_eq!(series.backdrop_iid, Some(series_art));
+    assert_eq!(series.poster_iid, Some(series_poster));
     assert_eq!(
         series.playback.as_ref().unwrap().target_media_id,
         episode(1, 1)
@@ -448,6 +456,18 @@ async fn home_http_does_not_expose_foreign_library_metadata_or_art(
             .bind(art).bind(art_path).bind(movie).execute(&pool).await?;
         sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,primary_poster_image_id) VALUES($1,$2,1,$3,$4,$5)")
             .bind(movie).bind(lib).bind(if lib==permitted{10_i64}else{20}).bind(title).bind(art).execute(&pool).await?;
+        // Leave the catalog unpublished. Looking up the optional Continue
+        // backdrops must not cost the separate collection its poster.
+        home_fixture::movie_progress(
+            &pool,
+            user,
+            movie,
+            500.,
+            1000.,
+            1000,
+            ferrex_model::VideoMediaType::Movie as i16,
+        )
+        .await?;
     }
     sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1").bind(user).execute(&pool).await?;
     sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(user).bind(permitted).execute(&pool).await?;
@@ -507,6 +527,9 @@ async fn home_http_does_not_expose_foreign_library_metadata_or_art(
     assert!(!body.to_string().contains(&hidden_art.to_string()));
     assert!(!body.to_string().contains("/private-home.jpg"));
     let typed = response.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert_eq!(typed.rows[0].kind, HomeRowKind::ContinueWatching);
+    assert_eq!(typed.rows[0].items.len(), 1);
+    assert_eq!(typed.rows[0].items[0].poster_iid, Some(allowed_art));
     assert_eq!(typed.rows[1].state, HomeRowState::Ready, "{typed:?}");
     assert_eq!(typed.rows[1].items.len(), 1);
     assert_eq!(typed.rows[1].items[0].title, "Allowed title");

@@ -212,45 +212,59 @@ async fn project(
     Ok(items)
 }
 
-/// Deduplicate image checks across the final rows. Once the optional budget
-/// expires, withhold every unverified image and keep the playable items.
+/// Verify the art already on the cards before looking up optional Continue
+/// backdrops. A slow catalog must not consume the budget for every poster.
 async fn authorize_home_art(
     state: &AppState,
     c: &AuthorizedCorpus,
     rows: &mut [HomeRow],
     deadline: tokio::time::Instant,
 ) -> AppResult<()> {
+    let mut allowed = HashSet::new();
     let lookup = async {
-        if let Some(row) = rows
-            .iter_mut()
-            .find(|r| r.kind == HomeRowKind::ContinueWatching)
-        {
-            project_continue_backdrops(state, c, &mut row.items).await?;
-        }
+        let mut seen = HashSet::new();
         let iids: Vec<_> = rows
             .iter()
             .flat_map(|row| &row.items)
             .flat_map(|item| [item.poster_iid, item.backdrop_iid])
             .flatten()
+            .filter(|iid| seen.insert(*iid))
             .collect();
-        Ok::<_, AppError>(
-            state
-                .unit_of_work()
-                .content_access
-                .ensure_images_access(c, &iids)
-                .await?,
-        )
+        let uow = state.unit_of_work();
+        // Keep completed checks in display order if a large Home runs out
+        // of time. Even the largest row fits in a single batch.
+        for batch in iids.chunks(128) {
+            allowed.extend(
+                uow.content_access.ensure_images_access(c, batch).await?,
+            );
+        }
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.kind == HomeRowKind::ContinueWatching)
+        {
+            project_continue_backdrops(state, c, &mut row.items).await?;
+            let extra: Vec<_> = row
+                .items
+                .iter()
+                .filter_map(|item| item.backdrop_iid)
+                .filter(|iid| seen.insert(*iid))
+                .collect();
+            if !extra.is_empty() {
+                allowed.extend(
+                    uow.content_access.ensure_images_access(c, &extra).await?,
+                );
+            }
+        }
+        Ok::<_, AppError>(())
     };
-    let allowed = match tokio::time::timeout_at(deadline, lookup).await {
-        Ok(Ok(allowed)) => allowed,
+    match tokio::time::timeout_at(deadline, lookup).await {
+        Ok(Ok(())) => {}
         Ok(Err(error)) if error.status == StatusCode::CONFLICT => {
             return Err(error);
         }
-        _ => {
-            tracing::debug!("Home media artwork unavailable");
-            HashSet::new()
-        }
-    };
+        Ok(Err(_)) => tracing::debug!("Some Home media artwork unavailable"),
+        Err(_) => tracing::debug!("Home media artwork timed out"),
+    }
     for item in rows.iter_mut().flat_map(|row| &mut row.items) {
         item.poster_iid = item.poster_iid.filter(|iid| allowed.contains(iid));
         item.backdrop_iid =
