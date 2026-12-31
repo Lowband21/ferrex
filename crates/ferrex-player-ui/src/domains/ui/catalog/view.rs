@@ -23,6 +23,8 @@ use crate::domains::ui::{
     widgets::keyboard_action::{Ring, keyboard_action_with_ring},
 };
 
+pub(super) mod detail;
+
 fn kind(code: &str) -> &str {
     match code {
         "film.movie" => "Movie",
@@ -1014,6 +1016,9 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
     let Some(s) = active(state) else {
         return Space::new().into();
     };
+    if detail::shows(state, s) {
+        return detail::view(state, s);
+    }
     let scale = state.domains.ui.state.size_provider.scale;
     let (geo, inset) = geometry(state, s.mode);
     let horizontal = iced::Padding::ZERO.left(inset).right(inset);

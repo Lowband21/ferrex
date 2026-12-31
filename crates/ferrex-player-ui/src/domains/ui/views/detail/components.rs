@@ -3625,6 +3625,35 @@ fn view_artwork(
             apply_artwork_render_options(image, options)
                 .artwork(options.desktop)
         }
+        DetailArtwork::Cover {
+            handle,
+            placeholder,
+            ..
+        } => {
+            // The place is the same with and without its picture, which keeps
+            // its own shape in it.
+            let corner =
+                picture::corner(Size::new(layout.width, layout.height));
+            match handle {
+                Some(handle) => container(
+                    iced::widget::image(handle.clone())
+                        .content_fit(iced::ContentFit::Contain)
+                        .expand(true)
+                        .border_radius(corner),
+                )
+                .center_x(width)
+                .center_y(height)
+                .into(),
+                None => container(icon_text_with_size(
+                    *placeholder,
+                    (layout.width * 0.2).clamp(16., 64.),
+                ))
+                .center_x(width)
+                .center_y(height)
+                .style(theme::cover(corner))
+                .into(),
+            }
+        }
         DetailArtwork::None { label } => {
             container(text(label.clone()).size(14).color(word::soft()))
                 .width(width)

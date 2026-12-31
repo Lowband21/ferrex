@@ -144,6 +144,13 @@ pub enum DetailArtwork {
         image_id: Option<Uuid>,
         alt: String,
     },
+    /// A picture that is already here, or its sign until it is. Titles of a
+    /// catalog have no media ID that the image cache could keep them under.
+    Cover {
+        handle: Option<iced::widget::image::Handle>,
+        alt: String,
+        placeholder: Icon,
+    },
     None {
         label: String,
     },
@@ -252,7 +259,8 @@ impl DetailArtwork {
         match self {
             Self::Poster { alt, .. }
             | Self::Still { alt, .. }
-            | Self::Profile { alt, .. } => alt,
+            | Self::Profile { alt, .. }
+            | Self::Cover { alt, .. } => alt,
             Self::None { label } => label,
         }
     }
@@ -588,7 +596,9 @@ impl DetailRailImageRequestKind {
             DetailArtwork::Poster { .. } => Self::Poster,
             DetailArtwork::Still { .. } => Self::Still,
             DetailArtwork::Profile { .. } => Self::Profile,
-            DetailArtwork::None { .. } => Self::None,
+            DetailArtwork::Cover { .. } | DetailArtwork::None { .. } => {
+                Self::None
+            }
         }
     }
 
@@ -705,6 +715,7 @@ impl DetailMediaRailItem {
             DetailArtwork::Poster { request_size, .. } => *request_size,
             DetailArtwork::Still { .. }
             | DetailArtwork::Profile { .. }
+            | DetailArtwork::Cover { .. }
             | DetailArtwork::None { .. } => ImageSize::poster(),
         };
         self.image_request_kind.request_size(poster_request_size)

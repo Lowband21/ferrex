@@ -114,7 +114,9 @@ pub(crate) fn is_whole(state: &State) -> bool {
         | ViewState::VideoError { .. } => true,
         ViewState::Library if ui.scope == Scope::Collections => true,
         ViewState::Library | ViewState::Player => {
-            crate::domains::ui::catalog::whole_page(state)
+            use crate::domains::ui::catalog;
+            // A title's page is whole while it still loads, too.
+            catalog::whole_page(state) || catalog::shows_a_page(state)
         }
         // The editor for artwork takes the place of the titles.
         ViewState::CollectionDetail { .. } | ViewState::Channels => {

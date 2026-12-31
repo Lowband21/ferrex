@@ -3,6 +3,7 @@
 //! session as desktop, substituting only the output devices.
 use super::*;
 use crate::domains::ui::{
+    interaction_ui::InteractionMessage,
     settings_ui::SettingsUiMessage,
     shell_ui::{Destination, UiShellMessage, destinations},
 };
@@ -199,7 +200,11 @@ fn press(state: &State, label: &str) -> UiMessage {
             DomainMessage::Ui(
                 input @ (UiMessage::Settings(_)
                 | UiMessage::Catalog(_)
-                | UiMessage::Library(_)),
+                | UiMessage::Library(_)
+                | UiMessage::Interaction(
+                    InteractionMessage::DetailMenu(_)
+                    | InteractionMessage::DetailMenuSelected(_),
+                )),
             ) => Some(input),
             _ => None,
         })
@@ -893,9 +898,9 @@ async fn everyday_desktop(spectrum: bool) {
     )
     .await;
     assert!(visible(&state) && !destinations::awaiting_choice(&state));
-    for (id, shelf, title, play, is_video) in [
-        (video, "Episodes", "Tide", "Play / resume", true),
-        (audio, "Songs", "Calibration", "Listen", false),
+    for (id, shelf, title, is_video) in [
+        (video, "Episodes", "Tide", true),
+        (audio, "Songs", "Calibration", false),
     ] {
         dispatch(
             &mut state,
@@ -917,11 +922,12 @@ async fn everyday_desktop(spectrum: bool) {
         if !is_video {
             assert!(detail.media.as_ref().unwrap().lyrics.is_some());
             if spectrum {
+                click(&mut state, "detail-menu-more").await;
                 click(&mut state, "Spectrum off").await;
                 assert!(surface(&state).sequence.spectrum);
             }
         }
-        click(&mut state, play).await;
+        click(&mut state, "detail-action-play").await;
         advance(&mut state, is_video, 3300).await;
         if is_video {
             let snapshot =

@@ -725,6 +725,7 @@ fn detail_layout_for_model(
         DetailArtwork::Still { .. } => DetailArtAspect::Still,
         DetailArtwork::Poster { .. }
         | DetailArtwork::Profile { .. }
+        | DetailArtwork::Cover { .. }
         | DetailArtwork::None { .. } => DetailArtAspect::Poster,
     };
 

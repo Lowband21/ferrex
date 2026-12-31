@@ -89,6 +89,7 @@ struct Surface {
     next: Option<CatalogCall>,
     previous: Vec<CatalogCall>,
     detail: Option<CatalogDetail>,
+    inline: view::detail::Inline,
     covers: HashMap<String, image::Handle>,
     mode: ViewMode,
     grid: super::views::library_surface::SurfaceState,
@@ -146,6 +147,7 @@ impl Surface {
             next: None,
             previous: vec![],
             detail: None,
+            inline: Default::default(),
             covers: HashMap::new(),
             mode: ViewMode::Posters,
             grid: view::fresh_grid(),
@@ -353,6 +355,7 @@ impl Surface {
         self.play_on_open = false;
         self.covers.clear();
         self.detail = None;
+        self.inline.clear();
         self.previous.clear();
         self.next = None;
         self.people.clear();
@@ -362,6 +365,7 @@ impl Surface {
     fn reset(&mut self) {
         self.nav.reset();
         self.clear_page();
+        self.inline.forget();
         self.grid_pages.clear();
         self.grid = view::fresh_grid();
         self.name.clear();
@@ -462,20 +466,29 @@ impl Surface {
         Some(self.request(call))
     }
     fn visit(&mut self, route: CatalogRoute) -> Option<Task<DomainMessage>> {
-        let detail = matches!(route, CatalogRoute::Detail { .. })
-            && matches!(self.nav.visit().route, CatalogRoute::Titles { .. });
+        let from = self.nav.visit().route;
+        let opens = matches!(route, CatalogRoute::Detail { .. });
+        let detail = opens && matches!(from, CatalogRoute::Titles { .. });
         self.nav.push(self.nav.visit().serial, route)?;
         if detail {
             self.grid_pages = std::mem::take(&mut self.previous);
         }
+        view::detail::leaving(self, &from);
         self.clear_page();
         self.notice = None;
-        self.on_route()
+        let task = self.on_route()?;
+        Some(if opens {
+            Task::batch([task, view::detail::top()])
+        } else {
+            task
+        })
     }
     fn action(&mut self, command: Action) -> Option<Task<DomainMessage>> {
         use Action::*;
         let free = match command {
             Name(_) | Username(_) | Back | Search(_) => true,
+            // The page itself may still be read again.
+            Inline(ref input) => input.stays() || !self.occupied(),
             // Whoever goes on need not wait for what is only being read.
             New | People(_) | Find => !self.occupied(),
             _ => !self.busy,
@@ -487,6 +500,7 @@ impl Surface {
         let play_on_open = matches!(command, PlayTitle(_));
         let call = match command {
             Theme(_) | SaveCollection => return None,
+            Inline(input) => return Some(view::detail::act(self, input)),
             Transfer(input) => return exchange::act(self, input),
             Back if self.transfer.visible => {
                 if self.busy {
@@ -548,7 +562,9 @@ impl Surface {
                     self.previous = std::mem::take(&mut self.grid_pages);
                     return Some(self.request(self.previous.last()?.clone()));
                 }
-                return self.on_route();
+                let place = view::detail::returned(self);
+                let task = self.on_route()?;
+                return Some(Task::batch([task, place]));
             }
             Search(value) if self.is_collection() || self.video_profile() => {
                 if value.len() <= 256 {
@@ -786,13 +802,16 @@ impl Surface {
                     );
                 }
                 let library = self.selected()?.id.clone();
-                self.page
+                let title = self
+                    .page
                     .as_ref()?
                     .titles
                     .iter()
                     .find(|t| t.target.item == item)?;
+                let seed = view::detail::Seed::of(self, title);
                 let task =
                     self.visit(CatalogRoute::Detail { library, item })?;
+                seed.sow(self);
                 self.play_on_open = play_on_open;
                 return Some(task);
             }
@@ -976,17 +995,21 @@ impl Surface {
         }
     }
 
+    /// The titles whose covers are drawn, on a grid or on a page.
+    fn pictured(&self) -> Vec<&CatalogTitle> {
+        self.page
+            .iter()
+            .flat_map(|page| &page.titles)
+            .chain(self.detail.iter().map(|detail| &detail.summary))
+            .chain(self.inline.titles())
+            .collect()
+    }
+
     fn art(&mut self) -> Task<DomainMessage> {
         let Some(session) = self.session.clone() else {
             return Task::none();
         };
-        let titles: Vec<_> = self
-            .page
-            .as_ref()
-            .into_iter()
-            .flat_map(|p| p.titles.iter())
-            .chain(self.detail.iter().map(|d| &d.summary))
-            .collect();
+        let titles: Vec<_> = self.pictured().into_iter().cloned().collect();
         self.covers.retain(|k, _| {
             titles.iter().any(|t| t.cover_path.as_ref() == Some(k))
         });
@@ -997,7 +1020,6 @@ impl Surface {
                 return None;
             }
             let session = session.clone();
-            let title = title.clone();
             let connection = self.connection.clone();
             Some(Task::perform(
                 async move {
@@ -1061,6 +1083,8 @@ pub enum Action {
     Related(String),
     Theme(usize),
     SaveCollection,
+    /// Something inside the open page.
+    Inline(view::detail::Input),
     PlayTitle(String),
     Children,
     Next,
@@ -1088,6 +1112,7 @@ pub enum Message {
     TimingSaved(Visit, Uuid, Box<Result<CatalogAnswer, HistoryError>>),
     Reply(Visit, Box<Result<CatalogAnswer, HistoryError>>),
     Cover(Visit, String, Result<image::Handle, HistoryError>),
+    Inline(view::detail::Ticket, view::detail::Event),
     Viewing(Visit, Box<viewing::Answer>),
     Ready(Visit, Option<Arc<playback::Prepared>>),
     Continue(Visit, Option<Arc<dock::Continuation>>),
@@ -1413,6 +1438,13 @@ pub(crate) fn visible(state: &State) -> bool {
                         .is_some_and(|id| id.0.to_string() == folder.id)
                 })
         })
+}
+
+/// One title of the Music or Anime libraries has the window to itself, with
+/// all of its lists laid out.
+pub(crate) fn shows_a_page(state: &State) -> bool {
+    visible(state)
+        && active(state).is_some_and(|s| view::detail::shows(state, s))
 }
 
 pub(crate) fn page_grid(
@@ -1766,6 +1798,9 @@ pub(crate) fn update(
     if let Message::Feed(id, event) = message {
         return feed::update(state, id, event);
     }
+    if let Message::Inline(ticket, event) = message {
+        return view::detail::received(state, ticket, event);
+    }
     let token = s.token();
     if let Message::Remembered(id, ok) = message {
         if !ok
@@ -2116,7 +2151,12 @@ pub(crate) fn update(
                     let audio = detail.summary.kind == "music.recording"
                         && detail.media.as_ref().is_some_and(|m| !m.video);
                     s.detail = Some(detail);
-                    let art = s.art();
+                    let art = if state.interface_mode.is_tenfoot() {
+                        s.art()
+                    } else {
+                        let inside = view::detail::opened(s);
+                        Task::batch([s.art(), inside])
+                    };
                     if start {
                         let visit = s.token();
                         let play = update(
