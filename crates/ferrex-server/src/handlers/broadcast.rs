@@ -20,6 +20,7 @@ use ferrex_core::{
     api::types::{ApiResponse, broadcast::*},
     domain::{
         content_access::AuthorizedCorpus,
+        users::auth::domain::value_objects::SessionScope,
         users::rbac::{
             UserPermissions,
             permissions::{LIBRARIES_UPDATE, MEDIA_STREAM},
@@ -54,6 +55,7 @@ async fn service(
 }
 
 async fn guide(
+    Extension(scope): Extension<SessionScope>,
     State(state): State<AppState>,
     Extension(perms): Extension<UserPermissions>,
     Extension(corpus): Extension<AuthorizedCorpus>,
@@ -61,7 +63,7 @@ async fn guide(
 ) -> AppResult<Json<ApiResponse<Guide>>> {
     check(&perms)?;
     let now = Utc::now().timestamp();
-    let guide = match state.broadcast.get().await {
+    let mut guide = match state.broadcast.get().await {
         Some(live) => live.guide(&corpus, query, now).await?,
         None => Guide {
             version: 1,
@@ -71,20 +73,31 @@ async fn guide(
             total: 0,
             initializing: false,
             recordings_available: false,
+            read_only: false,
+            checks_airing: true,
             channels: vec![],
             sources: vec![],
         },
     };
+    // Source grants describe the account. A viewing-only session cannot
+    // use its recording or preference grants until a full login.
+    if scope != SessionScope::Full {
+        guide.read_only = true;
+        for source in &mut guide.sources {
+            source.can_record = false;
+        }
+    }
     Ok(Json(ApiResponse::success(guide)))
 }
 
 async fn recordings(
+    Extension(scope): Extension<SessionScope>,
     State(state): State<AppState>,
     Extension(perms): Extension<UserPermissions>,
     Extension(corpus): Extension<AuthorizedCorpus>,
 ) -> AppResult<Json<ApiResponse<Recorder>>> {
     check(&perms)?;
-    let body = service(&state)
+    let mut body = service(&state)
         .await?
         .recorder(
             &corpus,
@@ -92,6 +105,11 @@ async fn recordings(
             perms.allows(LIBRARIES_UPDATE),
         )
         .await?;
+    if scope != SessionScope::Full {
+        body.read_only = true;
+        body.destinations.clear();
+        body.choices.clear();
+    }
     Ok(Json(ApiResponse::success(body)))
 }
 
@@ -105,10 +123,10 @@ async fn command(
     let now = Utc::now().timestamp();
     let live = service(&state).await?;
     let may_update = perms.allows(LIBRARIES_UPDATE);
-    live.command(&corpus, request, now, may_update).await?;
-    Ok(Json(ApiResponse::success(
-        live.recorder(&corpus, now, may_update).await?,
-    )))
+    let saved_rule = live.command(&corpus, request, now, may_update).await?;
+    let mut response = live.recorder(&corpus, now, may_update).await?;
+    response.saved_rule = saved_rule;
+    Ok(Json(ApiResponse::success(response)))
 }
 
 async fn grant(
@@ -166,6 +184,7 @@ struct Observation {
 }
 
 async fn renew(
+    Extension(scope): Extension<SessionScope>,
     Query(observation): Query<Observation>,
     State(state): State<AppState>,
     Extension(perms): Extension<UserPermissions>,
@@ -179,7 +198,12 @@ async fn renew(
     live.check_screen(&corpus, id)?;
     let credential =
         grant(&state, &headers, auth, corpus.account_id(), id).await?;
-    let reception = live.renew(&corpus, id, credential).await?;
+    let mut reception = live.renew(&corpus, id, credential).await?;
+    if scope != SessionScope::Full
+        && let Some(air) = &mut reception.air
+    {
+        air.can_record = false;
+    }
     live.observe_position(&corpus, id, observation.position_ms);
     Ok(Json(ApiResponse::success(reception)))
 }

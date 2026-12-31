@@ -5,7 +5,7 @@ use super::{
     Problem, Service,
     service::{permitted, unavailable},
     tuner::{Consumer, Subscription, Window},
-    wire::{ROOT, Reception, Screen, Tune},
+    wire::{AirTime, OnAir, ROOT, Reception, Screen, Tune},
 };
 use crate::infra::{
     app_state::AppState,
@@ -337,7 +337,7 @@ impl Service {
         let viewer = self.admitted(&mut screens, id, corpus)?;
         viewer.grant = grant;
         viewer.renewed = Instant::now();
-        let warning = if let Some(schedule) = schedule
+        let warning = if let Some(schedule) = &schedule
             && viewer.tap.as_ref().is_some_and(|tap| !tap.recording())
             && let Some(source) = self.source(viewer.source)
             && let Some(directory) = self.lineups.read().get(&viewer.source)
@@ -364,14 +364,66 @@ impl Service {
         } else {
             None
         };
-        let w = viewer.window.read();
-        Ok(Reception {
-            start_ms: w.start_ms,
-            duration_ms: w.duration_ms,
-            first_ms: w.parts.front().map(|p| p.at),
-            ended: w.ended,
-            problem: w.problem.map(|p| p.to_string()).or(warning),
-        })
+        let mut report = {
+            let w = viewer.window.read();
+            Reception {
+                start_ms: w.start_ms,
+                duration_ms: w.duration_ms,
+                first_ms: w.parts.front().map(|p| p.at),
+                ended: w.ended,
+                problem: w.problem.map(|p| p.to_string()).or(warning),
+                air: None,
+            }
+        };
+        let Tune::Channel { channel } = viewer.target else {
+            return Ok(report);
+        };
+        let source = viewer.source;
+        drop(screens);
+        let own_recording = schedule.as_ref().map(|s| {
+            s.ledger.jobs.values().any(|j| {
+                j.owner == corpus.account_id()
+                    && j.detail.channel == channel
+                    && j.detail.status == super::wire::Status::Recording
+            })
+        });
+        drop(schedule);
+        // A station selected from a week of search results still needs its
+        // actual on-air title. Renew just the visible labels with the screen.
+        let dir = self.lineups.read().get(&source).cloned();
+        if let Some(station) = dir
+            .as_ref()
+            .and_then(|d| d.channels.iter().find(|c| c.station.id == channel))
+        {
+            let now = chrono::Utc::now().timestamp();
+            let from = report
+                .first_ms
+                .map_or(now, |at| at.div_euclid(1000))
+                .min(now);
+            // Keep recent titles and the next listing. A long buffer of very
+            // short bulletins must not turn heartbeats into full guide reads.
+            let programmes = &station.station.programmes;
+            let boundary = programmes.partition_point(|p| p.start <= now);
+            let listings = programmes[boundary.saturating_sub(32)
+                ..(boundary + 2).min(programmes.len())]
+                .iter()
+                .filter(|p| p.end > from)
+                .map(AirTime::from)
+                .collect();
+            report.air = Some(OnAir {
+                channel,
+                station: station.station.name.clone(),
+                number: station.station.number.clone(),
+                now,
+                own_recording,
+                listings,
+                can_record: !report.ended
+                    && self
+                        .source(source)
+                        .is_some_and(|s| s.can_record(corpus.account_id())),
+            });
+        }
+        Ok(report)
     }
 
     async fn delivery(

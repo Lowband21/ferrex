@@ -21,6 +21,25 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
                 Line::Heading(words) => {
                     prose(kit, words, Type::Title, Ink::Text).into()
                 }
+                Line::Summary(values) => {
+                    let lines = values.into_iter().map(|(key, value)| {
+                        Row::new()
+                            .push(
+                                prose(kit, key, Type::Body, Ink::Soft)
+                                    .width(Length::FillPortion(1)),
+                            )
+                            .push(
+                                prose(kit, value, Type::Body, Ink::Text)
+                                    .width(Length::FillPortion(3)),
+                            )
+                            .spacing(gap)
+                            .width(Length::Fill)
+                            .into()
+                    });
+                    Column::with_children(lines)
+                        .spacing(kit.px(space::SMALL))
+                        .into()
+                }
                 Line::Note(words) => {
                     prose(kit, words, Type::Body, Ink::Soft).into()
                 }
@@ -69,6 +88,10 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
                         )
                     } else {
                         field::text(kit, form.get(key))
+                    };
+                    let input = match form.field_problem(key) {
+                        Some(problem) => input.problem(Some(problem)),
+                        None => input,
                     };
                     let field = input
                         .id(id)

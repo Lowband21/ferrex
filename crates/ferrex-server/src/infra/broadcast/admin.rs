@@ -106,6 +106,7 @@ fn present(input: Definition) -> Source {
         form,
         guide_saved: input.guide.is_some(),
         corrections,
+        stations: Default::default(),
         status: "Not active".into(),
     }
 }
@@ -613,9 +614,41 @@ async fn setup(
             if live.source(id).is_some_and(|s| s.recordings_only) {
                 source.status =
                     "Recordings only · Tuning and guide updates are off".into();
-            } else if let Some((_, Some(problem))) = health.get(&id) {
-                source.status = problem.to_string();
             } else if let Some(list) = listings.get(&id) {
+                let now = chrono::Utc::now().timestamp();
+                let mut listed = 0usize;
+                let keys = source
+                    .corrections
+                    .iter()
+                    .map(|entry| {
+                        let key = entry.get(Field::Channel);
+                        let station = key
+                            .strip_prefix('@')
+                            .and_then(|s| Uuid::parse_str(s).ok())
+                            .unwrap_or_else(|| {
+                                Uuid::new_v5(&id, key.as_bytes())
+                            });
+                        (station, key)
+                    })
+                    .collect::<std::collections::HashMap<_, _>>();
+                for ch in list.channels.iter().map(|channel| &channel.station) {
+                    let active = ch.programmes.iter().any(|p| p.end > now);
+                    if active {
+                        listed += 1;
+                    }
+                    if let Some(key) = keys.get(&ch.id) {
+                        source.stations.insert(
+                            (*key).to_owned(),
+                            Choice {
+                                id: ch.id,
+                                label: format!("{}  {}", ch.number, ch.name)
+                                    .trim()
+                                    .to_owned(),
+                                listed: active,
+                            },
+                        );
+                    }
+                }
                 let (limit, in_use) = if source.form.kind == Kind::Xtream {
                     match live.engine.accounts.capacity(id).await {
                         Ok(usage) => usage,
@@ -631,8 +664,26 @@ async fn setup(
                     Some(n) => format!("{in_use} of {n} streams in use"),
                     None => format!("{in_use} in use · No reported limit"),
                 };
-                source.status =
-                    format!("{} channels · {usage}", list.channels.len());
+                let total = list.channels.len();
+                let noun = if total == 1 { "channel" } else { "channels" };
+                source.status = format!(
+                    "{total} {noun} · {listed} with listings · {usage}"
+                );
+                if let Some((_, Some(problem))) = health.get(&id) {
+                    source.status.push_str(&format!(" · {problem}"));
+                } else if listed == 0 && total > 0 {
+                    source
+                        .status
+                        .push_str(" · Check the guide or use a manual timer.");
+                }
+                if list.skipped > 0 {
+                    source.status.push_str(&format!(
+                        " · {} skipped. Check addresses and allowed origins.",
+                        list.skipped
+                    ));
+                }
+            } else if let Some((_, Some(problem))) = health.get(&id) {
+                source.status = problem.to_string();
             } else if live.source(id).is_some() {
                 source.status = "Loading the channel list…".into();
             } else {

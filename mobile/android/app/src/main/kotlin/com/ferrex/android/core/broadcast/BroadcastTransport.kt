@@ -72,7 +72,10 @@ internal class BroadcastTransport(
                     .addQueryParameter("q", q.query)
                     .addQueryParameter("show_hidden", q.hidden.toString())
                     .addQueryParameter("favourites", q.favourites.toString())
-            q.start?.let { url.addQueryParameter("start", it.toString()) }
+            q.start?.let {
+                url.addQueryParameter("start", it.toString())
+                url.addQueryParameter("end", (it + GuideQuery.WINDOW).toString())
+            }
             return listing(BroadcastGuide.serializer(), send(url.build())).also {
                 require(it.version == 1)
             }
@@ -110,10 +113,18 @@ internal class BroadcastTransport(
 
         suspend fun renew(ticket: ScreenTicket, positionMs: Long? = null): Signal {
             if (!canTune()) throw BroadcastFailure("Another player is active.")
-            return wire.decodeFromJsonElement(
-                Signal.serializer(),
-                send(screen(ticket, positionMs), "POST", buildJsonObject {}),
-            )
+            try {
+                return wire.decodeFromJsonElement(
+                    Signal.serializer(),
+                    send(screen(ticket, positionMs), "POST", buildJsonObject {}),
+                )
+            } catch (failure: BroadcastFailure) {
+                if (failure.status != 404 && failure.status != 410) throw failure
+                throw BroadcastFailure(
+                    "This viewing session ended. It may be open on another screen. Choose Watch to reopen it here.",
+                    failure.status,
+                )
+            }
         }
 
         fun close(ticket: ScreenTicket, positionMs: Long? = null) {
@@ -200,7 +211,9 @@ internal class BroadcastTransport(
                                 try {
                                     cont.resume(response.use { read(it) })
                                 } catch (e: Exception) {
-                                    cont.resumeWithException(BroadcastFailure(e.liveReason(), response.code))
+                                    cont.resumeWithException(
+                                        BroadcastFailure(e.liveReason(), response.code)
+                                    )
                                 }
                             }
                         }
@@ -229,10 +242,14 @@ private fun read(r: Response): JsonElement {
     val limit = if (r.isSuccessful) LIMIT else 8192L
     if (source.request(limit + 1))
         throw BroadcastFailure("This guide is too large. Narrow the search.")
-    val envelope = wire.parseToJsonElement(source.readUtf8()).jsonObject
+    val body = source.readUtf8()
     if (!r.isSuccessful) {
         val message =
-            (envelope["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+            runCatching {
+                    val envelope = wire.parseToJsonElement(body).jsonObject
+                    (envelope["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+                }
+                .getOrNull()
         throw BroadcastFailure(
             message?.take(400)
                 ?: when (r.code) {
@@ -241,8 +258,9 @@ private fun read(r: Response): JsonElement {
                     404 -> "This source or recording is unavailable."
                     409 -> "Check recording conflicts and tuner availability."
                     else -> "The server could not complete that action."
-                }
+                },
+            r.code,
         )
     }
-    return envelope.getValue("data")
+    return wire.parseToJsonElement(body).jsonObject.getValue("data")
 }

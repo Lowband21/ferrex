@@ -195,6 +195,8 @@ pub enum Message {
     SignOut,
     /// Opens a page.
     Open(Page),
+    /// Opens Live TV from the search at the top.
+    OpenBroadcast,
     /// Something was typed into the search at the top.
     Search(String),
     /// Opens a section of all settings.
@@ -507,6 +509,10 @@ impl Desk {
         self.console.page()
     }
 
+    fn in_broadcast(&self) -> bool {
+        self.page() == Page::Libraries && self.tab == Tab::Broadcast
+    }
+
     /// Whether something would be lost if somebody went away now.
     pub fn has_drafts(&self) -> bool {
         self.loses(&Message::SignOut).is_some() || !self.sent.is_empty()
@@ -595,6 +601,7 @@ impl Desk {
             | Message::Unclear(..)
             | Message::FindWatched(_)
             | Message::FindLines(_) => true,
+            Message::OpenBroadcast => self.may(message) && !self.in_broadcast(),
             // The parts of a source, and those of a share, are about the
             // same thing, so what somebody has written waits there.
             Message::Tab(_) => self.page() != Page::Sources,
@@ -654,6 +661,7 @@ impl Desk {
                 | Message::ReviewLibrary(_)
                 | Message::GoOn
                 | Message::Open(_)
+                | Message::OpenBroadcast
                 | Message::Leave
                 | Message::SignOut
         ) {
@@ -686,6 +694,17 @@ impl Desk {
                 if self.tab == Tab::Broadcast
                     && self.console.access.is_administrator() =>
             {
+                // A reveal belongs to this editor, never the next source.
+                use crate::broadcast::Action;
+                if matches!(
+                    action,
+                    Action::Back
+                        | Action::Edit(_)
+                        | Action::Review(_)
+                        | Action::Options
+                ) {
+                    self.revealed = None;
+                }
                 self.broadcast.edit(action)
             }
             Message::Broadcast(_) => vec![],
@@ -774,7 +793,26 @@ impl Desk {
                 return vec![Effect::Leave];
             }
             Message::Open(page) => self.open(page),
+            Message::OpenBroadcast
+                if !self.console.access.is_administrator() =>
+            {
+                Vec::new()
+            }
+            // Going back to the same source must not reload a saved copy
+            // over the form that was left behind the search.
+            Message::OpenBroadcast if self.in_broadcast() => {
+                self.search.clear();
+                self.subject = None;
+                self.revealed = None;
+                self.console.search(false)
+            }
+            Message::OpenBroadcast => {
+                self.open_at(Page::Libraries, Tab::Broadcast)
+            }
             Message::Search(text) => {
+                if self.in_broadcast() {
+                    self.revealed = None;
+                }
                 self.subject = None;
                 self.search = text;
                 self.console.search(!self.search.trim().is_empty())
@@ -2842,6 +2880,24 @@ pub(crate) mod tests {
         assert!(desk.console.is_denied(Page::People));
         desk.update(Message::Open(Page::Libraries));
         assert_eq!((desk.page(), &desk.question), (Page::Libraries, &None));
+    }
+
+    #[test]
+    fn opening_live_tv_from_search_waits_for_an_unsaved_form() {
+        let mut desk = with_people();
+        desk.update(Message::WriteAccount(None));
+        desk.update(Message::EditAccount(people::Edit::Name("Ben".into())));
+        desk.update(Message::Search("DVR".into()));
+        assert_eq!(desk.update(Message::OpenBroadcast), []);
+        assert!(matches!(desk.question, Some(Question::Leave(_))));
+        desk.update(Message::No);
+        assert_eq!(desk.page(), Page::People);
+        assert_eq!(desk.account.as_ref().unwrap().name, "Ben");
+        assert_eq!(desk.search, "DVR");
+        desk.update(Message::OpenBroadcast);
+        desk.update(Message::Yes);
+        assert_eq!((desk.page(), desk.tab), (Page::Libraries, Tab::Broadcast));
+        assert!(desk.account.is_none() && desk.search.is_empty());
     }
 
     #[test]

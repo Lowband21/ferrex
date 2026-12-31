@@ -10,9 +10,11 @@ A channel is a schedule you can pause. In **Channels**, open a card to see the c
 
 ## Watch a broadcast
 
-For a tuner or IPTV source, open **Channels → Live TV**. Choose a station to watch, or a programme to see its description and schedule a recording. Pause and rewind within the available buffer. **Jump to live** returns to the latest available video.
+Open **Channels → Live TV** for a tuner or IPTV source. On a wide screen, follow the time scale across stations. On a phone, see what’s on now and next. Choose a programme for details or a station for its schedule. **Watch live** tunes in. Pause and rewind within the available buffer. **Jump to live** returns to the latest available video.
 
-Open **Recordings** to see what’s scheduled, start an active capture from the beginning or play a finished recording. **Protect** keeps an item safe from automatic cleanup. **Add to Library** files it permanently and preserves your watch history. The [Live TV guide](/operator/live-tv/) covers access, scheduling and storage.
+In **Recordings → Watch**, start an active recording from the beginning, resume a programme or browse a series by episode. **Schedule** shows upcoming recordings. **Needs attention** lists conflicts and incomplete or failed recordings. When two of your bookings clash, open the one you want. If you see **Would skip**, compare the two airings. You can skip the other airing once and leave both rules unchanged.
+
+**Protect** keeps an item safe from automatic cleanup. **Add to Library** files it permanently and preserves your watch history. The [Live TV guide](/operator/live-tv/) covers access, scheduling and storage.
 
 ## Choose what to make
 

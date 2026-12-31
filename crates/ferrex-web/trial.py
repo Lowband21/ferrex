@@ -43,6 +43,7 @@ NOW = 1_798_225_080_000
 OURS = "x-ferrex-console"
 CONNECTIONS = "/api/v1/admin/connections"
 SOURCES = "/api/v1/admin/origins"
+LIVE_TV = "/api/v1/admin/live-tv"
 SHARES = "/api/v1/admin/shares"
 LOOK = "/api/v1/users/me/look"
 # What looks as if it could be pressed, but takes no keyboard. The cells of a table and the
@@ -277,6 +278,19 @@ class Server(ThreadingHTTPServer):
         # What somebody has changed about one of them, what is taken from it, and what becomes
         # of its titles, by their ids.
         self.changed, self.rules, self.decisions = {}, {}, {}
+        # Only redacted values ever come back from the Live TV console.
+        self.live_tv = {
+            "revision": "initial", "configured": True, "restart": False,
+            "report": "7680 MiB recorded · 94720 MiB available",
+            "storage": {
+                "kind": "storage", "values": {
+                    "directory": "/recordings", "quota": "100", "reserve": "2048", "minutes": "60",
+                    "buffer": "4096", "trash": "48",
+                },
+            },
+            "people": [{"id": "af82219d-2b11-48a3-823e-5136f4692d50", "name": "Anna"}],
+            "accounts": [], "libraries": [], "sources": [],
+        }
         # What the account may do, if it is not everything.
         self.rights = None
         self.healthy = False
@@ -344,6 +358,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.tell({"provider": self.server.provider})
         if not self.server.signed_in or self.server.expired:
             return self.answer(401)
+        if path == LIVE_TV:
+            return self.tell(self.server.live_tv)
         if path == LOOK:
             return self.tell({"chosen": self.server.look, "colors": {}, "picture": "0" * 32})
         if path == "/api/v1/auth/security":
@@ -507,6 +523,22 @@ class Handler(BaseHTTPRequestHandler):
         # To ask what would become of something changes nothing.
         if "/preview" not in path:
             self.server.changes.append((self.command, path, body))
+        if path == LIVE_TV:
+            assert self.command == "PUT" and body["revision"] == self.server.live_tv["revision"]
+            form = body["form"]
+            visible = {key: value for key, value in form["values"].items() if key not in ("location", "guide")}
+            source = {
+                "form": form | {"source": "home", "values": visible},
+                "guide_saved": False, "status": "Apply saved settings to start this source",
+                "corrections": [],
+            }
+            self.server.live_tv.update(revision="saved", restart=True, sources=[source])
+            return self.tell(self.server.live_tv)
+        if path == LIVE_TV + "/activate":
+            assert self.command == "POST" and body == {"revision": self.server.live_tv["revision"]}
+            self.server.live_tv["restart"] = False
+            self.server.live_tv["sources"][0]["status"] = "12 channels · 10 with listings · 0 of 2 streams in use"
+            return self.tell(self.server.live_tv)
         if path == RENEW:
             status = self.server.renews if self.server.signed_in else 401
             self.server.expired &= status != 200
@@ -1171,6 +1203,84 @@ def libraries(page, server, pictures, engine):
     album.close()
 
 
+def live_tv(page, server, pictures, engine):
+    """Choose an audience, stage a source and separately approve a playback interruption."""
+    server.start()
+    page.clock.install(time=NOW / 1000)
+    album = Album(page, pictures, engine)
+    page.goto(server.url)
+    search = page.get_by_role("searchbox", name="Find a setting")
+    expect(search).to_be_visible()
+    page.set_viewport_size(PHONE)
+    hint = page.locator(".cell.search .query span")
+    expect(hint).to_be_visible()
+    page.set_viewport_size({"width": 320, "height": 690})
+    search.fill("DVR")
+    expect(hint).to_be_hidden()
+    assert search.bounding_box()["width"] >= 90
+    result = page.get_by_role("button", name="Live TV")
+    expect(result).to_be_visible()
+    page.set_viewport_size(USUAL)
+    album.keep_all("live-tv-search")
+    result.click()
+    expect(search).to_have_value("")
+    expect(page.get_by_role("tab", name="Live TV")).to_have_attribute("aria-selected", "true")
+    guide = page.locator(".broadcast-form")
+
+    def button(label):
+        return guide.get_by_role("button", name=label, exact=True)
+
+    button("M3U or M3U8").click()
+    name = guide.get_by_label("Name", exact=True)
+    address = guide.get_by_label("Source address", exact=True)
+    name.fill("Household TV")
+    address.fill("https://tv.invalid/guide/list.m3u")
+    expect(address).to_have_attribute("type", "password")
+    button("Show").first.click()
+    expect(address).to_have_attribute("type", "text")
+    search.fill("M3U")
+    result.click()
+    expect(name).to_have_value("Household TV")
+    expect(address).to_have_value("https://tv.invalid/guide/list.m3u")
+    expect(address).to_have_attribute("type", "password")
+    button("Stream and guide options").click()
+    limit = guide.get_by_label("Maximum streams", exact=True)
+    expect(limit).to_have_attribute("inputmode", "numeric")
+    limit.fill("0")
+    expect(limit).to_have_attribute("aria-invalid", "true")
+    expect(guide.get_by_text("Set 1 to 256 streams", exact=False)).to_be_visible()
+    expect(button("Review")).to_be_disabled()
+    limit.fill("2")
+    button("Fewer options").click()
+    expect(address).to_have_attribute("type", "password")
+    guide.get_by_role("switch", name="Watch · Anna").click()
+    expect(button("Review")).to_be_enabled()
+    album.keep_all("live-tv-source")
+    button("Review").click()
+    expect(guide.get_by_text("Everyone who can watch can also record.", exact=False)).to_be_visible()
+    assert "Anna (with library access)" in guide.inner_text()
+    assert "tv.invalid" not in guide.inner_text()
+    expect(guide.locator(".broadcast-summary dd").first).to_have_text("2")
+    expect(guide.get_by_text("Keep source codecs", exact=True)).to_be_visible()
+    album.keep_all("live-tv-review")
+    button("Save settings").click()
+    button("Apply saved settings").click()
+    expect(guide.get_by_text("Applying closes live players", exact=False)).to_be_visible()
+    button("Back").click()
+    assert server.live_tv["restart"]
+    assert server.live_tv["sources"][0]["form"]["values"]["streams"] == "2"
+    assert not server.live_tv["sources"][0]["form"]["access"]["everyone"]
+    album.keep_all("live-tv-saved")
+    button("Apply saved settings").click()
+    button("Apply now").click()
+    expect(guide.get_by_text("12 channels · 10 with listings", exact=False)).to_be_visible()
+    assert not server.live_tv["restart"]
+    button("Edit source").click()
+    expect(address).to_have_value("")
+    expect(address).to_have_attribute("type", "password")
+    album.close()
+
+
 def sources(page, server, pictures, engine):
     """What a provider brings, what becomes of its titles, who may watch, another password, and a
     new provider from its login to what comes in first."""
@@ -1601,6 +1711,7 @@ def everywhere(page, server, pictures, engine):
     keep_all("change")
     page.get_by_role("button", name="Apply").click()
     expect(page.get_by_text("Applied", exact=True)).to_be_visible()
+    heard(page, "Applied")
     expect(apply).to_be_disabled()
     expect(discard).to_be_disabled()
     assert top == apply.bounding_box()["y"]
@@ -2015,10 +2126,6 @@ def account_colours(page, server, pictures, engine):
                     getComputedStyle(document.body).backgroundColor];
         }""")
 
-    def wait_until(is_like, before):
-        page.wait_for_function(
-            f"canvas => getComputedStyle(document.body).backgroundColor {is_like} canvas", arg=before[3])
-
     server.start()
     with page.expect_response(lambda answer: LOOK in answer.url):
         page.goto(server.url)
@@ -2034,7 +2141,7 @@ def account_colours(page, server, pictures, engine):
     server.look = look(290.0)
     with page.expect_response(lambda answer: LOOK in answer.url):
         load_again(page, server)
-    wait_until("!==", usual)
+    expect(page.locator("body")).not_to_have_css("background-color", usual[3])
     violet = colours()
     assert violet[1] == violet[2] and not set(violet) & set(usual), violet
     for name in ("Overview", "Activity", "Settings"):
@@ -2064,11 +2171,11 @@ def account_colours(page, server, pictures, engine):
     page.get_by_label("Name").fill("ben")
     page.get_by_label("Password").fill("right")
     page.get_by_role("button", name="Sign in").click()
-    wait_until("===", usual)
+    expect(page.locator("body")).to_have_css("background-color", usual[3])
     assert colours() == usual, colours()
     assert late.asked.wait(PATIENCE / 1000), "nobody asks for the colours"
     late.arrives.set()
-    wait_until("!==", usual)
+    expect(page.locator("body")).not_to_have_css("background-color", usual[3])
     green = colours()
     assert not set(green) & set(usual + violet), green
 
@@ -2104,7 +2211,7 @@ def account_security(page, server, pictures, engine):
     assert finished.bounding_box() == before
     # An inadvertent change of page must not destroy the only copy.
     page.evaluate("location.hash = 'people'")
-    page.wait_for_function("location.hash === '#security'")
+    expect(page).to_have_url(server.url + "#security")
     expect(page.get_by_text("ONE-TIME-CODE")).to_be_visible()
     page.get_by_role("button", name="I’ve saved my codes").click()
     expect(page.get_by_text("ONE-TIME-CODE")).to_have_count(0)
@@ -2166,7 +2273,7 @@ def main(console, samples, pictures, artwork=None):
     usual = {"viewport": USUAL, "timezone_id": "Europe/Berlin"}
     large_text = {"viewport": LARGE_TEXT}
     parts = [(first_day, large_text), (account_security, {"viewport": PHONE})]
-    pages = (visit, libraries, sources, friends, decide, everywhere, connect, beside,
+    pages = (visit, libraries, live_tv, sources, friends, decide, everywhere, connect, beside,
              account_colours)
     parts += [(part, usual) for part in pages]
     parts += [(by_keyboard, large_text)]

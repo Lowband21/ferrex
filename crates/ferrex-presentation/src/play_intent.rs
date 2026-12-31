@@ -63,7 +63,7 @@ pub struct ProgressRow {
     pub pending_mutation: bool,
     /// The server kept this item pending on the selected cut. No guessed
     /// percentage or minimum remaining time can override that decision.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub protected_ending: bool,
 }

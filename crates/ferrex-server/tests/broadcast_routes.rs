@@ -34,6 +34,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "fixtures/console.rs"]
 mod console;
+#[path = "broadcast_routes/lineups.rs"]
+mod lineups;
 #[allow(dead_code)]
 #[path = "fixtures/screens.rs"]
 mod screens;
@@ -382,7 +384,7 @@ async fn schedules_survive_restart_and_record_without_a_player(
         .await
         .assert_status(StatusCode::CONFLICT);
     let tunes = Arc::new(AtomicUsize::new(0));
-    let at = Utc::now().timestamp() + 10;
+    let at = Utc::now().timestamp() + 13;
     let address = feed(at, tunes.clone()).await?;
     let mut playlist = ferrex_console::broadcast::Form::new(
         ferrex_console::broadcast::Kind::Playlist,
@@ -450,6 +452,7 @@ async fn schedules_survive_restart_and_record_without_a_player(
     );
     assert!(!setup.restart);
     assert!(setup.sources[0].status.starts_with("2 channels"));
+    assert!(setup.sources[0].status.contains("with listings"));
     assert!(!serde_json::to_string(&setup)?.contains(&address));
     assert_eq!(guide(&server, &denied).await.total, 0);
     let local = guide_ready
@@ -547,7 +550,9 @@ async fn schedules_survive_restart_and_record_without_a_player(
     );
     assert_eq!(favourites.total, 1);
     assert_eq!(favourites.channels[0].id, channel);
+    let shown = AirTime::from(&local.programmes[0]);
     let schedule = Command::Schedule {
+        expected_airing: Some(shown.clone()),
         request: Uuid::new_v4(),
         channel,
         schedule: Schedule::Series {
@@ -560,12 +565,30 @@ async fn schedules_survive_restart_and_record_without_a_player(
             ..Default::default()
         },
     };
+    // Slot IDs survive an episode correction at the same station and time.
+    // Reject the stale draft before consuming its idempotency key.
+    let mut corrected = shown;
+    corrected.episode = Some(corrected.episode.unwrap_or(0).wrapping_add(1));
+    let mut stale = schedule.clone();
+    if let Command::Schedule {
+        expected_airing, ..
+    } = &mut stale
+    {
+        *expected_airing = Some(corrected);
+    }
+    server
+        .post("/api/v1/live/recordings")
+        .add_header("authorization", auth.as_str())
+        .json(&stale)
+        .await
+        .assert_status(StatusCode::CONFLICT);
     let planned = change(&server, &auth, schedule.clone()).await;
     assert_eq!(planned.recordings.len(), 2, "duplicate episode suppressed");
-    assert_eq!(
-        change(&server, &auth, schedule).await.recordings,
-        planned.recordings
-    );
+    let same = change(&server, &auth, schedule).await;
+    assert_eq!(same.recordings, planned.recordings);
+    assert_eq!(planned.saved_rule, Some(planned.recordings[0].rule));
+    assert_eq!(same.saved_rule, planned.saved_rule);
+    assert!(recorder(&server, &auth).await.saved_rule.is_none());
     let first = planned.recordings[0].id;
     let protection = |protected| Command::Protect {
         recording: first,
@@ -582,6 +605,7 @@ async fn schedules_survive_restart_and_record_without_a_player(
         &server,
         &auth,
         Command::Schedule {
+            expected_airing: None,
             request: Uuid::new_v4(),
             channel: other_channel,
             schedule: Schedule::Timer {
@@ -602,6 +626,34 @@ async fn schedules_survive_restart_and_record_without_a_player(
         .context("forecast conflict")?;
     assert_eq!(losing.channel, other_channel);
     assert_eq!(losing.overlaps, vec![first]);
+    assert!(collision.choices.is_empty(), "protected airing");
+    let offered = change(&server, &auth, protection(false)).await;
+    let choice = *offered.choices.first().context("personal airing choice")?;
+    assert_eq!((choice.record.id, choice.skip.id), (losing.id, first));
+    let choose = Command::RecordInstead { choice };
+    change(&server, &auth, protection(true)).await;
+    server
+        .post("/api/v1/live/recordings")
+        .add_header("authorization", auth.as_str())
+        .json(&choose)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let original = change(&server, &auth, protection(false)).await;
+    let picked = change(&server, &auth, choose).await;
+    assert_eq!(picked.rules, original.rules);
+    assert!(picked.choices.is_empty());
+    assert!(
+        picked
+            .recordings
+            .iter()
+            .any(|j| j.id == losing.id && j.status == Status::Upcoming)
+    );
+    assert!(
+        picked
+            .recordings
+            .iter()
+            .any(|j| j.id == first && j.status == Status::Cancelled)
+    );
     let corrected =
         change(&server, &auth, Command::CancelRule { rule: losing.rule }).await;
     assert!(
@@ -611,6 +663,13 @@ async fn schedules_survive_restart_and_record_without_a_player(
             .any(|j| j.status == Status::Conflict)
     );
     assert!(corrected.destinations.is_empty());
+    change(&server, &auth, Command::Retry { recording: first }).await;
+    let restored = change(&server, &auth, protection(true)).await;
+    assert!(
+        restored.recordings.iter().any(|j| j.id == first
+            && j.status == Status::Upcoming
+            && j.protected)
+    );
     let mut resize = setup.storage;
     resize.values.insert(Field::Quota, "117".into());
     let resize = Change {
@@ -787,6 +846,19 @@ async fn schedules_survive_restart_and_record_without_a_player(
             .await,
     );
     assert!(reception.duration_ms >= 2000);
+    let live_labels =
+        reception.air.context("Now and next on an active screen")?;
+    assert_eq!(live_labels.channel, channel);
+    assert!(live_labels.can_record);
+    assert_ne!(live_labels.own_recording, Some(false));
+    assert!(
+        live_labels
+            .listings
+            .iter()
+            .any(|item| item.title == planned.recordings[0].programme.title
+                && item.start <= live_labels.now
+                && item.end > live_labels.now)
+    );
     // A recording also holds this tune. A refused switch must not stop
     // either consumer or consume the only upstream a second time.
     server
@@ -825,6 +897,7 @@ async fn schedules_survive_restart_and_record_without_a_player(
                     .add_header("authorization", auth.as_str())
                     .await,
             );
+            assert!(on_air.air.is_none(), "a recording has no live actions");
             if on_air.duration_ms >= 36_000 {
                 break;
             }
@@ -883,6 +956,16 @@ async fn schedules_survive_restart_and_record_without_a_player(
     let available = recorder(server, &household).await;
     assert!(available.rules.is_empty() && available.destinations.is_empty());
     assert_eq!(available.recordings.len(), 2);
+    assert_eq!(available.shelf.len(), 1);
+    let family = &available.shelf[0];
+    assert_eq!(family.editions.len(), 2);
+    assert_eq!(family.lead, first);
+    assert!(
+        family
+            .editions
+            .iter()
+            .all(|m| { m.position_ms == 0 && !m.resume && !m.watched })
+    );
     for item in &available.recordings {
         assert!(item.shared && item.rule.is_nil() && !item.protected);
         assert!(item.overlaps.is_empty() && item.problem.is_none());
@@ -900,7 +983,8 @@ async fn schedules_survive_restart_and_record_without_a_player(
             .await
             .assert_status(StatusCode::NOT_FOUND);
     }
-    assert!(recorder(server, &denied).await.recordings.is_empty());
+    let private = recorder(server, &denied).await;
+    assert!(private.recordings.is_empty() && private.shelf.is_empty());
     let unmarked = change(server, &auth, protection(false)).await;
     assert!(episodes.iter().all(|e| {
         unmarked
@@ -1063,10 +1147,22 @@ async fn schedules_survive_restart_and_record_without_a_player(
     let progress: Value = payload(resume().await);
     assert_eq!(progress[0]["media_id"], json!(first), "{progress}");
     assert_eq!(progress[0]["action_hint"], "resume");
+    let personal = recorder(server, &phone).await;
+    let card = &personal.shelf[0];
+    assert_eq!(card.lead, first);
+    let mark = card.editions.iter().find(|m| m.id == first).unwrap();
+    assert!(mark.resume && !mark.watched, "{mark:?}");
+    assert_eq!(mark.position_ms, 36_000);
+    assert_eq!(recorder(server, &household).await.shelf[0], *family);
     report(duration).await.assert_status(StatusCode::NO_CONTENT);
     let next: Value = payload(resume().await);
     assert_eq!(next[0]["media_id"], json!(second.item), "{next}");
     assert_eq!(next[0]["action_hint"], "next_episode");
+    let finished = recorder(server, &phone).await;
+    let card = &finished.shelf[0];
+    assert_eq!(card.lead, second.item);
+    let played = card.editions.iter().find(|m| m.id == first).unwrap();
+    assert!(played.watched && !played.resume, "{played:?}");
     let watched = replace_param(
         v1::watch::EPISODE_WATCHED,
         "{media_id}",
@@ -1101,6 +1197,13 @@ async fn schedules_survive_restart_and_record_without_a_player(
     assert!(kept.permanent);
     assert_eq!(kept.media.unwrap().file, published.file);
     assert_eq!(kept.media.unwrap().item, published.item);
+    assert!(
+        filed
+            .shelf
+            .iter()
+            .flat_map(|g| &g.editions)
+            .any(|e| e.id == first && e.resume && e.position_ms == 36_000)
+    );
     server
         .post("/api/v1/live/recordings")
         .add_header("authorization", auth.as_str())
@@ -1346,9 +1449,11 @@ file_into=["{first_target}"]
     })
     .await
     .context("discover both emulated channels")?;
+    assert!(channels.checks_airing);
     assert_eq!(channels.sources[0].streams, Some(2));
     assert!(channels.channels.iter().all(|s| s.programmes.is_empty()));
     let book = |number: &str, seconds| Command::Schedule {
+        expected_airing: None,
         request: Uuid::new_v4(),
         channel: channels
             .channels
@@ -1361,6 +1466,30 @@ file_into=["{first_target}"]
         },
         options: Options::default(),
     };
+    // If a listing disappeared between the confirmation and the request,
+    // the server must not substitute a fresh hour-long capture.
+    let mut stale = book("2.1", 38);
+    if let Command::Schedule {
+        expected_airing, ..
+    } = &mut stale
+    {
+        *expected_airing = Some(AirTime {
+            start: 0,
+            end: 60,
+            end_inferred: false,
+            title: "Earlier news".into(),
+            subtitle: None,
+            season: None,
+            episode: None,
+        });
+    }
+    server
+        .post("/api/v1/live/recordings")
+        .add_header("authorization", auth.as_str())
+        .json(&stale)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert!(recorder(&server, &auth).await.recordings.is_empty());
     let mut request = book("2.1", 38);
     if let Command::Schedule { options, .. } = &mut request {
         options.destination = Some(first_target);
@@ -1759,11 +1888,12 @@ all_users=true
     server.get(&screen.manifest).await.assert_status_ok();
     // The other viewer has priority on the only tuner until their access
     // changes. Their programme and account must stay private.
-    let start = Utc::now().timestamp() + 8;
+    let start = Utc::now().timestamp() + 16;
     let private_booking = change(
         &server,
         &guest_auth,
         Command::Schedule {
+            expected_airing: None,
             request: Uuid::new_v4(),
             channel: station.id,
             schedule: Schedule::Timer {
@@ -1818,6 +1948,7 @@ all_users=true
         &server,
         &auth,
         Command::Schedule {
+            expected_airing: None,
             request: Uuid::new_v4(),
             channel: evening,
             schedule: Schedule::Timer {
@@ -1849,14 +1980,40 @@ all_users=true
         },
     )
     .await;
+    // The preference and the background forecast run concurrently. An
+    // incomplete permissions read may leave the original conflict visible
+    // until the next pass. Observe the server without another write.
+    let planned = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut current = planned;
+        while current.recordings[0].status == Status::Conflict {
+            sleep(Duration::from_millis(200)).await;
+            current = recorder(&server, &auth).await;
+        }
+        current
+    })
+    .await
+    .context("releasing the revoked owner’s reservation before capture")?;
     assert_eq!(planned.recordings[0].status, Status::Upcoming);
+    assert_eq!(planned.recordings[0].id, conflict.recordings[0].id);
+    assert!(planned.recordings[0].problem.is_none());
     let renew = || {
         server
             .post(&root)
             .add_header("authorization", auth.as_str())
             .json(&json!({}))
     };
-    let warning: Reception = payload(renew().await);
+    // Renewal intentionally skips a warning while the schedule is locked.
+    let warning = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let report: Reception = payload(renew().await);
+            if report.ended || report.problem.is_some() {
+                break report;
+            }
+            sleep(Duration::from_millis(125)).await;
+        }
+    })
+    .await
+    .context("warning the player before the tuner changes hands")?;
     assert!(
         !warning.ended
             && warning
@@ -1866,7 +2023,7 @@ all_users=true
                     && !s.contains("Evening")),
         "{warning:?}"
     );
-    let ended = tokio::time::timeout(Duration::from_secs(16), async {
+    let ended = tokio::time::timeout(Duration::from_secs(24), async {
         loop {
             sleep(Duration::from_millis(350)).await;
             let report: Reception = payload(renew().await);
@@ -1984,6 +2141,7 @@ async fn an_imminent_timer_can_recover_when_the_operator_restores_space(
         &server,
         &auth,
         Command::Schedule {
+            expected_airing: None,
             request: Uuid::new_v4(),
             channel,
             schedule: Schedule::Timer {
@@ -2440,20 +2598,44 @@ async fn one_provider_login_and_one_stream_allowance_for_live_and_on_demand(
     refused_film("source-busy").await;
     // The shared station has the provider's only connection. An instant
     // capture should reuse it even while other playback is turned away.
-    let enrolled = change(
-        &server,
-        &auth,
-        Command::Schedule {
-            request: Uuid::new_v4(),
-            channel: station.id,
-            schedule: Schedule::Now { seconds: Some(20) },
-            options: Options {
-                destination: Some(films),
-                ..Default::default()
-            },
+    let reception: Reception = payload(
+        server
+            .post(&format!("{ROOT}/screens/{}", live.id))
+            .add_header("authorization", auth.as_str())
+            .await,
+    );
+    let air = reception.air.context("live listing for instant capture")?;
+    let expected = air
+        .listings
+        .iter()
+        .find(|p| p.start <= air.now && air.now < p.end)
+        .context("expected an airing")?;
+    assert_eq!(expected.title, "Blue bay");
+    let booking = |listing: AirTime| Command::Schedule {
+        expected_airing: Some(listing),
+        request: Uuid::new_v4(),
+        channel: station.id,
+        schedule: Schedule::Now { seconds: Some(20) },
+        options: Options {
+            destination: Some(films),
+            ..Default::default()
         },
-    )
-    .await;
+    };
+    // The provider may replace a title without changing the slot's times.
+    let mut wrong = expected.clone();
+    wrong.title = "Last minute replacement".into();
+    server
+        .post("/api/v1/live/recordings")
+        .add_header("authorization", auth.as_str())
+        .json(&booking(wrong))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert!(recorder(&server, &auth).await.recordings.is_empty());
+    let request = booking(expected.clone());
+    let enrolled = change(&server, &auth, request.clone()).await;
+    let retry = change(&server, &auth, request).await;
+    assert_eq!(retry.saved_rule, enrolled.saved_rule);
+    assert_eq!(retry.recordings.len(), 1);
     let item = enrolled.recordings[0].id;
     tokio::time::timeout(Duration::from_secs(16), async {
         loop {

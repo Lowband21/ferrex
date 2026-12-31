@@ -1632,7 +1632,7 @@ internal fun TvHomeScreen(
             },contentPadding=rootPadding,showHeader=false,directoryList=channelDirectoryList,
             forecastList=channelForecastList,directoryAutoFocus=true,currentScroll=channelCurrentScroll,
             broadcast = connectedPlayback?.broadcast,
-            playRecording = play@{ media, valid ->
+            playRecording = play@{ media, fromStart, valid ->
                 val authority = collectionAuthority ?: return@play false
                 val caller = nav.caller
                 fun current() = valid() && nav.isCurrent(caller) && childScreen == TvHomeChild.Channels &&
@@ -1642,7 +1642,7 @@ internal fun TvHomeScreen(
                 ) ?: return@play false
                 refreshVisibleWatchState(detail, ::current)
                 if (!current()) return@play false
-                playResolved(detail)
+                playResolved(detail, fromStart = fromStart)
                 true
             },
             repository = repositoryState, editorDemand = { channelEditorKeys = it }, syncLibrary = { id ->

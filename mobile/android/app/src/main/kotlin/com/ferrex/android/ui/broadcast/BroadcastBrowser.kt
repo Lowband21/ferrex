@@ -7,7 +7,16 @@ import java.time.Instant
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
-internal typealias PlayRecorded = suspend (RecordedItem, () -> Boolean) -> Boolean
+internal typealias PlayRecorded =
+    suspend (item: RecordedItem, fromStart: Boolean, current: () -> Boolean) -> Boolean
+
+// The current station is stable across pages. A time also identifies a
+// gap or a group of short programmes which has no single airing ID.
+internal data class GuideSelection(
+    val channel: String,
+    val airing: String? = null,
+    val time: Long? = null,
+)
 
 internal enum class BroadcastTab(val title: String) {
     Guide("Live TV"),
@@ -16,16 +25,16 @@ internal enum class BroadcastTab(val title: String) {
 }
 
 internal enum class ListFilter(val title: String) {
-    All("All"),
     Saved("Watch"),
     Upcoming("Schedule"),
     Attention("Needs attention"),
-    Trash("Trash");
+    Trash("Trash"),
+    All("All activity");
 
     fun includes(s: String) =
         when (this) {
             All -> s != "deleted"
-            Saved -> s in listOf("completed", "partial")
+            Saved -> s in listOf("completed", "partial", "recording", "finalizing")
             Upcoming -> s in listOf("recording", "finalizing", "upcoming", "conflict")
             Attention -> s in listOf("partial", "failed", "conflict")
             Trash -> s == "deleted"
@@ -45,6 +54,9 @@ internal class Browser(
     var term by mutableStateOf("")
     var guide by mutableStateOf<BroadcastGuide?>(null)
     var schedule by mutableStateOf<BroadcastSchedule?>(null)
+    val readOnly: Boolean
+        get() = guide?.read_only == true || schedule?.read_only == true
+
     val planned by derivedStateOf {
         buildMap<String, Recording> {
             for (job in schedule?.recordings.orEmpty()) {
@@ -58,13 +70,17 @@ internal class Browser(
             }
         }
     }
-    var filter by mutableStateOf(ListFilter.All)
+    var filter by mutableStateOf(ListFilter.Saved)
     var category by mutableStateOf<String?>(null)
     var station by mutableStateOf<String?>(null)
-    var guideSelection by mutableStateOf<Pair<String, String?>?>(null)
+    var guideSelection by mutableStateOf<GuideSelection?>(null)
 
     fun details(channel: Station, programme: Airing? = null) {
-        guideSelection = channel.id to programme?.id
+        guideSelection = GuideSelection(channel.id, programme?.id)
+        returnAction = null
+        notice = null
+        review = null
+        error = null
         station = channel.id
         airing = programme?.id
     }
@@ -72,6 +88,39 @@ internal class Browser(
     var airing by mutableStateOf<String?>(null)
     var recording by mutableStateOf<String?>(null)
     var draft by mutableStateOf<RecordingDraft?>(null)
+    private var original: RecordingDraft? = null
+    var discarding by mutableStateOf(false)
+    var expanded by mutableStateOf(false)
+    var review by mutableStateOf<String?>(null)
+    var shelfSelection by mutableStateOf<String?>(null)
+    var returnAction by mutableStateOf<String?>(null)
+
+    fun dismissDraft() {
+        draft = null
+        original = null
+        discarding = false
+        expanded = false
+        error = null
+    }
+
+    private fun started(action: String, advanced: Boolean = false) {
+        notice = null
+        review = null
+        error = null
+        returnAction = action
+        original = draft
+        expanded = advanced
+    }
+
+    fun inspect(job: Recording) {
+        returnAction = null
+        error = null
+        if (recording == null) shelfSelection = job.id
+        recording = job.id
+        notice = null
+        review = null
+    }
+
     var confirmation by mutableStateOf<Pair<String, JsonObject>?>(null)
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
@@ -79,13 +128,17 @@ internal class Browser(
     // separate from the action so neither a failure nor recovery replaces it.
     var readError by mutableStateOf<String?>(null)
         private set
+
     var refreshFailed by mutableStateOf(false)
         private set
+
     var playing by mutableStateOf<Playing?>(null)
     var busy by mutableStateOf(false)
     var loading by mutableStateOf(false)
     private var refreshing by mutableStateOf(false)
-    val showLoading get() = loading && !refreshing
+    val showLoading
+        get() = loading && !refreshing
+
     private var read: Job? = null
     var attached = true
     private var tuneGeneration = 0L
@@ -93,16 +146,21 @@ internal class Browser(
     fun stop(expected: Playing? = playing, problem: String? = null) {
         if (expected !== playing) return
         tuneGeneration++
+        pending = null
         playing = null
         error = problem
     }
 
     private fun clear() {
+        pending = null
         tuneGeneration++
         station = null
         airing = null
         recording = null
-        draft = null
+        dismissDraft()
+        returnAction = null
+        review = null
+        shelfSelection = null
         confirmation = null
         error = null
         notice = null
@@ -110,6 +168,7 @@ internal class Browser(
 
     fun select(page: BroadcastTab) {
         clear()
+        guideSelection = null
         tab = page
     }
 
@@ -123,35 +182,71 @@ internal class Browser(
     }
 
     fun back(leave: () -> Unit) {
+        if (busy && draft != null) return
         tuneGeneration++
         error = null
         when {
             playing != null -> stop()
             confirmation != null -> confirmation = null
-            draft != null -> draft = null
-            recording != null -> recording = null
+            discarding -> discarding = false
+            draft != null -> {
+                if (draft != original) discarding = true else dismissDraft()
+            }
+            recording != null -> {
+                recording = null
+                notice = null
+                review = null
+            }
             airing != null -> {
+                notice = null
+                review = null
+                returnAction = null
                 // When a programme was opened straight from the grid,
                 // return to its cell. The station listing has its own Back.
-                if (guideSelection?.second == airing) station = null
+                if (guideSelection?.airing == airing) station = null
                 airing = null
             }
-            station != null -> station = null
+            station != null -> {
+                station = null
+                notice = null
+                review = null
+                returnAction = null
+            }
             else -> leave()
         }
     }
 
-    fun refresh(q: GuideQuery = query, automatic: Boolean = false) {
-        if (busy) return
+    fun refresh(q: GuideQuery = query, automatic: Boolean = false, follow: GuideSelection? = null) {
+        if (busy || (follow != null && loading && !refreshing)) return
         read?.cancel()
         if (!automatic) readError = null
-        query = q
+        // Keep the rightmost tile active until a new page is available.
+        if (q != query && follow == null) {
+            guideSelection = null
+            guide = null
+            query = q
+        }
         refreshing = automatic
         loading = true
         read = scope.launch {
             try {
                 val response = session.guide(q)
                 if (!isActive || !attached) return@launch
+                if (follow != null) {
+                    if (
+                        tab != BroadcastTab.Guide ||
+                            station != null ||
+                            draft != null ||
+                            playing != null
+                    )
+                        return@launch
+                    if (response.channels.none { it.id == follow.channel }) {
+                        readError = "The channel lineup changed. Refresh the guide and try again."
+                        return@launch
+                    }
+                    guideSelection = follow
+                    query = q
+                }
                 lineup = q
                 guide = response
                 val updated = if (response.hasRecorder) session.schedule() else null
@@ -178,6 +273,7 @@ internal class Browser(
         loading = false
         error = null
         notice = null
+        review = null
         busy = true
         scope.launch {
             try {
@@ -193,15 +289,47 @@ internal class Browser(
     }
 
     fun send(body: JsonObject) {
+        if (readOnly) return
         confirmation = null
         act {
-            schedule = session.command(body)
-            draft = null
+            val answer = session.command(body)
+            if (!attached || !session.current()) return@act
+            schedule = answer
+            dismissDraft()
+            review = null
             when (body["op"]?.jsonPrimitive?.content) {
-                "schedule" -> {
-                    select(BroadcastTab.Library)
-                    filter = ListFilter.All
-                    notice = "Schedule saved. Check the list for conflicts."
+                "schedule",
+                "revise" -> {
+                    val rule = answer.saved_rule
+                    val jobs =
+                        answer.recordings.filter {
+                            it.rule == rule &&
+                                it.status in
+                                    setOf("upcoming", "recording", "conflict", "finalizing")
+                        }
+                    val attention = jobs.find { it.status == "conflict" || it.problem != null }
+                    val issue = answer.rules.find { it.id == rule }?.problem
+                    review = attention?.id
+                    val next = jobs.firstOrNull()
+                    notice =
+                        when {
+                            attention != null ->
+                                "Check " +
+                                    attention.programme.title +
+                                    " · " +
+                                    (attention.problem ?: "Tuner conflict")
+                            issue != null -> issue
+                            next != null ->
+                                (if (next.status == "recording") "Recording now" else "Scheduled") +
+                                    " · " +
+                                    next.programme.title +
+                                    " · " +
+                                    clock(next.start) +
+                                    if (jobs.size > 1) " · " + (jobs.size - 1) + " more" else ""
+                            answer.rules.any { it.id == rule && it.kind == "series" } ->
+                                "Series saved. Waiting for a matching episode."
+                            else -> "Recording settings saved."
+                        }
                 }
                 "preference" -> {
                     select(BroadcastTab.Guide)
@@ -217,7 +345,14 @@ internal class Browser(
                     filter = ListFilter.Saved
                 }
                 "cancel_rule" -> select(BroadcastTab.Rules)
-                else -> notice = "Updated"
+                "record_instead" -> notice = "Scheduled. Only the other airing was skipped."
+                "retain" -> notice = "Added to library. Watch history is unchanged."
+                "protect" ->
+                    notice =
+                        if (body["protected"]?.jsonPrimitive?.booleanOrNull == true)
+                            "Protected from automatic cleanup."
+                        else "Automatic retention applies again."
+                else -> notice = "Recording updated."
             }
         }
     }
@@ -225,6 +360,8 @@ internal class Browser(
     fun open(target: Tune, title: String) {
         if (busy) return
         val attempt = ++tuneGeneration
+        notice = null
+        review = null
         act { install(target, title, attempt) }
     }
 
@@ -239,41 +376,92 @@ internal class Browser(
         return false
     }
 
-    fun watch(item: RecordedItem, play: PlayRecorded) = act {
-        if (!play(item) { attached && session.current() && recording == item.item })
-            error = "This edition is unavailable. Refresh the library and try again."
-    }
-
-    fun switch(n: Int) {
-        if (busy) return
-        val current = guide ?: return
-        val selected = current.channels.indexOfFirst { it.id == playing?.target?.channel }
-        val (page, index) = lineup.adjacent(selected, n, current.total) ?: return
+    fun watch(item: RecordedItem, play: PlayRecorded, fromStart: Boolean = false) {
+        val origin = recording
         val attempt = ++tuneGeneration
         act {
-            val next = if (page == lineup) current else session.guide(page)
-            val ch = next.channels.getOrNull(index)
-            if (ch == null) {
-                if (attached && attempt == tuneGeneration)
-                    error = "The guide changed. Refresh and try again."
-                return@act
-            }
-            if (install(Tune(channel = ch.id), ch.name, attempt)) {
-                guide = next
-                lineup = page
-                query = page
-                station = null
-                airing = null
-                guideSelection = ch.id to null
+            if (
+                !play(item, fromStart) {
+                    attached &&
+                        session.current() &&
+                        attempt == tuneGeneration &&
+                        recording == origin
+                } && attempt == tuneGeneration
+            ) {
+                error = "This edition is unavailable. Refresh the library and try again."
             }
         }
     }
 
-    fun plan(ch: Station, p: Airing?, kind: String) {
+    private class Choice(val page: GuideQuery, val index: Int)
+
+    private var pending by mutableStateOf<Choice?>(null)
+    val tuning: String?
+        get() {
+            val choice = pending ?: return null
+            val row = if (choice.page == lineup) guide?.channels?.getOrNull(choice.index) else null
+            return row?.label
+                ?: "Channel " + (choice.page.offset + choice.index + 1) + " in this list"
+        }
+
+    fun switch(n: Int) {
+        val selected = pending
+        if (busy && selected == null) return
+        val current = guide ?: return
+        val row =
+            selected?.index ?: current.channels.indexOfFirst { it.id == playing?.target?.channel }
+        val (page, index) = (selected?.page ?: lineup).adjacent(row, n, current.total) ?: return
+        val choice = Choice(page, index)
+        pending = choice
+        if (!busy) settle(choice)
+    }
+
+    // Repeated remote presses change the displayed choice immediately, but
+    // only the last choice opens a receiver. Keep server requests serialized.
+    private fun settle(choice: Choice) {
+        scope.launch {
+            delay(280)
+            if (pending !== choice || !attached || playing == null) return@launch
+            val current = guide ?: return@launch
+            val attempt = ++tuneGeneration
+            act {
+                try {
+                    val next = if (choice.page == lineup) current else session.guide(choice.page)
+                    if (pending !== choice || attempt != tuneGeneration || !attached) return@act
+                    val ch = next.channels.getOrNull(choice.index)
+                    if (ch == null) {
+                        error = "The guide changed. Refresh and try again."
+                        return@act
+                    }
+                    if (ch.id == playing?.target?.channel) return@act
+                    if (install(Tune(channel = ch.id), ch.name, attempt)) {
+                        notice = null
+                        review = null
+                        guide = next
+                        lineup = choice.page
+                        query = choice.page
+                        station = null
+                        airing = null
+                        guideSelection = GuideSelection(ch.id)
+                    }
+                } finally {
+                    if (pending === choice) pending = null else pending?.let(::settle)
+                }
+            }
+        }
+    }
+
+    fun timerAt(ch: Station, at: Long) {
+        if (readOnly) return
+        guideSelection = GuideSelection(ch.id, time = at)
+        plan(ch, null, "timer", at)
+    }
+
+    fun plan(ch: Station, p: Airing?, kind: String, at: Long? = null) {
+        if (readOnly) return
         val now = guide?.now ?: Instant.now().epochSecond
-        val start = maxOf(query.start ?: 0L, now)
-        val chosen =
-            if (kind == "now") ch.programmes.firstOrNull { it.start <= now && it.end > now } else p
+        val start = (maxOf(at ?: query.start ?: 0L, now) + 59) / 60 * 60
+        val chosen = if (kind == "now") ch.nowAt(now) else p
         draft =
             RecordingDraft(
                 ch.source,
@@ -281,12 +469,18 @@ internal class Browser(
                 chosen?.title ?: ch.name,
                 kind,
                 kind == "series" || chosen?.series == true,
-                p?.id,
-                start = (start + 59) / 60 * 60,
+                chosen?.id,
+                expectedAiring =
+                    if (kind != "timer" && guide?.checks_airing == true) chosen?.airTime()
+                    else null,
+                start = start,
+                minutes = if (at != null) ch.gapMinutes(start) else 60,
             )
+        started(kind)
     }
 
     fun edit(r: Rule) {
+        if (readOnly) return
         draft =
             RecordingDraft(
                 r.source,
@@ -300,5 +494,6 @@ internal class Browser(
                 options = r.options,
                 newOnly = r.newOnly,
             )
+        started(r.id, true)
     }
 }

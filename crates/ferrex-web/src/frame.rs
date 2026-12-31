@@ -151,17 +151,20 @@ fn Top() -> Element {
             }
             label { class: "cell search",
                 {sign("search")}
-                input {
-                    id: "search",
-                    r#type: "search",
-                    "aria-label": "{desk.finds()}",
-                    placeholder: "{desk.finds()}",
-                    autocomplete: "off",
-                    spellcheck: "false",
-                    value: "{text}",
-                    oninput: move |event| {
-                        bench.act(Message::Search(event.value()));
-                    },
+                span { class: "query",
+                    input {
+                        id: "search",
+                        r#type: "search",
+                        "aria-label": "{desk.finds()}",
+                        placeholder: "{desk.finds()}",
+                        autocomplete: "off",
+                        spellcheck: "false",
+                        value: "{text}",
+                        oninput: move |event| {
+                            bench.act(Message::Search(event.value()));
+                        },
+                    }
+                    span { "aria-hidden": "true", "Find" }
                 }
                 kbd { "Ctrl K" }
             }

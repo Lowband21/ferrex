@@ -9,6 +9,8 @@ enum Broadcast {
         let version, now, start, end, total: Int
         let initializing: Bool?
         let recordings_available: Bool?
+        var read_only: Bool? = nil
+        var checks_airing: Bool? = nil
         var hasRecorder: Bool { recordings_available == true || !sources.isEmpty }
         let channels: [Station]
         let sources: [Source]
@@ -41,7 +43,12 @@ enum Broadcast {
         let season, episode: Int?
         let new: Bool?
         let categories: [String]
+        var end_inferred: Bool? = nil
         var episodic: Bool { episode != nil || genre == "series" }
+        var airTime: OnAir.Listing {
+            .init(title: title, subtitle: subtitle, start: start, end: end,
+                  end_inferred: end_inferred, season: season, episode: episode)
+        }
         var context: String {
             var pieces = [String]()
             if let season, let episode { pieces.append("S\(season) E\(episode)") }
@@ -50,12 +57,48 @@ enum Broadcast {
             return pieces.joined(separator: " · ")
         }
     }
+    struct BookedAiring: Codable, Equatable, Sendable {
+        let id, programme, revision: String
+        let start, end: Int
+
+        func matches(_ row: Recording) -> Bool {
+            id == row.id && programme == row.programme.id && start == row.start && end == row.end
+        }
+    }
+    struct AiringChoice: Codable, Identifiable, Sendable {
+        let record, skip: BookedAiring
+        var id: String { skip.id }
+        var command: Command { Command(op: "record_instead", choice: self) }
+    }
     struct Recorder: Decodable, Sendable {
         let now: Int
         let storage: Disk
         let rules: [Rule]
         let recordings: [Recording]
         let destinations: [Destination]
+        let shelf: [WatchGroup]?
+        let saved_rule: String?
+        var read_only: Bool? = nil
+        var choices: [AiringChoice]? = nil
+
+        func alternatives(_ row: Recording) -> [AiringChoice] {
+            guard read_only != true, row.shared != true, row.status == "conflict" else { return [] }
+            return (choices ?? []).filter { choice in
+                choice.record.matches(row) && recordings.contains { other in
+                    other.status == "upcoming" && !other.protected && other.shared != true && choice.skip.matches(other)
+                }
+            }
+        }
+
+        // Include timers and stations opened outside today's guide window.
+        func recordingOn(_ channel: String, current: String?) -> Recording? {
+            recordings.lazy.filter {
+                $0.channel == channel && $0.shared != true && $0.status == "recording"
+            }.max { left, right in
+                let a = left.programme.id == current, b = right.programme.id == current
+                return a == b ? left.start < right.start : b
+            }
+        }
 
         var byAiring: [String: Recording] {
             var result = [String: Recording]()
@@ -99,6 +142,7 @@ enum Broadcast {
             default: status.capitalized
             }
         }
+        var playable: Bool { active || (media != nil && (status == "partial" || status == "completed")) }
         var pending: Bool { status == "upcoming" || status == "conflict" }
         var active: Bool { status == "recording" || status == "finalizing" }
         var protectionChange: Command? {
@@ -111,7 +155,7 @@ enum Broadcast {
         let series: String?
         var reference: ContentId { ContentId(kind: series == nil ? .movie : .episode, mediaId: item) }
     }
-    struct Schedule: Codable, Sendable {
+    struct Schedule: Codable, Sendable, Equatable {
         let kind: String
         var programme: String?
         var new_only: Bool?
@@ -122,7 +166,7 @@ enum Broadcast {
         var weekdays: [Int]?
         var seconds: Int?
     }
-    struct Options: Codable, Sendable {
+    struct Options: Codable, Sendable, Equatable {
         var before = 0
         var after = 0
         var priority = 0
@@ -147,8 +191,10 @@ enum Broadcast {
         var recording: String?
         var protected: Bool?
         var library: String?
+        var expected_airing: OnAir.Listing?
+        var choice: AiringChoice?
     }
-    struct Draft: Identifiable {
+    struct Draft: Identifiable, Equatable {
         let id = UUID()
         let channel, source: String
         var title: String
@@ -159,6 +205,9 @@ enum Broadcast {
         var start = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
         var minutes = 60
         var days: Set<Int> = []
+        var stationName: String?
+        var listing: AiringTime?
+        var expectedAiring: OnAir.Listing?
 
         // Timers repeat at their local start and keep the elapsed length,
         // including on days the clock changes or the end falls after midnight.
@@ -187,8 +236,9 @@ enum Broadcast {
                 plan.weekdays = days.sorted()
                 plan.zone = TimeZone.current.identifier
             }
+            if plan.kind == "now", listing == nil, expectedAiring == nil { plan.seconds = 3600 }
             return Command(op: "schedule", channel: channel, request: id.uuidString.lowercased(),
-                           schedule: plan, options: options)
+                           schedule: plan, options: options, expected_airing: expectedAiring)
         }
     }
     struct Tune: Encodable, Identifiable, Sendable {
@@ -196,6 +246,10 @@ enum Broadcast {
         var recording: String?
         let title: String
         var id: String { channel ?? recording ?? "" }
+        var unavailableMessage: String {
+            channel == nil ? "This recording isn’t ready for playback. Try again in a moment." :
+                "No stream is available for this channel. Close another stream or try again later."
+        }
         enum CodingKeys: String, CodingKey { case kind, channel, recording }
 
         func encode(to encoder: Encoder) throws {
@@ -239,6 +293,15 @@ enum Broadcast {
         let ended: Bool
         let problem: String?
         let duration_ms: Int
+        let first_ms: Int?
+        let air: OnAir?
+
+        func playhead(date: Date?, behind: Int, elapsed: Int) -> Int? {
+            guard let air else { return nil }
+            if let date { return Int(date.timeIntervalSince1970) }
+            let edge = first_ms.map { ($0 + duration_ms) / 1000 } ?? air.now
+            return min(edge - max(behind, 0), air.now) + (ended ? 0 : max(0, elapsed))
+        }
     }
     struct Filter: Equatable {
         var search = ""
@@ -247,6 +310,7 @@ enum Broadcast {
         var start: Int?
         var offset = 0
         static let pageSize = 40
+        static let window = 2 * 3600
 
         func showings(of title: String) -> Filter {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -271,7 +335,7 @@ enum Broadcast {
             ]
             if let start {
                 result.append(.init("start", String(start)))
-                result.append(.init("end", String(start + 6 * 3600)))
+                result.append(.init("end", String(start + Self.window)))
             }
             return result
         }

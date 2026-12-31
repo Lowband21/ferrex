@@ -38,6 +38,12 @@ pub struct Guide {
     /// live feed has been switched off or its provider is unavailable.
     #[serde(default)]
     pub recordings_available: bool,
+    /// This login can watch but cannot change the lineup or schedule.
+    #[serde(default)]
+    pub read_only: bool,
+    /// Guide bookings and Record now can check the reviewed listing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_airing: bool,
     pub channels: Vec<Station>,
     pub sources: Vec<SourceStatus>,
 }
@@ -68,6 +74,15 @@ pub struct Station {
     pub programmes: Vec<Programme>,
 }
 
+impl Station {
+    /// The programme spanning this instant, using the guide’s half-open interval.
+    pub fn at(&self, now: i64) -> Option<&Programme> {
+        self.programmes
+            .iter()
+            .find(|p| p.start <= now && now < p.end)
+    }
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default,
 )]
@@ -86,6 +101,9 @@ pub struct Programme {
     pub id: Uuid,
     pub start: i64,
     pub end: i64,
+    /// XMLTV omitted the stop time. The next listing supplies the estimate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_inferred: bool,
     pub title: String,
     pub subtitle: Option<String>,
     pub description: Option<String>,
@@ -159,6 +177,9 @@ pub enum Command {
         request: Uuid,
         channel: Uuid,
         schedule: Schedule,
+        /// Precondition for guide bookings and Record now. The server supplies the metadata.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_airing: Option<AirTime>,
         #[serde(default)]
         options: Options,
     },
@@ -168,6 +189,10 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new_only: Option<bool>,
         options: Options,
+    },
+    /// Resolve one conflict without changing any rule or stopping a capture.
+    RecordInstead {
+        choice: AiringChoice,
     },
     CancelRule {
         rule: Uuid,
@@ -281,13 +306,93 @@ pub struct Storage {
     pub problem: Option<String>,
 }
 
+/// Confirm the actual show and padded interval, including guide corrections
+/// made after a recording ID was assigned.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BookedAiring {
+    pub id: Uuid,
+    pub programme: Uuid,
+    /// Opaque revision of the station and listing the viewer compared.
+    pub revision: Uuid,
+    pub start: i64,
+    pub end: i64,
+}
+
+impl From<&Recording> for BookedAiring {
+    fn from(row: &Recording) -> Self {
+        // Programme IDs follow the station and start time. An episode can
+        // change in place. Keep both sides of an offer small and bind only
+        // the identifying fields, so a synopsis edit won't invalidate it.
+        let p = &row.programme;
+        let labels = serde_json::to_vec(&(
+            &row.station,
+            &p.title,
+            &p.subtitle,
+            p.season,
+            p.episode,
+            p.start,
+            p.end,
+            p.end_inferred,
+            p.new,
+        ))
+        .expect("serializable airing fields");
+        Self {
+            id: row.id,
+            programme: p.id,
+            revision: Uuid::new_v5(&row.channel, &labels),
+            start: row.start,
+            end: row.end,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AiringChoice {
+    pub record: BookedAiring,
+    pub skip: BookedAiring,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Recorder {
     pub now: i64,
+    /// Session restriction independent of the permissions on each source.
+    #[serde(default)]
+    pub read_only: bool,
     pub storage: Storage,
     pub rules: Vec<Rule>,
     pub recordings: Vec<Recording>,
     pub destinations: Vec<Destination>,
+    /// The viewer's own eligible pairs. Capacity is rechecked on confirmation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<AiringChoice>,
+    /// Only playable, authorized recordings, grouped by their published series.
+    /// Never persisted in the recorder ledger. This view belongs to the caller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shelf: Vec<WatchGroup>,
+    /// Returned just to the scheduling client. A replay of the same request
+    /// identifies the same rule, even if the listings have changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_rule: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WatchGroup {
+    /// The published series ID, or the item ID of a standalone recording.
+    pub id: Uuid,
+    pub lead: Uuid,
+    pub editions: Vec<WatchEdition>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WatchEdition {
+    /// References an entry in the same response's recordings.
+    pub id: Uuid,
+    pub position_ms: u64,
+    /// The same watch policy as Continue Watching, including mapped endings.
+    pub resume: bool,
+    pub watched: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -336,6 +441,7 @@ mod tests {
             serde_json::from_value(fixture["recordings_only"].clone()).unwrap();
         assert_eq!(json!(archived), fixture["recordings_only"]);
         assert!(archived.sources.is_empty() && archived.recordings_available);
+        assert!(archived.read_only && !guide.read_only && !recorder.read_only);
         assert_eq!(guide.sources[0].streams, None);
         assert_eq!(json!(guide), fixture["guide"]);
         assert_eq!(json!(recorder), fixture["recorder"]);
@@ -347,18 +453,53 @@ mod tests {
         let job = &recorder.recordings[1];
         assert_eq!(job.media.unwrap().item, job.id);
         assert!(!job.shared);
+        let card = &recorder.shelf[0];
+        assert_eq!(card.lead, job.id);
+        assert_eq!(card.id, job.media.unwrap().series.unwrap());
+        assert_eq!(card.editions[0].position_ms, 734_000);
+        assert!(card.editions[0].resume);
         let family: Recorder =
             serde_json::from_value(fixture["household"].clone()).unwrap();
         assert_eq!(json!(family), fixture["household"]);
+        assert!(family.read_only);
         let edition = &family.recordings[0];
         assert!(edition.shared && edition.rule.is_nil() && !edition.protected);
         assert_eq!(edition.media, job.media);
+        assert!(family.shelf.is_empty()); // Version 1 servers can omit it.
         assert_eq!(
             fixture["retain"],
             json!(Command::Retain {
                 recording: job.id,
                 library: recorder.destinations[0].id,
             })
+        );
+    }
+
+    #[test]
+    fn one_airing_choice_roundtrips_both_reviewed_bookings() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/broadcast/series.json"
+        ))
+        .unwrap();
+        let recorder: Recorder =
+            serde_json::from_value(fixture["competition"].clone()).unwrap();
+        assert_eq!(json!(recorder), fixture["competition"]);
+        let choice = recorder.choices[0];
+        assert_eq!(choice.record, BookedAiring::from(&recorder.recordings[0]));
+        assert_eq!(choice.skip, BookedAiring::from(&recorder.recordings[1]));
+        let mut corrected = recorder.recordings[1].clone();
+        corrected.programme.description = Some("Updated synopsis".into());
+        assert_eq!(choice.skip, BookedAiring::from(&corrected));
+        corrected.programme.episode = Some(4);
+        assert_ne!(choice.skip, BookedAiring::from(&corrected));
+        let command = Command::RecordInstead { choice };
+        assert_eq!(json!(command), fixture["record_instead"]);
+        assert_eq!(
+            serde_json::from_value::<Command>(
+                fixture["record_instead"].clone()
+            )
+            .unwrap(),
+            command
         );
     }
 
@@ -402,7 +543,55 @@ pub struct Reception {
     /// Earliest addressable media time on this tune, independent of wall time.
     pub start_ms: u64,
     pub duration_ms: u64,
+    /// Unix timestamp in milliseconds of the oldest buffered frame.
     pub first_ms: Option<i64>,
     pub ended: bool,
     pub problem: Option<String>,
+    /// Updated with the lease even while paused, independent of a search or
+    /// date filter left behind in the guide. Absent on a recording screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air: Option<OnAir>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OnAir {
+    pub channel: Uuid,
+    pub station: String,
+    pub number: String,
+    pub now: i64,
+    pub can_record: bool,
+    /// Whether this viewer is recording this channel. Unknown while a booking
+    /// is being committed. Never reflects a different viewer's tuner usage.
+    pub own_recording: Option<bool>,
+    pub listings: Vec<AirTime>,
+}
+
+/// A small title strip for the playback clock, without full guide text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AirTime {
+    pub start: i64,
+    pub end: i64,
+    /// XMLTV omitted the stop time. The next listing supplies the estimate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_inferred: bool,
+    pub title: String,
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode: Option<u16>,
+}
+
+impl From<&Programme> for AirTime {
+    fn from(p: &Programme) -> Self {
+        Self {
+            start: p.start,
+            end: p.end,
+            end_inferred: p.end_inferred,
+            title: p.title.clone(),
+            subtitle: p.subtitle.clone(),
+            season: p.season,
+            episode: p.episode,
+        }
+    }
 }

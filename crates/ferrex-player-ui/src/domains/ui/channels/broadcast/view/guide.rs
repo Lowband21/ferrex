@@ -1,36 +1,52 @@
-//! Rows share a channel rail. Short windows keep the same controls, with
-//! the programme cards under the station. The station opens the full list.
+//! One time scale across the guide. The channel rail always opens the whole
+//! schedule, including overlapping broadcasts and short interstitials.
+use super::super::window::{STEP, Slot, Window};
 use super::*;
+use crate::domains::ui::channels::mark;
 use ferrex_player_kit::label;
-use iced::widget::{Row, Space, column};
+use iced::Size;
+use iced::widget::{Space, column};
+
+mod details;
+mod focus;
+mod timeline;
+
+pub(super) use details::{primary, station_page};
+pub(crate) use focus::{Grid, grid};
+use timeline::{axis, badge, gap_timer, guide_row};
 
 #[derive(Clone, Copy)]
 struct Columns {
     tv: bool,
     stacked: bool,
-    count: usize,
     rail: f32,
+    track: f32,
+    height: f32,
 }
 
 impl Columns {
     fn new(c: Context<'_>) -> Self {
         let tv = c.root.interface_mode.is_tenfoot();
         let width = c.bounds.width - 2. * c.inset();
-        let rail = c.scale(if tv { 348. } else { 260. });
-        let minimum = c.scale(if tv { 274. } else { 206. });
-        let stacked = width < rail + 2. * (minimum + gap(c));
-        let room = if stacked {
-            width
-        } else {
-            width - rail - gap(c)
-        };
-        let count = (((room + gap(c)) / (minimum + gap(c))).floor() as usize)
-            .clamp(1, 4);
+        let rail = c.scale(if tv { 352. } else { 265. });
+        let track = width - rail - gap(c);
+        let stacked = track < c.scale(size(c, 512.));
         Self {
             tv,
             stacked,
-            count,
             rail,
+            track,
+            height: c.scale(size(c, 68.)),
+        }
+    }
+    fn meta(self) -> Type {
+        if self.tv { Type::Heading } else { Type::Small }
+    }
+    fn title(self) -> Type {
+        if self.tv {
+            Type::Statement
+        } else {
+            Type::Heading
         }
     }
 }
@@ -46,10 +62,13 @@ fn filters<'a>(c: Context<'a>, s: &'a Live, layout: Columns) -> Face<'a> {
                 .size(c.scale(16.))
                 .padding(gap(c))
                 .width(
-                    c.scale(304.).min(
-                        (c.bounds.width - c.inset() * 2. - c.scale(94.))
-                            .max(c.scale(100.)),
-                    ),
+                    (c.bounds.width - c.inset() * 2. - c.scale(94.))
+                        .max(c.scale(100.))
+                        .min(if layout.stacked {
+                            c.bounds.width
+                        } else {
+                            c.scale(304.)
+                        }),
                 ),
         );
     }
@@ -92,47 +111,52 @@ fn filters<'a>(c: Context<'a>, s: &'a Live, layout: Columns) -> Face<'a> {
 }
 
 fn dates<'a>(c: Context<'a>, s: &Live, g: &Guide) -> Face<'a> {
-    let week = g.end - g.start >= DAY;
-    let across = stamp(g.start, "%F") != stamp(g.end, "%F");
-    let range = if s.start.is_none() && !week {
-        stamp(g.now, "%a %-d %b   %H:%M")
-    } else if week {
-        format!(
-            "{} – {}",
-            stamp(g.start, "%a %-d %b"),
-            stamp(g.end, "%a %-d %b")
-        )
+    let window = s.window(g);
+    let range = if !s.term.is_empty() {
+        return row![
+            c.label(format!("Results for “{}”", s.term), size(c, 19.)),
+            c.muted(
+                format!(
+                    "{} – {}",
+                    stamp(g.start, "%a %-d %b"),
+                    stamp(g.end, "%a %-d %b")
+                ),
+                size(c, 16.)
+            ),
+        ]
+        .spacing(gap(c))
+        .align_y(Alignment::Center)
+        .wrap()
+        .into();
+    } else if s.start.is_none() && Columns::new(c).stacked {
+        format!("Now & next   ·   {}", when(g.now))
+    } else if stamp(window.start, "%F") != stamp(window.end, "%F") {
+        format!("{} – {}", when(window.start), when(window.end))
+    } else if Columns::new(c).stacked {
+        format!("{} – {}", when(window.start), time(window.end))
     } else {
-        format!(
-            "{} – {}",
-            when(g.start),
-            if across { when(g.end) } else { time(g.end) }
-        )
+        stamp(window.start, "%A  %-d %B")
     };
-    let mut dates = row![
-        c.label(range, size(c, 20.)),
-        tool(
-            c,
-            "now",
-            Icon::Clock,
-            "Now",
-            Message::Start(None),
-            s.start.is_none()
-        )
-    ]
-    .spacing(gap(c) * 0.8)
-    .align_y(Alignment::Center);
+    let compact = Columns::new(c).stacked;
+    let mut dates = row![].spacing(gap(c) * 0.8).align_y(Alignment::Center);
+    if !compact {
+        dates = dates.push(c.label(range.clone(), size(c, 20.)));
+    }
+    dates = dates.push(tool(
+        c,
+        "now",
+        Icon::Clock,
+        "Now",
+        Message::Start(None),
+        s.start.is_none(),
+    ));
     for (key, label, icon, step) in [
         ("yesterday", "−1 day", Icon::Calendar, -DAY),
         ("earlier", "Earlier", Icon::ChevronLeft, -SPAN),
         ("later", "Later", Icon::ChevronRight, SPAN),
         ("tomorrow", "+1 day", Icon::Calendar, DAY),
     ] {
-        let at = if step == SPAN {
-            g.end
-        } else {
-            move_start(g.start, step)
-        };
+        let at = move_start(window.start, step);
         if at >= g.now - DAY + 60 && at + SPAN <= g.now + 21 * DAY {
             dates = dates.push(tool(
                 c,
@@ -144,7 +168,112 @@ fn dates<'a>(c: Context<'a>, s: &Live, g: &Guide) -> Face<'a> {
             ));
         }
     }
-    dates.wrap().into()
+    if compact {
+        column![c.label(range, size(c, 18.)), dates.wrap()]
+            .spacing(c.scale(5.))
+            .into()
+    } else {
+        dates.wrap().into()
+    }
+}
+
+/// Keep the selected title readable without hiding the grid or moving its
+/// time axis. This uses the very same focus ID as the remote's Select action.
+fn selection<'a>(c: Context<'a>, s: &Live, g: &'a Guide) -> Face<'a> {
+    let shell = &c.root.domains.ui.state.tenfoot_shell;
+    let selected = shell
+        .remote
+        .get(&s.scene())
+        .and_then(|point| point.focus.clone())
+        .unwrap_or_else(|| s.preferred());
+    let kit = c.root.domains.ui.state.size_provider.kit();
+    for channel in &g.channels {
+        for slot in s.window(g).slots(channel) {
+            let Some(p) = slot.shows.first() else {
+                if gap_timer(s, g, channel, &slot)
+                    .is_some_and(|id| key(id) == selected)
+                {
+                    return column![
+                        label(
+                            &kit,
+                            format!("{}   ·   No listings", channel.name)
+                        )
+                        .size(Type::Heading)
+                        .ink(Ink::Soft)
+                        .right()
+                        .fill(),
+                        label(
+                            &kit,
+                            format!(
+                                "Set timer from {}",
+                                time((slot.start.max(g.now) + 59) / 60 * 60)
+                            )
+                        )
+                        .size(Type::Statement)
+                        .medium()
+                        .right()
+                        .fill(),
+                    ]
+                    .spacing(c.scale(2.))
+                    .into();
+                }
+                continue;
+            };
+            if key(p.id.to_string()) != selected {
+                continue;
+            }
+            let (flag, ink) = badge(s, p, p.start <= g.now && g.now < p.end);
+            let (title, meta) = if slot.shows.len() > 1 {
+                let names = slot
+                    .shows
+                    .iter()
+                    .take(3)
+                    .map(|p| p.title.as_str())
+                    .collect::<Vec<_>>();
+                (
+                    names.join("   ·   "),
+                    format!(
+                        "{}   ·   {} – {}   ·   {} listings",
+                        channel.name,
+                        time(slot.start),
+                        time(slot.end),
+                        slot.shows.len()
+                    ),
+                )
+            } else {
+                let meta = format!(
+                    "{}   ·   {} – {}",
+                    channel.name,
+                    time(p.start),
+                    ending_label(p.start, p.end, p.end_inferred)
+                );
+                (
+                    programme(p),
+                    if flag.is_empty() {
+                        meta
+                    } else {
+                        format!("{meta}   ·   {flag}")
+                    },
+                )
+            };
+            let details = column![
+                label(&kit, meta)
+                    .size(Type::Heading)
+                    .ink(ink)
+                    .right()
+                    .fill(),
+                label(&kit, title)
+                    .size(Type::Statement)
+                    .medium()
+                    .lines(2)
+                    .right()
+                    .fill(),
+            ]
+            .spacing(c.scale(2.));
+            return details.into();
+        }
+    }
+    stations(c, g)
 }
 
 fn stations<'a>(c: Context<'a>, g: &'a Guide) -> Face<'a> {
@@ -177,12 +306,84 @@ fn stations<'a>(c: Context<'a>, g: &'a Guide) -> Face<'a> {
     controls.wrap().into()
 }
 
-pub(super) fn guide<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
+pub(super) fn pin_header(c: Context<'_>, s: &Live) -> bool {
+    !Columns::new(c).stacked
+        && s.term.is_empty()
+        && s.guide.as_ref().is_some_and(|g| {
+            !g.channels.is_empty()
+                && g.sources.len() <= 2
+                && g.sources.iter().all(|b| b.problem.is_none())
+        })
+        && c.bounds.height > c.scale(size(c, 503.))
+}
+
+pub(super) fn header<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
     let layout = Columns::new(c);
     let filters = filters(c, s, layout);
-    let mut list = column![].spacing(gap(c));
-    let Some(g) = s.guide.as_ref() else {
+    let mut list = column![].spacing(gap(c) * 0.72);
+    let Some(g) = &s.guide else {
+        return list.push(filters).into();
+    };
+    if g.sources.is_empty() {
+        return list.into();
+    }
+    if layout.tv
+        && !layout.stacked
+        && s.term.is_empty()
+        && !g.channels.is_empty()
+        && g.sources.len() <= 2
+        && g.sources.iter().all(|b| b.problem.is_none())
+    {
+        list = list.push(
+            row![
+                container(filters).width(c.scale(626.)),
+                container(selection(c, s, g))
+                    .width(Length::Fill)
+                    .height(c.scale(84.))
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::Center)
+                    .clip(true)
+            ]
+            .align_y(Alignment::Center)
+            .spacing(gap(c)),
+        );
+    } else if !layout.stacked
+        && g.sources.len() == 1
+        && s.term.is_empty()
+        && c.bounds.width >= c.scale(if layout.tv { 1260. } else { 1130. })
+        && g.sources[0].name.chars().count() <= 20
+    {
+        list = list.push(
+            row![filters, Space::new().width(Length::Fill), stations(c, g)]
+                .spacing(gap(c))
+                .align_y(Alignment::Center),
+        );
+    } else {
         list = list.push(filters);
+        if g.sources.iter().any(|source| source.problem.is_some()) {
+            list = list.push(stations(c, g));
+        }
+    }
+    for source in &g.sources {
+        if let Some(error) = &source.problem {
+            list = list.push(
+                c.label(format!("{}  ·  {error}", source.name), size(c, 16.))
+                    .color(word::attention()),
+            );
+        }
+    }
+    list = list.push(dates(c, s, g));
+    if !layout.stacked && s.term.is_empty() && !g.channels.is_empty() {
+        list = list.push(axis(c, layout, g, s.window(g)));
+    }
+    list.into()
+}
+
+pub(super) fn guide<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
+    let layout = Columns::new(c);
+    let mut list =
+        column![].spacing(gap(c) * if layout.stacked { 1.8 } else { 0.68 });
+    let Some(g) = s.guide.as_ref() else {
         if s.show_loading() {
             list = list.push(c.muted("Loading guide…", size(c, 17.)));
         }
@@ -194,460 +395,123 @@ pub(super) fn guide<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
         } else {
             "Ask the server administrator to set up Live TV and grant this account access."
         };
-        return list
-            .push(c.label("No live sources available", size(c, 24.)))
-            .push(c.muted(message, size(c, 17.)))
-            .into();
-    }
-    let status = stations(c, g);
-    if !layout.stacked
-        && g.sources.len() == 1
-        && s.term.is_empty()
-        && c.bounds.width >= c.scale(if layout.tv { 1260. } else { 1130. })
-    {
-        list = list.push(
-            row![filters, Space::new().width(Length::Fill), status]
-                .spacing(gap(c))
-                .align_y(Alignment::Center),
-        );
-    } else {
-        list = list.push(filters).push(status);
-    }
-    for source in &g.sources {
-        if let Some(error) = &source.problem {
-            list = list.push(
-                c.label(format!("{}  ·  {error}", source.name), size(c, 16.))
-                    .color(word::attention()),
-            );
-        }
-    }
-    list = list.push(dates(c, s, g));
-    if !s.term.is_empty() {
         list = list
-            .push(c.muted(format!("Matches for “{}”", s.term), size(c, 16.)));
+            .push(c.label("No live sources available", size(c, 24.)))
+            .push(c.muted(message, size(c, 17.)));
+        if g.recordings_available {
+            list = list.push(action(
+                c,
+                "saved",
+                "Open Recordings",
+                Message::Go(Page::Library(Filter::Saved)),
+                true,
+            ));
+        }
+        return list.into();
     }
     if g.channels.is_empty() {
         let hint = if g.initializing {
             "Loading channels and programmes…"
         } else if s.favourites && s.term.is_empty() {
-            "No favourite channels here. Turn off Favourites and choose a station to add one."
+            "No favourites yet. Choose a channel and select Favourite to pin it here."
+        } else if !s.term.is_empty() {
+            "No matching channels or programmes this week."
         } else {
-            "No channels match this search or time window."
+            "No channels in this lineup. Check hidden channels or refresh the source."
         };
         list = list.push(c.muted(hint, size(c, 17.)));
+        if s.favourites {
+            list = list.push(action(
+                c,
+                "all-stations",
+                "Show all channels",
+                Message::Favourites,
+                true,
+            ));
+        }
     }
     for channel in &g.channels {
         list = list.push(guide_row(c, s, g, channel, layout));
     }
-    list.push(pages(c, s.offset, g.total, PAGE, false)).into()
-}
-
-fn rail<'a>(
-    c: Context<'a>,
-    g: &'a Guide,
-    ch: &'a Station,
-    layout: Columns,
-    more: usize,
-) -> Face<'a> {
-    let kit = c.root.domains.ui.state.size_provider.kit();
-    let source = g
-        .sources
-        .iter()
-        .find(|b| b.id == ch.source)
-        .map_or("", |b| b.name.as_str());
-    let detail = if ch.hidden {
-        "Hidden".into()
-    } else if g.sources.len() > 1 {
-        source.to_owned()
-    } else if more > 0 {
-        format!("Schedule  ·  +{more} more")
-    } else {
-        ch.group.clone().unwrap_or_else(|| "Schedule".into())
-    };
-    let name = station(ch);
-    let width = if layout.stacked {
-        Length::Fill
-    } else {
-        Length::Fixed(layout.rail)
-    };
-    let station_card = card(
-        c,
-        format!("station-{}", ch.id),
-        column![
-            c.label(
-                shorten(&name, if layout.stacked { 34 } else { 17 }),
-                size(c, 16.)
-            ),
-            row![
-                label(&kit, detail)
-                    .size(if layout.tv {
-                        Type::Heading
-                    } else {
-                        Type::Small
-                    })
-                    .ink(Ink::Soft)
-                    .fill(),
-                icon_text_with_size(Icon::ChevronRight, c.scale(size(c, 14.)))
-                    .color(c.palette.muted),
-            ]
-            .align_y(Alignment::Center),
-        ]
-        .spacing(c.scale(4.)),
-        Message::Go(Page::Station(ch.id)),
-        false,
-        Length::Fill,
-    );
-    let play = card(
-        c,
-        format!("watch-{}", ch.id),
-        column![
-            icon_text_with_size(Icon::Play, c.scale(size(c, 17.)))
-                .color(c.palette.accent),
-            c.label("Watch", size(c, 13.)),
-        ]
-        .align_x(Alignment::Center)
-        .spacing(c.scale(4.)),
-        playback::message(Action::Watch(Tune::Channel { channel: ch.id })),
-        false,
-        Length::Shrink,
-    );
-    row![station_card, play]
-        .spacing(gap(c) * 0.7)
-        .align_y(Alignment::Center)
-        .width(width)
-        .into()
-}
-
-fn tile<'a>(
-    c: Context<'a>,
-    s: &Live,
-    g: &Guide,
-    ch: &Station,
-    p: &'a Programme,
-    tv: bool,
-) -> Face<'a> {
-    let kit = c.root.domains.ui.state.size_provider.kit();
-    let on = p.start <= g.now && g.now < p.end;
-    let scheduled = s.planned(p.id);
-    let day =
-        g.end - g.start >= DAY || stamp(p.start, "%F") != stamp(g.now, "%F");
-    let start = if day {
-        stamp(p.start, "%a %H:%M")
-    } else {
-        time(p.start)
-    };
-    let mut info = row![].align_y(Alignment::Center).spacing(gap(c) * 0.7);
-    let secondary = if tv { Type::Heading } else { Type::Small };
-    let (badge, ink) = match scheduled.map(|j| j.status) {
-        Some(Status::Upcoming) => ("Scheduled", Ink::Good),
-        Some(Status::Conflict) => ("Conflict", Ink::Attention),
-        Some(Status::Recording) => ("Recording", Ink::Danger),
-        Some(Status::Finalizing) => ("Finishing", Ink::Good),
-        _ if on => ("NOW", Ink::Live),
-        _ if p.new == Some(true) => ("NEW", Ink::Live),
-        _ => ("", Ink::Soft),
-    };
-    if !badge.is_empty() {
-        info = info.push(label(&kit, badge).size(secondary).medium().ink(ink));
+    if s.offset > 0 || g.total > PAGE {
+        list = list.push(pages(c, s.offset, g.total, PAGE, false));
     }
-    let times = if scheduled.is_some() {
-        start
-    } else {
-        format!("{start} – {}", time(p.end))
-    };
-    info = info.push(label(&kit, times).size(secondary).ink(Ink::Soft).fill());
-    let line = c.scale(3.);
-    let progress: Face<'a> = if on {
-        let ratio = (g.now - p.start) as f32 / (p.end - p.start).max(1) as f32;
-        progress_bar(0.0..=1.0, ratio.clamp(0., 1.))
-            .style(theme::Progress::style())
-            .girth(line)
-            .length(Length::Fill)
-            .into()
-    } else {
-        Space::new().height(line).into()
-    };
-    let title = label(&kit, programme(p))
-        .size(if tv { Type::Statement } else { Type::Heading })
-        .medium()
-        .fill();
-    let body = column![info, title, progress].spacing(c.scale(3.));
-    let id = key(p.id.to_string());
-    let dispatch = ui(Message::Go(Page::Programme(ch.id, p.id)));
-    let palette = c.palette;
-    let listing = button(body)
-        .padding([gap(c) * 0.78, gap(c) * 1.25])
-        .width(Length::Fill)
-        .on_press(dispatch.clone())
-        .style(move |_, state| {
-            let hover = matches!(
-                state,
-                button::Status::Hovered | button::Status::Pressed
-            );
-            let bg = if hover {
-                palette.raised
-            } else if on {
-                // Keep the small recording and clock labels legible over the live tint.
-                palette.accent.scale_alpha(0.05)
-            } else {
-                palette.panel
-            };
-            button::Style {
-                background: Some(bg.into()),
-                border: Border {
-                    radius: c.scale(7.).into(),
-                    width: 1.,
-                    color: if hover {
-                        palette.ink
-                    } else if on {
-                        palette.accent.scale_alpha(0.56)
-                    } else {
-                        palette.line.scale_alpha(0.55)
-                    },
-                },
-                text_color: palette.ink,
-                ..Default::default()
-            }
-        });
-    couch_action_with_ring(
-        container(listing).width(Length::Fill).id(id.clone()),
-        dispatch,
-        c.scale(1.),
-        id,
-        palette.ink,
-    )
-}
-
-fn guide_row<'a>(
-    c: Context<'a>,
-    s: &Live,
-    g: &'a Guide,
-    ch: &'a Station,
-    layout: Columns,
-) -> Face<'a> {
-    let after = if s.start.is_none() && s.term.is_empty() {
-        g.now
-    } else {
-        g.start
-    };
-    let available = ch.programmes.iter().filter(|p| p.end > after);
-    let more = available.clone().count().saturating_sub(layout.count);
-    let station = rail(c, g, ch, layout, more);
-    let mut shows = Vec::with_capacity(layout.count);
-    for p in available.take(layout.count) {
-        shows.push(tile(c, s, g, ch, p, layout.tv));
-    }
-    if shows.is_empty() {
-        shows.push(card(
-            c,
-            format!("empty-{}", ch.id),
-            column![
-                c.muted("No guide information", size(c, 13.)),
-                c.label("Watch or set a timer", size(c, 17.))
-            ]
-            .spacing(c.scale(5.)),
-            Message::Go(Page::Station(ch.id)),
-            false,
-            Length::Fill,
-        ));
-    }
-    let shows = Row::with_children(shows)
-        .spacing(gap(c))
-        .width(Length::Fill);
-    if layout.stacked {
-        column![station, shows].spacing(c.scale(4.)).into()
-    } else {
-        row![station, shows]
-            .spacing(gap(c))
-            .align_y(Alignment::Center)
-            .into()
-    }
-}
-
-pub(super) fn station_page<'a>(
-    c: Context<'a>,
-    s: &'a Live,
-    id: Uuid,
-    airing: Option<Uuid>,
-) -> Face<'a> {
-    let Some(ch) = s.station(id) else {
-        return gone(c);
-    };
-    let source = s
-        .guide
-        .as_ref()
-        .and_then(|g| g.sources.iter().find(|b| b.id == ch.source));
-    let now = s.guide.as_ref().map_or(0, |g| g.now);
-    let p = airing.and_then(|p| ch.programmes.iter().find(|r| r.id == p));
-    if airing.is_some() && p.is_none() {
-        return gone(c);
-    }
-    let mut list = column![
-        c.muted(source.map_or("Live TV", |b| b.name.as_str()), size(c, 15.)),
-        c.label(station(ch), size(c, 26.))
-    ]
-    .spacing(gap(c) * 1.4);
-    if let Some(p) = p {
-        list = list.push(details(c, p));
-    }
-    let mut actions = row![play(
-        c,
-        "watch",
-        "Watch live",
-        Action::Watch(Tune::Channel { channel: id })
-    )]
-    .align_y(Alignment::Center)
-    .spacing(gap(c));
-    if source.is_some_and(|b| b.can_record) {
-        if let Some(p) = p {
-            if let Some(job) = s.planned(p.id) {
-                actions = actions.push(action(
-                    c,
-                    "recording-options",
-                    format!("{} · Options", status(job.status)),
-                    Message::Go(Page::Recording(job.id)),
-                    false,
-                ));
-                if job.status == Status::Recording {
-                    actions = actions.push(play(
-                        c,
-                        "from-beginning",
-                        "Watch from beginning",
-                        Action::Watch(Tune::Recording { recording: job.id }),
-                    ));
-                }
-                if let Some(problem) = job.problem.as_deref() {
-                    list = list.push(c.muted(problem, size(c, 16.)));
-                }
-            } else if p.end > now {
-                actions = actions.push(action(
-                    c,
-                    "once",
-                    "Record programme",
-                    Message::New(id, airing, Plan::Once),
-                    false,
-                ));
-            }
-            if p.genre != Genre::Film {
-                actions = actions.push(action(
-                    c,
-                    "series",
-                    "Record series",
-                    Message::New(id, airing, Plan::Series),
-                    false,
-                ));
-            }
-        }
-        actions = actions
-            .push(action(
-                c,
-                "instant",
-                "Record now",
-                Message::New(id, None, Plan::Now),
-                false,
-            ))
-            .push(action(
-                c,
-                "timer",
-                "Set timer",
-                Message::New(id, None, Plan::Timer),
-                false,
-            ));
-    }
-    list = list.push(actions.wrap());
-    let current = Preference {
-        favourite: ch.favourite,
-        hidden: ch.hidden,
-        order: ch.order,
-    };
-    let set = |preference| {
-        Message::Send(Command::Preference {
-            channel: id,
-            preference,
-        })
-    };
-    let mut choices = row![
-        action(
-            c,
-            "star",
-            if ch.favourite {
-                "Remove favourite"
-            } else {
-                "Favourite"
-            },
-            set(Preference {
-                favourite: !current.favourite,
-                ..current
-            }),
-            ch.favourite
-        ),
-        action(
-            c,
-            "hide",
-            if ch.hidden {
-                "Show channel"
-            } else {
-                "Hide channel"
-            },
-            set(Preference {
-                hidden: !current.hidden,
-                ..current
-            }),
-            false
-        ),
-    ]
-    .spacing(gap(c));
-    let position = |order| set(Preference { order, ..current });
-    if current.order != Some(1) {
-        choices = choices.push(action(
-            c,
-            "first",
-            "Move to top",
-            position(Some(1)),
-            false,
-        ));
-    }
-    if let Some(pin) = current.order {
-        if pin > 2 {
-            choices = choices.push(action(
-                c,
-                "earlier-pin",
-                "Move up",
-                position(Some(pin - 1)),
-                false,
-            ));
-        }
-        choices = choices.push(action(
-            c,
-            "unpin",
-            format!("Pinned {pin} · Reset order"),
-            position(None),
-            false,
-        ));
-    }
-    list = list.push(choices.wrap());
-    if p.is_none() {
-        list = list.push(c.label("On this channel", size(c, 21.)));
-        if ch.programmes.is_empty() {
-            list = list.push(c.muted(
-                "No guide information in this time window.",
-                size(c, 17.),
-            ));
-        }
-        for p in &ch.programmes {
-            list = list.push(card(
-                c,
-                p.id.to_string(),
-                column![
-                    c.muted(times(p), size(c, 14.)),
-                    c.label(programme(p), size(c, 18.))
-                ]
-                .spacing(c.scale(4.)),
-                Message::Go(Page::Programme(id, p.id)),
-                p.start <= now && p.end > now,
-                Length::Fill,
-            ));
-        }
+    if g.sources.len() > 1 || layout.stacked || !s.term.is_empty() {
+        list = list.push(stations(c, g));
     }
     list.into()
+}
+
+fn source<'a>(s: &'a Live, ch: &Station) -> Option<&'a SourceStatus> {
+    s.guide.as_ref()?.sources.iter().find(|b| b.id == ch.source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gaps_open_a_timer_at_the_selected_minute_and_leave_viewers_alone() {
+        let (mut s, station, _) = super::super::super::tests::fixture();
+        s.start = Some(0);
+        let can_select = |s: &Live, start, end| {
+            let g = s.guide.as_ref().unwrap();
+            gap_timer(
+                s,
+                g,
+                &g.channels[0],
+                &Slot {
+                    start,
+                    end,
+                    shows: vec![],
+                },
+            )
+            .is_some()
+        };
+        assert!(!can_select(&s, 0, 1800));
+        assert!(!can_select(&s, 4600, 4740));
+        assert!(can_select(&s, 4600, SPAN));
+        let d = s.begin(station, None, Plan::TimerAt(4600)).unwrap();
+        assert!(matches!(
+            d.schedule,
+            Schedule::Timer {
+                start: 4620,
+                end: 8220,
+                ..
+            }
+        ));
+        let mut next =
+            s.guide.as_ref().unwrap().channels[0].programmes[0].clone();
+        next.start = 5560;
+        next.end = 7600;
+        s.guide.as_mut().unwrap().channels[0].programmes.push(next);
+        let d = s.begin(station, None, Plan::TimerAt(4600)).unwrap();
+        assert!(matches!(
+            d.schedule,
+            Schedule::Timer {
+                start: 4620,
+                end: 5520,
+                ..
+            }
+        ));
+        s.guide.as_mut().unwrap().read_only = true;
+        assert!(!can_select(&s, 4600, SPAN));
+        s.guide.as_mut().unwrap().read_only = false;
+        s.guide.as_mut().unwrap().sources[0].can_record = false;
+        assert!(!can_select(&s, 4600, SPAN));
+    }
+
+    #[test]
+    fn guide_only_offers_live_play_for_the_current_show() {
+        let (mut s, station, show) = super::super::super::tests::fixture();
+        assert_eq!(primary(&s, station, show), "watch");
+        s.guide.as_mut().unwrap().now = 999;
+        assert_eq!(primary(&s, station, show), "once");
+        s.guide.as_mut().unwrap().read_only = true;
+        assert_eq!(primary(&s, station, show), "station-page");
+        s.guide.as_mut().unwrap().read_only = false;
+        s.guide.as_mut().unwrap().sources[0].can_record = false;
+        assert_eq!(primary(&s, station, show), "station-page");
+        s.guide.as_mut().unwrap().now = 4600;
+        assert_eq!(primary(&s, station, show), "more-showings");
+    }
 }

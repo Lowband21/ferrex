@@ -1850,7 +1850,7 @@ internal fun PhoneHomeScreen(
                         if (channelFeature != null && channelPlayLocal != null && channelNextLocal != null) {
                             com.ferrex.android.ui.channels.PhoneChannelsScreen(channelFeature, repositoryState, imageResolutions, imageLoader,
                                 broadcast = connectedPlayback?.broadcast,
-                                playRecording = play@{ media, valid ->
+                                playRecording = play@{ media, fromStart, valid ->
                                     val authority = collectionRetentionAuthority ?: return@play false
                                     val entered = companionPlayEntry.takeIf { it.current(routes) } ?: return@play false
                                     fun current() = valid() && entered.current(routes) && connections?.visible != true &&
@@ -1861,7 +1861,7 @@ internal fun PhoneHomeScreen(
                                     ) ?: return@play false
                                     refreshVisibleWatchState(detail, ::current)
                                     if (!current()) return@play false
-                                    playResolved(detail, entered)
+                                    playResolved(detail, entered, fromStart = fromStart)
                                     true
                                 },
                                 onPlay = { capture -> if (channelCallerCurrent(capture)) {

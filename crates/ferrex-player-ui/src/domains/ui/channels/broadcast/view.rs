@@ -4,11 +4,14 @@ use crate::common::ui_utils::icon_text_with_size;
 use crate::domains::ui::theme;
 use crate::domains::ui::widgets::keyboard_action::couch_action_with_ring;
 use ferrex_player_kit::{Icon, Ink, Type, word};
+mod cover;
 mod editor;
 mod guide;
 mod recorder;
+mod shelf;
 use chrono::{DateTime, Local};
 use editor::editor;
+pub(crate) use guide::{Grid, grid};
 use guide::{guide, station_page};
 use iced::widget::progress_bar;
 use iced::{
@@ -25,27 +28,90 @@ type Face<'a> = Element<'a, UiMessage>;
 impl Live {
     pub(crate) fn scene(&self) -> String {
         format!(
-            "broadcast:{}:{:?}:{}:{}:{}:{}",
+            "broadcast:{}:{:?}:{}:{}:{}:{}:{}:{:?}:{:?}",
             self.visit,
             self.page,
             self.search.is_some(),
             self.draft.is_some(),
-            self.confirmation.is_some(),
-            self.list_offset + self.offset
+            self.confirmation.is_some() || self.discarding,
+            self.list_offset + self.offset,
+            self.guide.is_some(),
+            self.start,
+            self.focus_station
         )
     }
     pub(crate) fn preferred(&self) -> Id {
         key(if self.search.is_some() {
             "key-0-0"
-        } else if self.draft.is_some() || self.confirmation.is_some() {
+        } else if self.discarding || self.confirmation.is_some() {
             "back"
+        } else if self.draft.is_some() {
+            "save"
         } else {
             match self.page {
-                Page::Guide => "find",
+                Page::Guide => {
+                    if let Some(listing) = self.first_listing() {
+                        return key(listing.to_string());
+                    }
+                    if let Some(ch) = self.first_station() {
+                        return key(format!("watch-{}", ch.id));
+                    }
+                    "find"
+                }
+                Page::Library(Filter::Saved) => {
+                    if let Some(r) = self.recorder.as_ref()
+                        && let Some(id) = shelf::first(self, r)
+                    {
+                        return key(id.to_string());
+                    }
+                    "recordings"
+                }
                 Page::Library(_) => "recordings",
                 Page::Rules => "rules",
-                Page::Station(_) | Page::Programme(..) => "watch",
-                _ => "back",
+                Page::Station(_) => "watch",
+                Page::Programme(ch, p) => guide::primary(self, ch, p),
+                Page::Recording(id) => {
+                    let row = self
+                        .recorder
+                        .as_ref()
+                        .and_then(|r| r.recordings.iter().find(|j| j.id == id));
+                    if let Some(j) = row
+                        && let Some((_, other)) =
+                            recorder::alternatives(self, j).first()
+                    {
+                        return key(format!("instead-{}", other.id));
+                    }
+                    match row {
+                        Some(j)
+                            if j.status == Status::Deleted
+                                && !self.read_only() =>
+                        {
+                            "restore"
+                        }
+                        Some(j)
+                            if j.media.is_some()
+                                || matches!(
+                                    j.status,
+                                    Status::Recording | Status::Finalizing
+                                ) =>
+                        {
+                            "watch"
+                        }
+                        Some(j)
+                            if !self.read_only()
+                                && self.recorder.as_ref().is_some_and(
+                                    |r| {
+                                        r.rules
+                                            .iter()
+                                            .any(|rule| rule.id == j.rule)
+                                    },
+                                ) =>
+                        {
+                            "edit"
+                        }
+                        _ => "back",
+                    }
+                }
             }
         })
     }
@@ -100,7 +166,7 @@ fn card<'a>(
                     .into(),
                 ),
                 border: Border {
-                    radius: 6.0.into(),
+                    radius: Default::default(),
                     width: if selected { 2. } else { 1. },
                     color: if selected {
                         p.accent
@@ -118,6 +184,15 @@ fn card<'a>(
     couch_action_with_ring(body, dispatch, c.scale(1.), id, p.ink)
 }
 
+pub(crate) fn controls(state: &State) -> ferrex_player_kit::Kit {
+    let sizes = &state.domains.ui.state.size_provider;
+    if state.interface_mode.is_tenfoot() {
+        ferrex_player_kit::Kit::new(sizes.scale(1.44))
+    } else {
+        sizes.kit()
+    }
+}
+
 fn action<'a>(
     c: Context<'a>,
     id: impl AsRef<str>,
@@ -125,14 +200,53 @@ fn action<'a>(
     m: Message,
     selected: bool,
 ) -> Face<'a> {
-    card(
-        c,
-        id,
-        c.label(label.into(), size(c, 16.)),
+    let id = key(id);
+    let toggle = matches!(
         m,
-        selected,
-        Length::Shrink,
-    )
+        Message::Adjust(_)
+            | Message::Category(_)
+            | Message::Send(
+                Command::Preference { .. } | Command::Protect { .. }
+            )
+    );
+    let mut button = ferrex_player_kit::action(&controls(c.root), label.into());
+    button = match &m {
+        Message::Confirm(
+            _,
+            Command::Delete { .. }
+            | Command::CancelRule { .. }
+            | Command::Cancel { .. },
+        )
+        | Message::Send(
+            Command::Delete { .. }
+            | Command::CancelRule { .. }
+            | Command::Cancel { .. },
+        )
+        | Message::Discard => button.danger(),
+        _ if toggle && selected => button.on(true).icon(Icon::Check),
+        _ if selected => button.lead(),
+        _ => button,
+    };
+    button = match &m {
+        Message::Player(_) => button.icon(Icon::Play),
+        Message::New(.., Plan::Once | Plan::Now) => {
+            button.icon(Icon::CircleDot)
+        }
+        Message::New(.., Plan::Series) => button.icon(Icon::Layers),
+        Message::New(.., Plan::Timer | Plan::TimerAt(_)) => {
+            button.icon(Icon::Clock)
+        }
+        Message::Save => button.icon(Icon::Check),
+        Message::Options => button.icon(if live(c.root).expanded {
+            Icon::ChevronUp
+        } else {
+            Icon::ChevronDown
+        }),
+        _ => button,
+    };
+    let dispatch = ui(m);
+    let body = container(button.on_press(dispatch.clone())).id(id.clone());
+    couch_action_with_ring(body, dispatch, c.scale(1.), id, c.palette.ink)
 }
 fn play<'a>(c: Context<'a>, id: &str, label: &str, a: Action) -> Face<'a> {
     if live(c.root).tuning.is_some() {
@@ -148,20 +262,44 @@ fn panel<'a>(c: Context<'a>, body: impl Into<Face<'a>>) -> Face<'a> {
         .into()
 }
 fn stamp(seconds: i64, format: &str) -> String {
-    DateTime::from_timestamp(seconds, 0)
-        .map(|d| d.with_timezone(&Local).format(format).to_string())
-        .unwrap_or_default()
+    let Some(date) = DateTime::from_timestamp(seconds, 0) else {
+        return String::new();
+    };
+    let local = date.with_timezone(&Local);
+    let mut text = local.format(format).to_string();
+    if format.contains("%H:%M") && timer::alternate(seconds).is_some() {
+        text.push_str(&local.format(" %:z").to_string());
+    }
+    text
 }
-fn when(seconds: i64) -> String {
+pub(super) fn when(seconds: i64) -> String {
     stamp(seconds, "%a %-d %b  %H:%M")
 }
-fn time(seconds: i64) -> String {
+pub(super) fn time(seconds: i64) -> String {
     stamp(seconds, "%H:%M")
 }
-fn times(p: &Programme) -> String {
-    format!("{} – {}", when(p.start), time(p.end))
+pub(super) fn ending(start: i64, end: i64) -> String {
+    if stamp(start, "%F") != stamp(end, "%F") {
+        when(end)
+    } else {
+        time(end)
+    }
 }
-fn shorten(t: &str, n: usize) -> String {
+pub(super) fn ending_label(start: i64, end: i64, inferred: bool) -> String {
+    let mut label = ending(start, end);
+    if inferred {
+        label.push_str(" (estimated)");
+    }
+    label
+}
+fn times(p: &Programme) -> String {
+    format!(
+        "{} – {}",
+        when(p.start),
+        ending_label(p.start, p.end, p.end_inferred)
+    )
+}
+pub(super) fn shorten(t: &str, n: usize) -> String {
     if t.chars().count() > n {
         format!(
             "{}…",
@@ -184,12 +322,26 @@ fn station(s: &Station) -> String {
     )
 }
 fn programme(p: &Programme) -> String {
-    let mut s = p.title.clone();
-    if let (Some(season), Some(episode)) = (p.season, p.episode) {
+    title_with_episode(&p.title, p.season, p.episode, p.subtitle.as_deref())
+}
+
+pub(super) fn airing(p: &AirTime) -> String {
+    title_with_episode(&p.title, p.season, p.episode, p.subtitle.as_deref())
+}
+
+fn title_with_episode(
+    title: &str,
+    season: Option<u16>,
+    episode: Option<u16>,
+    subtitle: Option<&str>,
+) -> String {
+    let mut s = title.to_owned();
+    if let (Some(season), Some(episode)) = (season, episode) {
         s.push_str(&format!("  ·  S{season} E{episode}"));
     }
-    if let Some(sub) = &p.subtitle
-        && sub != &p.title
+    if let Some(sub) = subtitle
+        && !sub.is_empty()
+        && sub != title
     {
         s.push_str("  ·  ");
         s.push_str(sub);
@@ -204,7 +356,7 @@ pub(crate) fn entry(c: Context<'_>) -> Face<'_> {
             c,
             "library",
             "Recordings",
-            Message::Open(Page::Library(Filter::All)),
+            Message::Open(Page::Library(Filter::Saved)),
             false
         )
     ]
@@ -267,7 +419,7 @@ fn tool<'a>(
                     None
                 },
                 border: Border {
-                    radius: c.scale(7.).into(),
+                    radius: Default::default(),
                     ..Default::default()
                 },
                 text_color: p.ink,
@@ -293,7 +445,19 @@ fn navigation<'a>(c: Context<'a>, s: &'a Live, modal: bool) -> Face<'a> {
                 860.
             });
     let back = if modal {
-        action(c, "back", "Back", Message::Back, false)
+        action(
+            c,
+            "back",
+            if s.discarding {
+                "Keep editing"
+            } else if s.confirmation.is_some() {
+                "Go back"
+            } else {
+                "Back"
+            },
+            Message::Back,
+            false,
+        )
     } else {
         tool(
             c,
@@ -357,35 +521,94 @@ fn navigation<'a>(c: Context<'a>, s: &'a Live, modal: bool) -> Face<'a> {
         top.wrap().into()
     };
     container(top)
-        .padding(c.scale(4.))
+        .padding(c.scale(3.))
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            border: Border {
-                radius: c.scale(10.).into(),
-                ..Default::default()
-            },
-            ..c.palette.panel(c.palette.panel)
-        })
+        .style(move |_| c.palette.panel(c.palette.panel))
         .into()
 }
 
-fn body(c: Context<'_>) -> Face<'_> {
+fn body<'a>(c: Context<'a>) -> Face<'a> {
     let s = live(c.root);
     let mut body = column![].spacing(gap(c) * 1.5);
     let modal =
         s.confirmation.is_some() || s.search.is_some() || s.draft.is_some();
     let top = navigation(c, s, modal);
-    if let Some((text, command)) = &s.confirmation {
+    let guide_page = !modal && s.page == Page::Guide;
+    let pinned = guide_page && guide::pin_header(c, s);
+    let pinned_draft = s.draft.as_ref().filter(|_| {
+        !s.discarding
+            && s.search.is_none()
+            && s.confirmation.is_none()
+            && c.bounds.height > c.scale(size(c, 495.))
+            && c.bounds.width >= c.scale(size(c, 655.))
+    });
+    if guide_page && !pinned {
+        body = body.push(guide::header(c, s));
+    }
+    if s.read_only() && !modal {
+        body = body.push(c.muted(
+            "Viewing only · Sign in with full access to make changes.",
+            size(c, 16.),
+        ));
+    }
+    if s.discarding {
+        let title = if s.uncertain.is_some() {
+            "Leave without checking whether it was saved?"
+        } else {
+            "Discard your changes?"
+        };
+        body = body
+            .push(c.label(title, size(c, 24.)))
+            .push(
+                c.muted(
+                    s.draft
+                        .as_ref()
+                        .map(|d| d.title.as_str())
+                        .unwrap_or_default(),
+                    size(c, 17.),
+                ),
+            )
+            .push(action(
+                c,
+                "discard",
+                if s.uncertain.is_some() {
+                    "Leave editor"
+                } else {
+                    "Discard changes"
+                },
+                Message::Discard,
+                false,
+            ));
+    } else if let Some((text, command)) = &s.confirmation {
         body = body.push(c.label(text.as_str(), size(c, 23.))).push(action(
             c,
             "confirm",
-            "Confirm",
+            match command {
+                Command::Retain { .. } => "Add to Library",
+                Command::Delete { .. } => "Move to Trash",
+                Command::CancelRule { .. } => "Cancel rule",
+                Command::RecordInstead { .. } => "Record instead",
+                Command::Cancel { recording }
+                    if s.recorder.as_ref().is_some_and(|r| {
+                        r.recordings.iter().any(|j| {
+                            j.id == *recording && j.status == Status::Recording
+                        })
+                    }) =>
+                {
+                    "Stop recording"
+                }
+                Command::Cancel { .. } => "Skip airing",
+                _ => "Confirm",
+            },
             Message::Send(command.clone()),
             true,
         ));
     } else if let Some(q) = s.search.as_deref() {
         body = body.push(keyboard(c, q, s.draft.is_some()));
     } else if let Some(d) = &s.draft {
+        if pinned_draft.is_none() {
+            body = body.push(editor::heading(c, d));
+        }
         body = body.push(editor(c, d));
     } else {
         body = body.push(match s.page {
@@ -397,20 +620,63 @@ fn body(c: Context<'_>) -> Face<'_> {
             Page::Recording(id) => recording(c, s, id),
         });
     }
-    let content = column![top, body]
-        .spacing(gap(c) * 2.)
-        .padding(c.inset())
-        .width(Length::Fill);
-    container(
+    let scroll = |content: Face<'a>| {
         scrollable(content)
+            .width(Length::Fill)
             .style(theme::Scrollable::style())
             .id(Id::from(s.scene()))
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(move |_| c.page())
-    .into()
+            .height(Length::Fill)
+    };
+    let content: Face<'_> = if let Some(d) = pinned_draft {
+        let head = row![
+            action(c, "back", "Back", Message::Back, false),
+            editor::heading(c, d)
+        ]
+        .spacing(gap(c) * 1.4)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+        column![
+            head,
+            scroll(
+                body.width(Length::Fill)
+                    .padding(iced::Padding::ZERO.right(c.scale(17.)))
+                    .into()
+            )
+        ]
+        .spacing(gap(c) * 1.35)
+        .padding(c.inset())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else if pinned {
+        // Leave the right margin inside the scroller. Its thumb must
+        // never cover a programme or the focus ring on the final tile.
+        let margin = iced::Padding::ZERO.right(c.inset());
+        column![
+            container(top).padding(margin),
+            container(guide::header(c, s)).padding(margin),
+            scroll(body.padding(margin).into())
+        ]
+        .spacing(gap(c))
+        .padding(iced::Padding::new(c.inset()).right(0.))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        scroll(
+            column![top, body]
+                .spacing(gap(c) * 1.4)
+                .padding(c.inset())
+                .width(Length::Fill)
+                .into(),
+        )
+        .into()
+    };
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| c.page())
+        .into()
 }
 
 fn keyboard<'a>(c: Context<'a>, q: &'a str, timer: bool) -> Face<'a> {
@@ -493,23 +759,6 @@ fn pages(
 
 fn gone(c: Context<'_>) -> Face<'_> {
     c.muted("This selection is no longer available. Go back to see the latest listings.",size(c,17.)).into()
-}
-
-fn details<'a>(c: Context<'a>, p: &'a Programme) -> Face<'a> {
-    let mut tags = vec![times(p)];
-    if let Some(new) = p.new {
-        tags.push(if new { "New" } else { "Repeat" }.into());
-    }
-    tags.extend(p.categories.iter().take(4).cloned());
-    let mut info = column![
-        c.label(programme(p), size(c, 22.)),
-        c.muted(tags.join("   ·   "), size(c, 16.))
-    ]
-    .spacing(gap(c));
-    if let Some(description) = p.description.as_deref() {
-        info = info.push(c.label(description, size(c, 17.)));
-    }
-    panel(c, info)
 }
 
 fn status(status: Status) -> &'static str {

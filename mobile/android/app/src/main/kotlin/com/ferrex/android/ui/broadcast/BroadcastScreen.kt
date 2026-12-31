@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+)
 
 package com.ferrex.android.ui.broadcast
 
@@ -6,7 +9,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -18,6 +24,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -26,6 +33,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.broadcast.*
 import com.ferrex.android.core.channels.ChannelBinding
+import com.ferrex.android.ui.channels.ChannelKeepButton
 import com.ferrex.android.ui.channels.channelFocus
 import com.ferrex.android.ui.components.FeedbackKind
 import com.ferrex.android.ui.components.FerrexFeedback
@@ -38,10 +46,25 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 
-internal fun clock(at: Long, pattern: String = "EEE d MMM  HH:mm"): String =
-    Instant.ofEpochSecond(at)
-        .atZone(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern(pattern))
+internal fun otherOccurrence(at: Long, zone: ZoneId): Long? {
+    val wall = Instant.ofEpochSecond(at).atZone(zone).toLocalDateTime()
+    return zone.rules.getValidOffsets(wall).map { wall.toEpochSecond(it) }.firstOrNull { it != at }
+}
+
+internal fun clock(
+    at: Long,
+    pattern: String = "EEE d MMM  HH:mm",
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val repeated = "HH:mm" in pattern && otherOccurrence(at, zone) != null
+    val format = if (repeated) pattern + " xxx" else pattern
+    return Instant.ofEpochSecond(at).atZone(zone).format(DateTimeFormatter.ofPattern(format))
+}
+
+internal fun endTime(start: Long, end: Long, estimated: Boolean): String {
+    val label = if (localDay(start) == localDay(end)) clock(end, "HH:mm") else clock(end)
+    return if (estimated) label + " (estimated)" else label
+}
 
 internal fun localDay(at: Long) =
     Instant.ofEpochSecond(at).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -127,10 +150,13 @@ internal fun BroadcastScreen(
         val scope = rememberCoroutineScope()
         val b = remember { Browser(transport.session(binding), scope, tab) }
         DisposableEffect(b) { onDispose { b.attached = false } }
-        LaunchedEffect(b) {
-            b.refresh()
+        LaunchedEffect(b) { b.refresh() }
+        // Poll quickly only while the server is still filling this lineup.
+        // A pending first request says nothing about the guide's readiness.
+        val initializing = !b.refreshFailed && b.guide?.initializing == true
+        LaunchedEffect(b, initializing) {
             while (isActive) {
-                delay(if (!b.refreshFailed && b.guide?.initializing != false) 3_000L else 20_000L)
+                delay(if (initializing) 3_000L else 20_000L)
                 if (
                     !b.busy &&
                         !b.loading &&
@@ -144,25 +170,54 @@ internal fun BroadcastScreen(
         BackHandler { b.back(leave) }
         val shelf = rememberLazyListState()
         val detail = rememberLazyListState()
+        val editorList = rememberLazyListState()
         val editing = b.draft
         val child = editing != null || b.station != null || b.recording != null
-        val state = if (child) detail else shelf
+        val state = if (editing != null) editorList else if (child) detail else shelf
         val restore = remember { FocusRequester() }
+        val primary = remember { FocusRequester() }
+        val card = remember { FocusRequester() }
         val first = remember { FocusRequester() }
         val input = LocalInputModeManager.current
-        var focusOnOpen by remember { mutableStateOf(television && tab == BroadcastTab.Guide) }
+        var focusOnOpen by remember { mutableStateOf(television) }
         LaunchedEffect(b.tab, b.query, b.filter, b.category) {
-            b.guideSelection = null
-            shelf.scrollToItem(0)
+            b.shelfSelection = null
+            if (b.tab != BroadcastTab.Guide || b.guideSelection == null) shelf.scrollToItem(0)
         }
-        // The lineup can arrive after the shell. Pick a target here, but wait
-        // for its lazy row to compose before requesting remote focus.
+        // Focus the first programme once, even if the lineup arrives after
+        // the shell. An operator already navigating the controls keeps focus.
         LaunchedEffect(b.tab, child, b.guide?.channels?.isNotEmpty()) {
             if (!focusOnOpen || child || b.tab != BroadcastTab.Guide) return@LaunchedEffect
             val guide = b.guide ?: return@LaunchedEffect
             val channel = guide.channels.firstOrNull() ?: return@LaunchedEffect
             b.guideSelection =
-                channel.id to channel.programmes.firstOrNull { it.end > guide.now }?.id
+                GuideSelection(
+                    channel.id,
+                    channel.programmes.firstOrNull { it.end > guide.now }?.id,
+                )
+            // The row must have been measured before its remote target exists.
+            snapshotFlow { shelf.layoutInfo.visibleItemsInfo.any { it.key == channel.id } }
+                .first { it }
+            input.requestInputMode(InputMode.Keyboard)
+            withFrameNanos {}
+            if (focusOnOpen && b.guideSelection?.channel == channel.id) {
+                restore.requestFocus()
+                focusOnOpen = false
+            }
+        }
+        LaunchedEffect(b.tab, child, b.schedule != null) {
+            if (!focusOnOpen || child || b.tab != BroadcastTab.Library) return@LaunchedEffect
+            val target = b.schedule?.watchCards()?.firstOrNull()?.lead ?: return@LaunchedEffect
+            b.shelfSelection = target.id
+            // The row must have been measured before its remote target exists.
+            snapshotFlow { shelf.layoutInfo.visibleItemsInfo.any { it.key == target.id } }
+                .first { it }
+            input.requestInputMode(InputMode.Keyboard)
+            withFrameNanos {}
+            if (focusOnOpen && b.shelfSelection == target.id) {
+                card.requestFocus()
+                focusOnOpen = false
+            }
         }
         LaunchedEffect(
             b.tab,
@@ -170,38 +225,42 @@ internal fun BroadcastScreen(
             b.airing,
             b.recording,
             b.draft?.request,
+            b.playing,
             b.filter,
             b.category,
             b.query,
         ) {
-            if (child) detail.scrollToItem(0)
-            if (television) {
+            if (child) state.scrollToItem(0)
+            if (television && b.playing == null) {
                 input.requestInputMode(InputMode.Keyboard)
-                if (focusOnOpen) {
+                if (focusOnOpen && !child) {
                     // A frame can run before the lazy navigation buttons exist.
                     // Give the remote a starting point while waiting for the guide.
-                    snapshotFlow { shelf.layoutInfo.visibleItemsInfo.any { it.key == "navigation" } }
+                    snapshotFlow {
+                            shelf.layoutInfo.visibleItemsInfo.any { it.key == "navigation" }
+                        }
                         .first { it }
-                    if (focusOnOpen && b.guideSelection == null) first.requestFocus()
+                    if (focusOnOpen && b.guideSelection == null && b.shelfSelection == null)
+                        first.requestFocus()
                     return@LaunchedEffect
                 }
                 withFrameNanos {}
-                val returned =
-                    !child &&
-                        b.tab == BroadcastTab.Guide &&
-                        b.guideSelection != null &&
-                        runCatching {
-                                restore.requestFocus()
-                                true
-                            }
-                            .getOrDefault(false)
-                if (!returned) runCatching { first.requestFocus() }
+                val target =
+                    when {
+                        child -> primary
+                        b.tab == BroadcastTab.Guide && b.guideSelection != null -> restore
+                        b.tab == BroadcastTab.Library && b.shelfSelection != null -> card
+                        b.tab == BroadcastTab.Rules && b.returnAction != null -> card
+                        else -> first
+                    }
+                if (runCatching { target.requestFocus() }.isFailure)
+                    runCatching { first.requestFocus() }
             }
         }
         val selected = b.guide?.channels?.firstOrNull { it.id == b.station }
         val programme = selected?.programmes?.firstOrNull { it.id == b.airing }
         val item = b.schedule?.recordings?.firstOrNull { it.id == b.recording }
-        val gap = if (television) 12.dp else 10.dp
+        val gap = if (television) 10.dp else 12.dp
         Surface(
             modifier.fillMaxSize().onPreviewKeyEvent {
                 focusOnOpen = false
@@ -209,253 +268,197 @@ internal fun BroadcastScreen(
             },
             color = MaterialTheme.colorScheme.background,
         ) {
-            LazyColumn(
-                state = state,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding =
-                    PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 100.dp),
-                verticalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                item("navigation") {
-                    if (!television) PhoneNavigation(b, child, leave)
-                    else
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                { b.back(leave) },
-                                modifier =
-                                    Modifier.focusRequester(first).remoteFocusRing(television),
-                            ) {
-                                Text(if (child) "Back" else "Your channels")
-                            }
-                            if (editing == null) {
-                                BroadcastTab.entries.forEach { t ->
-                                    FilterChip(
-                                        selected = b.tab == t,
-                                        onClick = { b.select(t) },
-                                        label = { Text(t.title) },
-                                        modifier = Modifier.channelFocus(),
-                                    )
-                                }
-                                TextButton(
-                                    { b.refresh() },
-                                    enabled = !b.busy,
-                                    modifier = Modifier.channelFocus(),
-                                ) {
-                                    Text("Refresh")
-                                }
-                            }
-                        }
-                }
-                when {
-                    editing != null -> item { Editor(b, editing, television) }
-                    b.recording != null ->
-                        item { if (item != null) RecordingPage(b, item, play) else Unavailable() }
-                    b.station != null -> {
-                        item {
-                            if (selected != null) StationPage(b, selected, programme)
-                            else Unavailable()
-                        }
-                        if (selected != null && b.airing == null) {
-                            if (selected.programmes.isEmpty())
-                                item {
-                                    Text(
-                                        "No guide information for this time. You can still watch or set a timer."
-                                    )
-                                }
-                            items(selected.programmes, key = { it.id }) { p ->
-                                AiringCard(
-                                    p,
-                                    b.planned[p.id],
-                                    b.guide?.now ?: 0,
-                                    Modifier.fillMaxWidth(),
-                                ) {
-                                    b.airing = p.id
-                                }
-                            }
-                        } else if (programme == null && b.airing != null) item { Unavailable() }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scaled = maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val grid = scaled >= 780.dp && b.query.query.isBlank()
+                val columns =
+                    when {
+                        scaled >= 1350.dp -> 4
+                        scaled >= 980.dp -> 3
+                        scaled >= 584.dp -> 2
+                        else -> 1
                     }
-                    b.tab == BroadcastTab.Guide -> {
-                        item("guide-tools") { GuideTools(b, television) }
-                        val g = b.guide
-                        if (g != null) {
-                            if (g.sources.isEmpty())
-                                item {
-                                    Text(
-                                        if (g.hasRecorder)
-                                            "No live sources available. Open Recordings to see saved programmes."
-                                        else
-                                            "No live sources available. Ask the administrator to configure Live TV and grant access."
-                                    )
-                                }
-                            else if (g.channels.isEmpty())
-                                item {
-                                    Text(
-                                        if (g.initializing) "Loading channels and programmes…"
-                                        else "No channels match these filters."
-                                    )
-                                }
-                            items(g.channels, key = { it.id }) { ch ->
-                                GuideRow(b, g, ch, television, restore)
-                                if (focusOnOpen && b.guideSelection?.first == ch.id) {
-                                    LaunchedEffect(restore) {
-                                        input.requestInputMode(InputMode.Keyboard)
-                                        withFrameNanos {}
-                                        if (focusOnOpen && b.guideSelection?.first == ch.id) {
-                                            restore.requestFocus()
-                                            focusOnOpen = false
-                                        }
-                                    }
-                                }
+                val guide = b.guide
+                val cursor = remember(b.query) { GuideCursor() }
+                val timeline =
+                    remember(grid, guide, cursor) {
+                        if (grid && guide != null)
+                            GuideNavigation(
+                                guide,
+                                guide.anchor(b.query.start != null),
+                                shelf,
+                                scope,
+                                cursor,
+                            ) { channel, at ->
+                                b.refresh(
+                                    b.query.copy(start = at),
+                                    follow = GuideSelection(channel, time = at),
+                                )
                             }
-                            item { Pager(b, g) }
-                        }
+                        else null
                     }
-                    b.tab == BroadcastTab.Library -> {
-                        val r = b.schedule
-                        if (r != null) {
-                            val selected =
-                                r.recordings.filter {
-                                    if (it.shared && b.filter == ListFilter.Attention)
-                                        return@filter false
-                                    b.filter.includes(it.status) ||
-                                        (b.filter == ListFilter.Attention &&
-                                            it.problem != null &&
-                                            it.status != "deleted" &&
-                                            it.status != "cancelled")
-                                }
-                            val categories =
-                                if (b.filter == ListFilter.Saved)
-                                    selected.map { it.programme.genre }.distinct().sorted()
-                                else emptyList()
-                            val category =
-                                b.category?.takeIf { categories.size > 1 && it in categories }
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        ListFilter.entries.forEach { f ->
-                                            FilterChip(
-                                                b.filter == f,
-                                                {
-                                                    b.filter = f
-                                                    b.category = null
-                                                },
-                                                { Text(f.title) },
-                                                modifier = Modifier.channelFocus(),
-                                            )
-                                        }
-                                    }
-                                    if (categories.size > 1)
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            FilterChip(
-                                                category == null,
-                                                { b.category = null },
-                                                { Text("All programmes") },
-                                                modifier = Modifier.channelFocus(),
-                                            )
-                                            categories.forEach { kind ->
-                                                val label =
-                                                    when (kind) {
-                                                        "film" -> "Films"
-                                                        "sport" -> "Sports"
-                                                        else -> status(kind)
-                                                    }
-                                                FilterChip(
-                                                    category == kind,
-                                                    { b.category = kind },
-                                                    { Text(label) },
-                                                    modifier = Modifier.channelFocus(),
-                                                )
-                                            }
-                                        }
-                                    val disk = r.storage
-                                    Text(
-                                        bytes(disk.used) +
-                                            " of " +
-                                            bytes(disk.quota) +
-                                            " used   ·   " +
-                                            bytes(disk.available) +
-                                            " available",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Text(
-                                        "Trash is kept for " + disk.trash_hours + " hours.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    disk.problem?.let {
-                                        Text(it, color = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                            val rows = selected.filter {
-                                category == null || it.programme.genre == category
-                            }
-                            if (rows.isEmpty())
-                                item {
-                                    Text(
-                                        when (b.filter) {
-                                            ListFilter.All ->
-                                                "No recordings here yet. Schedule one in Live TV."
-                                            ListFilter.Saved ->
-                                                "Finished recordings will appear here."
-                                            ListFilter.Upcoming ->
-                                                "There are no upcoming recordings."
-                                            ListFilter.Attention -> "No recording needs attention."
-                                            ListFilter.Trash -> "Trash is empty."
-                                        }
-                                    )
-                                }
-                            items(rows, key = { it.id }) { job ->
-                                Card(
-                                    onClick = { b.recording = job.id },
-                                    modifier = Modifier.fillMaxWidth(),
+                LazyColumn(
+                    state = state,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding =
+                        PaddingValues(
+                            start = if (television) 36.dp else 20.dp,
+                            end = if (television) 36.dp else 20.dp,
+                            top = if (television) 24.dp else 12.dp,
+                            bottom = 100.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    item("navigation") {
+                        if (!television) PhoneNavigation(b, child, leave)
+                        else
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    { b.back(leave) },
+                                    modifier =
+                                        Modifier.focusRequester(first).remoteFocusRing(television),
                                 ) {
-                                    Column(
-                                        Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        val flag =
-                                            if (job.shared) "   ·   Shared"
-                                            else if (job.permanent) "   ·   In library"
-                                            else if (job.protected) "   ·   Protected" else ""
-                                        Text(
-                                            status(job.status) +
-                                                flag +
-                                                "   ·   " +
-                                                job.station +
-                                                "   ·   " +
-                                                clock(job.start),
-                                            color = MaterialTheme.colorScheme.primary,
+                                    Text(if (child) "Back" else "Your channels")
+                                }
+                                if (editing == null) {
+                                    BroadcastTab.entries.forEach { t ->
+                                        FilterChip(
+                                            selected = b.tab == t,
+                                            onClick = { b.select(t) },
+                                            label = { Text(t.title) },
+                                            modifier = Modifier.channelFocus(),
                                         )
+                                    }
+                                    TextButton(
+                                        { b.refresh() },
+                                        enabled = !b.busy,
+                                        modifier = Modifier.channelFocus(),
+                                    ) {
+                                        Text("Refresh")
+                                    }
+                                }
+                            }
+                    }
+                    if (b.readOnly)
+                        item("session-access") {
+                            Text(
+                                "Viewing only · Sign in with full access to make changes.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    when {
+                        editing != null -> {
+                            item("recording-summary") { EditorHeading(b, editing) }
+                            stickyHeader(key = "save") { SaveRow(b, editing, primary) }
+                            item { Editor(b, editing, television) }
+                        }
+                        b.recording != null ->
+                            item {
+                                if (item != null) RecordingPage(b, item, play, primary)
+                                else Unavailable()
+                            }
+                        b.station != null -> {
+                            item {
+                                if (selected != null && (b.airing == null || programme != null))
+                                    StationPage(b, selected, programme, primary)
+                                else Unavailable()
+                            }
+                            if (selected != null && b.airing == null) {
+                                if (selected.programmes.isEmpty())
+                                    item {
                                         Text(
-                                            job.programme.label,
+                                            if (
+                                                !b.readOnly &&
+                                                    b.guide?.sources?.any {
+                                                        it.id == selected.source && it.can_record
+                                                    } == true
+                                            )
+                                                "No guide information for this time. You can still watch or set a timer."
+                                            else
+                                                "No guide information for this time. You can still watch this channel."
+                                        )
+                                    }
+                                items(selected.programmes, key = { it.id }) { p ->
+                                    AiringCard(
+                                        p,
+                                        b.planned[p.id],
+                                        b.guide?.now ?: 0,
+                                        Modifier.fillMaxWidth(),
+                                    ) {
+                                        b.returnAction = null
+                                        b.notice = null
+                                        b.review = null
+                                        b.airing = p.id
+                                    }
+                                }
+                            }
+                        }
+                        b.tab == BroadcastTab.Guide -> {
+                            item("guide-tools") { GuideTools(b, television) }
+                            val g = b.guide
+                            if (g != null) {
+                                if (g.sources.isEmpty())
+                                    item {
+                                        Text(
+                                            if (g.hasRecorder)
+                                                "No live sources available. Open Recordings to see saved programmes."
+                                            else
+                                                "No live sources available. Ask the administrator to configure Live TV and grant access."
+                                        )
+                                    }
+                                else if (g.channels.isEmpty())
+                                    item {
+                                        Text(
+                                            if (g.initializing) "Loading channels and programmes…"
+                                            else "No channels match these filters."
+                                        )
+                                    }
+                                if (timeline != null && g.channels.isNotEmpty())
+                                    stickyHeader(key = "ruler") {
+                                        TimeScale(g, timeline, television)
+                                    }
+                                itemsIndexed(g.channels, key = { _, ch -> ch.id }) { index, _ ->
+                                    GuideRow(b, g, index, timeline, television, restore)
+                                }
+                                if (g.total > GuideQuery.PAGE || b.query.offset > 0)
+                                    item { Pager(b, g) }
+                            }
+                        }
+                        b.tab == BroadcastTab.Library -> {
+                            val r = b.schedule
+                            if (r != null) recordings(b, r, columns, card, play)
+                            else if (!b.showLoading && b.readError == null) item { Unavailable() }
+                        }
+                        else -> {
+                            val rules = b.schedule?.rules.orEmpty()
+                            if (rules.isEmpty() && !b.showLoading && b.readError == null)
+                                item { Text("Set a timer or record a series from the guide.") }
+                            items(rules, key = { it.id }) { rule ->
+                                Card(
+                                    onClick = { b.edit(rule) },
+                                    enabled = !b.readOnly,
+                                    modifier =
+                                        Modifier.fillMaxWidth()
+                                            .then(
+                                                if (b.returnAction == rule.id)
+                                                    Modifier.focusRequester(card)
+                                                else Modifier
+                                            )
+                                            .channelFocus(),
+                                ) {
+                                    Column(Modifier.padding(16.dp)) {
+                                        Text(
+                                            rule.title,
                                             style = MaterialTheme.typography.titleMedium,
                                         )
-                                        job.problem?.let { Text(it) }
+                                        Text(
+                                            (if (rule.newOnly) "New episodes only"
+                                            else status(rule.kind)) +
+                                                "   ·   Priority " +
+                                                rule.options.priority
+                                        )
+                                        rule.problem?.let { Text(it) }
                                     }
-                                }
-                            }
-                        } else if (!b.showLoading) item { Unavailable() }
-                    }
-                    else -> {
-                        val rules = b.schedule?.rules.orEmpty()
-                        if (rules.isEmpty() && !b.showLoading)
-                            item { Text("Set a timer or record a series from the guide.") }
-                        items(rules, key = { it.id }) { rule ->
-                            Card(
-                                onClick = { b.edit(rule) },
-                                modifier = Modifier.fillMaxWidth().channelFocus(),
-                            ) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text(rule.title, style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        (if (rule.newOnly) "New episodes only"
-                                        else status(rule.kind)) +
-                                            "   ·   Priority " +
-                                            rule.options.priority
-                                    )
-                                    rule.problem?.let { Text(it) }
                                 }
                             }
                         }
@@ -463,23 +466,40 @@ internal fun BroadcastScreen(
                 }
             }
         }
+        if (b.discarding)
+            AlertDialog(
+                onDismissRequest = { b.discarding = false },
+                title = { Text("Discard changes?") },
+                text = { Text("Your changes to this recording haven’t been saved.") },
+                confirmButton = {
+                    TextButton({ b.dismissDraft() }, modifier = Modifier.channelFocus()) {
+                        Text("Discard")
+                    }
+                },
+                dismissButton = {
+                    ChannelKeepButton("Keep editing") { b.discarding = false }
+                },
+            )
         b.confirmation?.let { (label, command) ->
+            val choosing = command["op"]?.jsonPrimitive?.content == "record_instead"
             AlertDialog(
                 onDismissRequest = { b.confirmation = null },
-                title = { Text(label) },
+                title = { Text(if (choosing) "Change this airing?" else label) },
+                text =
+                    if (choosing) {
+                        { Text(label, Modifier.verticalScroll(rememberScrollState())) }
+                    } else null,
                 confirmButton = {
                     Button(
                         { b.send(command) },
                         enabled = !b.busy,
                         modifier = Modifier.channelFocus(),
                     ) {
-                        Text("Confirm")
+                        Text(if (choosing) "Record instead" else "Confirm")
                     }
                 },
                 dismissButton = {
-                    TextButton({ b.confirmation = null }, modifier = Modifier.channelFocus()) {
-                        Text("Back")
-                    }
+                    ChannelKeepButton("Back") { b.confirmation = null }
                 },
             )
         }
@@ -493,6 +513,12 @@ internal fun BroadcastScreen(
                 next,
                 television = television,
                 issue = b.error,
+                dismissIssue = { b.error = null },
+                consumeNotice = { if (b.review == null) b.notice = null },
+                tuning = b.tuning,
+                busy = b.busy,
+                notice = b.notice,
+                command = { b.send(it.command()) },
                 finish = { b.stop(screen) },
                 failure = { b.stop(screen, it) },
             )
@@ -501,13 +527,28 @@ internal fun BroadcastScreen(
     }
 }
 
-/** Keep the guide's composition stable when loading feedback comes and goes.
- * Recreating the lazy rows loses the focused remote control or search field. */
+/**
+ * Keep the guide's composition stable when loading feedback comes and goes. Recreating the lazy
+ * rows loses the focused remote control or search field.
+ */
 @Composable
 private fun BroadcastFeedback(b: Browser) {
-    if (b.playing != null || b.confirmation != null) return
+    if (b.playing != null || b.confirmation != null || b.discarding) return
     b.error?.let { FerrexFeedback("Live TV", it, onDismiss = { b.error = null }) }
-    b.notice?.let { FerrexFeedback(it, kind = FeedbackKind.Toast, onDismiss = { b.notice = null }) }
+    b.notice?.let { notice ->
+        val job = b.review?.let { id -> b.schedule?.recordings?.firstOrNull { it.id == id } }
+        if (job == null) {
+            FerrexFeedback(notice, kind = FeedbackKind.Toast, onDismiss = { b.notice = null })
+        } else {
+            FerrexFeedback(
+                "Recording needs attention",
+                notice,
+                FeedbackKind.WarningToast,
+                subject = job.id,
+                action = FerrexStatusAction("Review") { b.inspect(job) },
+            )
+        }
+    }
     if (b.draft == null) {
         b.readError?.let {
             FerrexFeedback(

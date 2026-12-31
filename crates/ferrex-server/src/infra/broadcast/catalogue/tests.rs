@@ -40,6 +40,7 @@ pub(in crate::infra::broadcast) fn sample(
             duration_ms: 300_000,
             media: None,
             programme: Programme {
+                end_inferred: false,
                 id: Uuid::new_v4(),
                 start: 1_800_000_000,
                 end: 1_800_000_300,

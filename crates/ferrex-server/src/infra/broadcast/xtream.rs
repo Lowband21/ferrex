@@ -350,6 +350,7 @@ fn programme(
     };
     Some(Programme {
         id: airing_id(channel, start),
+        end_inferred: false,
         start,
         end,
         title: programme_text(row, "title", 256)?,

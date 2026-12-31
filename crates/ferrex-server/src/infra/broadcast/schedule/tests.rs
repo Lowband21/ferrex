@@ -396,6 +396,26 @@ fn a_named_timer_repeats_as_episodes_even_without_a_guide() {
 }
 
 #[test]
+fn weekly_timer_keeps_the_chosen_occurrence_of_a_repeated_hour() {
+    for offset in ["+01:00", "+00:00"] {
+        let chosen = chrono::DateTime::parse_from_rfc3339(&format!(
+            "2026-10-25T01:30:00{offset}"
+        ))
+        .unwrap()
+        .timestamp();
+        let starts =
+            weekly(chosen, &[7], Some("Europe/London"), chosen - 60).unwrap();
+        assert_eq!(starts[0], chosen);
+        assert_eq!(
+            starts[1],
+            chrono::DateTime::parse_from_rfc3339("2026-11-01T01:30:00Z")
+                .unwrap()
+                .timestamp()
+        );
+    }
+}
+
+#[test]
 fn daylight_saving_preserves_local_clock_and_weekdays() {
     let first =
         chrono::DateTime::parse_from_rfc3339("2026-03-06T18:00:00-05:00")
@@ -596,6 +616,11 @@ fn padding_and_priority_can_resolve_a_forecast_before_the_capture() {
     private.jobs.get_mut(&winner).unwrap().owner = Uuid::new_v4();
     private.forecast(&settings, &lineups, &Availability::default(), true, now);
     assert!(private.jobs[&loser].detail.overlaps.is_empty());
+    let airing = &private.jobs[&loser].detail;
+    assert!(!private.has_imminent_conflict(airing.start - 91));
+    assert!(private.has_imminent_conflict(airing.start - 90));
+    assert!(private.has_imminent_conflict(airing.end - 1));
+    assert!(!private.has_imminent_conflict(airing.end));
     assert_eq!(
         private.jobs[&loser].detail.problem.as_deref(),
         Some(CAPACITY)
@@ -665,6 +690,99 @@ fn padding_and_priority_can_resolve_a_forecast_before_the_capture() {
             .values()
             .any(|j| j.detail.status == Status::Cancelled)
     );
+}
+
+#[test]
+fn choosing_one_airing_is_atomic_and_cannot_displace_another_booking() {
+    let settings = Settings::parse("[storage]\ndirectory='/dvr'\n[[sources]]\nkind='m3u'\nid='test'\nname='Test'\nlocation='/test'\nall_users=true").unwrap();
+    let source = settings.sources[0].id;
+    let owner = Uuid::new_v4();
+    let now = 1000;
+    let a = station(source, Uuid::new_v4(), now);
+    let b = station(source, Uuid::new_v4(), now);
+    let timer = |c: &Channel, start, end, priority| {
+        Saved::new(
+            owner,
+            Uuid::new_v4(),
+            c,
+            Schedule::Timer {
+                title: c.station.name.clone(),
+                start,
+                end,
+                weekdays: vec![],
+                zone: None,
+            },
+            Options {
+                priority,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap()
+    };
+    let mut ledger = Ledger::default();
+    ledger.add(timer(&a, 1200, 1600, 3)).unwrap();
+    ledger.add(timer(&b, 1400, 2000, 2)).unwrap();
+    let later = timer(&a, 1800, 2200, 1);
+    let lineups = HashMap::from([(
+        source,
+        Arc::new(Directory {
+            source,
+            channels: vec![a, b],
+            streams: 1,
+            skipped: 0,
+            guide_problem: None,
+        }),
+    )]);
+    let plan = |l: &mut Ledger| {
+        l.expand(&lineups, now, |_| true);
+        l.forecast(&settings, &lineups, &Availability::default(), true, now);
+    };
+    plan(&mut ledger);
+    let conflict = ledger
+        .jobs
+        .values()
+        .find(|j| j.detail.status == Status::Conflict)
+        .unwrap();
+    let (record, skip) = (conflict.detail.id, conflict.detail.overlaps[0]);
+    let choice = ledger.choice(owner, record, skip, now).unwrap();
+    assert!(ledger.choice(Uuid::new_v4(), record, skip, now).is_none());
+    assert!(ledger.choice(owner, record, skip, 1200).is_none());
+    for edit in [
+        (|j: &mut Job| j.detail.protected = true) as fn(&mut Job),
+        |j| j.interrupted = true,
+        |j| j.detail.status = Status::Recording,
+        |j| j.detail.start += 45,
+        |j| j.detail.programme.episode = Some(12),
+        |j| j.detail.programme.title = "Replacement programme".into(),
+        |j| j.owner = Uuid::new_v4(),
+        |j| j.detail.bytes = 100,
+    ] {
+        let mut stale = ledger.clone();
+        edit(stale.jobs.get_mut(&skip).unwrap());
+        assert!(
+            stale
+                .record_instead(owner, choice, now, |_| panic!("stale choice"))
+                .is_err()
+        );
+    }
+    for priority in [1, 4] {
+        let mut blocked = ledger.clone();
+        let mut third = later.clone();
+        third.rule.options.priority = priority;
+        blocked.add(third).unwrap();
+        plan(&mut blocked);
+        let before = blocked.clone();
+        assert!(blocked.record_instead(owner, choice, now, plan).is_err());
+        assert_eq!(blocked, before);
+    }
+    let before = ledger.rules.clone();
+    ledger.record_instead(owner, choice, now, plan).unwrap();
+    plan(&mut ledger);
+    assert_eq!(ledger.rules, before);
+    assert_eq!(ledger.jobs[&record].detail.status, Status::Upcoming);
+    assert_eq!(ledger.jobs[&skip].detail.status, Status::Cancelled);
+    assert!(ledger.record_instead(owner, choice, now, plan).is_err());
 }
 
 #[test]

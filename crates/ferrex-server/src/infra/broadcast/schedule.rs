@@ -4,8 +4,8 @@ use super::{
     Channel, Directory, Settings, Source,
     guide::{airing_id, normalized},
     wire::{
-        Genre, Options, Preference, Programme, Recording, Rule, Schedule,
-        Status,
+        AiringChoice, Genre, Options, Preference, Programme, Recording, Rule,
+        Schedule, Status,
     },
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -23,7 +23,7 @@ const DAY: i64 = 86400;
 const HORIZON: i64 = 14 * DAY;
 const MAX_RULES: usize = 256;
 const MAX_FUTURE: usize = 4096;
-const CAPACITY: &str = "All tuners are reserved during this airing. Change priority, shorten padding or choose another showing. Recordings already underway keep their tuner.";
+const CAPACITY: &str = "No tuner is free for this airing. Try a different priority or another showing.";
 const TRIM: &str =
     "Removing the padding on this rule would avoid the tuner conflict.";
 const TRIM_BOTH: &str = "These programmes fit without your recording padding. Check the start and end padding on the overlapping rules.";
@@ -38,6 +38,7 @@ const MISSING: &str =
 pub(super) struct Availability {
     pub streams: HashMap<Uuid, u16>,
     pub denied: HashSet<(Uuid, Uuid)>,
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -133,6 +134,7 @@ impl Job {
 fn timer(id: Uuid, title: &str, start: i64, end: i64) -> Programme {
     Programme {
         id: airing_id(id, start),
+        end_inferred: false,
         title: title.to_owned(),
         start,
         end,
@@ -177,17 +179,24 @@ fn weekly(
             .map(|t| t.to_zoned(tz.clone()))
             .map_err(|_| INVALID)
     };
-    let time = local(first)?.time();
+    let selected = local(first)?;
+    let time = selected.time();
     let mut date = local((now - 2 * DAY).max(first))?.date();
     let mut starts = Vec::new();
     for _ in 0..18 {
         if weekdays.contains(&(date.weekday().to_monday_one_offset() as u8)) {
-            let at = date
-                .to_datetime(time)
-                .to_zoned(tz.clone())
-                .map_err(|_| INVALID)?
-                .timestamp()
-                .as_second();
+            // The selected first occurrence has an exact instant. Resolving
+            // the same wall time again at fall-back can choose the earlier
+            // hour, then drop today's recording as preceding the rule.
+            let at = if date == selected.date() {
+                first
+            } else {
+                date.to_datetime(time)
+                    .to_zoned(tz.clone())
+                    .map_err(|_| INVALID)?
+                    .timestamp()
+                    .as_second()
+            };
             if at >= first && at <= now + HORIZON {
                 starts.push(at);
             }
@@ -251,17 +260,13 @@ impl Saved {
                 if seconds.is_some_and(|n| !(1..=86400).contains(&n)) {
                     return Err("Choose a duration up to 24 hours");
                 }
-                let mut p = station
-                    .programmes
-                    .iter()
-                    .find(|p| p.start <= now && p.end > now)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        timer(station.id, &station.name, now, now + 3600)
-                    });
+                let mut p = station.at(now).cloned().unwrap_or_else(|| {
+                    timer(station.id, &station.name, now, now + 3600)
+                });
                 p.start = now;
                 if let Some(seconds) = seconds {
                     p.end = now + i64::from(*seconds);
+                    p.end_inferred = false;
                 }
                 p
             }
@@ -707,6 +712,82 @@ impl Ledger {
         }
     }
 
+    /// The same eligibility check drives the offer and the write. Never
+    /// skip a protected airing, a live capture, or a job awaiting recovery.
+    pub fn choice(
+        &self,
+        owner: Uuid,
+        record: Uuid,
+        skip: Uuid,
+        now: i64,
+    ) -> Option<AiringChoice> {
+        let a = self.jobs.get(&record)?;
+        let b = self.jobs.get(&skip)?;
+        if a.source != b.source
+            || a.detail.status != Status::Conflict
+            || b.detail.status != Status::Upcoming
+            || !a.detail.overlaps.contains(&skip)
+            || b.detail.protected
+            || [a, b].iter().any(|j| {
+                j.owner != owner
+                    || j.interrupted
+                    || j.detail.start <= now
+                    || j.detail.bytes > 0
+                    || j.detail.media.is_some()
+            })
+        {
+            return None;
+        }
+        Some(AiringChoice {
+            record: (&a.detail).into(),
+            skip: (&b.detail).into(),
+        })
+    }
+
+    /// Try the change on a disposable plan. One tuner can carry multiple
+    /// recordings, and a second conflict may occur later in the same slot.
+    pub fn record_instead(
+        &mut self,
+        owner: Uuid,
+        choice: AiringChoice,
+        now: i64,
+        replan: impl FnOnce(&mut Self),
+    ) -> Answer<()> {
+        let record = choice.record.id;
+        let skip = choice.skip.id;
+        if self.choice(owner, record, skip, now) != Some(choice) {
+            return Err(
+                "The bookings changed. Nothing was skipped. Refresh and check both airings.",
+            );
+        }
+        let mut trial = self.clone();
+        let other =
+            &mut trial.jobs.get_mut(&skip).expect("checked booking").detail;
+        other.status = Status::Cancelled;
+        other.problem = None;
+        other.overlaps.clear();
+        replan(&mut trial);
+        let scheduled = |id: &Uuid| {
+            trial
+                .jobs
+                .get(id)
+                .is_some_and(|j| j.detail.status == Status::Upcoming)
+        };
+        if !scheduled(&record)
+            || self.jobs.iter().any(|(id, j)| {
+                *id != skip
+                    && j.detail.status == Status::Upcoming
+                    && !scheduled(id)
+            })
+        {
+            return Err(
+                "The new schedule still has a conflict. Nothing was skipped. Try shorter padding or a later showing.",
+            );
+        }
+        *self = trial;
+        Ok(())
+    }
+
     pub fn revise(
         &mut self,
         owner: Uuid,
@@ -810,6 +891,14 @@ impl Ledger {
             job.detail.problem = None;
         }
         Ok(())
+    }
+
+    pub fn has_imminent_conflict(&self, now: i64) -> bool {
+        self.jobs.values().any(|j| {
+            j.detail.status == Status::Conflict
+                && j.detail.start <= now.saturating_add(90)
+                && j.detail.end > now
+        })
     }
 
     /// Assign active recordings first. At each boundary count distinct

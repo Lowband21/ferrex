@@ -28,6 +28,7 @@ struct Tasks {
     finishing: HashMap<Uuid, JoinHandle<super::Result<Finished>>>,
     cleanup: Arc<tokio::sync::Notify>,
     checked: HashMap<Uuid, Instant>,
+    retry_forecast: Option<Instant>,
 }
 
 impl Service {
@@ -231,6 +232,7 @@ impl Service {
             };
             let now = Utc::now().timestamp();
             let plan = dirty
+                || tasks.retry_forecast.is_some_and(|at| Instant::now() >= at)
                 || planned
                     .is_none_or(|last: i64| !(0..30).contains(&(now - last)));
             self.screens.expire();
@@ -366,6 +368,12 @@ impl Service {
         };
         if plan {
             self.plan(&mut next, &self.lineups.read(), &limits, now);
+            // A busy permissions store can leave a revoked booking in the
+            // forecast. Retry imminent conflicts before a short airing ends.
+            // Admission still checks every grant, including after a retry.
+            tasks.retry_forecast = (limits.incomplete
+                && next.has_imminent_conflict(now))
+            .then(|| Instant::now() + Duration::from_secs(3));
             let online = disk.mounted();
             next.recovery_windows(online.then_some(&self.config), now);
             let pressure = disk.pressure();
@@ -515,6 +523,12 @@ impl Service {
                     // slot before the airing ends. Keep trying while possible.
                     if matches!(problem, Problem::Login | Problem::Gone) {
                         job.detail.status = Status::Conflict;
+                        // A last-minute revocation may free a slot for another
+                        // owner. Do not wait for the next 30-second sweep.
+                        if matches!(problem, Problem::Login) {
+                            tasks.retry_forecast =
+                                Some(Instant::now() + Duration::from_secs(1));
+                        }
                     }
                 }
             }

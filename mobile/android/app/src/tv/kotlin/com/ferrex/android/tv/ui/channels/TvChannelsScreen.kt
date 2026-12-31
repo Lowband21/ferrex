@@ -77,7 +77,7 @@ internal fun TvChannelsScreen(
     editorDemand: (Set<ImageRequestKey>) -> Unit = {},
     syncLibrary: (String) -> Unit = {},
     broadcast: BroadcastTransport? = null,
-    playRecording: PlayRecorded = { _, _ -> false },
+    playRecording: PlayRecorded = { _, _, _ -> false },
 ) {
     val p = presentation
     val manager = p.management

@@ -13,6 +13,7 @@ use crate::{
         messages::{DomainMessage, DomainUpdateResult},
     },
     domains::ui::{
+        channels::broadcast,
         messages::UiMessage,
         playback_ui::{PlaybackMessage, ordinary},
         shell_ui::{UiShellMessage, tenfoot},
@@ -428,8 +429,14 @@ fn present<'a>(
     content: Element<'a, DomainMessage>,
     all: Vec<Alert>,
 ) -> Element<'a, DomainMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
-    let kit = &sizes.kit();
+    let live_tv = window == WindowKind::Main
+        && matches!(state.domains.ui.state.view, ViewState::Channels)
+        && state.domains.ui.state.channels.broadcast.open;
+    let kit = &if live_tv {
+        broadcast::controls(state)
+    } else {
+        state.domains.ui.state.size_provider.kit()
+    };
     let news = &state.domains.ui.state.toast_manager;
     let shown = Presentation::new(all, &news.history, window);
     let quiet = shown.quiet.as_ref().map(|a| {
@@ -499,10 +506,7 @@ fn present<'a>(
             floating =
                 floating.push(toast(kit, News::Plain, "Loading library…"));
         }
-        if window == WindowKind::Main
-            && matches!(state.domains.ui.state.view, ViewState::Channels)
-            && state.domains.ui.state.channels.broadcast.saving()
-        {
+        if live_tv && state.domains.ui.state.channels.broadcast.saving() {
             floating = floating.push(toast(kit, News::Plain, "Saving…"));
         }
         if playing_here

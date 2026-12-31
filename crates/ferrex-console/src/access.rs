@@ -493,6 +493,7 @@ impl Desk {
             | Message::Issues(_)
             | Message::Dismiss(_) => return true,
             Message::Open(page) => return access.opens(*page),
+            Message::OpenBroadcast => (Get, crate::broadcast::SETUP),
             Message::Broadcast(_) => (Put, crate::broadcast::SETUP),
             Message::Tab(tab) => (Get, tab.reads()),
             Message::Look(subject) => (Get, subject.route()),
@@ -1158,6 +1159,7 @@ mod tests {
             Message::ChangesOf(Some("anna".into())),
             Message::ChangesOn(Area::Accounts),
             Message::OlderChanges,
+            Message::OpenBroadcast,
             Message::FindLines(words()),
             Message::LogLevel(Level::Warn),
             Message::LogPart(Some("scan".into())),

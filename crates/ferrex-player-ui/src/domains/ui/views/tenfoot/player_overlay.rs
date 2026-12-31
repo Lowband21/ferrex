@@ -71,12 +71,14 @@ const FULLSCREEN_ID: &str = "10ft.player.fullscreen";
 const EXIT_ID: &str = "10ft.player.exit";
 const QUEUE_ID: &str = "10ft.player.queue";
 const OUTPUTS_ID: &str = "10ft.player.outputs";
+const BROADCAST_ID: &str = "10ft.player.broadcast";
+const LIVE_EDGE_ID: &str = "10ft.player.live";
 const STORY_ID: &str = "10ft.player.story";
 const EXCHANGE_ID: &str = "10ft.player.exchange";
 const RESTORE_ID: &str = "10ft.player.restore";
 const PAUSE_ACTIONS: [&str; 2] =
     ["10ft.player.pause-story", "10ft.player.pause-follow"];
-const COMMAND_IDS: [&str; 9] = [
+const COMMAND_IDS: [&str; 11] = [
     STORY_ID,
     SUBTITLE_ID,
     AUDIO_ID,
@@ -84,9 +86,33 @@ const COMMAND_IDS: [&str; 9] = [
     DETAILS_ID,
     QUEUE_ID,
     OUTPUTS_ID,
+    BROADCAST_ID,
+    LIVE_EDGE_ID,
     FULLSCREEN_ID,
     EXIT_ID,
 ];
+
+// The decoder exposes a different set of actions for a growing recording,
+// an airing at the live edge and delayed TV. Draw and navigate the same row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Commands {
+    Standard,
+    Broadcast { quick: bool, jump: bool },
+}
+
+impl Commands {
+    fn ids(self) -> impl Iterator<Item = &'static str> {
+        COMMAND_IDS.into_iter().filter(move |&id| match self {
+            Self::Standard => !matches!(id, BROADCAST_ID | LIVE_EDGE_ID),
+            Self::Broadcast { quick, jump } => match id {
+                SUBTITLE_ID | AUDIO_ID | FULLSCREEN_ID | EXIT_ID => true,
+                BROADCAST_ID => quick,
+                LIVE_EDGE_ID => jump,
+                _ => false,
+            },
+        })
+    }
+}
 
 #[derive(Debug, Default)]
 struct OverlayRuntime {
@@ -557,25 +583,27 @@ impl PlayerOverlayLayout {
             QUALITY_ID | DETAILS_ID => Self::ICON_W,
             FULLSCREEN_ID => Self::FULLSCREEN_W,
             EXIT_ID => Self::EXIT_W,
+            BROADCAST_ID => 126.,
+            LIVE_EDGE_ID => 138.,
             QUEUE_ID => Self::AUDIO_W,
             _ => Self::AUDIO_W,
         }
     }
 
-    fn command_row_width() -> f32 {
-        COMMAND_IDS
-            .iter()
-            .map(|id| Self::command_button_width(id))
+    fn command_row_width(commands: Commands) -> f32 {
+        commands
+            .ids()
+            .map(|id| Self::command_button_width(id) + Self::COMMAND_GAP)
             .sum::<f32>()
-            + Self::COMMAND_GAP * ((COMMAND_IDS.len() - 1) as f32)
+            - Self::COMMAND_GAP
     }
 
-    fn command_row_x(viewport_width: f32) -> f32 {
+    fn command_row_x(viewport_width: f32, commands: Commands) -> f32 {
+        let width = Self::command_row_width(commands);
         if Self::stacked(viewport_width) {
-            (viewport_width - Self::command_row_width()) / 2.0
+            (viewport_width - width) / 2.0
         } else {
-            Self::PANEL_PAD_LEFT + Self::content_width(viewport_width)
-                - Self::command_row_width()
+            Self::PANEL_PAD_LEFT + Self::content_width(viewport_width) - width
         }
     }
 
@@ -583,11 +611,12 @@ impl PlayerOverlayLayout {
         viewport_width: f32,
         viewport_height: f32,
         id: &str,
+        commands: Commands,
     ) -> FocusLayoutRect {
-        let x = Self::command_row_x(viewport_width)
-            + COMMAND_IDS
-                .iter()
-                .take_while(|candidate| **candidate != id)
+        let x = Self::command_row_x(viewport_width, commands)
+            + commands
+                .ids()
+                .take_while(|&candidate| candidate != id)
                 .map(|candidate| {
                     Self::command_button_width(candidate) + Self::COMMAND_GAP
                 })
@@ -622,6 +651,7 @@ struct TenFootPlayerInputSnapshot {
     can_seek: bool,
     can_previous: bool,
     can_next: bool,
+    commands: Commands,
     has_qualities: bool,
     has_details: bool,
     has_story: bool,
@@ -648,6 +678,14 @@ impl TenFootPlayerInputSnapshot {
             can_previous: broadcast::switching(state)
                 || transport.can_previous(player),
             can_next: broadcast::switching(state) || transport.can_next(player),
+            commands: if broadcast::active(state) {
+                Commands::Broadcast {
+                    quick: broadcast::quick_action(state).is_some(),
+                    jump: broadcast::can_jump(state),
+                }
+            } else {
+                Commands::Standard
+            },
             has_qualities: player.film_choice().is_some(),
             has_details: player.has_film_details(),
             has_story: player.story.available,
@@ -733,6 +771,7 @@ impl TenFootPlayerInputSnapshot {
             f32::from_bits(self.viewport_height_bits),
             f32::from_bits(self.scale_bits),
             self.has_internal_video && self.overlay_visible,
+            self.commands,
         );
         for control in &mut controls {
             if control.id.as_str() == PLAY_ID {
@@ -1323,7 +1362,12 @@ fn overlay(
             .as_str()
             .to_owned()
     };
-    let title = player.display_title().unwrap_or("Now playing");
+    let (title, following) = broadcast::titles(state).unwrap_or_else(|| {
+        (
+            player.display_title().unwrap_or("Now playing").to_owned(),
+            None,
+        )
+    });
 
     let status = crate::remote::party::transport(state)
         .hint()
@@ -1341,6 +1385,17 @@ fn overlay(
         "--:--".to_string()
     };
 
+    let (elapsed_time, remaining_time) = broadcast::clocks(state)
+        .unwrap_or_else(|| {
+            if broadcast::active(state) {
+                (
+                    elapsed_time,
+                    crate::domains::player::view::format_time(duration),
+                )
+            } else {
+                (elapsed_time, remaining_time)
+            }
+        });
     let top_bar = container(
         row![
             column![
@@ -1349,12 +1404,21 @@ fn overlay(
                 } else {
                     status.into()
                 })
-                .size(14.0 * scale)
+                .size(if broadcast::active(state) {
+                    18. * scale
+                } else {
+                    14. * scale
+                })
                 .color(accent()),
                 container(text(title).size(28.0 * scale).color(Color::WHITE))
                     .max_height(68.0 * scale)
                     .clip(true),
             ]
+            .push(following.map(|next| {
+                container(text(next).size(18. * scale).color(Color::WHITE))
+                    .max_height(26. * scale)
+                    .clip(true)
+            }))
             .push(player.film_note().map(|note| film_note(note, 18.0 * scale)))
             .spacing(2.0 * scale),
         ]
@@ -1367,14 +1431,12 @@ fn overlay(
     let progress_layout = PlayerOverlayLayout::progress_rect(width, height);
     let bar = progress_bar(ratio, scale);
     let seek = container(if broadcast::active(state) {
-        iced::widget::slider(
-            0.0..=duration.max(1.0),
-            position,
+        broadcast::seek_bar(
+            state,
+            scale,
             PlayerMessage::Seek,
+            PlayerMessage::SeekRelease,
         )
-        .step(1.)
-        .on_release(PlayerMessage::SeekRelease)
-        .into()
     } else if controls.can_seek {
         mouse_area(bar)
             .on_press(PlayerMessage::SeekBarPressed)
@@ -1384,10 +1446,17 @@ fn overlay(
     })
     .width(Length::Fixed(progress_layout.width * scale));
 
+    let step = |icon: Icon, channel: &'static str, enabled: bool| {
+        if broadcast::active(state) {
+            text(if enabled { channel } else { "" }).size(18.0 * scale)
+        } else {
+            text(icon.unicode()).font(lucide_font()).size(27.0 * scale)
+        }
+    };
     let transport = row![
         transport_button(
             PREVIOUS_ID,
-            Icon::SkipBack,
+            step(Icon::SkipBack, "CH−", controls.can_previous),
             PlayerMessage::PreviousEpisode,
             &focused_id,
             false,
@@ -1396,7 +1465,9 @@ fn overlay(
         ),
         transport_button(
             REWIND_ID,
-            Icon::Rewind,
+            text(Icon::Rewind.unicode())
+                .font(lucide_font())
+                .size(27.0 * scale),
             PlayerMessage::SeekRelative(SEEK_BACKWARD_COURSE),
             &focused_id,
             false,
@@ -1405,11 +1476,16 @@ fn overlay(
         ),
         transport_button(
             PLAY_ID,
-            if player.is_playing() {
-                Icon::Pause
-            } else {
-                Icon::Play
-            },
+            text(
+                (if player.is_playing() {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                })
+                .unicode()
+            )
+            .font(lucide_font())
+            .size(34.0 * scale),
             PlayerMessage::PlayPause,
             &focused_id,
             true,
@@ -1418,7 +1494,9 @@ fn overlay(
         ),
         transport_button(
             FORWARD_ID,
-            Icon::FastForward,
+            text(Icon::FastForward.unicode())
+                .font(lucide_font())
+                .size(27.0 * scale),
             PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE),
             &focused_id,
             false,
@@ -1427,7 +1505,7 @@ fn overlay(
         ),
         transport_button(
             NEXT_ID,
-            Icon::SkipForward,
+            step(Icon::SkipForward, "CH+", controls.can_next),
             PlayerMessage::NextEpisode,
             &focused_id,
             false,
@@ -1444,109 +1522,123 @@ fn overlay(
         "CC"
     };
 
-    let command_row = row![
-        if player.story.available {
-            command_button(
-                STORY_ID,
+    let command_row =
+        iced::widget::Row::with_children(controls.commands.ids().map(|id| {
+            match id {
+            STORY_ID if player.story.available => command_button(
+                id,
                 "Story",
                 PlayerMessage::Story(StoryAction::Open),
                 &focused_id,
                 scale,
-            )
-        } else {
-            Space::new()
+            ),
+            STORY_ID => Space::new()
                 .width(PlayerOverlayLayout::STORY_W * scale)
-                .into()
-        },
-        command_button(
-            SUBTITLE_ID,
-            subtitle_label,
-            PlayerMessage::ToggleSubtitleMenu,
-            &focused_id,
-            scale,
-        ),
-        command_button(
-            AUDIO_ID,
-            "Audio",
-            PlayerMessage::ToggleSettings,
-            &focused_id,
-            scale,
-        ),
-        command_icon(
-            QUALITY_ID,
-            Icon::Gauge,
-            player
-                .film_choice()
-                .map(|_| PlayerMessage::ToggleQualityScale),
-            &focused_id,
-            scale,
-        ),
-        command_icon(
-            DETAILS_ID,
-            Icon::Info,
-            player
-                .has_film_details()
-                .then_some(PlayerMessage::ToggleFilmDetails),
-            &focused_id,
-            scale,
-        ),
-        if channel_lineup(player) {
-            crate::domains::ui::views::components::primitives::hint_tooltip(
-                command_icon(
-                    QUEUE_ID,
-                    Icon::ListVideo,
-                    Some(PlayerMessage::ToggleQueue),
+                .into(),
+            SUBTITLE_ID => command_button(
+                id,
+                subtitle_label,
+                PlayerMessage::ToggleSubtitleMenu,
+                &focused_id,
+                scale,
+            ),
+            AUDIO_ID => command_button(
+                id,
+                "Audio",
+                PlayerMessage::ToggleSettings,
+                &focused_id,
+                scale,
+            ),
+            QUALITY_ID => command_icon(
+                id,
+                Icon::Gauge,
+                player
+                    .film_choice()
+                    .map(|_| PlayerMessage::ToggleQualityScale),
+                &focused_id,
+                scale,
+            ),
+            DETAILS_ID => command_icon(
+                id,
+                Icon::Info,
+                player
+                    .has_film_details()
+                    .then_some(PlayerMessage::ToggleFilmDetails),
+                &focused_id,
+                scale,
+            ),
+            BROADCAST_ID => {
+                let caption = broadcast::quick_action(state)
+                    .map_or("Record now", |quick| quick.caption());
+                command_button(
+                    id,
+                    caption,
+                    PlayerMessage::ToggleQueue,
                     &focused_id,
                     scale,
-                ),
-                "Channel lineup",
-                iced::widget::tooltip::Position::Top,
-                scale,
-            )
-            .into()
-        } else {
-            command_button(
-                QUEUE_ID,
+                )
+            }
+            QUEUE_ID if channel_lineup(player) => {
+                crate::domains::ui::views::components::primitives::hint_tooltip(
+                    command_icon(
+                        id,
+                        Icon::ListVideo,
+                        Some(PlayerMessage::ToggleQueue),
+                        &focused_id,
+                        scale,
+                    ),
+                    "Channel lineup",
+                    iced::widget::tooltip::Position::Top,
+                    scale,
+                )
+                .into()
+            }
+            QUEUE_ID => command_button(
+                id,
                 "Up next",
                 PlayerMessage::ToggleQueue,
                 &focused_id,
                 scale,
-            )
-        },
-        command_button(
-            OUTPUTS_ID,
-            if broadcast::active(state) {
-                "Jump to live"
-            } else {
-                "Devices"
-            },
-            PlayerMessage::OpenOutputPicker,
-            &focused_id,
-            scale,
-        ),
-        command_button(
-            FULLSCREEN_ID,
-            if state.windows.native_display_fit() {
-                "Fit"
-            } else if player.is_fullscreen {
-                "Window"
-            } else {
-                "Full"
-            },
-            PlayerMessage::ToggleFullscreen,
-            &focused_id,
-            scale,
-        ),
-        command_button(
-            EXIT_ID,
-            "Exit",
-            PlayerMessage::NavigateBack,
-            &focused_id,
-            scale,
-        ),
-    ]
-    .spacing(PlayerOverlayLayout::COMMAND_GAP * scale)
-    .align_y(Alignment::Center);
+            ),
+            LIVE_EDGE_ID => command_button(
+                id,
+                "Jump to live",
+                PlayerMessage::OpenOutputPicker,
+                &focused_id,
+                scale,
+            ),
+            OUTPUTS_ID => command_button(
+                id,
+                "Devices",
+                PlayerMessage::OpenOutputPicker,
+                &focused_id,
+                scale,
+            ),
+            FULLSCREEN_ID => command_button(
+                id,
+                if state.windows.native_display_fit() {
+                    "Fit"
+                } else if player.is_fullscreen {
+                    "Window"
+                } else {
+                    "Full"
+                },
+                PlayerMessage::ToggleFullscreen,
+                &focused_id,
+                scale,
+            ),
+            EXIT_ID => command_button(
+                id,
+                "Exit",
+                PlayerMessage::NavigateBack,
+                &focused_id,
+                scale,
+            ),
+            _ => unreachable!("all command IDs come from COMMAND_IDS"),
+        }
+        }))
+        .spacing(PlayerOverlayLayout::COMMAND_GAP * scale)
+        .align_y(Alignment::Center);
 
     let progress = row![
         container(text(elapsed_time).size(24.0 * scale).color(Color::WHITE))
@@ -1999,7 +2091,12 @@ fn action_label(state: &State, focused_id: &str) -> String {
         match focused_id {
             PREVIOUS_ID => return "Previous channel".into(),
             NEXT_ID => return "Next channel".into(),
-            OUTPUTS_ID => return "Jump to live".into(),
+            BROADCAST_ID => {
+                return broadcast::quick_action(state)
+                    .map_or("Record now", |quick| quick.description())
+                    .into();
+            }
+            LIVE_EDGE_ID => return "Jump to live".into(),
             _ => {}
         }
     }
@@ -2096,7 +2193,7 @@ fn progress_portions(ratio: f64) -> (u16, u16) {
 
 fn transport_button(
     id: &'static str,
-    icon: Icon,
+    glyph: iced::widget::Text<'static>,
     message: PlayerMessage,
     focused_id: &str,
     prominent: bool,
@@ -2104,12 +2201,9 @@ fn transport_button(
     enabled: bool,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let focused = focused_id == id;
-    let size = if prominent { 34.0 } else { 27.0 } * scale;
     let (width, height) = PlayerOverlayLayout::transport_button_size(id);
 
-    let glyph = text(icon.unicode())
-        .font(lucide_font())
-        .size(size)
+    let glyph = glyph
         .line_height(1.0)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -2265,179 +2359,36 @@ fn focusables_for_viewport(
     viewport_width: f32,
     viewport_height: f32,
     visible: bool,
+    commands: Commands,
 ) -> Vec<SpatialFocusable> {
     let mut builder: SpatialFocusBuilder = SpatialFocusBuilder::new();
-
-    builder
-        .push_layout_if(
-            PLAY_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::transport_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    PLAY_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            PREVIOUS_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::transport_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    PREVIOUS_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            REWIND_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::transport_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    REWIND_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            FORWARD_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::transport_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    FORWARD_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            NEXT_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::transport_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    NEXT_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            STORY_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    STORY_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            SUBTITLE_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    SUBTITLE_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            AUDIO_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    AUDIO_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            QUALITY_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    QUALITY_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            DETAILS_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    DETAILS_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            QUEUE_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    QUEUE_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            OUTPUTS_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    OUTPUTS_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            FULLSCREEN_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    FULLSCREEN_ID,
-                ),
-            ),
-            visible,
-            true,
-        )
-        .push_layout_if(
-            EXIT_ID,
-            PlayerOverlayLayout::focus_layout(
-                PlayerOverlayLayout::command_button_rect(
-                    viewport_width,
-                    viewport_height,
-                    EXIT_ID,
-                ),
-            ),
+    for id in [PLAY_ID, PREVIOUS_ID, REWIND_ID, FORWARD_ID, NEXT_ID] {
+        let button = PlayerOverlayLayout::transport_button_rect(
+            viewport_width,
+            viewport_height,
+            id,
+        );
+        builder.push_layout_if(
+            id,
+            PlayerOverlayLayout::focus_layout(button),
             visible,
             true,
         );
-
+    }
+    for id in commands.ids() {
+        let button = PlayerOverlayLayout::command_button_rect(
+            viewport_width,
+            viewport_height,
+            id,
+            commands,
+        );
+        builder.push_layout_if(
+            id,
+            PlayerOverlayLayout::focus_layout(button),
+            visible,
+            true,
+        );
+    }
     builder.build()
 }
 
@@ -2446,9 +2397,14 @@ fn scaled_focusables_for_viewport(
     height: f32,
     scale: f32,
     visible: bool,
+    commands: Commands,
 ) -> Vec<SpatialFocusable> {
-    let mut controls =
-        focusables_for_viewport(width / scale, height / scale, visible);
+    let mut controls = focusables_for_viewport(
+        width / scale,
+        height / scale,
+        visible,
+        commands,
+    );
     for control in &mut controls {
         control.rect.x *= scale;
         control.rect.y *= scale;
@@ -2538,8 +2494,8 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
         FORWARD_ID => PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE),
         PREVIOUS_ID => PlayerMessage::PreviousEpisode,
         NEXT_ID => PlayerMessage::NextEpisode,
-        QUEUE_ID => PlayerMessage::ToggleQueue,
-        OUTPUTS_ID => PlayerMessage::OpenOutputPicker,
+        QUEUE_ID | BROADCAST_ID => PlayerMessage::ToggleQueue,
+        OUTPUTS_ID | LIVE_EDGE_ID => PlayerMessage::OpenOutputPicker,
         SUBTITLE_ID => PlayerMessage::ToggleSubtitleMenu,
         AUDIO_ID => PlayerMessage::ToggleSettings,
         QUALITY_ID => PlayerMessage::ToggleQualityScale,
@@ -2697,15 +2653,69 @@ mod tests {
     }
 
     #[test]
+    fn live_rows_have_no_film_controls_or_invisible_focus_stops() {
+        for (width, scale) in [(1280.0_f32, 1.0_f32), (1920., 1.), (1280., 1.5)]
+        {
+            for (quick, jump) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let mut snapshot = completion_snapshot(None, vec![]);
+                snapshot.viewport_width_bits = width.to_bits();
+                snapshot.scale_bits = scale.to_bits();
+                snapshot.commands = Commands::Broadcast { quick, jump };
+                let items = snapshot.focusables();
+                let ids = items
+                    .iter()
+                    .filter(|control| {
+                        COMMAND_IDS.contains(&control.id.as_str())
+                    })
+                    .map(|control| control.id.as_str())
+                    .collect::<Vec<_>>();
+                let mut expected = vec![SUBTITLE_ID, AUDIO_ID];
+                if quick {
+                    expected.push(BROADCAST_ID);
+                }
+                if jump {
+                    expected.push(LIVE_EDGE_ID);
+                }
+                expected.extend([FULLSCREEN_ID, EXIT_ID]);
+                assert_eq!(ids, expected);
+                let mut x = PlayerOverlayLayout::command_row_x(
+                    width / scale,
+                    snapshot.commands,
+                );
+                for id in expected {
+                    let rect = items
+                        .iter()
+                        .find(|control| control.id.as_str() == id)
+                        .unwrap()
+                        .rect;
+                    let center =
+                        x + PlayerOverlayLayout::command_button_width(id) / 2.;
+                    assert!(
+                        (rect.x + rect.width / 2. - center * scale).abs()
+                            < 0.01
+                    );
+                    assert!(rect.x >= 0. && rect.x + rect.width <= width);
+                    x += PlayerOverlayLayout::command_button_width(id)
+                        + PlayerOverlayLayout::COMMAND_GAP;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn overlay_focusables_filter_hidden_controls() {
-        let focusables = focusables_for_viewport(1280.0, 800.0, false);
+        let focusables =
+            focusables_for_viewport(1280.0, 800.0, false, Commands::Standard);
 
         assert!(focusables.is_empty());
     }
 
     #[test]
     fn overlay_focusables_keep_play_default_and_layout_ordered_rects() {
-        let focusables = focusables_for_viewport(1920.0, 1080.0, true);
+        let focusables =
+            focusables_for_viewport(1920.0, 1080.0, true, Commands::Standard);
         let ids: Vec<&str> = focusables
             .iter()
             .map(|focusable| focusable.id.as_str())
@@ -2766,7 +2776,8 @@ mod tests {
 
     #[test]
     fn overlay_command_focusables_align_to_right_edge() {
-        let focusables = focusables_for_viewport(1920.0, 1080.0, true);
+        let focusables =
+            focusables_for_viewport(1920.0, 1080.0, true, Commands::Standard);
         let subtitle = focusables
             .iter()
             .find(|focusable| focusable.id.as_str() == SUBTITLE_ID)
@@ -2784,7 +2795,7 @@ mod tests {
             subtitle.rect.x,
             1920.0
                 - PlayerOverlayLayout::PANEL_PAD_RIGHT
-                - PlayerOverlayLayout::command_row_width()
+                - PlayerOverlayLayout::command_row_width(Commands::Standard)
                 + PlayerOverlayLayout::STORY_W
                 + PlayerOverlayLayout::COMMAND_GAP
                 - PlayerOverlayLayout::FOCUS_MARGIN_X
@@ -2841,7 +2852,8 @@ mod tests {
 
     #[test]
     fn overlay_focus_rects_stay_inside_800p_viewport() {
-        let focusables = focusables_for_viewport(1280.0, 800.0, true);
+        let focusables =
+            focusables_for_viewport(1280.0, 800.0, true, Commands::Standard);
 
         for focusable in focusables {
             assert!(focusable.rect.x >= 0.0, "{focusable:?}");
@@ -2951,8 +2963,13 @@ mod tests {
             (1920.0, 1080.0, 2.0),
             (3840.0, 2160.0, 2.0),
         ] {
-            let controls =
-                scaled_focusables_for_viewport(width, height, scale, true);
+            let controls = scaled_focusables_for_viewport(
+                width,
+                height,
+                scale,
+                true,
+                Commands::Standard,
+            );
             for target in &controls {
                 assert!(
                     target.rect.x >= 0.0 && target.rect.y >= 0.0,
@@ -3141,6 +3158,7 @@ mod tests {
             can_seek: true,
             can_previous: true,
             can_next: true,
+            commands: Commands::Standard,
             has_qualities: true,
             has_details: true,
             has_story: true,
@@ -3245,7 +3263,7 @@ mod tests {
         let mut press = |can_play| {
             let play = transport_button(
                 PLAY_ID,
-                Icon::Play,
+                text(Icon::Play.unicode()).font(lucide_font()).size(34.),
                 PlayerMessage::PlayPause,
                 "",
                 true,

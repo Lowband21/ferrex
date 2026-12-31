@@ -14,9 +14,9 @@ Live TV starts off disabled. The server needs FFmpeg, a source you can access fr
 
 1. Create a private folder on the recording disk. Give the Ferrex service account read and write access. Use a filesystem with hard links, file locking and atomic file creation. Keep the folder outside every scanned library, including parent folders scanned recursively.
 2. In [Compose](/install/compose/), uncomment or add the recording mount under the Ferrex service. Keep the collection read-only. Recreate the container with `docker compose up -d`. On a native install, give Ferrex the absolute path and allow the service to write there. [NixOS](/install/nixos/#recording-volume) has a module option for a separate recording volume.
-3. As an administrator, open **Libraries → Live TV** in the [server console](/operator/console/). Choose **Set up storage**, enter the path **inside** the server and review the limits. Save the settings.
-4. Add a source. Choose who can watch and who can record. Review and save each change. Choose **Apply saved settings**. Ferrex closes live players and loads the new lineup. If a recording is active, finishing or ready to start within four minutes, apply after it finishes. A booking flagged as a conflict still allows changes so you can correct its settings. Saved changes also take effect at the next server start.
-5. Return to **Live TV** in the console and refresh the status. Check the channel count and disk space. For people with access to selected libraries, also grant the two new recording libraries for the source under **People**. Sign back into a player if its library list has not refreshed.
+3. As an administrator, open **Libraries → Live TV** in the [server console](/operator/console/). You can also search the console for **DVR** and select **Live TV**. Choose **Set up storage**, enter the path **inside** the server and review the limits. Open **Buffer size and retention** for automatic cleanup and Trash settings. Choose **Review**, then **Save settings**.
+4. Add a source. Check **Stream and guide options** for connection limits, guide overrides and codec conversion. Choose who can watch and who can record. Review and save each change. Choose **Apply saved settings** to review the interruption. **Apply now** closes live players and loads the new lineup. If a recording is active, finishing or ready to start within four minutes, apply after it finishes. A booking flagged as a conflict still allows changes so you can correct its settings. Saved changes also take effect at the next server start.
+5. Return to **Live TV** in the console and refresh the status. Check disk space, stream use and how many channels have current or upcoming listings. For people with access to selected libraries, also grant the two new recording libraries for the source under **People**. Sign back into a player if its library list has not refreshed.
 
 ```yaml
 volumes:
@@ -117,18 +117,30 @@ Use `mode = "compatible"` for H.264 video and AAC audio on a client that cannot 
 
 ## Watch and record
 
-Open **Channels → Live TV**. Search from **Now** to see up to 32 matches per station over the next seven days. Select a date or time to narrow the results. The previous and next channel controls follow the filtered lineup across guide pages.
+Open **Channels → Live TV**. Wide screens put stations on the same time scale. On TV, press Up or Down to change stations while keeping your place in time. Press Right past the last time slot to see the next two hours on the same station. A phone in portrait shows what’s on now and next. Choose the station for the full list, including short programmes grouped together on the time scale.
 
-Choose a station, then use the player's pause and seek controls. The time behind live tells you how much newer video is available. **Jump to live** takes you to the newest playable part. The buffer starts when the server tunes the channel. You can rewind as far as the oldest part still in the buffer. A long pause can outlast that window.
+Where the guide shows **Set timer** in a gap, select it to start a timer there. The timer defaults to one hour or less if another listing starts sooner. For shorter gaps, open the station and choose **Set a timer**. If the guide omits an end time, Ferrex uses the next listing and marks the end as estimated. To record for a different length, use a timer.
+
+Search from **Now** to see up to 32 matches per station over the next seven days. Select a date or time to narrow the results. Open a future listing to schedule it. Opening a listing leaves the tuner free. **Watch live** starts playback. The previous and next channel controls follow the filtered lineup across guide pages.
+
+The time behind live tells you how much newer video is available. Where guide data is available, the programme title follows your playback position as you rewind. **Jump to live** takes you to the newest playable part. The buffer starts when the server tunes the channel. You can rewind as far as the oldest part still in the buffer. A long pause can outlast that window.
+
+If the connection drops while you confirm a live recording, check **Recordings**. Retrying the same request from the player reuses the booking if it reached the server. When the programme changes, check the new title before recording.
 
 ### Choose a recording
 
 | You want to capture | How to schedule it |
 | --- | --- |
-| What's on right now | Choose **Record now** on the station. This starts at the current time. |
+| What's on right now | Choose **Record now** on the station or confirm the recording from the live player. Capture starts at the live edge, even if you rewound the player. If the listing changes before you confirm, check the current programme and try again. |
 | One programme | Open it in the guide and choose **Record programme**. If it’s already on and the server has been buffering that station, Ferrex can include the beginning. |
 | A series | Choose **Record series**. Ferrex follows the title on this station over the next two weeks and updates the schedule as new listings arrive. Select **New episodes only** to skip both marked repeats and airings without a reliable new marker. |
 | A time slot, even on a station without listings | Choose **Set a timer**. Give it a name, start time and duration. To repeat, select the days of the week. The timer keeps the same local time in its original time zone. |
+
+When the clocks go back, a local time can occur twice. Ferrex shows the UTC offset beside that time. For example, in London the first 01:30 is **01:30 +01:00** and the second is **01:30 +00:00**. The timer offers both starts. A weekly timer uses the chosen start on its first day and records once per selected day.
+
+Before saving, check the station, time and recording summary. **More options** lets you change padding, priority, retention and the destination. If a new booking conflicts with another, choose **Review** to see the affected recording. Compare the overlapping times in **Recordings → Needs attention**.
+
+If two of your bookings need the same tuner, open the programme you want. Under **Would skip**, choose **Record … instead** or **Compare airings** for long or matching titles. Check both titles and times before you confirm. This leaves both rules intact. Ferrex checks the schedule again before skipping anything. You can’t skip a protected airing or interrupt a capture this way.
 
 A one-time timer creates a single video. A repeating timer groups its recordings as episodes under the timer's name. For a weekday bulletin, for example, select Monday through Friday and set **Keep latest** to 3. Give different timers distinct names.
 
@@ -138,7 +150,9 @@ In **Rules**, select **Edit rule** to change which episodes to record. Ferrex ke
 
 ### Start watching during capture
 
-Open the active recording and select **Watch from beginning** when the first portion is ready. Live and growing playback use one screen per account. Opening another live player replaces the previous one. Closing the player leaves scheduled captures running.
+Open the station or go to **Recordings → Watch**. Choose **Watch from beginning** once the first part of the recording is ready. This plays the capture without using another tuner or provider connection. The station shows the active recording even when you’re browsing a different day.
+
+Live and growing playback use one screen per account. Opening another live player replaces the previous one. Closing the player leaves scheduled captures running.
 
 If Ferrex needs a tuner, it reuses a compatible channel first. A scheduled recording can take over a tuner used only for live viewing. The player warns you shortly before a scheduled change and can finish playing its buffer. Existing recordings and on-demand sessions keep their connections.
 
@@ -146,7 +160,9 @@ If you stop partway through, Ferrex saves the last playback position the player 
 
 ### Find a finished recording
 
-In **Recordings**, filter by type when several kinds of broadcasts are available. Each capture is a separate film or episode with its own history. Use the usual library player to resume on another device or synchronize playback across screens. Numbered episodes can advance to the next available episode in the series. To keep a series together in one permanent library, choose the destination on its rule.
+**Recordings → Watch** puts active recordings first and groups completed episodes by series. A progress bar shows how far you got on your account. Resume an unfinished episode, open the episode list to choose another, or start over. You can filter by type when several kinds of broadcasts are available.
+
+Use **Schedule** for active and upcoming bookings and **All activity** for individual captures. Each capture is a separate film or episode with its own history. Use the usual library player to resume on another device or synchronize playback across screens. Numbered episodes can advance to the next available episode in the series. To keep a series together in one permanent library, choose the destination on its rule.
 
 Guide categories appear in library genre filters and collection rules. A film’s title shows when it was recorded in UTC. Ferrex uses a complete guide date for the film’s release date and leaves it blank if the guide only supplies a year.
 

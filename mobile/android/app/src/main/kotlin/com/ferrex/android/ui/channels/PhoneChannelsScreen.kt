@@ -48,7 +48,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     onUpdated: ((UpdatedChannelLineup) -> Boolean)? = null,
     onPlayOption: ((ChannelFeatureFence, ChannelPlayChoice) -> Unit)? = null,
     broadcast: BroadcastTransport? = null,
-    playRecording: PlayRecorded = { _, _ -> false },
+    playRecording: PlayRecorded = { _, _, _ -> false },
     onDetails: (suspend (ChannelFeatureFence, ChannelItemPresentation) -> Boolean)? = null) {
     var observedModel by remember(feature) { mutableStateOf(feature.snapshot()) }
     val model = observedModel

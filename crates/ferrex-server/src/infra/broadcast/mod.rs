@@ -19,6 +19,7 @@ mod runtime;
 mod schedule;
 mod screens;
 mod service;
+mod shelf;
 pub(crate) use host::Host;
 pub use host::start;
 pub(crate) use service::Service;

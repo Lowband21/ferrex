@@ -782,7 +782,7 @@ impl Library {
 }
 
 /// `Every 15 minutes`, `Every hour`.
-fn every(minutes: u32) -> String {
+pub(crate) fn every(minutes: u32) -> String {
     match minutes {
         1 => "Every minute".into(),
         60 => "Every hour".into(),

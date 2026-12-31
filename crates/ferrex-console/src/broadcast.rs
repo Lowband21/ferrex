@@ -34,7 +34,7 @@ pub struct Lookup {
 }
 
 /// One match in the active lineup.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Choice {
     /// Station identity used by the guide and recorder.
     pub id: Uuid,
@@ -243,6 +243,22 @@ impl Field {
     pub fn secret(self) -> bool {
         matches!(self, Self::Location | Self::Guide)
     }
+    /// A digits-only keyboard is appropriate for these non-negative limits.
+    pub fn numeric(self) -> bool {
+        use Field::*;
+        matches!(
+            self,
+            Quota
+                | Reserve
+                | Minutes
+                | Buffer
+                | Trash
+                | Age
+                | Count
+                | Refresh
+                | Streams
+        )
+    }
     /// Whether to render a switch.
     pub fn toggle(self) -> bool {
         matches!(
@@ -330,6 +346,53 @@ impl Form {
             field.hint()
         }
     }
+    /// Check a filled-in value without sending a request or exposing it in errors.
+    pub fn field_problem(&self, field: Field) -> Option<&'static str> {
+        use Field::*;
+        let raw = self.get(field).trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let invalid = |min: i64, max: i64| {
+            !raw.parse::<i64>().is_ok_and(|n| (min..=max).contains(&n))
+        };
+        let limit = i64::from(u32::MAX);
+        let issue = match field {
+            Quota if invalid(1, limit) => "Set a quota of at least 1 GiB.",
+            Reserve if invalid(16, limit) => "Keep at least 16 MiB free.",
+            Minutes if invalid(1, 1440) => {
+                "Choose a rewind limit from 1 to 1,440 minutes."
+            }
+            Buffer if invalid(16, limit) => {
+                "Allow at least 16 MiB for each buffer."
+            }
+            Trash if invalid(1, 8760) => {
+                "Choose a Trash recovery period from 1 to 8,760 hours."
+            }
+            Age if invalid(1, 65535) => {
+                "Choose 1 to 65,535 days or leave age blank."
+            }
+            Count if invalid(1, 65535) => {
+                "Keep 1 to 65,535 recordings per rule or leave the count blank."
+            }
+            Refresh if invalid(1, 10080) => {
+                "Refresh every 1 to 10,080 minutes."
+            }
+            Streams if invalid(1, 256) => {
+                "Set 1 to 256 streams or leave blank for automatic limits."
+            }
+            Order if raw.parse::<i32>().is_err() => {
+                "Enter a whole number for sort position."
+            }
+            Channel if raw.len() > 256 => "Shorten the channel name or key.",
+            Name if self.access.is_some() && raw.len() > 160 => {
+                "Shorten the source name."
+            }
+            _ => return None,
+        };
+
+        Some(issue)
+    }
     /// First issue that prevents review, before server validation.
     pub fn problem(&self) -> Option<&'static str> {
         if self.kind == Kind::Storage
@@ -340,7 +403,12 @@ impl Form {
         if self.kind == Kind::Correction
             && self.get(Field::Channel).trim().is_empty()
         {
-            return Some("Enter a channel key.");
+            return Some("Find a channel or enter its key.");
+        }
+        if let Some(issue) =
+            self.controls().find_map(|field| self.field_problem(field))
+        {
+            return Some(issue);
         }
         if let Some(access) = &self.access {
             if self.get(Field::Name).trim().is_empty() {
@@ -366,6 +434,149 @@ impl Form {
     }
 }
 
+impl Form {
+    /// Review what the server will use. Addresses, tokens and origin lists
+    /// must not appear here, even for a newly entered private feed.
+    fn review_settings(&self, setup: &Setup) -> Vec<(&'static str, String)> {
+        use Field::*;
+        let field = |key: Field| {
+            let value = self.get(key).trim();
+            if value.is_empty() { key.hint() } else { value }
+        };
+        if self.kind == Kind::Storage {
+            let mut limits = vec![];
+            if !self.get(Age).trim().is_empty() {
+                limits.push(format!("Up to {} days", field(Age)));
+            }
+            if !self.get(Count).trim().is_empty() {
+                limits
+                    .push(format!("Keep the latest {} per rule", field(Count)));
+            }
+            if limits.is_empty() {
+                limits.push("No age or count limit".to_owned());
+            }
+            return vec![
+                (
+                    "Storage",
+                    format!(
+                        "{} GiB quota · Keep {} MiB free",
+                        field(Quota),
+                        field(Reserve)
+                    ),
+                ),
+                (
+                    "Live buffer",
+                    format!(
+                        "Up to {} min or {} MiB per channel stream",
+                        field(Minutes),
+                        field(Buffer)
+                    ),
+                ),
+                ("Retention", limits.join(" · ")),
+                (
+                    "Trash",
+                    format!("{} h to restore deleted recordings", field(Trash)),
+                ),
+            ];
+        }
+        if self.kind == Kind::Correction {
+            let inherited = |key| {
+                if self.get(key).trim().is_empty() {
+                    "From source"
+                } else {
+                    self.get(key).trim()
+                }
+            };
+            return vec![
+                ("Name", inherited(Name).into()),
+                ("Number", inherited(Number).into()),
+                ("Sort position", inherited(Order).into()),
+                ("Guide match", inherited(GuideId).into()),
+                (
+                    "Visibility",
+                    if self.on(Hide) {
+                        "Hidden for everyone"
+                    } else {
+                        "Available in the guide"
+                    }
+                    .into(),
+                ),
+            ];
+        }
+        if self.on(RecordingsOnly) {
+            return vec![];
+        }
+        let limit = match self.kind {
+            Kind::Xtream => "Shared with the provider account",
+            Kind::Playlist if self.get(Streams).trim().is_empty() => {
+                "1 (playlist default)"
+            }
+            Kind::Tuner if self.get(Streams).trim().is_empty() => {
+                "Detected from the receiver"
+            }
+            _ => field(Streams),
+        };
+        let guide = if !self.get(Guide).trim().is_empty() {
+            "New XMLTV address"
+        } else if self.source.is_some()
+            && setup
+                .sources
+                .iter()
+                .any(|s| s.form.source == self.source && s.guide_saved)
+        {
+            "Saved XMLTV address"
+        } else {
+            match self.kind {
+                Kind::Tuner => "No XMLTV guide",
+                Kind::Xtream => "Provider listings",
+                _ => "Playlist guide if available",
+            }
+        };
+        let mut details = vec![
+            ("Stream limit", limit.to_owned()),
+            (
+                "Same channel",
+                if self.on(Share) {
+                    "Share a stream for viewing and recording"
+                } else {
+                    "Use a separate stream for each viewer and recording"
+                }
+                .into(),
+            ),
+            (
+                "Video and audio",
+                if self.on(Convert) {
+                    "Convert to H.264 and AAC"
+                } else {
+                    "Keep source codecs"
+                }
+                .into(),
+            ),
+            ("Guide", guide.to_owned()),
+            (
+                "Refresh",
+                field(Refresh)
+                    .parse()
+                    .map(crate::libraries::every)
+                    .unwrap_or_else(|_| "Check the refresh interval".into()),
+            ),
+        ];
+        if self.source.is_some() && !self.get(Location).trim().is_empty() {
+            details
+                .insert(0, ("Connection", "Replace the saved address".into()));
+        }
+        let origins = self
+            .get(Origins)
+            .split(',')
+            .filter(|s| !s.trim().is_empty())
+            .count();
+        if origins > 0 {
+            details.push(("Additional origins", origins.to_string()));
+        }
+        details
+    }
+}
+
 /// A named choice in an account list.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Person {
@@ -386,6 +597,9 @@ pub struct Source {
     pub status: String,
     /// Per-channel overrides.
     pub corrections: Vec<Form>,
+    /// Active station names keyed only by saved correction keys.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stations: BTreeMap<String, Choice>,
 }
 
 /// Redacted configuration and status of the running recorder.
@@ -430,8 +644,12 @@ pub struct Change {
 pub enum Action {
     /// Request a fresh snapshot.
     Reload,
+    /// Explain the effect on live viewers before reloading.
+    ReviewActivation,
     /// Apply the saved version between recording cycles.
     Activate,
+    /// Expand or collapse optional controls, preserving draft values.
+    Options,
     /// Open the specified editor.
     Edit(Form),
     /// Search the active lineup for a channel to correct.
@@ -477,6 +695,9 @@ pub struct Panel {
     saved: Option<Form>,
     looking: bool,
     activating: bool,
+    confirm_activation: bool,
+    options: bool,
+    feedback: Option<&'static str>,
     choices: Option<Vec<Choice>>,
     chosen: Option<Choice>,
     operation: u64,
@@ -503,6 +724,9 @@ impl Panel {
         self.setup = None;
         self.looking = false;
         self.activating = false;
+        self.confirm_activation = false;
+        self.options = false;
+        self.feedback = None;
         self.chosen = None;
         self.choices = None;
     }
@@ -512,7 +736,25 @@ impl Panel {
             return vec![];
         }
         self.issue = None;
+        self.feedback = None;
+        if self.confirm_activation
+            && !matches!(action, Action::Back | Action::Activate)
+        {
+            return vec![];
+        }
         match action {
+            Action::Options if self.form.is_some() && self.review.is_none() => {
+                self.options = !self.options
+            }
+            Action::Back if self.confirm_activation => {
+                self.confirm_activation = false
+            }
+            Action::ReviewActivation if self.form.is_none() => {
+                self.confirm_activation = self
+                    .setup
+                    .as_ref()
+                    .is_some_and(|s| s.restart && s.configured);
+            }
             Action::Back if self.review.take().is_some() => {}
             Action::Back => {
                 self.form = None;
@@ -521,13 +763,29 @@ impl Panel {
             Action::Edit(form)
                 if self.setup.is_some() && self.form.is_none() =>
             {
-                self.chosen = None;
+                self.chosen = self
+                    .setup
+                    .as_ref()
+                    .and_then(|setup| {
+                        setup
+                            .sources
+                            .iter()
+                            .find(|s| s.form.source == form.source)
+                    })
+                    .and_then(|s| s.stations.get(form.get(Field::Channel)))
+                    .cloned();
+                self.options = form.source.is_some()
+                    || (form.kind == Kind::Storage
+                        && self.setup.as_ref().is_some_and(|s| s.configured));
                 self.choices = None;
                 self.saved = Some(form.clone());
                 self.form = Some(form);
             }
             Action::Reload if self.form.is_none() => return self.request(None),
-            Action::Activate if self.form.is_none() => {
+            Action::Activate
+                if self.form.is_none() && self.confirm_activation =>
+            {
+                self.confirm_activation = false;
                 let Some(setup) =
                     self.setup.as_ref().filter(|s| s.configured && s.restart)
                 else {
@@ -613,7 +871,12 @@ impl Panel {
                     ));
                 }
             }
-            Action::Review(remove) if self.form.is_some() => {
+            Action::Review(remove)
+                if self
+                    .form
+                    .as_ref()
+                    .is_some_and(|f| remove || f.problem().is_none()) =>
+            {
                 self.review = Some(remove);
             }
             action if self.review.is_none() => {
@@ -703,7 +966,15 @@ impl Panel {
         }
         let activating = std::mem::take(&mut self.activating);
         match ask::read::<Setup>(answer){
-            Ok(data)=>{self.form=None;self.saved=None;self.setup=Some(data);self.issue=None;}
+            Ok(data)=>{
+                self.feedback=if activating && !data.restart{Some("Live TV settings applied. Refresh status to check the new lineup.")}
+                    else if self.form.is_some() && data.restart{Some("Changes saved. The running settings have not changed yet.")}
+                    else{None};
+                self.form=None;
+                self.saved=None;
+                self.setup=Some(data);
+                self.issue=None;
+            }
             Err(reason)=>self.issue=Some(match reason.status{
                 Some(400|409) if activating=>reason.message,
                 Some(409)=>"Settings changed elsewhere. Close this form and refresh before trying again.".into(),
@@ -726,6 +997,8 @@ fn flip(set: &mut BTreeSet<Uuid>, id: Uuid) {
 pub enum Line<'a> {
     /// Start a section.
     Heading(String),
+    /// Labelled values for a review, without private addresses.
+    Summary(Vec<(&'static str, String)>),
     /// Explain a setting or its current state.
     Note(String),
     /// Explain why the requested operation is unavailable.
@@ -783,9 +1056,14 @@ impl Panel {
         if let Some(issue) = &self.issue {
             rows.push(Problem(issue.clone()))
         }
+        if let Some(text) = self.feedback {
+            rows.push(Note(text.into()))
+        }
         if self.busy {
             rows.push(Note(
-                if self.looking {
+                if self.activating {
+                    "Applying settings and refreshing channels…"
+                } else if self.looking {
                     "Finding channels…"
                 } else if self.form.is_some() {
                     "Saving Live TV settings…"
@@ -800,8 +1078,25 @@ impl Panel {
             rows.push(Buttons(vec![Button::new("Try again", Action::Reload)]));
             return rows;
         };
+        if self.confirm_activation {
+            rows.push(Heading("Apply Live TV changes?".into()));
+            rows.push(Note("Applying closes live players and refreshes the guide. Ferrex leaves the running settings in place if a recording is in progress or starts soon.".into()));
+            rows.push(Note(
+                "You can also wait for the next server restart.".into(),
+            ));
+            rows.push(Buttons(vec![
+                Button::new("Back", Action::Back),
+                Button::new("Apply now", Action::Activate).lead(),
+            ]));
+            return rows;
+        }
         if let Some(form) = &self.form {
-            rows.push(Heading(form.kind.label().into()));
+            let title = form.kind.label();
+            rows.push(Heading(if self.review == Some(false) {
+                format!("Review · {title}")
+            } else {
+                title.into()
+            }));
             if let Some(remove) = self.review {
                 let summary = if remove {
                     if form.kind == Kind::Correction {
@@ -822,6 +1117,22 @@ impl Panel {
                 } else if let Some(rights) = &form.access {
                     let who = if rights.everyone {
                         "Everyone with library access".into()
+                    } else if rights.viewers.len() == 1 {
+                        data.people
+                            .iter()
+                            .find(|person| rights.viewers.contains(&person.id))
+                            .map_or_else(
+                                || {
+                                    "One selected account with library access"
+                                        .to_owned()
+                                },
+                                |person| {
+                                    format!(
+                                        "{} (with library access)",
+                                        person.name
+                                    )
+                                },
+                            )
                     } else {
                         format!(
                             "{} selected accounts with library access",
@@ -844,6 +1155,33 @@ impl Panel {
                             form.get(Field::Name)
                         )
                     };
+                    if !form.on(Field::RecordingsOnly) {
+                        let granted = match rights.recorders.as_ref().map(
+                            |set| {
+                                set.iter()
+                                    .filter(|id| {
+                                        rights.everyone
+                                            || rights.viewers.contains(id)
+                                    })
+                                    .count()
+                            },
+                        ) {
+                            None => "Everyone who can watch can also record."
+                                .to_owned(),
+                            Some(0) => {
+                                "Viewing only. No one can schedule recordings."
+                                    .to_owned()
+                            }
+                            Some(1) => {
+                                "One selected account can record.".to_owned()
+                            }
+                            Some(n) => format!(
+                                "Recording is limited to {n} selected accounts with access."
+                            ),
+                        };
+                        message.push(' ');
+                        message.push_str(&granted);
+                    }
                     for library in &data.libraries {
                         if rights.file_into.contains(&library.id) {
                             message.push_str(&format!(
@@ -863,6 +1201,13 @@ impl Panel {
                     )
                 };
                 rows.push(Note(summary));
+                if !remove {
+                    let values = form.review_settings(data);
+                    if !values.is_empty() {
+                        rows.push(Summary(values));
+                    }
+                    rows.push(Note("Saving keeps live players running. Applying the settings closes them.".into()));
+                }
                 let apply = Button::new(
                     if remove { "Remove" } else { "Save settings" },
                     Action::Apply,
@@ -880,15 +1225,59 @@ impl Panel {
             {
                 rows.push(Note("Saved addresses stay on the server. Enter a new URL only to replace one.".into()));
             }
+            let mut options = false;
+            let mut visible_error = None;
             for field in form.controls() {
+                let boundary = match form.kind {
+                    Kind::Tuner | Kind::Playlist => field == Field::Origins,
+                    Kind::Xtream => field == Field::Guide,
+                    Kind::Storage => field == Field::Buffer,
+                    Kind::Correction => false,
+                };
+                if boundary {
+                    let label = match (form.kind, self.options) {
+                        (Kind::Storage, false) => "Buffer size and retention",
+                        (_, false) => "Stream and guide options",
+                        (_, true) => "Fewer options",
+                    };
+                    rows.push(Buttons(vec![Button::new(
+                        label,
+                        Action::Options,
+                    )]));
+                    options = true;
+                }
+                if options && !self.options {
+                    continue;
+                }
+                if field == Field::Trash {
+                    rows.push(Heading("Automatic retention".into()));
+                    rows.push(Note("Age and count limits apply to unprotected recordings. Leave either blank for no default limit.".into()));
+                }
+                if field == Field::Guide && form.kind == Kind::Xtream {
+                    rows.push(Note("The provider guide is used by default. Enter a separate XMLTV address to override it.".into()));
+                }
                 if field == Field::Channel
                     && let Some(c) = &self.chosen
                 {
-                    rows.push(Note(c.label.clone()));
-                    rows.push(Buttons(vec![Button::new(
-                        "Choose another channel",
-                        Action::Input(field, String::new()),
-                    )]));
+                    rows.push(Note(format!(
+                        "{} · {}",
+                        c.label,
+                        if c.listed {
+                            "Guide available"
+                        } else {
+                            "No listings"
+                        }
+                    )));
+                    if self
+                        .saved
+                        .as_ref()
+                        .is_none_or(|s| s.get(field).is_empty())
+                    {
+                        rows.push(Buttons(vec![Button::new(
+                            "Choose another channel",
+                            Action::Input(field, String::new()),
+                        )]));
+                    }
                     continue;
                 }
                 if field == Field::Account {
@@ -931,6 +1320,9 @@ impl Panel {
                         Action::Input(field, (!form.on(field)).to_string()),
                     ));
                 } else {
+                    if visible_error.is_none() {
+                        visible_error = form.field_problem(field);
+                    }
                     rows.push(Input(form, field));
                 }
                 if field == Field::Channel {
@@ -960,7 +1352,7 @@ impl Panel {
                 }
             }
             if let Some(rights) = &form.access {
-                rows.push(Heading("Access".into()));
+                rows.push(Heading("Who can watch".into()));
                 rows.push(Note("Viewing also requires library access to both recording libraries for this source. Changes affect existing recordings.".into()));
                 rows.push(Switch(
                     "All viewers".into(),
@@ -976,12 +1368,18 @@ impl Panel {
                         ))
                     }
                 }
+                rows.push(Heading("Who can record".into()));
                 rows.push(Switch(
-                    "Everyone who can watch can record".into(),
+                    "All viewers of this source".into(),
                     rights.recorders.is_none(),
                     Action::EveryoneRecords,
                 ));
                 if let Some(allowed) = &rights.recorders {
+                    if !allowed.iter().any(|id| {
+                        rights.everyone || rights.viewers.contains(id)
+                    }) {
+                        rows.push(Note("Viewing only. Select a viewer to let them schedule recordings.".into()));
+                    }
                     for person in data.people.iter().filter(|p| {
                         rights.everyone || rights.viewers.contains(&p.id)
                     }) {
@@ -1004,8 +1402,10 @@ impl Panel {
                     }
                 }
             }
-            if let Some(problem) = form.problem() {
-                rows.push(Note(problem.into()));
+            if let Some(problem) = form.problem()
+                && Some(problem) != visible_error
+            {
+                rows.push(Problem(problem.into()));
             }
             let mut buttons = vec![Button::new("Cancel", Action::Back)];
             if form.source.is_some()
@@ -1028,14 +1428,20 @@ impl Panel {
         }
         if data.restart && data.configured {
             rows.push(Note(
-                "Saved changes take effect when applied or at the next server restart. Applying closes live players and refreshes the guide. Recordings in progress or starting soon prevent a reload.".into(),
+                "Saved settings are waiting to be applied. You can review the impact now or wait for the next server restart.".into(),
             ));
             rows.push(Buttons(vec![
-                Button::new("Apply saved settings", Action::Activate).lead(),
+                Button::new("Apply saved settings", Action::ReviewActivation)
+                    .lead(),
             ]));
         }
-        rows.push(Heading("Recording storage".into()));
-        rows.push(Note(data.report.clone()));
+        if !data.configured {
+            rows.push(Heading("Set up Live TV".into()));
+            rows.push(Note("Start with a writable folder for rewind and recordings. Then add a tuner, playlist or provider account and choose who can watch.".into()));
+        } else {
+            rows.push(Heading("Recording storage".into()));
+            rows.push(Note(data.report.clone()));
+        }
         if data.configured {
             rows.push(Note(format!(
                 "{} · {} GiB quota · {} min rewind · {} h in Trash",
@@ -1094,9 +1500,33 @@ impl Panel {
                 Button::new("Edit source", Action::Edit(form.clone())),
                 Button::new("Correct a channel", Action::Edit(correction)),
             ]));
-            for fixed in &source.corrections {
+            for (index, fixed) in source.corrections.iter().enumerate() {
+                let key = fixed.get(Field::Channel);
+                let name = source
+                    .stations
+                    .get(key)
+                    .map(|c| c.label.clone())
+                    .unwrap_or_else(|| {
+                        let title = format!(
+                            "{}  {}",
+                            fixed.get(Field::Number),
+                            fixed.get(Field::Name)
+                        );
+                        if !title.trim().is_empty() {
+                            title.trim().to_owned()
+                        } else if key.starts_with('@') {
+                            format!("Correction {}", index + 1)
+                        } else {
+                            format!("Channel {key}")
+                        }
+                    });
+                let flag = if fixed.on(Field::Hide) {
+                    " · Hidden"
+                } else {
+                    ""
+                };
                 rows.push(Buttons(vec![Button::new(
-                    format!("Channel {}", fixed.get(Field::Channel)),
+                    format!("Edit {name}{flag}"),
                     Action::Edit(fixed.clone()),
                 )]));
             }
@@ -1113,6 +1543,89 @@ mod tests {
         desk::{Desk, Effect, Message},
         page::{Page, Tab},
     };
+
+    #[test]
+    fn form_reports_the_invalid_limit_before_saving() {
+        use Field::*;
+        let mut form = Form::new(Kind::Storage, None);
+        form.values.insert(Directory, "/recordings".into());
+        for (field, value) in [
+            (Quota, "0"),
+            (Buffer, "15"),
+            (Trash, "8761"),
+            (Minutes, "1441"),
+            (Count, "0"),
+            (Age, "0"),
+            (Reserve, "four"),
+        ] {
+            form.values.insert(field, value.into());
+            assert!(form.problem().is_some(), "{field:?}");
+            form.values.remove(&field);
+        }
+        assert!(form.problem().is_none());
+        let mut form = Form::new(Kind::Playlist, None);
+        form.values
+            .insert(Location, "https://feed.invalid/playlist".into());
+        form.values.insert(Name, "City".into());
+        form.access.as_mut().unwrap().everyone = true;
+        form.values.insert(Streams, "257".into());
+        assert!(form.problem().unwrap().contains("streams"));
+        form.values.insert(Streams, "2".into());
+        form.values.insert(Refresh, "0".into());
+        assert!(form.problem().unwrap().contains("Refresh"));
+    }
+
+    #[test]
+    fn review_distinguishes_source_defaults_and_omits_provider_addresses() {
+        use Field::*;
+        let setup = Setup {
+            configured: false,
+            restart: false,
+            revision: "test".into(),
+            storage: Form::new(Kind::Storage, None),
+            report: String::new(),
+            sources: vec![],
+            people: vec![],
+            libraries: vec![],
+            accounts: vec![],
+        };
+        let mut form = Form::new(Kind::Playlist, None);
+        for key in [Location, Guide, Origins] {
+            form.values
+                .insert(key, "https://private.invalid/guide".into());
+        }
+        let details = form.review_settings(&setup);
+        assert!(!format!("{details:?}").contains("private.invalid"));
+        assert!(
+            details.contains(&("Stream limit", "1 (playlist default)".into()))
+        );
+        assert!(details.contains(&("Guide", "New XMLTV address".into())));
+        assert!(details.contains(&("Refresh", "Every 6 hours".into())));
+        assert!(details.contains(&("Additional origins", "1".into())));
+        let tuner = Form::new(Kind::Tuner, None).review_settings(&setup);
+        assert!(
+            tuner.contains(&(
+                "Stream limit",
+                "Detected from the receiver".into()
+            ))
+        );
+        let provider = Form::new(Kind::Xtream, None).review_settings(&setup);
+        assert!(provider.contains(&("Guide", "Provider listings".into())));
+        let mut disk = setup.storage.clone();
+        disk.values.insert(Age, "30".into());
+        disk.values.insert(Count, "3".into());
+        let settings = disk.review_settings(&setup);
+        assert!(settings.contains(&(
+            "Retention",
+            "Up to 30 days · Keep the latest 3 per rule".into()
+        )));
+        assert!(
+            settings.contains(&(
+                "Trash",
+                "48 h to restore deleted recordings".into()
+            ))
+        );
+    }
 
     #[test]
     fn restricted_accounts_do_not_see_the_receiver_editor() {
@@ -1197,6 +1710,7 @@ mod tests {
                     guide_saved: false,
                     status: String::new(),
                     corrections: vec![],
+                    stations: BTreeMap::new(),
                 }],
                 people: vec![],
                 accounts: vec![],
@@ -1266,6 +1780,16 @@ mod tests {
         let panel = &mut desk.broadcast;
         assert!(panel.edit(Action::Activate).is_empty());
         panel.setup.as_mut().unwrap().restart = true;
+        assert!(panel.edit(Action::Activate).is_empty());
+        assert!(panel.edit(Action::ReviewActivation).is_empty());
+        assert!(
+            panel.lines().iter().any(
+                |l| matches!(l,Line::Note(t) if t.contains("live players"))
+            )
+        );
+        panel.edit(Action::Back);
+        assert!(panel.edit(Action::Activate).is_empty());
+        panel.edit(Action::ReviewActivation);
         let action = panel.edit(Action::Activate).pop().unwrap();
         assert_eq!(action.path, ACTIVATE);
         assert_eq!(
@@ -1279,12 +1803,38 @@ mod tests {
         assert!(panel.setup.as_ref().unwrap().restart);
         let input = "http://example.invalid/private";
         panel.edit(Action::Edit(Form::new(Kind::Playlist, None)));
+        assert!(
+            !panel
+                .lines()
+                .iter()
+                .any(|l| matches!(l, Line::Input(_, Field::Streams)))
+        );
+        panel.edit(Action::Options);
+        panel.edit(Action::Input(Field::Streams, "0".into()));
+        assert_eq!(
+            panel.form.as_ref().unwrap().field_problem(Field::Streams),
+            Some("Set 1 to 256 streams or leave blank for automatic limits.")
+        );
+        panel.edit(Action::Review(false));
+        assert!(panel.review.is_none());
+        panel.edit(Action::Input(Field::Streams, "3".into()));
+        assert!(
+            panel
+                .lines()
+                .iter()
+                .any(|l| matches!(l, Line::Input(_, Field::Streams)))
+        );
+        panel.edit(Action::Options);
+        assert_eq!(panel.form.as_ref().unwrap().get(Field::Streams), "3");
         panel.edit(Action::Input(Field::Location, input.into()));
         panel.edit(Action::Input(Field::Name, "TV".into()));
         assert!(panel.form.as_ref().unwrap().problem().is_some());
         panel.edit(Action::Everyone);
         assert!(panel.edit(Action::Apply).is_empty());
         panel.edit(Action::Review(false));
+        let review = panel.lines();
+        assert!(review.iter().any(|line|matches!(line,Line::Summary(values) if values.contains(&("Stream limit","3".into())))));
+        assert!(!format!("{review:?}").contains(input));
         let req = panel.edit(Action::Apply).pop().unwrap();
         assert!(req.body.as_ref().unwrap().contains(input));
         assert!(!format!("{req:?} {panel:?}").contains(input));

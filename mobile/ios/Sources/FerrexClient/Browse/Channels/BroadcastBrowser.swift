@@ -8,6 +8,36 @@ enum BroadcastTab: String, CaseIterable {
     case rules = "Rules"
 }
 
+/// A menu picker adds an inset and a second chevron to its selected text.
+/// Give the section title the space between the two 44-point tap targets.
+struct BroadcastTabMenu: View {
+    @Binding var tab: BroadcastTab
+
+    var body: some View {
+        Menu {
+            Picker("Television", selection: $tab) {
+                ForEach(BroadcastTab.allCases, id: \.self) { Text($0.rawValue) }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(tab.rawValue)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                Image(systemName: "chevron.down")
+                    .font(.caption.bold())
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(GuideInk.accent)
+        .accessibilityLabel("Television, \(tab.rawValue)")
+    }
+}
+
 struct BroadcastLinks: View {
     let guide: ChannelGuideMemory
     var body: some View {
@@ -31,19 +61,17 @@ private struct BroadcastSelection: Identifiable {
 }
 
 private enum RecordingGroup: String, CaseIterable {
-    case all = "All"
-    case current = "Recording"
-    case upcoming = "Upcoming"
-    case saved = "Ready"
+    case saved = "Watch"
+    case upcoming = "Schedule"
     case issues = "Needs attention"
     case trash = "Trash"
+    case all = "All activity"
 
     func includes(_ row: Broadcast.Recording) -> Bool {
         switch self {
         case .all: row.status != "deleted"
-        case .current: row.active
-        case .upcoming: row.pending
-        case .saved: row.media != nil && row.status != "deleted"
+        case .upcoming: row.pending || row.active
+        case .saved: row.playable
         case .issues where row.shared == true: false
         case .issues: (row.problem != nil && !["deleted", "cancelled"].contains(row.status)) || ["conflict", "partial", "failed"].contains(row.status)
         case .trash: row.status == "deleted" && row.recover_until != nil
@@ -82,7 +110,24 @@ struct BroadcastBrowser: View {
     @State private var guide: Broadcast.Guide?
     @State private var lineup = Broadcast.Filter()
     @State private var recorder: Broadcast.Recorder?
-    @State private var group = RecordingGroup.all
+    @Environment(BrowseStore.self) private var store: BrowseStore?
+    @State private var group = RecordingGroup.saved
+    @State private var detailID: String?
+    @State private var review: String?
+    @State private var previousStation: Broadcast.Station?
+    @State private var opening: String?
+    @State private var wide = false
+    @State private var restore: String?
+    @FocusState private var searching: Bool
+    private var canEdit: Bool { service.session.fullAccess && guide?.read_only != true && recorder?.read_only != true }
+    private var singleBar: Bool { typeSize.isAccessibilitySize || (wide && typeSize <= .xLarge) }
+    private var grid: Bool { wide && typeSize <= .xLarge && filter.search.isEmpty }
+    private var root: Bool { selection == nil && detailID == nil }
+    private var backTitle: String {
+        if detailID != nil { return selection == nil ? "Recordings" : "Programme" }
+        if previousStation != nil { return "Schedule" }
+        return selection == nil ? "Channels" : "Guide"
+    }
     @State private var category = ""
     @State private var selection: BroadcastSelection?
     @State private var draft: Broadcast.Draft?
@@ -109,36 +154,26 @@ struct BroadcastBrowser: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Button { back() } label: {
-                    Label(selection == nil ? "Channels" : "Guide", systemImage: "chevron.left")
-                }
-                Spacer()
-                if writing || reading { ProgressView() }
-                Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44) }
-                    .disabled(reading || writing).accessibilityLabel("Refresh")
-            }
-            .padding(.horizontal)
-            if selection == nil {
-                if typeSize.isAccessibilitySize {
-                    tabs.pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
-                } else {
-                    tabs.pickerStyle(.segmented).padding(.horizontal)
-                }
+        VStack(spacing: 6) {
+            navigation
+            if root && !singleBar {
+                tabs.pickerStyle(.segmented).padding(.horizontal)
             }
             ScrollViewReader { proxy in
                 PageScrollView(proxy) {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
                         Color.clear.frame(height: 1).id("broadcast-top")
-                        if !service.session.fullAccess {
+                        if !canEdit {
                             Text("Sign in with a password to change favourites or recordings.")
                                 .font(.callout).foregroundStyle(GuideInk.quiet)
                         }
-                        if let selection { programme(selection) }
+                        if let detailID {
+                            if let recorder, let recording = recorder.recordings.first(where: { $0.id == detailID }) {
+                                recordingDetail(recording, schedule: recorder).controlSize(.large)
+                            } else { Text("This recording is no longer available. Refresh to check your library.") }
+                        } else if let selection { programme(selection) }
                         else if tab == .guide { guideContent }
                         else if let recorder {
-                            disk(recorder.storage)
                             if tab == .recordings { library(recorder) }
                             else { rules(recorder) }
                         } else if !reading && guide?.hasRecorder == false {
@@ -153,13 +188,16 @@ struct BroadcastBrowser: View {
                     service.features.channelGuide.broadcast = value
                     proxy.scrollTo("broadcast-top", anchor: .top)
                 }
-                .onChange(of: selection?.id) { _, _ in proxy.scrollTo("broadcast-top", anchor: .top) }
+                .onChange(of: selection?.id) { _, _ in returnToRow(proxy) }
+                .onChange(of: detailID) { _, _ in returnToRow(proxy) }
                 .onChange(of: filter) { _, _ in proxy.scrollTo("broadcast-top", anchor: .top) }
             }
         }
         .tint(GuideInk.accent)
         .background { FerrexGround() }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 740 } action: { wide = $0 }
         .ferrexFeedback(feedback)
+        .onDisappear { opening = nil }
         .task(id: filter) {
             await load()
             while !Task.isCancelled {
@@ -169,21 +207,19 @@ struct BroadcastBrowser: View {
             }
         }
         .onChange(of: phase) { _, next in
-            if next == .active && !writing && !reading { Task { await load(silent: true) } }
+            if next == .active && playing == nil && draft == nil && !writing && !reading { Task { await load(silent: true) } }
         }
         .onChange(of: tab) { _, _ in
+            clearFeedback()
             if !reading && !writing { Task { await load() } }
         }
         .sheet(item: $draft) { value in
             BroadcastEditor(draft: value, destinations: recorder?.destinations ?? []) { command in
                 try await write(command)
                 draft = nil
-                selection = nil
-                tab = .recordings
-                group = .all
             }
         }
-        .fullScreenCover(item: $playing) { tune in
+        .fullScreenCover(item: $playing, onDismiss: { Task { await load(silent: true) } }) { tune in
             BroadcastPlayer(service: service, initial: tune, guide: guide, filter: lineup) { page, updated in
                 selection = nil
                 filter = page
@@ -205,12 +241,51 @@ struct BroadcastBrowser: View {
         }
     }
 
+    private func returnToRow(_ proxy: ScrollViewProxy) {
+        guard root, let restore else {
+            proxy.scrollTo("broadcast-top", anchor: .top)
+            return
+        }
+        proxy.scrollTo(restore, anchor: .center)
+        self.restore = nil
+    }
+
+    private func clearFeedback() {
+        opening = nil
+        notice = nil
+        review = nil
+        issue = nil
+    }
+
     private func back() {
-        if selection != nil { selection = nil }
+        clearFeedback()
+        if detailID != nil { detailID = nil }
+        else if let previousStation {
+            selection = BroadcastSelection(channel: previousStation)
+            self.previousStation = nil
+        } else if selection != nil { selection = nil }
         else {
             generation = UUID()
             service.features.channelGuide.broadcast = nil
         }
+    }
+
+    private func inspect(_ id: String) {
+        if root { restore = id }
+        clearFeedback()
+        detailID = id
+    }
+
+    private func showings(_ title: String) {
+        let week = filter.showings(of: title)
+        clearFeedback()
+        detailID = nil
+        selection = nil
+        previousStation = nil
+        restore = nil
+        search = week.search
+        filter = week
+        tab = .guide
     }
 
     private var feedback: [FerrexFeedback] {
@@ -222,12 +297,17 @@ struct BroadcastBrowser: View {
             reports.append(FerrexFeedback("Live TV", problem, kind: .warningToast,
                                           action: FerrexStatusAction("Refresh") { Task { await load() } }))
         }
-        if let notice { reports.append(FerrexFeedback(notice, kind: .toast)) }
+        if let notice {
+            if let review {
+                reports.append(FerrexFeedback("Recording", notice, kind: .warningToast, subject: review,
+                                              action: FerrexStatusAction("Review") { inspect(review) }))
+            } else { reports.append(FerrexFeedback(notice, kind: .toast)) }
+        }
         return reports
     }
 
     private func load(silent: Bool = false) async {
-        guard !writing else { return }
+        guard !writing, !silent || !reading else { return }
         let id = UUID()
         generation = id
         if !silent { reading = true; refresh = BroadcastRefresh() }
@@ -250,6 +330,8 @@ struct BroadcastBrowser: View {
 
     static func problem(_ error: Error) -> String {
         switch error as? NativeRequestError {
+        case .http(401): "Sign in again to use Live TV."
+        case .http(410): "The live session ended. Open the channel again to continue."
         case .http(404), .http(503): "Live TV is unavailable. Check the server’s source and storage settings."
         case .http(403): "This account does not have access to that source or action."
         case .http(409): "No tuner is available or the schedule has changed. Refresh and check Recordings."
@@ -264,6 +346,7 @@ struct BroadcastBrowser: View {
         reading = false
         writing = true
         notice = nil
+        review = nil
         defer { writing = false }
         let result = try await service.recordings(command)
         recorder = result
@@ -279,16 +362,32 @@ struct BroadcastBrowser: View {
                 } else { selection = nil }
             }
         }
-        if command.op == "schedule" || command.op == "revise" {
-            notice = result.recordings.contains(where: { $0.status == "conflict" })
-                ? "Schedule saved. Check Needs attention for conflicts." : "Schedule saved."
-        } else { notice = nil }
+        switch command.op {
+        case "schedule", "revise", "retry":
+            let receipt = result.receipt
+            notice = receipt.text
+            review = receipt.review
+        case "protect":
+            notice = command.protected == true ? "Protected from automatic cleanup." : "Automatic retention applies again."
+        case "retain": notice = "Added to library. Watch history is unchanged."
+        case "delete", "restore":
+            detailID = nil
+            restore = nil
+            if command.op == "restore" { group = .saved }
+            notice = command.op == "restore" ? "Recording restored." : "Moved to Trash. Restore it there before expiry."
+        case "cancel": notice = "Recording updated."
+        case "record_instead": notice = "Scheduled. Only the other airing was skipped."
+        default: notice = nil
+        }
     }
 
     private func submit(_ command: Broadcast.Command) {
         guard !writing else { return }
         Task {
             do { try await write(command) }
+            catch NativeRequestError.http(409) where command.choice != nil {
+                issue = "The schedule changed or another booking needs that tuner. Nothing was skipped. Refresh to review."
+            }
             catch { issue = Self.problem(error) }
         }
     }
@@ -299,7 +398,7 @@ struct BroadcastBrowser: View {
     }
 
     private func time(_ epoch: Int, day: Bool = true) -> String {
-        Date(timeIntervalSince1970: Double(epoch)).formatted(date: day ? .abbreviated : .omitted, time: .shortened)
+        broadcastTime(epoch, day: day)
     }
 
     private func bytes(_ value: Int) -> String {
@@ -307,25 +406,68 @@ struct BroadcastBrowser: View {
     }
 
 
-    @ViewBuilder private var guideContent: some View {
-        HStack {
-            Image(systemName: "magnifyingglass").foregroundStyle(GuideInk.quiet)
-            TextField("Channel or programme", text: $search).submitLabel(.search).onSubmit(find)
-            if !search.isEmpty {
-                Button { search = ""; find() } label: { Image(systemName: "xmark.circle.fill") }
-                    .accessibilityLabel("Clear search")
+    private var navigation: some View {
+        HStack(spacing: 6) {
+            Button { back() } label: {
+                if typeSize.isAccessibilitySize {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                } else {
+                    Label(backTitle, systemImage: "chevron.left").frame(minHeight: 44)
+                }
             }
-            Button("Find", action: find)
+            .accessibilityLabel("Back to \(backTitle)")
+            Spacer(minLength: 0)
+            if root && singleBar {
+                if typeSize.isAccessibilitySize {
+                    BroadcastTabMenu(tab: $tab).layoutPriority(1)
+                } else {
+                    tabs.pickerStyle(.segmented).frame(maxWidth: 380)
+                }
+                Spacer(minLength: 0)
+            }
+            Button { Task { await load() } } label: {
+                ZStack {
+                    if writing || reading || opening != nil { ProgressView() }
+                    else { Image(systemName: "arrow.clockwise") }
+                }.frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(reading || writing).accessibilityLabel("Refresh")
         }
-        .padding(12).background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
-        HStack {
+        .padding(.horizontal)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 0) {
+            Button(action: find) {
+                Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
+            }.accessibilityLabel("Search the guide")
+            TextField("Search", text: $search,
+                      prompt: Text(typeSize.isAccessibilitySize ? "Search" : "Channel or programme").foregroundColor(GuideInk.quiet))
+                .focused($searching).submitLabel(.search).onSubmit(find)
+                .accessibilityLabel("Channel or programme")
+                .padding(.trailing, search.isEmpty ? 10 : 0)
+            if !search.isEmpty || !filter.search.isEmpty {
+                Button { search = ""; find() } label: {
+                    Image(systemName: "xmark.circle.fill").frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel("Clear search")
+            }
+        }
+        .frame(minHeight: 44)
+        .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var tools: some View {
+        HStack(spacing: 4) {
+            searchField
             Button {
                 filter.favourites.toggle()
                 filter.offset = 0
             } label: {
-                Label("Favourites", systemImage: filter.favourites ? "star.fill" : "star")
+                Image(systemName: filter.favourites ? "star.fill" : "star")
+                    .frame(minWidth: 44, minHeight: 44)
             }
-            Spacer()
+            .accessibilityLabel("Favourites only")
+            .accessibilityAddTraits(filter.favourites ? .isSelected : [])
             Menu {
                 Toggle("Include hidden", isOn: Binding(get: { filter.hidden }, set: {
                     filter.hidden = $0
@@ -333,22 +475,36 @@ struct BroadcastBrowser: View {
                 }))
                 Button("Reset guide") { search = ""; filter = Broadcast.Filter() }
             } label: {
-                Image(systemName: "line.3.horizontal.decrease.circle").frame(minWidth: 44, minHeight: 44)
+                Image(systemName: filter.hidden ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .frame(minWidth: 44, minHeight: 44)
             }.accessibilityLabel("Filter")
         }
-        if let guide {
-            BroadcastClock(guide: guide, move: move) {
-                if filter.start == nil && filter.offset == 0 { Task { await load() } }
-                else { filter.start = nil; filter.offset = 0 }
+    }
+
+    @ViewBuilder private var guideContent: some View {
+        let layout = grid ? AnyLayout(HStackLayout(spacing: 18)) : AnyLayout(VStackLayout(spacing: 6))
+        layout {
+            tools
+            if let guide, filter.search.isEmpty && !guide.sources.isEmpty {
+                BroadcastClock(guide: guide, anchor: guide.anchor(fixed: filter.start != nil),
+                               fixed: filter.start != nil, move: move) {
+                    if filter.start == nil { Task { await load() } }
+                    else { filter.start = nil }
+                }
+                .frame(maxWidth: grid ? 348 : .infinity)
             }
-            if guide.end - guide.start >= 86400 {
-                Text("Matches through \(time(guide.end))").font(.caption).foregroundStyle(GuideInk.quiet)
+        }
+        if let guide {
+            let anchor = guide.anchor(fixed: filter.start != nil)
+            if !filter.search.isEmpty {
+                Text("Matches through \(time(guide.end))").font(.callout).foregroundStyle(GuideInk.quiet)
             }
             ForEach(guide.sources) { source in
-                VStack(alignment: .leading, spacing: 4) {
+                if let problem = source.problem {
+                    warning(source.name + " · " + problem)
+                } else if let limit = source.streams, limit <= source.in_use {
                     Text("\(source.name) · \(source.usage(loading: guide.initializing == true))")
                         .font(.caption).foregroundStyle(GuideInk.quiet)
-                    if let problem = source.problem { warning(problem) }
                 }
             }
             if guide.channels.isEmpty && guide.initializing == true {
@@ -361,7 +517,25 @@ struct BroadcastBrowser: View {
                 }
             }
             let planned = recorder?.byAiring ?? [:]
-            ForEach(guide.channels) { row in station(row, now: guide.now, planned: planned) }
+            Section {
+                ForEach(guide.channels) { row in
+                    let source = guide.sources.first { $0.id == row.source }
+                    BroadcastStationRow(station: row, anchor: filter.search.isEmpty ? anchor : guide.start, now: guide.now,
+                                        grid: grid, fixed: filter.start != nil, search: !filter.search.isEmpty,
+                                        canRecord: source?.can_record == true && canEdit, planned: planned,
+                                        choose: { airing in
+                                            clearFeedback()
+                                            restore = row.id
+                                            selection = BroadcastSelection(channel: row, airing: airing)
+                                        }, watch: { watch(row) }, timer: { start in
+                                            restore = row.id
+                                            plan(row, "timer", at: start)
+                                        }, favourite: favourite(row))
+                    .id(row.id)
+                }
+            } header: {
+                if grid && !guide.channels.isEmpty { BroadcastRuler(anchor: anchor, now: guide.now) }
+            }
             if filter.offset > 0 || guide.total > guide.channels.count {
                 HStack {
                     Button("Previous") { filter.offset = max(filter.offset - Broadcast.Filter.pageSize, 0) }.disabled(filter.offset == 0)
@@ -379,83 +553,25 @@ struct BroadcastBrowser: View {
     }
 
     private func find() {
-        filter.search = String(search.prefix(160))
+        searching = false
+        clearFeedback()
+        filter.search = filter.showings(of: search).search
+        filter.start = nil
         filter.offset = 0
     }
 
     private func move(_ start: Int) {
+        clearFeedback()
         filter.start = start
-        filter.offset = 0
     }
 
-    private func station(_ row: Broadcast.Station, now: Int, planned: [String: Broadcast.Recording]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button {
-                    selection = BroadcastSelection(channel: row)
-                } label: {
-                    VStack(alignment: .leading) {
-                        Text(row.label).font(.headline)
-                        if row.hidden { Text("Hidden").font(.caption) }
-                    }
-                }
-                Spacer()
-                if service.session.fullAccess {
-                    Button {
-                        var preference = row.preference
-                        preference.favourite.toggle()
-                        submit(.init(op: "preference", channel: row.id, preference: preference))
-                    } label: { Image(systemName: row.favourite ? "star.fill" : "star").frame(minWidth: 44, minHeight: 44) }
-                        .accessibilityLabel(row.favourite ? "Remove favourite" : "Add favourite").disabled(writing)
-                }
-                Button { watch(row) } label: { Image(systemName: "play.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44) }
-                    .accessibilityLabel("Watch \(row.name)")
-            }
-            if row.programmes.isEmpty {
-                Text("No programme information").font(.callout).foregroundStyle(GuideInk.quiet)
-                Button("Channel and timers") { selection = BroadcastSelection(channel: row) }
-            } else {
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(row.programmes) { airing in
-                            card(row, airing: airing, now: now, match: planned[airing.id])
-                        }
-                    }
-                    .padding(.bottom, 6)
-                }
-            }
+    private func favourite(_ row: Broadcast.Station) -> (() -> Void)? {
+        guard canEdit else { return nil }
+        return {
+            var preference = row.preference
+            preference.favourite.toggle()
+            submit(.init(op: "preference", channel: row.id, preference: preference))
         }
-        .padding(14)
-        .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func card(_ row: Broadcast.Station, airing: Broadcast.Airing, now: Int, match: Broadcast.Recording?) -> some View {
-        let current = airing.start <= now && airing.end > now
-        return Button {
-            selection = BroadcastSelection(channel: row, airing: airing)
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text((current ? "LIVE  " : "") + time(airing.start, day: !current && !filter.search.isEmpty) + " – " + time(airing.end, day: false))
-                    .font(.caption.bold()).foregroundStyle(current ? GuideInk.accent : GuideInk.quiet)
-                if let match { badge(match) }
-                Text(airing.title).font(.body.weight(.medium)).lineLimit(2)
-                if !airing.context.isEmpty { Text(airing.context).font(.caption).lineLimit(2).foregroundStyle(GuideInk.quiet) }
-                if current {
-                    ProgressView(value: Double(now - airing.start) / Double(max(1, airing.end - airing.start)))
-                        .tint(GuideInk.progress)
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .frame(width: 215, alignment: .leading)
-            .padding(10)
-            .background(GuideInk.accent.opacity(current ? 0.14 : 0.045), in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain)
-    }
-
-    private func badge(_ match: Broadcast.Recording) -> some View {
-        let conflict = match.status == "conflict"
-        return Label(match.guideStatus, systemImage: conflict ? "exclamationmark.triangle" : "record.circle")
-            .font(.caption.bold()).foregroundStyle(conflict ? Color.orange : GuideInk.accent)
     }
 
     private func watch(_ station: Broadcast.Station) {
@@ -465,40 +581,121 @@ struct BroadcastBrowser: View {
     @ViewBuilder private func programme(_ selected: BroadcastSelection) -> some View {
         let station = selected.channel
         let source = guide?.sources.first { $0.id == station.source }
-        Text(station.label).font(.headline).foregroundStyle(GuideInk.accent)
         if let airing = selected.airing {
-            Text(airing.title).font(.largeTitle.bold())
-            Text("\(time(airing.start)) – \(time(airing.end, day: false))").font(.headline)
-            if !airing.context.isEmpty { Text(airing.context) }
-            if !airing.categories.isEmpty { Text(airing.categories.joined(separator: " · ")).foregroundStyle(GuideInk.quiet) }
-            if let description = airing.description { Text(description) }
-        } else if let group = station.group { Text(group) }
-        Button { watch(station) } label: { Label("Watch live", systemImage: "play.fill") }
-            .buttonStyle(.borderedProminent)
-        if service.session.fullAccess && source?.can_record == true {
-            VStack(alignment: .leading, spacing: 8) {
-                if let airing = selected.airing {
-                    if let recorder, let match = recorder.byAiring[airing.id] {
-                        badge(match)
-                        if let problem = match.problem { warning(problem) }
-                        if match.active {
-                            Button("Watch from beginning") { playing = .init(recording: match.id, title: match.label) }
-                        }
-                        recordingActions(match, schedule: recorder)
-                    } else if airing.end > (guide?.now ?? 0) {
-                        Button("Record programme") { plan(station, "programme", airing) }
-                    }
-                    if airing.genre != "film" {
-                        Button("Record series") { plan(station, "series", airing) }
+            programmeDetail(airing, station: station, source: source)
+        } else {
+            HStack(alignment: .center, spacing: 14) {
+                if !typeSize.isAccessibilitySize { ChannelMark(title: station.name).frame(width: 90) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(station.label).font(.title2.bold())
+                    if let source {
+                        Text(source.name + " · " + source.usage(loading: guide?.initializing == true))
+                            .font(.callout).foregroundStyle(GuideInk.quiet)
                     }
                 }
-                Button("Record now") { plan(station, "now") }
-                Button("Set a timer") { plan(station, "timer") }
             }
-            .buttonStyle(.bordered)
-            .disabled(writing)
-        } else if service.session.fullAccess { Text("Viewing only").foregroundStyle(GuideInk.quiet) }
-        if service.session.fullAccess {
+            stationActions(station, source: source)
+            let planned = recorder?.byAiring ?? [:]
+            if station.programmes.isEmpty {
+                Text("No listings for this time. You can still watch this channel.").foregroundStyle(GuideInk.quiet)
+            } else {
+                Text("Channel schedule").font(.headline)
+                ForEach(station.programmes) { airing in
+                    Button {
+                        clearFeedback()
+                        previousStation = station
+                        selection = BroadcastSelection(channel: station, airing: airing)
+                    } label: {
+                        BroadcastListing(airing: airing, now: guide?.now ?? 0, match: planned[airing.id])
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func programmeDetail(_ airing: Broadcast.Airing, station: Broadcast.Station, source: Broadcast.Source?) -> some View {
+        let now = guide?.now ?? 0
+        let current = airing.start <= now && now < airing.end
+        let canRecord = source?.can_record == true && canEdit
+        let match = recorder?.byAiring[airing.id]
+        let booked = recorder?.rules.contains(where: { $0.id == match?.rule && $0.schedule.kind == "series" }) == true
+        let live = airing.end_inferred == true ? "On now" : "On now · \((airing.end - now + 59) / 60) min left"
+        let moment = current ? live : (airing.end <= now ? "Ended" : "Upcoming")
+        BroadcastHeading(airing: airing, station: station.label, moment: moment, wide: grid)
+        if airing.end_inferred == true {
+            Text("The guide has no end time. Ferrex uses the next listing as an estimate. Use a timer to choose a different end.")
+                .font(.callout).foregroundStyle(GuideInk.quiet)
+        }
+        if let problem = match?.problem { warning(problem) }
+        VStack(alignment: .leading, spacing: 10) {
+            if let match, match.active {
+                Button { playing = .init(recording: match.id, title: match.label) } label: {
+                    Label("Watch from beginning", systemImage: "play.fill")
+                }.buttonStyle(.ferrexFilled).tint(.ferrex(.playAction))
+            }
+            if current {
+                Button { watch(station) } label: { Label("Watch live", systemImage: "play.fill") }
+                    .buttonStyle(.ferrexFilled).tint(.ferrex(.playAction))
+            }
+            if let match {
+                Button { inspect(match.id) } label: {
+                    if match.status == "conflict" { Label("Resolve conflict", systemImage: "exclamationmark.triangle") }
+                    else { Label("\(match.guideStatus) · Options", systemImage: "record.circle") }
+                }
+                if match.status == "recording" && canRecord { stopButton(match) }
+            } else if airing.end <= now {
+                Button("Find another showing") { showings(airing.title) }.buttonStyle(.ferrexFilled)
+            } else if canRecord {
+                if current { Button("Record programme") { plan(station, "programme", airing) } }
+                else {
+                    Button("Record programme") { plan(station, "programme", airing) }
+                        .buttonStyle(.ferrexFilled)
+                }
+            }
+            if canRecord && airing.genre != "film" && !booked {
+                Button("Record series") { plan(station, "series", airing) }
+            }
+            Button("Channel schedule") {
+                clearFeedback()
+                previousStation = nil
+                selection = BroadcastSelection(channel: station)
+            }
+        }
+        .buttonStyle(.bordered).controlSize(.large).disabled(writing)
+        if let description = airing.description { Text(description) }
+        if !airing.categories.isEmpty {
+            Text(airing.categories.joined(separator: " · ")).font(.callout).foregroundStyle(GuideInk.quiet)
+        }
+    }
+
+    @ViewBuilder private func stationActions(_ station: Broadcast.Station, source: Broadcast.Source?) -> some View {
+        let current = station.current(guide?.now ?? 0)?.id
+        let capture = recorder?.recordingOn(station.id, current: current)
+        let same = capture.map { current == nil || $0.programme.id == current } ?? false
+        if let capture {
+            Text("Recording now · " + capture.programme.airTime.label)
+                .font(.headline).foregroundStyle(GuideInk.accent)
+        }
+        Button { watch(station) } label: { Label("Watch live", systemImage: "play.fill") }
+            .buttonStyle(.ferrexFilled).tint(.ferrex(.playAction)).controlSize(.large)
+        if let capture {
+            Button { play(capture) } label: { Label("Watch from beginning", systemImage: "play.fill") }
+                .buttonStyle(.bordered).controlSize(.large)
+            if canEdit { Button("Recording options") { inspect(capture.id) }.disabled(writing) }
+        }
+        if let source, let limit = source.streams, limit > 0, source.in_use >= limit {
+            Text(capture != nil ? "Watch from the start without using another tuner or provider connection." :
+                "All streams are in use. If this channel won’t open, close a stream or try again later.")
+                .font(.callout).foregroundStyle(GuideInk.quiet)
+        }
+        if canEdit && source?.can_record == true {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+            layout {
+                if !same { Button("Record now") { plan(station, "now") } }
+                Button("Set a timer") { plan(station, "timer") }
+            }.buttonStyle(.bordered).controlSize(.large).disabled(writing)
+        } else if canEdit { Text("Viewing only").foregroundStyle(GuideInk.quiet) }
+        if canEdit {
             Divider()
             VStack(alignment: .leading, spacing: 12) {
                 Button(station.favourite ? "Remove from favourites" : "Add to favourites") {
@@ -530,12 +727,25 @@ struct BroadcastBrowser: View {
         submit(.init(op: "preference", channel: station.id, preference: pref))
     }
 
-    private func plan(_ station: Broadcast.Station, _ kind: String, _ airing: Broadcast.Airing? = nil) {
-        let current = station.programmes.first { $0.start <= (guide?.now ?? 0) && $0.end > (guide?.now ?? 0) }
+    private func plan(_ station: Broadcast.Station, _ kind: String, _ airing: Broadcast.Airing? = nil, at: Int? = nil) {
+        let current = station.current(guide?.now ?? 0)
         let selected = kind == "now" ? current : airing
-        draft = .init(channel: station.id, source: station.source, title: selected?.title ?? station.name,
+        clearFeedback()
+        var value = Broadcast.Draft(channel: station.id, source: station.source, title: selected?.title ?? station.name,
                       episodic: kind == "series" || selected?.episodic == true,
                       schedule: .init(kind: kind, programme: airing?.id, new_only: kind == "series" ? false : nil))
+        if kind == "timer", let guide {
+            let start = max(at ?? filter.start ?? 0, guide.now)
+            let minute = (start + 59) / 60 * 60
+            value.start = Date(timeIntervalSince1970: Double(minute))
+            if at != nil { value.minutes = station.gapMinutes(from: minute) }
+        }
+        value.stationName = station.name
+        value.listing = selected.map { .init(start: $0.start, end: $0.end, end_inferred: $0.end_inferred) }
+        if kind != "timer", guide?.checks_airing == true {
+            value.expectedAiring = selected?.airTime
+        }
+        draft = value
     }
 
 
@@ -555,14 +765,16 @@ struct BroadcastBrowser: View {
         let selected = schedule.recordings.filter(group.includes)
         let kinds = group == .saved ? Set(selected.map { $0.programme.genre }).sorted() : []
         let kind = kinds.count > 1 && kinds.contains(category) ? category : ""
-        let rows = selected.filter { kind.isEmpty || $0.programme.genre == kind }
         let pickers = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
         pickers {
             Picker("Show", selection: $group) {
-                ForEach(RecordingGroup.allCases, id: \.self) { Text($0.rawValue) }
+                ForEach(RecordingGroup.allCases, id: \.self) { option in
+                    let count = option == .saved ? schedule.cards().count : schedule.recordings.filter(option.includes).count
+                    Text("\(option.rawValue) · \(count)").tag(option)
+                }
             }
-            .onChange(of: group) { _, _ in category = "" }
+            .onChange(of: group) { _, _ in clearFeedback(); category = "" }
             if kinds.count > 1 {
                 Picker("Type", selection: Binding(get: { kind }, set: { category = $0 })) {
                     Text("All programmes").tag("")
@@ -573,63 +785,157 @@ struct BroadcastBrowser: View {
             }
         }
         .pickerStyle(.menu)
-        if rows.isEmpty { Text("No recordings here").foregroundStyle(GuideInk.quiet) }
-        ForEach(rows) { item in
-            VStack(alignment: .leading, spacing: 8) {
-                Text(item.label).font(.headline)
-                if !item.programme.context.isEmpty { Text(item.programme.context).font(.callout) }
-                Text("\(item.station) · \(time(item.start)) – \(time(item.end, day: false))")
-                    .font(.caption).foregroundStyle(GuideInk.quiet)
-                Text([item.status.capitalized, item.shared == true ? "Shared" : (item.permanent ? "In library" : (item.protected ? "Protected" : nil)),
-                      item.bytes > 0 ? bytes(item.bytes) : nil].compactMap { $0 }.joined(separator: " · "))
-                    .font(.callout.bold()).foregroundStyle(GuideInk.accent)
-                if let problem = item.problem { warning(problem) }
-                if item.status == "conflict" { conflicts(item, schedule: schedule) }
-                if item.shared != true, ["conflict", "failed", "partial"].contains(item.status), guide?.sources.isEmpty == false {
-                    Button {
-                        let week = filter.showings(of: item.programme.title)
-                        search = week.search
-                        notice = nil
-                        filter = week
-                        tab = .guide
-                    } label: {
-                        Label("Search guide for this title", systemImage: "magnifyingglass")
-                    }
-                    .disabled(writing)
-                    Text("Check the episode before booking. To record another copy, choose Allow repeats.")
-                        .font(.caption).foregroundStyle(GuideInk.quiet)
-                }
-                if let until = item.recover_until { Text("Recover until \(time(until))").font(.caption) }
-                if let publication = item.media {
-                    Button { open(item, publication) } label: { Label("Open to play or resume", systemImage: "play.circle") }
-                } else if item.active {
-                    Button("Watch from beginning") { playing = .init(recording: item.id, title: item.label) }
-                }
-                if item.shared == true {
-                    Text("Shared recording. Only the person who scheduled it can make changes.")
-                        .font(.caption).foregroundStyle(GuideInk.quiet)
-                } else if service.session.fullAccess {
-                    recordingActions(item, schedule: schedule).disabled(writing)
+        let issues = schedule.recordings.filter(RecordingGroup.issues.includes)
+        if group == .saved && !issues.isEmpty {
+            Button { group = .issues } label: {
+                Label("Needs attention · \(issues.count)", systemImage: "exclamationmark.triangle")
+            }
+            .tint(.orange).buttonStyle(.bordered)
+        }
+        if group != .saved || schedule.storage.problem != nil { disk(schedule.storage) }
+        if selected.isEmpty { emptyLibrary }
+        else if group == .saved {
+            let cards = schedule.cards(genre: kind)
+            let columns = [GridItem(typeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 286),
+                                    spacing: 16, alignment: .top)]
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                ForEach(cards) { entry in
+                    BroadcastWatchTile(card: entry, play: { play(entry.lead) }, details: { inspect(entry.id) })
+                        .id(entry.id)
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 14))
+        } else {
+            ForEach(selected) { item in
+                BroadcastActivity(job: item) { inspect(item.id) }.id(item.id)
+            }
+        }
+        if group == .saved && schedule.storage.problem == nil { disk(schedule.storage) }
+    }
+
+    @ViewBuilder private var emptyLibrary: some View {
+        switch group {
+        case .trash: Text("Trash is empty.")
+        case .issues: Text("No recording needs attention.")
+        default:
+            Text(group == .upcoming ? "Nothing scheduled yet." : "Your recordings will appear here as soon as they start.")
+            if guide?.channels.isEmpty == false {
+                Button("Browse Live TV") { tab = .guide }.buttonStyle(.bordered)
+            }
         }
     }
 
-    @ViewBuilder private func conflicts(_ row: Broadcast.Recording, schedule: Broadcast.Recorder) -> some View {
-        if let rule = schedule.rules.first(where: { $0.id == row.rule }) {
-            Text("Priority \(rule.options.priority) · Times include padding").font(.caption)
+    @ViewBuilder private func recordingDetail(_ item: Broadcast.Recording, schedule: Broadcast.Recorder) -> some View {
+        let marks = schedule.editions(of: item.id)
+        let mark = marks.first { $0.id == item.id }
+        let status = [item.guideStatus, item.bytes > 0 ? bytes(item.bytes) : nil,
+                      item.duration_ms > 0 ? GuideInk.time(UInt64(item.duration_ms)) : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+        BroadcastHeading(airing: item.programme, station: item.station, moment: status, wide: grid)
+        if let problem = item.problem { warning(problem) }
+        if item.playable {
+            if let mark, mark.resume && item.duration_ms > 0 {
+                ProgressView(value: Double(min(item.duration_ms, mark.position_ms)), total: Double(item.duration_ms))
+                    .tint(GuideInk.progress)
+            }
+            Button { play(item) } label: { Label(item.playLabel(mark: mark), systemImage: "play.fill") }
+                .buttonStyle(.ferrexFilled).tint(.ferrex(.playAction)).controlSize(.large)
+            if item.media != nil, mark?.resume == true {
+                Button("Play from beginning") { play(item, replay: true) }
+            }
         }
-        ForEach(row.overlaps ?? [], id: \.self) { id in
+        if let media = item.media, item.playable {
+            Button("Open library details") { open(item, media) }
+        }
+        if item.status == "conflict" { conflicts(item, schedule: schedule) }
+        if let until = item.recover_until { Text("Recover until \(time(until))").font(.callout) }
+        if item.shared == true {
+            Text("Shared recording. Only the person who scheduled it can make changes.")
+                .font(.callout).foregroundStyle(GuideInk.quiet)
+        } else if item.permanent {
+            Label("Permanently in your library", systemImage: "checkmark.circle").foregroundStyle(GuideInk.accent)
+        } else if canEdit {
+            recordingActions(item, schedule: schedule).disabled(writing).buttonStyle(.bordered)
+        }
+        if item.shared != true, ["conflict", "failed", "partial"].contains(item.status), guide?.sources.isEmpty == false {
+            Button { showings(item.programme.title) } label: {
+                Label("Search guide for this title", systemImage: "magnifyingglass")
+            }.disabled(writing)
+            Text("To book a second airing, turn on Allow repeats under More options.")
+                .font(.caption).foregroundStyle(GuideInk.quiet)
+        }
+        if let description = item.programme.description { Text(description) }
+        if marks.count > 1 {
+            Text("Other episodes").font(.title3.bold())
+            let siblings = Dictionary(schedule.recordings.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            ForEach(marks) { sibling in
+                if let row = siblings[sibling.id], row.id != item.id {
+                    Button { inspect(row.id) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(row.programme.context.isEmpty ? row.label : row.programme.context).font(.headline)
+                            Text(sibling.watched ? "Watched" : (sibling.resume ? row.playLabel(mark: sibling) : time(row.start)))
+                                .foregroundStyle(GuideInk.quiet)
+                        }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                }
+            }
+        }
+    }
+
+    private func booking(_ row: Broadcast.Recording) -> String {
+        let context = row.programme.context
+        let place = context.isEmpty ? row.label : row.label + " · " + context
+        return "\(place) · \(row.station) · \(row.bookingTime)"
+    }
+
+    private func otherAiring(_ row: Broadcast.Recording, status: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(status).font(.caption.bold()).foregroundStyle(GuideInk.quiet)
+            Text(row.programme.airTime.label).font(.callout.bold())
+            Text("\(row.station) · \(row.bookingTime)").font(.subheadline).foregroundStyle(GuideInk.quiet)
+        }.accessibilityElement(children: .combine)
+    }
+
+    private func choiceCard(_ choice: Broadcast.AiringChoice, row: Broadcast.Recording,
+                            other: Broadcast.Recording, schedule: Broadcast.Recorder) -> some View {
+        let skip = booking(other)
+        return VStack(alignment: .leading, spacing: 10) {
+            otherAiring(other, status: "Would skip")
+            Button(airingChoiceLabel(keep: row.label, skip: other.label)) {
+                confirm = .init(title: "Record \(booking(row))?",
+                                explanation: "Skip only this airing of " + skip + ". Both recording rules stay the same.",
+                                action: "Record instead", destructive: false, command: choice.command)
+            }.buttonStyle(.ferrexFilled)
+                .accessibilityLabel("Record \(booking(row)) instead of \(skip)")
+            if let rule = schedule.rules.first(where: { $0.id == other.rule }) {
+                Button("Edit other rule · Priority \(rule.options.priority)") { revise(rule, schedule) }
+            }
+        }.disabled(writing).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    @ViewBuilder private func conflicts(_ row: Broadcast.Recording, schedule: Broadcast.Recorder) -> some View {
+        let offers = canEdit ? schedule.alternatives(row) : []
+        if let rule = schedule.rules.first(where: { $0.id == row.rule }) {
+            let slot = row.padded ? row.bookingTime : "No padding"
+            Text("Priority \(rule.options.priority) · \(slot)")
+                .font(.caption)
+            ForEach(offers) { choice in
+                if let other = schedule.recordings.first(where: { $0.id == choice.skip.id }) {
+                    choiceCard(choice, row: row, other: other, schedule: schedule)
+                }
+            }
+            if canEdit {
+                let edit = Button("Change priority or padding") { revise(rule, schedule) }.disabled(writing)
+                if offers.isEmpty { edit.buttonStyle(.ferrexFilled) }
+                else { edit.buttonStyle(.bordered) }
+            }
+        }
+        let remaining = (row.overlaps ?? []).filter { id in !offers.contains { $0.skip.id == id } }
+        ForEach(remaining, id: \.self) { id in
             if let other = schedule.recordings.first(where: { $0.id == id && ($0.status == "upcoming" || $0.status == "recording") }) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(other.status == "recording" ? "Recording now" : "Also scheduled")
-                        .font(.caption.bold()).foregroundStyle(GuideInk.quiet)
-                    Text(other.label).font(.callout.bold())
-                    Text("\(other.station) · \(time(other.start)) – \(time(other.end, day: false))").font(.caption)
-                    if service.session.fullAccess, other.pending,
+                    otherAiring(other, status: other.status == "recording" ? "Recording now" : "Also scheduled")
+                    if canEdit, other.pending,
                        let rule = schedule.rules.first(where: { $0.id == other.rule }) {
                         Button("Edit overlapping rule · Priority \(rule.options.priority)") { revise(rule, schedule) }
                             .disabled(writing)
@@ -639,14 +945,49 @@ struct BroadcastBrowser: View {
         }
     }
 
-    private func open(_ row: Broadcast.Recording, _ publication: Broadcast.Publication) {
+    private func play(_ job: Broadcast.Recording, replay: Bool = false) {
+        if job.active {
+            playing = .init(recording: job.id, title: job.label)
+        } else if let media = job.media, job.playable {
+            open(job, media, play: true, replay: replay)
+        }
+    }
+
+    private func open(_ row: Broadcast.Recording, _ publication: Broadcast.Publication, play: Bool = false, replay: Bool = false) {
+        guard opening == nil else { return }
         let caller = navigator.caller
+        let id = row.id
+        opening = id
+        issue = nil
+        let current: @MainActor () -> Bool = {
+            navigator.caller == caller && opening == id && service.features.session == service.session &&
+            recorder?.recordings.contains { $0.id == id && $0.playable && $0.media?.file == publication.file } == true
+        }
         Task {
+            defer { if opening == id { opening = nil } }
             do {
                 let route = try await service.route(publication)
-                guard navigator.caller == caller else { return }
-                navigator.openDetail(route, title: row.label, caller: caller, leaving: nil)
-            } catch { issue = "Couldn’t open this edition. Refresh the library and try again." }
+                guard current() else { return }
+                if play, let player = store?.catalogPlayer {
+                    let accepted = await player.playCatalogTitle(route, file: publication.file, caller: caller,
+                                                                replay: replay, current: current)
+                    if !accepted && current() {
+                        issue = "Couldn’t start this edition. Close any other player or open its library details."
+                    }
+                } else {
+                    navigator.openDetail(route, title: row.label, caller: caller, leaving: nil)
+                }
+            } catch {
+                if current() { issue = "Couldn’t open this edition. Refresh the library and try again." }
+            }
+        }
+    }
+
+    private func stopButton(_ row: Broadcast.Recording) -> some View {
+        Button(row.pending ? "Cancel recording" : "Stop recording", role: .destructive) {
+            confirm = .init(title: row.label, explanation: row.pending ? "Skip just this airing." : "Keep the part already recorded.",
+                            action: row.pending ? "Cancel recording" : "Stop now", destructive: true,
+                            command: .init(op: "cancel", recording: row.id))
         }
     }
 
@@ -654,16 +995,10 @@ struct BroadcastBrowser: View {
         if row.status == "deleted" {
             if row.recover_until != nil { Button("Restore") { submit(.init(op: "restore", recording: row.id)) } }
         } else if !row.permanent {
-            if row.pending, let rule = schedule.rules.first(where: { $0.id == row.rule }) {
+            if row.status == "upcoming", let rule = schedule.rules.first(where: { $0.id == row.rule }) {
                 Button("Change priority or padding") { revise(rule, schedule) }
             }
-            if row.pending || row.status == "recording" {
-                Button(row.pending ? "Cancel recording" : "Stop recording", role: .destructive) {
-                    confirm = .init(title: row.label, explanation: row.pending ? "Skip just this airing." : "Keep the part already recorded.",
-                                    action: row.pending ? "Cancel recording" : "Stop now", destructive: true,
-                                    command: .init(op: "cancel", recording: row.id))
-                }
-            }
+            if row.pending || row.status == "recording" { stopButton(row) }
             if ["failed", "conflict", "cancelled"].contains(row.status), row.end > schedule.now || row.bytes > 0 {
                 Button("Retry") { submit(.init(op: "retry", recording: row.id)) }
             }
@@ -676,6 +1011,8 @@ struct BroadcastBrowser: View {
                     : "Keep this recording in Recordings and skip automatic cleanup.")
             }
             if row.media != nil {
+                Text("Protect keeps this edition in Recordings and skips automatic cleanup. Add to Library keeps it permanently with its watch history.")
+                    .font(.callout).foregroundStyle(GuideInk.quiet)
                 let targets = schedule.destinations.filter {
                     $0.sources.contains(row.source) && $0.series == (row.media?.series != nil)
                 }
@@ -723,7 +1060,7 @@ struct BroadcastBrowser: View {
                     Text(BroadcastEditor.dayNames(days).joined(separator: ", "))
                 }
                 if let problem = rule.problem { warning(problem) }
-                if service.session.fullAccess {
+                if canEdit {
                     Button("Edit options") { revise(rule, schedule) }
                     Button("Cancel rule", role: .destructive) {
                         confirm = .init(title: "Cancel \(rule.title)?", explanation: "Skip future recordings from this rule. Keep existing recordings.",
@@ -740,52 +1077,90 @@ struct BroadcastBrowser: View {
 
 private struct BroadcastClock: View {
     let guide: Broadcast.Guide
+    let anchor: Int
+    let fixed: Bool
     let move: (Int) -> Void
     let reset: () -> Void
+    @State private var editing = false
+    @State private var selected = Date()
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var time: Date { Date(timeIntervalSince1970: Double(fixed ? anchor : guide.now)) }
+    private var clock: Date { Date(timeIntervalSince1970: Double(guide.now)) }
+
+    private var label: String {
+        let date = Calendar.current.isDate(time, inSameDayAs: clock) ? "Today"
+            : time.formatted(.dateTime.weekday().month().day())
+        return date + " · " + time.formatted(date: .omitted, time: .shortened)
+    }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) { earlier; now; calendar; later }
-                .fixedSize(horizontal: true, vertical: false)
-            VStack(spacing: 4) {
-                calendar
-                HStack { earlier; Spacer(); now; Spacer(); later }
+        HStack(spacing: 0) {
+            earlier
+            Spacer(minLength: 0)
+            Button {
+                selected = time
+                editing = true
+            } label: {
+                HStack(spacing: 6) {
+                    if size <= .large { Image(systemName: "calendar") }
+                    Text(label).font(.callout.weight(.semibold))
+                }.frame(minHeight: 44)
             }
-        }.font(.callout)
+            .accessibilityHint("Choose date and time")
+            if fixed {
+                Spacer(minLength: 4)
+                Button(action: reset) {
+                    if size.isAccessibilitySize { Image(systemName: "dot.radiowaves.left.and.right").frame(width: 44, height: 44) }
+                    else { Text("Now").frame(minWidth: 44, minHeight: 44) }
+                }.accessibilityLabel("Return to now")
+            }
+            Spacer(minLength: 0)
+            later
+        }
+        .sheet(isPresented: $editing) { picker }
+    }
+
+    private var picker: some View {
+        // Use the clock that supplied the listings, even if the phone's clock is off.
+        let range = clock.addingTimeInterval(-23 * 3600)...clock.addingTimeInterval(20 * 86400)
+        return NavigationStack {
+            Form {
+                DatePicker("Day", selection: $selected, in: range, displayedComponents: .date)
+                DatePicker("Time", selection: $selected, in: range, displayedComponents: .hourAndMinute)
+                Button("Return to now") {
+                    editing = false
+                    reset()
+                }
+            }
+            .navigationTitle("Guide time")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { editing = false } label: { Image(systemName: "xmark") }.accessibilityLabel("Cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Go") {
+                        editing = false
+                        move(Int(selected.timeIntervalSince1970))
+                    }
+                }
+            }
+        }
+        .tint(GuideInk.accent)
+        .presentationDetents([.medium, .large])
     }
 
     private var earlier: some View {
-        Button { move(guide.start - 6 * 3600) } label: {
+        Button { move(anchor - Broadcast.Filter.window) } label: {
             Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44)
         }
-        .disabled(guide.start <= guide.now - 18 * 3600).accessibilityLabel("Earlier")
+        .disabled(anchor - Broadcast.Filter.window < guide.now - 86300).accessibilityLabel("Earlier")
     }
     private var later: some View {
-        Button { move(guide.end) } label: {
+        Button { move(anchor + Broadcast.Filter.window) } label: {
             Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44)
         }
-        .disabled(guide.end >= guide.now + 20 * 86400).accessibilityLabel("Later")
-    }
-    private var now: some View {
-        Button(action: reset) { Text("Now").frame(minWidth: 44, minHeight: 44) }
-    }
-    private var calendar: some View {
-        // Use the clock that supplied the listings, even if the phone's clock is off.
-        let base = Date(timeIntervalSince1970: Double(guide.now))
-        let range = base.addingTimeInterval(-23 * 3600)...base.addingTimeInterval(20 * 86400)
-        let selection = Binding(
-            get: { Date(timeIntervalSince1970: Double(guide.start)) },
-            set: { move(Int($0.timeIntervalSince1970)) }
-        )
-        return ViewThatFits(in: .horizontal) {
-            DatePicker("Guide time", selection: selection, in: range)
-                .labelsHidden().accessibilityLabel("Guide time").fixedSize()
-            VStack(spacing: 6) {
-                DatePicker("Day", selection: selection, in: range, displayedComponents: .date)
-                    .labelsHidden().accessibilityLabel("Guide date")
-                DatePicker("Time", selection: selection, in: range, displayedComponents: .hourAndMinute)
-                    .labelsHidden().accessibilityLabel("Guide time")
-            }
-        }
+        .disabled(anchor + 2 * Broadcast.Filter.window > guide.now + 21 * 86400).accessibilityLabel("Later")
     }
 }

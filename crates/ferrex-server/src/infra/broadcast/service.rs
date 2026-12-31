@@ -354,6 +354,8 @@ impl Service {
             total,
             initializing,
             recordings_available,
+            read_only: false,
+            checks_airing: true,
             channels,
             sources,
         })
@@ -371,10 +373,14 @@ impl Service {
         if !self.config.sources.iter().any(|s| permitted(s, corpus)) {
             return Ok(Recorder {
                 now,
+                read_only: false,
                 storage: Storage::default(),
                 rules: vec![],
                 recordings: vec![],
                 destinations: vec![],
+                choices: vec![],
+                shelf: vec![],
+                saved_rule: None,
             });
         }
         let mut destinations = catalogue::destinations(&self.pool, actor)
@@ -446,6 +452,16 @@ impl Service {
                 })
             })
             .collect::<Vec<_>>();
+        let mut choices = Vec::new();
+        for row in &recordings {
+            if row.status == Status::Conflict
+                && self.source(row.source).is_some_and(|s| s.can_record(actor))
+            {
+                choices.extend(row.overlaps.iter().filter_map(|other| {
+                    ledger.choice(actor, row.id, *other, now)
+                }));
+            }
+        }
         drop(state);
         self.warn_about_connections(&mut recordings, now).await;
         warn_about_space(
@@ -462,12 +478,21 @@ impl Service {
             Status::Completed => (4, -r.start),
             Status::Cancelled | Status::Deleted => (5, -r.start),
         });
+        // Read after releasing the scheduler. No playback information enters
+        // durable jobs or another household member's response.
+        let shelf = super::shelf::build(&self.pool, corpus, &recordings)
+            .await
+            .map_err(storage_error)?;
         Ok(Recorder {
             now,
+            read_only: false,
             storage,
+            shelf,
+            saved_rule: None,
             rules,
             recordings,
             destinations,
+            choices,
         })
     }
 
@@ -513,13 +538,15 @@ impl Service {
         command: Command,
         now: i64,
         may_update: bool,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<Uuid>> {
         let actor = corpus.account_id();
+        let mut saved_rule = None;
         let limits = self.availability().await;
         let mut state = self.schedule.lock().await;
         let mut next = state.ledger.clone();
         let lineups = self.lineups.read().clone();
         let mut change = None;
+        let mut selection = None;
         let mut destination = None;
         let visible =
             |id| self.source(id).is_some_and(|s| permitted(s, corpus));
@@ -539,17 +566,19 @@ impl Service {
                 request,
                 channel,
                 schedule,
+                expected_airing,
                 options,
             } => {
                 // Recognize an acknowledged schedule even if the guide has
                 // rolled forward since a client lost the original response.
                 let key = Saved::key(actor, request);
+                saved_rule = Some(key);
                 if let Some(saved) = next
                     .previous(key, channel, &schedule, options)
                     .map_err(AppError::conflict)?
                 {
                     return if may_record(saved.source) {
-                        Ok(())
+                        Ok(Some(key))
                     } else {
                         Err(unavailable())
                     };
@@ -560,6 +589,29 @@ impl Service {
                     return Err(AppError::forbidden(
                         "Recording is disabled for this source",
                     ));
+                }
+                // Check after idempotency. A retry can arrive after the airing ended.
+                // Comparing the title also covers a guide correction in the same slot.
+                if let Some(expected) = expected_airing {
+                    let listing = match &schedule {
+                        Schedule::Now { .. } => c.station.at(now),
+                        Schedule::Programme { programme }
+                        | Schedule::Series { programme, .. } => c
+                            .station
+                            .programmes
+                            .iter()
+                            .find(|p| p.id == *programme),
+                        Schedule::Timer { .. } => {
+                            return Err(AppError::bad_request(
+                                "A manual timer has no guide listing to confirm",
+                            ));
+                        }
+                    };
+                    if listing.map(AirTime::from) != Some(expected) {
+                        return Err(AppError::conflict(
+                            "The listing changed. Refresh and check the programme before recording.",
+                        ));
+                    }
                 }
                 let saved =
                     Saved::new(actor, request, c, schedule, options, now)
@@ -591,8 +643,31 @@ impl Service {
                 {
                     return Err(unavailable());
                 }
+                saved_rule = Some(rule);
                 next.revise(actor, rule, options, new_only)
                     .map_err(AppError::bad_request)?;
+            }
+            Command::RecordInstead { choice } => {
+                let job = next
+                    .jobs
+                    .get(&choice.record.id)
+                    .filter(|j| j.owner == actor && may_record(j.source))
+                    .ok_or_else(unavailable)?;
+                if !self
+                    .may_tune(
+                        self.source(job.source).ok_or_else(unavailable)?,
+                        actor,
+                    )
+                    .await
+                {
+                    return Err(unavailable());
+                }
+                if limits.incomplete {
+                    return Err(AppError::conflict(
+                        "Could not verify tuner access. Nothing was skipped. Try again.",
+                    ));
+                }
+                selection = Some(choice);
             }
             Command::CancelRule { rule } => {
                 if !next
@@ -704,6 +779,12 @@ impl Service {
             }
         }
         self.plan(&mut next, &lineups, &limits, now);
+        if let Some(choice) = selection {
+            next.record_instead(actor, choice, now, |trial| {
+                self.plan(trial, &lineups, &limits, now)
+            })
+            .map_err(AppError::conflict)?;
+        }
         catalogue::commit(&self.pool, &self.engine.disk, &mut state, next, change)
             .await
             .map_err(|e| {
@@ -718,7 +799,7 @@ impl Service {
             })?;
         self.screens.follow(&state.ledger);
         self.wake.notify_one();
-        Ok(())
+        Ok(saved_rule)
     }
 
     /// Check current access once per source and recording owner. Otherwise a
@@ -767,11 +848,15 @@ impl Service {
                 }
             }
         };
-        let (streams, _) = tokio::join!(
+        let (streams, permissions) = tokio::join!(
             self.provider_limits(),
             tokio::time::timeout(std::time::Duration::from_millis(500), check),
         );
-        Availability { streams, denied }
+        Availability {
+            streams,
+            denied,
+            incomplete: permissions.is_err(),
+        }
     }
 
     /// Check the effective account limits in bulk, outside the schedule lock.
@@ -902,6 +987,7 @@ mod tests {
             end: now,
             status: Status::Completed,
             programme: Programme {
+                end_inferred: false,
                 id: Uuid::new_v4(),
                 start: now - 3600,
                 end: now,

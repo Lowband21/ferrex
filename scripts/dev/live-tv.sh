@@ -21,5 +21,8 @@ cargo test --locked -p ferrex-server --lib infra::broadcast -- --include-ignored
 cargo test --locked -p ferrex-server --test keep -- --include-ignored broadcast_ every_column_is_kept_or_left_out_on_purpose || result=1
 cargo test --locked -p ferrex-server --test start_over -- a_new_scan_starts_from_nothing || result=1
 cargo test --locked -p ferrex-server --test backup_restore -- starting_from_nothing_ broadcast_ || result=1
-cargo test --locked -p ferrex-server --test broadcast_routes -- --ignored || result=1
+cargo test --locked -p ferrex-server --test device_auth_contract -- pin_login_profiles_lockout_and_revoked_fallback || result=1
+# Each router test starts its own migrated database. Bound simultaneous
+# setup so a large build host cannot exhaust the shared SQLx test pool.
+cargo test --locked -p ferrex-server --test broadcast_routes -- --ignored --test-threads=3 || result=1
 exit "$result"

@@ -44,3 +44,11 @@ internal fun Player.secondsBehindLive(): Long =
         currentLiveOffset != C.TIME_UNSET -> currentLiveOffset.coerceAtLeast(0) / 1000
         else -> 0
     }
+
+internal fun Player.presentationMs(): Long? {
+    val timeline = currentTimeline
+    val index = currentMediaItemIndex
+    if (index < 0 || index >= timeline.windowCount) return null
+    val window = timeline.getWindow(index, androidx.media3.common.Timeline.Window())
+    return window.windowStartTimeMs.takeIf { it != C.TIME_UNSET }?.plus(currentPosition)
+}

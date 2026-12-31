@@ -331,6 +331,14 @@ fn labelled_icon_button(
     hinted(control, label, side, scale)
 }
 
+/// Keep the seek thumb, hit area and rail weight consistent for rolling
+/// time windows as well as the ordinary fixed-duration player.
+pub fn seek_style(
+    scale: f32,
+) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |theme, status| scale_slider(theme::slider_seek(theme, status), scale)
+}
+
 fn scale_slider(mut style: slider::Style, scale: f32) -> slider::Style {
     style.rail.width *= scale;
     if let slider::HandleShape::Rectangle { width, .. } =
@@ -742,9 +750,7 @@ impl PlayerDomainState {
         .step(0.1)
         .height(player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale)
         .on_release(PlayerMessage::SeekRelease)
-        .style(move |theme, status| {
-            scale_slider(theme::slider_seek(theme, status), scale)
-        })
+        .style(seek_style(scale))
         .into()
     }
 

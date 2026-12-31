@@ -235,6 +235,7 @@ fn entry(n: Node<'_, '_>) -> Option<Entry> {
         title,
         start,
         end,
+        end_inferred: end == 0,
         subtitle,
         genre,
         new,
@@ -393,6 +394,9 @@ mod tests {
         assert_eq!(items[0].episode, Some(3));
         assert_eq!(keys[&items[0].id], "EP12");
         assert_eq!(items[0].end - items[0].start, 1800);
+        assert!(items[0].end_inferred);
+        assert!(!items[1].end_inferred);
+        assert!(super::super::wire::AirTime::from(&items[0]).end_inferred);
         assert_eq!(items[0].new, Some(true));
         assert_eq!(items[1].genre, Genre::News);
         assert!(!keys.contains_key(&items[1].id));

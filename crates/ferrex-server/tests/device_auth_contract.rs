@@ -174,6 +174,20 @@ async fn assert_pin_viewer_bootstrap(
     profile.assert_status_ok();
     assert_eq!(profile.json::<Value>()["data"]["id"], json!(user_id));
 
+    // Playback sessions can read the guide and see a viewing-only surface.
+    let guide = server
+        .get("/api/v1/live/guide")
+        .add_header("Authorization", bearer(token))
+        .await;
+    guide.assert_status_ok();
+    assert_eq!(guide.json::<Value>()["data"]["read_only"], true);
+    server
+        .post("/api/v1/live/recordings")
+        .add_header("Authorization", bearer(token))
+        .json(&json!({"op":"restore","recording":Uuid::nil()}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
     let initial: Value = server
         .get(v1::users::CURRENT_PREFERENCES)
         .add_header("Authorization", bearer(token))

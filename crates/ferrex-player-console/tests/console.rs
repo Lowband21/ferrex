@@ -829,6 +829,160 @@ fn press(stage: &mut Stage, desk: &mut Window, name: &str) -> Vec<Effect> {
 }
 
 #[test]
+fn broadcast_source_setup_opens_from_a_search() {
+    use ferrex_console::broadcast::SETUP;
+
+    let mut stage = Stage::new(1440., 900.);
+    let mut desk = desk();
+    act(&mut desk, Do::Search("DVR".into()));
+    let effects = press(&mut stage, &mut desk, "Live TV");
+    assert_eq!((desk.page(), desk.tab), (Page::Libraries, Tab::Broadcast));
+    assert!(desk.search.is_empty());
+    assert!(asked(&effects).contains(&format!("GET {SETUP}")));
+}
+
+#[test]
+fn broadcast_source_setup_reviews_access_and_masks_private_addresses() {
+    use ferrex_console::broadcast::{
+        Action, Field, Form, Kind, Line, Person, SETUP, Setup,
+    };
+    let mut stage = Stage::new(1440., 900.);
+    let mut desk = desk();
+    act(&mut desk, Do::Open(Page::Libraries));
+    let query = act(&mut desk, Do::Tab(Tab::Broadcast))
+        .into_iter()
+        .find_map(|effect| match effect {
+            desk::Effect::Ask(r) if r.path == SETUP => Some(r.ask),
+            _ => None,
+        })
+        .unwrap();
+    let mut storage = Form::new(Kind::Storage, None);
+    storage.values.extend([
+        (Field::Directory, "/recordings".into()),
+        (Field::Quota, "100".into()),
+        (Field::Minutes, "60".into()),
+        (Field::Trash, "48".into()),
+    ]);
+    let viewer = Uuid::from_u128(20);
+    let setup = Setup {
+        revision: "first".into(),
+        configured: true,
+        restart: false,
+        storage,
+        report: "7.5 GiB recorded · 92.5 GiB available".into(),
+        people: vec![
+            Person {
+                id: viewer,
+                name: "Anna".into(),
+            },
+            Person {
+                id: Uuid::from_u128(21),
+                name: "Ben".into(),
+            },
+        ],
+        accounts: vec![],
+        libraries: vec![],
+        sources: vec![],
+    };
+    act(&mut desk, Do::Answered(query, ok(&setup)));
+
+    let inspect = |stage: &mut Stage,
+                   desk: &Window,
+                   name: &str,
+                   width: u32,
+                   height: u32,
+                   scale: f32| {
+        let size = Size::new(width as f32, height as f32);
+        let kit = Kit::new(scale);
+        stage.reset(size);
+        if let Some(folder) = std::env::var_os("FERREX_CONSOLE_PICTURES") {
+            for _ in 0..3 {
+                stage.draw(desk.view(&kit));
+            }
+            image::RgbaImage::from_raw(
+                width,
+                height,
+                stage.draw(desk.view(&kit)),
+            )
+            .unwrap()
+            .save(PathBuf::from(folder).join(format!("{name}.png")))
+            .unwrap();
+        }
+        stage.with(desk.view(&kit), |page, renderer, _| {
+            let mut walk = Walk::new(page, renderer, size);
+            let done = walk.through(&mut HashSet::new());
+            assert!(
+                done.is_some() && walk.wrong.is_empty(),
+                "{name} · {:#?}",
+                walk.wrong
+            );
+        });
+        stage.reset(Size::new(1440., 900.));
+    };
+    inspect(&mut stage, &desk, "native-tv", 1440, 900, USUAL);
+    assert!(asked(&press(&mut stage, &mut desk, "M3U or M3U8")).is_empty());
+    assert_eq!(desk.broadcast.form.as_ref().unwrap().kind, Kind::Playlist);
+    let input =
+        |field, text: &str| Do::Broadcast(Action::Input(field, text.into()));
+    act(&mut desk, input(Field::Name, "Household TV"));
+    act(
+        &mut desk,
+        input(Field::Location, "https://tv.invalid/private/list.m3u"),
+    );
+    act(&mut desk, Do::Reveal("live-Location".into()));
+    assert!(desk.revealed.is_some());
+    let draft = desk.broadcast.form.clone();
+    act(&mut desk, Do::Search("M3U".into()));
+    assert!(desk.revealed.is_none());
+    let effects = press(&mut stage, &mut desk, "Live TV");
+    assert!(!asked(&effects).contains(&format!("GET {SETUP}")));
+    assert!(desk.question.is_none() && desk.search.is_empty());
+    assert!(desk.broadcast.form == draft && desk.revealed.is_none());
+    act(&mut desk, Do::Reveal("live-Location".into()));
+    assert!(desk.revealed.is_some());
+    assert!(
+        asked(&press(&mut stage, &mut desk, "Stream and guide options"))
+            .is_empty()
+    );
+    assert!(desk.revealed.is_none());
+    act(&mut desk, input(Field::Streams, "0"));
+    assert!(desk.broadcast.form.as_ref().unwrap().problem().is_some());
+    act(&mut desk, input(Field::Streams, "2"));
+    act(&mut desk, Do::Broadcast(Action::View(viewer)));
+    inspect(&mut stage, &desk, "native-tv-options", 1000, 700, LARGE);
+    act(&mut desk, Do::Broadcast(Action::Options));
+    inspect(&mut stage, &desk, "native-tv-source", 1440, 900, USUAL);
+    assert!(act(&mut desk, Do::Broadcast(Action::Review(false))).is_empty());
+    let summary = desk
+        .broadcast
+        .lines()
+        .into_iter()
+        .find_map(|line| match line {
+            Line::Note(note) if note.contains("Household TV") => Some(note),
+            _ => None,
+        })
+        .unwrap();
+    assert!(summary.contains("Anna") && !summary.contains("Ben"));
+    assert!(!summary.contains("tv.invalid"));
+    let preview = desk.broadcast.lines();
+    assert!(!format!("{preview:?}").contains("tv.invalid"));
+    assert!(preview.iter().any(|line|matches!(line,Line::Summary(values) if values.contains(&("Stream limit","2".into())))));
+    inspect(&mut stage, &desk, "native-tv-review", 1440, 900, USUAL);
+    inspect(
+        &mut stage,
+        &desk,
+        "native-tv-review-large",
+        1000,
+        700,
+        LARGE,
+    );
+    assert_eq!(
+        asked(&press(&mut stage, &mut desk, "Save settings")),
+        [format!("PUT {SETUP}")]
+    );
+}
+
+#[test]
 fn the_issue_count_opens_the_list_but_only_a_failed_action_interrupts() {
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();

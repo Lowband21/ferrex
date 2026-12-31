@@ -180,7 +180,7 @@ async fn separate_audio_renditions_survive_live_playback_and_publication() {
     pass(
         &engine,
         source,
-        &channels
+        channels
             .channels
             .iter()
             .find(|ch| ch.station.name == "Direct")

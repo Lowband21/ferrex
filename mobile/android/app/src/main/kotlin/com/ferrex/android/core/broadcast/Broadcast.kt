@@ -21,6 +21,8 @@ internal data class BroadcastGuide(
     val channels: List<Station>,
     val initializing: Boolean = false,
     val recordings_available: Boolean = false,
+    val read_only: Boolean = false,
+    val checks_airing: Boolean = false,
 ) {
     val hasRecorder: Boolean
         get() = recordings_available || sources.isNotEmpty()
@@ -44,7 +46,14 @@ internal data class BroadcastSource(
     val streams: Int? = null,
     val in_use: Int,
     val problem: String? = null,
-)
+) {
+    fun usage(loading: Boolean) =
+        when (streams) {
+            null -> "$in_use in use"
+            0 -> if (loading && problem == null) "Loading…" else "Unavailable"
+            else -> "$in_use of $streams streams in use"
+        }
+}
 
 @Serializable
 internal data class Station(
@@ -91,15 +100,10 @@ internal data class Airing(
     val genre: String,
     val new: Boolean? = null,
     val categories: List<String> = emptyList(),
+    val end_inferred: Boolean = false,
 ) {
     val label
-        get() =
-            listOfNotNull(
-                    title,
-                    if (season != null && episode != null) "S" + season + " E" + episode else null,
-                    subtitle?.takeUnless { it == title },
-                )
-                .joinToString(" · ")
+        get() = airTime().label
 
     val series
         get() = episode != null || genre == "series"
@@ -112,7 +116,54 @@ internal data class BroadcastSchedule(
     val rules: List<Rule>,
     val recordings: List<Recording>,
     val destinations: List<Destination>,
-)
+    val shelf: List<WatchGroup> = emptyList(),
+    val saved_rule: String? = null,
+    val read_only: Boolean = false,
+    val choices: List<AiringChoice> = emptyList(),
+) {
+    /** The channel can be recording even when the visible guide is a different day. */
+    fun recordingOn(channel: String, current: String?) =
+        recordings
+            .asSequence()
+            .filter { !it.shared && it.channel == channel && it.status == "recording" }
+            .maxWithOrNull(compareBy({ it.programme.id == current }, { it.start }))
+
+    fun alternatives(row: Recording): List<Pair<AiringChoice, Recording>> {
+        if (read_only || row.shared || row.status != "conflict") return emptyList()
+        return choices
+            .filter { it.record.matches(row) }
+            .mapNotNull { choice ->
+                recordings
+                    .firstOrNull { other ->
+                        other.status == "upcoming" &&
+                            !other.shared &&
+                            !other.protected &&
+                            choice.skip.matches(other)
+                    }
+                    ?.let { choice to it }
+            }
+    }
+}
+
+@Serializable
+internal data class BookedAiring(
+    val id: String,
+    val programme: String,
+    val revision: String,
+    val start: Long,
+    val end: Long,
+) {
+    fun matches(row: Recording) =
+        row.id == id && row.programme.id == programme && row.start == start && row.end == end
+}
+
+@Serializable
+internal data class AiringChoice(val record: BookedAiring, val skip: BookedAiring) {
+    fun command() = buildJsonObject {
+        put("op", "record_instead")
+        put("choice", Json.encodeToJsonElement(AiringChoice.serializer(), this@AiringChoice))
+    }
+}
 
 @Serializable
 internal data class DiskStatus(
@@ -218,7 +269,14 @@ internal class ScreenTicket(
 }
 
 @Serializable
-internal data class Signal(val ended: Boolean, val problem: String? = null, val duration_ms: Long)
+internal data class Signal(
+    val ended: Boolean,
+    val problem: String? = null,
+    val duration_ms: Long,
+    val start_ms: Long = 0,
+    val first_ms: Long? = null,
+    val air: OnAir? = null,
+)
 
 internal data class GuideQuery(
     val query: String = "",
@@ -229,6 +287,7 @@ internal data class GuideQuery(
 ) {
     companion object {
         const val PAGE = 32
+        const val WINDOW = 7200L
     }
 
     /** Start a fresh week at page one. Keep the viewer's hidden-channel choice. */
@@ -272,6 +331,7 @@ internal data class RecordingDraft(
     val weekdays: Set<Int> = emptySet(),
     val zone: String = ZoneId.systemDefault().id,
     val newOnly: Boolean = false,
+    val expectedAiring: AirTime? = null,
 ) {
     val localStart
         get() = Instant.ofEpochSecond(start).atZone(ZoneId.of(zone))
@@ -282,16 +342,25 @@ internal data class RecordingDraft(
     fun startAt(time: LocalTime): RecordingDraft =
         copy(start = localStart.with(time).toEpochSecond())
 
-    /** An earlier end clock crosses midnight. Count real elapsed minutes across offset changes. */
+    // A clock can show the same time twice. Prefer a later occurrence today
+    // before treating an earlier reading as a request to cross midnight.
     fun endingAt(time: LocalTime): RecordingDraft? {
         val local = localStart
-        if (time == local.toLocalTime()) return null
-        val date = local.toLocalDate().plusDays(if (time < local.toLocalTime()) 1L else 0L)
-        val end = java.time.ZonedDateTime.ofLocal(date.atTime(time), local.zone, local.offset)
-        val duration = (end.toEpochSecond() - start) / 60
-        // A time zone adjustment may move a missing wall clock forward across a DST gap.
-        if (end.toLocalTime() != time || duration !in 1L..1440L) return null
-        return copy(minutes = duration.toInt())
+        val day = local.toLocalDate()
+        fun later(date: LocalDate): Long? {
+            val wall = date.atTime(time)
+            return local.zone.rules
+                .getValidOffsets(wall)
+                .map { wall.toEpochSecond(it) }
+                .firstOrNull { it > start }
+        }
+        val end = later(day) ?: if (time < local.toLocalTime()) later(day.plusDays(1)) else null
+        return endingAtSecond(end ?: return null)
+    }
+
+    fun endingAtSecond(end: Long): RecordingDraft? {
+        val duration = (end - start) / 60
+        return if (duration in 1L..1440L) copy(minutes = duration.toInt()) else null
     }
 
     fun repeatOn(days: Set<Int>): RecordingDraft {
@@ -312,6 +381,12 @@ internal data class RecordingDraft(
             put("op", "schedule")
             put("request", request)
             put("channel", channel)
+            if (kind != "timer" && expectedAiring != null) {
+                put(
+                    "expected_airing",
+                    Json.encodeToJsonElement(AirTime.serializer(), expectedAiring),
+                )
+            }
             putJsonObject("schedule") {
                 put("kind", kind)
                 when (kind) {
@@ -327,7 +402,10 @@ internal data class RecordingDraft(
                         put("zone", zone)
                         putJsonArray("weekdays") { weekdays.sorted().forEach { add(it) } }
                     }
-                    else -> require(kind == "now")
+                    else -> {
+                        require(kind == "now")
+                        if (programme == null && expectedAiring == null) put("seconds", 3600)
+                    }
                 }
             }
         }

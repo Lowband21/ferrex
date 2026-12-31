@@ -50,12 +50,29 @@ final class BroadcastTests: XCTestCase {
         XCTAssertEqual(shared.usage(loading: false), "1 in use")
         let archived = try response("recordings_only", Broadcast.Guide.self)
         XCTAssertTrue(archived.sources.isEmpty && archived.hasRecorder)
+        XCTAssertEqual(archived.read_only, true)
         let recorder = try response("recorder", Broadcast.Recorder.self)
         let channel = try XCTUnwrap(guide.channels.first)
         let current = try XCTUnwrap(channel.programmes.first)
+        for kind in ["programme", "series"] {
+            var plan = Broadcast.Draft(channel: channel.id, source: channel.source, title: current.title,
+                                       episodic: true, schedule: .init(kind: kind, programme: current.id))
+            plan.expectedAiring = current.airTime
+            let listing = try XCTUnwrap(plan.command.expected_airing)
+            XCTAssertEqual(listing.season, 1)
+            XCTAssertEqual(listing.episode, 2)
+            XCTAssertTrue(listing.label.contains("S1 E2"))
+        }
         let ongoing = try XCTUnwrap(recorder.byAiring[current.id])
         XCTAssertEqual(ongoing.guideStatus, "Recording now")
         XCTAssertNil(ongoing.media)
+        XCTAssertEqual(recorder.recordingOn(channel.id, current: current.id)?.id, ongoing.id)
+        XCTAssertEqual(recorder.recordingOn(channel.id, current: nil)?.id, ongoing.id)
+        XCTAssertNil(recorder.recordingOn("unrelated", current: current.id))
+        let tune = Broadcast.Tune(channel: channel.id, title: channel.name)
+        let growing = Broadcast.Tune(recording: ongoing.id, title: ongoing.label)
+        XCTAssertTrue(tune.unavailableMessage.contains("stream"))
+        XCTAssertTrue(growing.unavailableMessage.contains("recording"))
         let protect = try XCTUnwrap(ongoing.protectionChange)
         XCTAssertEqual(protect.op, "protect")
         XCTAssertEqual(protect.recording, ongoing.id)
@@ -68,16 +85,132 @@ final class BroadcastTests: XCTestCase {
         XCTAssertNotNil(saved.media?.series)
         XCTAssertNotNil(saved.protectionChange)
         let household = try response("household", Broadcast.Recorder.self)
+        XCTAssertEqual(household.read_only, true)
         let edition = try XCTUnwrap(household.recordings.first)
         XCTAssertEqual(edition.shared, true)
         XCTAssertTrue(household.rules.isEmpty)
         XCTAssertNil(edition.protectionChange)
+        let cards = recorder.cards()
+        XCTAssertEqual(cards.map { $0.id }, [ongoing.id, saved.id])
+        XCTAssertNil(cards.first?.mark)
+        XCTAssertEqual(cards.last?.mark?.position_ms, 734_000)
+        XCTAssertEqual(cards.last?.mark?.resume, true)
+        XCTAssertEqual(household.cards().map { $0.id }, [saved.id])
+        XCTAssertNil(household.cards().first?.mark)
+        XCTAssertTrue(recorder.cards(genre: "news").isEmpty)
+        XCTAssertEqual(channel.gapMinutes(from: current.start - 15 * 60), 15)
+        XCTAssertEqual(channel.gapMinutes(from: current.end + 60), 60)
+        XCTAssertEqual(channel.current(guide.now)?.id, current.id)
+        XCTAssertEqual(channel.following(guide.now)?.id, channel.programmes.last?.id)
+        XCTAssertEqual(channel.current(current.end)?.id, channel.programmes.last?.id)
+        let slots = channel.slots(anchor: guide.anchor(fixed: false))
+        XCTAssertEqual(slots.reduce(0) { $0 + $1.duration }, Broadcast.Filter.window)
+        XCTAssertEqual(slots.last?.shows.count, 0)
+        XCTAssertEqual(slots.last?.start, channel.programmes.last?.end)
         XCTAssertEqual(saved.media?.file, edition.media?.file)
         let destination = try XCTUnwrap(recorder.destinations.first)
         let request = Broadcast.Command(op: "retain", recording: saved.id, library: destination.id)
         let data = try JSONEncoder().encode(request)
         let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
         XCTAssertEqual(sent, try XCTUnwrap(sample["retain"] as? [String: String]))
+    }
+
+    func testGuideHoldsRepeatedHoursAndMatchesListingsToTheDecoder() throws {
+        var zone = Calendar(identifier: .gregorian)
+        zone.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/London"))
+        func anchor(_ text: String) throws -> Int {
+            let time = try XCTUnwrap(ISO8601DateFormatter().date(from: text))
+            let now = Int(time.timeIntervalSince1970)
+            let value = Broadcast.Guide(version: 1, now: now, start: now - 1800, end: now + 7200, total: 0,
+                                        initializing: false, recordings_available: true, channels: [], sources: [])
+            return value.anchor(fixed: false, calendar: zone)
+        }
+        let first = try anchor("2026-10-25T00:47:32Z")
+        let second = try anchor("2026-10-25T01:47:32Z")
+        XCTAssertEqual(second - first, 3600)
+        XCTAssertEqual(first % 3600, 1800)
+        let a = Date(timeIntervalSince1970: Double(first))
+        let b = Date(timeIntervalSince1970: Double(second))
+        XCTAssertEqual(otherBroadcastTime(a, in: zone.timeZone), b)
+        XCTAssertEqual(otherBroadcastTime(b, in: zone.timeZone), a)
+        XCTAssertNil(otherBroadcastTime(b.addingTimeInterval(3600), in: zone.timeZone))
+        XCTAssertTrue(broadcastTime(first, zone: zone.timeZone).hasSuffix("+01:00"))
+        XCTAssertTrue(broadcastTime(second, zone: zone.timeZone).hasSuffix("+00:00"))
+        let json = """
+        {"ended":false,"duration_ms":80000,"first_ms":110000,
+         "air":{"channel":"c","station":"Field Notes","number":"6","now":192,
+         "can_record":true,"own_recording":false,"listings":[
+         {"start":100,"end":135,"title":"News"},{"start":140,"end":180,"title":"Film","subtitle":"Night tide"},
+         {"start":180,"end":240,"title":"Weather","end_inferred":true}]}}
+        """
+        let signal = try JSONDecoder().decode(Broadcast.Signal.self, from: Data(json.utf8))
+        let air = try XCTUnwrap(signal.air)
+        let date = Date(timeIntervalSince1970: 134)
+        XCTAssertEqual(air.playing(try XCTUnwrap(signal.playhead(date: date, behind: 0, elapsed: 0)))?.title, "News")
+        let gap = try XCTUnwrap(signal.playhead(date: nil, behind: 55, elapsed: 0))
+        XCTAssertNil(air.playing(gap))
+        XCTAssertEqual(air.following(gap)?.title, "Film")
+        XCTAssertEqual(air.following(gap)?.label, "Film · Night tide")
+        XCTAssertEqual(air.playing(100)?.label, "News")
+        var live = Broadcast.Draft(channel: air.channel, source: "TV", title: air.station, episodic: false,
+                                   schedule: .init(kind: "now"))
+        XCTAssertEqual(live.command.schedule?.seconds, 3600)
+        live.expectedAiring = air.playing(air.now)
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(live.command)) as? [String: Any])
+        let checked = try XCTUnwrap(request["expected_airing"] as? [String: Any])
+        XCTAssertEqual(checked["title"] as? String, "Weather")
+        XCTAssertEqual(checked["end"] as? Int, 240)
+        XCTAssertEqual(checked["end_inferred"] as? Bool, true)
+        XCTAssertTrue(broadcastEnd(start: 180, end: 240, inferred: live.expectedAiring?.end_inferred).hasSuffix(" (estimated)"))
+        XCTAssertNil(live.command.schedule?.seconds)
+        XCTAssertEqual(request["request"] as? String, live.command.request)
+        live.expectedAiring = nil
+        live.listing = .init(start: 180, end: 240)
+        XCTAssertNil(live.command.expected_airing)
+        XCTAssertNil(live.command.schedule?.seconds)
+        XCTAssertEqual(air.playing(try XCTUnwrap(signal.playhead(date: nil, behind: 15, elapsed: 5)))?.title, "Weather")
+    }
+
+    func testChoosingOneAiringSendsOnlyTheReviewedBookings() throws {
+        let fixture = try broadcastSample()
+        let data = try JSONSerialization.data(withJSONObject: XCTUnwrap(fixture["competition"]))
+        var schedule = try JSONDecoder().decode(Broadcast.Recorder.self, from: data)
+        let job = try XCTUnwrap(schedule.recordings.first)
+        let choice = try XCTUnwrap(schedule.alternatives(job).first)
+        XCTAssertFalse(job.bookingTime.contains("padding"))
+        let other = try XCTUnwrap(schedule.recordings.first { $0.id == choice.skip.id })
+        XCTAssertTrue(other.bookingTime.hasSuffix("(with padding)"))
+        XCTAssertEqual(airingChoiceLabel(keep: job.label, skip: other.label), "Record Match Report instead")
+        for title in ["News", " NEWS ", "An exceptionally long programme", ""] {
+            XCTAssertEqual(airingChoiceLabel(keep: title, skip: "News"), "Compare airings")
+        }
+        let command = try JSONEncoder().encode(choice.command)
+        let sent = try JSONSerialization.jsonObject(with: command) as? NSDictionary
+        XCTAssertEqual(try XCTUnwrap(sent), try XCTUnwrap(fixture["record_instead"] as? NSDictionary))
+        schedule.read_only = true
+        XCTAssertTrue(schedule.alternatives(job).isEmpty)
+    }
+
+    func testSummaryReviewsOnlyTheRuleThatWasSaved() throws {
+        let fixture = try broadcastSample()
+        var data = try XCTUnwrap(fixture["recorder"] as? [String: Any])
+        var jobs = try XCTUnwrap(data["recordings"] as? [[String: Any]])
+        var conflict = jobs[0]
+        conflict["status"] = "conflict"
+        conflict["rule"] = "separate"
+        conflict["id"] = "elsewhere"
+        jobs.insert(conflict, at: 0)
+        data["recordings"] = jobs
+        func receipt(_ id: String) throws -> Broadcast.Receipt {
+            var reply = data
+            reply["saved_rule"] = id
+            let encoded = try JSONSerialization.data(withJSONObject: reply)
+            return try JSONDecoder().decode(Broadcast.Recorder.self, from: encoded).receipt
+        }
+        let ours = try receipt(XCTUnwrap(jobs[1]["rule"] as? String))
+        XCTAssertNil(ours.review)
+        XCTAssertTrue(ours.text.contains("Northern Coast"))
+        XCTAssertEqual(try receipt("separate").review, "elsewhere")
     }
 
     func testChannelStepsCrossPagesWithinTheFilteredLineup() throws {
@@ -197,11 +330,31 @@ final class BroadcastLayoutTests: XCTestCase {
         var guide = try XCTUnwrap(sample["guide"] as? [String: Any])
         var channels = try XCTUnwrap(guide["channels"] as? [[String: Any]])
         let station = try XCTUnwrap(channels.first)
-        channels = (1...5).map { number in
+        let stations = ["Field Notes", "City News", "World Culture", "Arenas",
+                        "Northern Coast and Outer Islands Local Television"]
+        let shows = [["News at eight", "Storm watch"], ["Mountain stage", "The return"],
+                     ["Cycling live", "Debrief"], ["Coastal birds", "Into the reed beds"]]
+        let lengths = [1150, 2500, 4400, 3200]
+        channels = [station]
+        for (offset, names) in shows.enumerated() {
+            let number = offset + 2
             var channel = station
             channel["id"] = "channel-\(number)"
-            channel["name"] = "Northern Coast and Outer Islands Local Television"
-            return channel
+            channel["name"] = stations[number - 1]
+            channel["number"] = String(number + 6)
+            channel["favourite"] = number == 3
+            var listings: [[String: Any]] = []
+            for (index, title) in names.enumerated() {
+                let start = 1_799_999_600 + index * lengths[offset]
+                let genre = number == 2 ? "news" : "other"
+                let listing: [String: Any] = [
+                    "id": "\(number)-\(index)", "title": title, "genre": genre,
+                    "categories": [String](), "start": start, "end": start + lengths[offset],
+                ]
+                listings.append(listing)
+            }
+            channel["programmes"] = listings
+            channels.append(channel)
         }
         guide["channels"] = channels
         guide["total"] = channels.count
@@ -210,10 +363,32 @@ final class BroadcastLayoutTests: XCTestCase {
             return NativeResponse(status: 200, body: bytes)
         }
         data.json.answer("api/v1/live/guide", try answer(guide))
-        data.json.answer("api/v1/live/recordings", try answer(XCTUnwrap(sample["recorder"])))
+        // A full shelf also needs to scroll at ordinary text sizes.
+        var recorder = try XCTUnwrap(sample["recorder"] as? [String: Any])
+        var recordings = try XCTUnwrap(recorder["recordings"] as? [[String: Any]])
+        let finished = try XCTUnwrap(recordings.first { ($0["status"] as? String) == "completed" })
+        for (name, genre) in [("City News", "news"), ("Harbour Lights", "film"), ("Cycling live", "sport")] {
+            var recording = finished
+            var listing = try XCTUnwrap(recording["programme"] as? [String: Any])
+            listing["id"] = "air-\(genre)"
+            listing["title"] = name
+            listing["genre"] = genre
+            for key in ["season", "episode", "subtitle", "new"] { listing[key] = nil }
+            recording["programme"] = listing
+            recording["id"] = "job-\(genre)"
+            recording["media"] = ["item": "item-\(genre)", "library": "movies", "file": "file-\(genre)"]
+            recording["protected"] = false
+            recordings.append(recording)
+        }
+        recorder["recordings"] = recordings
+        data.json.answer("api/v1/live/recordings", try answer(recorder))
         for tab in [BroadcastTab.guide, .recordings] {
             let content = BroadcastBrowser(service: service, navigator: navigator, initial: tab)
             try await fit(content, label: tab.rawValue)
+            try await fit(content, label: tab.rawValue, width: 390, height: 844, type: .large)
+            if tab == .guide {
+                try await fit(content, label: "Landscape", width: 844, height: 390, type: .large)
+            }
         }
         var timer = Broadcast.Draft(channel: "station", source: "source", title: "Northern Coast and Outer Islands",
                                     episodic: false, schedule: .init(kind: "timer"))
@@ -224,6 +399,56 @@ final class BroadcastLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(data.json.count("api/v1/live/recordings"), 2)
         XCTAssertTrue(data.json.requests.allSatisfy { $0.method == .get })
         XCTAssertEqual(data.json.count("api/v1/live/screens"), 0)
+    }
+
+    @MainActor
+    func testAccessibilitySectionMenuKeepsItsTitleOnOneLine() {
+        for tab in BroadcastTab.allCases {
+            for type in [DynamicTypeSize.accessibility2, .accessibility5] {
+                let menu = BroadcastTabMenu(tab: .constant(tab)).environment(\.dynamicTypeSize, type)
+                let host = UIHostingController(rootView: menu)
+                // 320 points minus the outer margins, back and refresh controls and gaps.
+                let size = host.sizeThatFits(in: CGSize(width: 176, height: 460))
+                XCTAssertLessThanOrEqual(size.width, 177, tab.rawValue)
+                XCTAssertGreaterThanOrEqual(size.height, 44, tab.rawValue)
+                XCTAssertLessThanOrEqual(size.height, 72, tab.rawValue)
+            }
+        }
+    }
+
+    @MainActor
+    func testDelayedProgrammesAndJumpFitBesideOneAnotherInLandscape() throws {
+        let air = Broadcast.OnAir(channel: "7", station: "City News", number: "7", now: 1_800_000_300,
+                                  can_record: true, own_recording: false, listings: [
+            .init(title: "Along the Coast", subtitle: "Headlands", start: 1_799_998_200, end: 1_800_000_000),
+            .init(title: "Evening report", subtitle: nil, start: 1_800_000_000, end: 1_800_003_600),
+        ])
+        let reading = try XCTUnwrap(BroadcastReadout(air: air, at: air.now - 600, now: air.now, ended: false))
+        XCTAssertEqual(reading.title, "Along the Coast · Headlands")
+        XCTAssertTrue(reading.following?.hasPrefix("Live now") == true)
+        XCTAssertTrue(reading.following?.hasSuffix("Evening report") == true)
+        let ended = try XCTUnwrap(BroadcastReadout(air: air, at: air.now - 600, now: air.now, ended: true))
+        XCTAssertTrue(ended.following?.hasPrefix("Next") == true)
+        let bar = BroadcastControls(behind: 600, growing: false, ended: false, rewind: {}, beginning: {},
+                                    jump: {}, reading: reading)
+        for width: CGFloat in [320, 390, 536, 720] {
+            let horizontal = width > 500
+            let content = bar.environment(\.verticalSizeClass, horizontal ? .compact : .regular)
+                .environment(\.dynamicTypeSize, .large)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .preferredColorScheme(.dark).foregroundStyle(.white).background(.black)
+            let host = UIHostingController(rootView: content)
+            let size = host.sizeThatFits(in: CGSize(width: width, height: 640))
+            XCTAssertLessThanOrEqual(size.width, width + 1)
+            XCTAssertGreaterThanOrEqual(size.height, 60)
+            XCTAssertLessThanOrEqual(size.height, horizontal ? 84 : 214)
+        }
+        let accessible = UIHostingController(rootView:
+            bar.environment(\.verticalSizeClass, .regular).environment(\.dynamicTypeSize, .accessibility2)
+                .padding(.horizontal, 16))
+        let size = accessible.sizeThatFits(in: CGSize(width: 320, height: 640))
+        XCTAssertLessThanOrEqual(size.width, 321)
+        XCTAssertLessThanOrEqual(size.height, 320)
     }
 
     @MainActor
@@ -238,11 +463,12 @@ final class BroadcastLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func fit(_ content: some View, label: String) async throws {
+    private func fit(_ content: some View, label: String, width: CGFloat = 320, height: CGFloat = 640,
+                     type: DynamicTypeSize = .accessibility2) async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        let frame = CGRect(x: 0, y: 0, width: 320, height: 640)
-        let host = UIHostingController(rootView: content.environment(\.dynamicTypeSize, .accessibility2))
+        let frame = CGRect(x: 0, y: 0, width: width, height: height)
+        let host = UIHostingController(rootView: content.environment(\.dynamicTypeSize, type))
         let parent = UIViewController()
         window.rootViewController = parent
         window.isHidden = false

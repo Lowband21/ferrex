@@ -17,6 +17,8 @@ use uuid::Uuid;
 pub enum Find {
     /// A page.
     Page(Page),
+    /// Recording storage and television sources under Libraries.
+    Broadcast,
     /// A library with its name and what is in it.
     Library(Uuid, String, Kind),
     /// Somebody with an account.
@@ -36,6 +38,7 @@ impl Find {
     pub fn name(&self) -> String {
         match self {
             Self::Page(page) => page.title().into(),
+            Self::Broadcast => Tab::Broadcast.title().into(),
             Self::Library(_, name, _)
             | Self::Person(_, name)
             | Self::Connection(_, _, name)
@@ -51,6 +54,7 @@ impl Find {
     pub fn what(&self) -> &'static str {
         match self {
             Self::Page(_) => "Page",
+            Self::Broadcast => "Setup in Libraries",
             Self::Library(..) => "Library",
             Self::Person(..) => "Person",
             Self::Connection(Part::Program, ..) => "Connected program",
@@ -66,6 +70,7 @@ impl Find {
     pub fn message(&self) -> Message {
         match self {
             Self::Page(page) => Message::Open(*page),
+            Self::Broadcast => Message::OpenBroadcast,
             Self::Library(id, ..) => Message::Look(Subject::Library(*id)),
             Self::Person(id, _) => Message::Look(Subject::Account(*id)),
             Self::Connection(part, id, _) => {
@@ -107,6 +112,26 @@ fn also_about(page: Page) -> &'static [&'static str] {
     }
 }
 
+// Live TV has its own access check and lives one level below the menu.
+// An Xtream account can supply both a catalogue and live channels.
+const BROADCAST: &[&str] = &[
+    "live television",
+    "DVR",
+    "recordings",
+    "recording storage",
+    "tuners",
+    "programme guide",
+    "EPG",
+    "IPTV",
+    "playlist",
+    "M3U8",
+    "XMLTV",
+    "HDHomeRun",
+    "Xtream Codes",
+    "Dispatcharr",
+    "timeshift",
+];
+
 /// What somebody finds with the search, as in `Find a setting or person`.
 pub(crate) fn looks_for(access: &Access) -> String {
     let all = [
@@ -134,6 +159,13 @@ impl Desk {
         let about = |page: &Page| also_about(*page).iter().any(|&it| fits(it));
         let pages = pages.filter(|page| fits(page.title()) || about(page));
         let mut found: Vec<_> = pages.map(Find::Page).collect();
+        if !wanted.is_empty()
+            && self.may(&Message::OpenBroadcast)
+            && (fits(Tab::Broadcast.title())
+                || BROADCAST.iter().any(|s| fits(s)))
+        {
+            found.push(Find::Broadcast);
+        }
         let libraries = self.console.libraries.iter().flat_map(|all| &all.all);
         let libraries = libraries.filter(|one| fits(&one.name));
         found.extend(
@@ -217,6 +249,37 @@ mod tests {
             let page = Find::Page(Page::Connections);
             assert_eq!(desk.found(), [page], "{words}");
         }
+    }
+
+    #[test]
+    fn live_tv_opens_its_own_tab_and_only_for_an_administrator() {
+        let mut desk = Desk::new(Place::default(), Access::all());
+        desk.update(Message::Open(Page::Sources));
+        for words in ["IPTV", "Xtream"] {
+            desk.update(Message::Search(words.into()));
+            assert_eq!(
+                desk.found(),
+                [Find::Page(Page::Sources), Find::Broadcast]
+            );
+        }
+        for words in ["Live TV", "HDHomeRun", "M3U", "XMLTV", " dVr "] {
+            let effects = desk.update(Message::Search(words.into()));
+            assert!(!paths(&effects).contains(&crate::broadcast::SETUP));
+            assert_eq!(desk.found(), [Find::Broadcast], "{words}");
+        }
+        let effects = desk.update(Find::Broadcast.message());
+        assert_eq!((desk.page(), desk.tab), (Page::Libraries, Tab::Broadcast));
+        assert!(desk.search.is_empty());
+        assert!(paths(&effects).contains(&crate::broadcast::SETUP));
+
+        let limited =
+            Access::new(false, ["libraries:scan", "server:read_settings"]);
+        let mut desk = Desk::new(Place::default(), limited);
+        desk.update(Message::Search("DVR".into()));
+        assert!(desk.found().is_empty());
+        assert!(!desk.may(&Message::OpenBroadcast));
+        assert_eq!(desk.update(Message::OpenBroadcast), []);
+        assert_ne!(desk.tab, Tab::Broadcast);
     }
 
     #[test]

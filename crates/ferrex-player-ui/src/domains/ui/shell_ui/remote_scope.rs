@@ -262,6 +262,7 @@ fn scope_widget<'a>(
             .then_some(state.domains.ui.state.search_sessions.active),
         local_traversal: false,
         panel_rows: false,
+        guide: None,
         modal: search && state.domains.ui.state.search_sessions.confirm_clear,
         back: if search && state.domains.ui.state.search_sessions.confirm_clear
         {
@@ -341,6 +342,7 @@ struct RemoteScope<'a> {
     modal: bool,
     local_traversal: bool,
     panel_rows: bool,
+    guide: Option<crate::domains::ui::channels::broadcast::Grid>,
     back: DomainMessage,
     authority: Option<crate::common::messages::ContentTaskAuthority>,
 }
@@ -349,6 +351,8 @@ struct Local {
     scene: String,
     focus: SpatialFocusState<Id>,
     panel_rows: Vec<Vec<(Id, f32)>>,
+    guide_time: Option<(Id, i64)>,
+    guide_station: Option<uuid::Uuid>,
     composing: bool,
     restore: bool,
     last_move: Option<std::time::Instant>,
@@ -359,7 +363,38 @@ struct Local {
         Option<crate::domains::search::keyboard::TenFootKeyboardState>,
 }
 impl Local {
-    fn move_focus(&mut self, direction: SpatialDirection) {
+    fn turn_guide(
+        &self,
+        direction: SpatialDirection,
+        grid: Option<&crate::domains::ui::channels::broadcast::Grid>,
+    ) -> Option<DomainMessage> {
+        if direction != SpatialDirection::Right {
+            return None;
+        }
+        grid?.later(self.focus.focused()?).map(DomainMessage::Ui)
+    }
+    fn move_focus(
+        &mut self,
+        direction: SpatialDirection,
+        grid: Option<&crate::domains::ui::channels::broadcast::Grid>,
+    ) {
+        if let Some(grid) = grid
+            && let Some(id) = self.focus.focused()
+            && matches!(
+                direction,
+                SpatialDirection::Up | SpatialDirection::Down
+            )
+            && let Some((next, time)) = grid.vertical(
+                id,
+                direction == SpatialDirection::Down,
+                self.guide_time.as_ref(),
+            )
+            && self.focus.focus(next.clone())
+        {
+            self.guide_time = Some((next, time));
+            return;
+        }
+        self.guide_time = None;
         let Some(current) = self.focus.focused() else {
             self.focus.move_focus_stopping(direction);
             return;
@@ -1113,8 +1148,14 @@ impl RemoteScope<'_> {
             }
             SpatialAction::Move(direction) => {
                 let local = tree.state.downcast_mut::<Local>();
+                if let Some(turn) =
+                    local.turn_guide(direction, self.guide.as_ref())
+                {
+                    messages.push(turn);
+                    return NativeOutcome { messages };
+                }
                 let before = local.focus.focused().cloned();
-                local.move_focus(direction);
+                local.move_focus(direction, self.guide.as_ref());
                 let next = local.focus.focused().cloned();
                 if before == next
                     && direction == SpatialDirection::Left
@@ -1420,9 +1461,25 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                 .map(|node| node.id.clone())
                 .or(old)
         };
-        if let Some(chosen) = chosen {
-            local.focus.focus(chosen);
+        if let Some(chosen) = chosen
+            && !local.focus.focus(chosen)
+            && let Some(grid) = &self.guide
+        {
+            // A polling refresh can retire the focused tile. Stay on its
+            // station when possible, even if the replacement has no listings.
+            if let Some(id) = local
+                .guide_station
+                .and_then(|channel| grid.current(channel))
+                .or_else(|| self.preferred.clone())
+            {
+                local.focus.focus(id);
+            }
+            local.guide_time = None;
         }
+        local.guide_station = self
+            .guide
+            .as_ref()
+            .and_then(|grid| grid.station_for(local.focus.focused()?));
         local.restore = false;
         local.viewport = Some(node.bounds().size());
         let selected = local.focus.focused().cloned();
@@ -1757,8 +1814,15 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             }
             if let Some(direction) = direction {
                 let local = tree.state.downcast_mut::<Local>();
+                if let Some(turn) =
+                    local.turn_guide(direction, self.guide.as_ref())
+                {
+                    shell.publish(turn);
+                    shell.capture_event();
+                    return;
+                }
                 let before = local.focus.focused().cloned();
-                local.move_focus(direction);
+                local.move_focus(direction, self.guide.as_ref());
                 let next = local.focus.focused().cloned();
                 if before == next
                     && direction == SpatialDirection::Left
@@ -1992,6 +2056,7 @@ pub fn channels<'a>(
             Some(channels.broadcast.preferred()),
             false,
         );
+        native.guide = broadcast::grid(state);
         native.back =
             DomainMessage::Ui(broadcast::ui(broadcast::Message::Back));
         native.reveal_on_layout = true;

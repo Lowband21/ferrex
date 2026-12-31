@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.recording, coalesce(p.position,0) AS \"position!\",\n                  coalesce(p.last_watched,0) AS \"last!\",\n                  coalesce(ferrex.can_resume_watch(\n                      p.position,p.duration,p.ending_file_id IS NOT NULL,$4,$5,$6,$7\n                  ),false) AS \"resume!\",\n                  EXISTS (SELECT FROM ferrex.completed_watch_titles c\n                          WHERE c.user_id=$1 AND c.media_uuid=f.media_id) AS \"watched!\"\n           FROM ferrex.broadcast_assets a\n           JOIN ferrex.media_files f ON f.id=a.file_id AND f.media_id=a.recording\n           LEFT JOIN ferrex.user_watch_progress p\n             ON p.user_id=$1 AND p.media_uuid=f.media_id\n            AND (p.ending_file_id IS NULL OR p.ending_file_id=f.id)\n            AND ferrex.watch_source_current(p.ending_file_id,p.ending_source_revision)\n           WHERE a.file_id=ANY($2) AND f.library_id=ANY($3)\n             AND NOT a.trashed AND f.is_available AND f.tombstoned_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "recording",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "last!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "resume!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "watched!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "UuidArray",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "1268bfdf4c55bcd76f9470aeca8615914f1c04496dbd1b6bd2d64e2bef2fa16f"
+}

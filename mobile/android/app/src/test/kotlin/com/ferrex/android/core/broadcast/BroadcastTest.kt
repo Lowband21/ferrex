@@ -2,6 +2,12 @@ package com.ferrex.android.core.broadcast
 
 import com.ferrex.android.core.channels.ChannelCredentials
 import com.ferrex.android.core.channels.channelBinding
+import com.ferrex.android.ui.broadcast.BroadcastTab
+import com.ferrex.android.ui.broadcast.Browser
+import com.ferrex.android.ui.broadcast.GuideCursor
+import com.ferrex.android.ui.broadcast.Playing
+import com.ferrex.android.ui.broadcast.clock
+import com.ferrex.android.ui.broadcast.otherOccurrence
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -23,6 +29,75 @@ class BroadcastTest {
             GuideQuery(query = "🌊".repeat(160), hidden = true),
             last.copy(hidden = true).showings(title),
         )
+    }
+
+    @Test
+    fun refreshedGuideKeepsTheViewersTimeAcrossALongShowOrGap() {
+        val cursor = GuideCursor()
+        fun cell(start: Long, end: Long) = GuideSlot(start, end, emptyList())
+        assertEquals(1900L, cursor.enter(cell(1900, 3000), 1100))
+        assertEquals(1900L, cursor.enter(cell(0, 7000), 1100))
+        assertEquals(1900L, cursor.enter(cell(0, 7200), 1120))
+        assertEquals(1900L, cursor.enter(cell(1800, 2400), 1120))
+        assertEquals(2400L, cursor.enter(cell(2400, 3600), 1120))
+    }
+
+    @Test
+    fun channelKeysPreviewThenOpenOnlyTheLastSelection() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val session =
+                BroadcastTransport(this, { ChannelCredentials("test") { true } }, { true })
+                    .session(channelBinding(server.url("/").toString()))
+            val browser = Browser(session, this, BroadcastTab.Guide)
+            val stations =
+                listOf("City", "Forest", "Coast", "Stadium").mapIndexed { index, name ->
+                    Station(
+                        id(),
+                        "a",
+                        name,
+                        index.toString(),
+                        favourite = false,
+                        hidden = false,
+                        programmes = emptyList(),
+                    )
+                }
+            browser.guide = BroadcastGuide(1, 10, 0, 7200, stations.size, emptyList(), stations)
+            browser.playing =
+                Playing(
+                    Tune(channel = stations.first().id),
+                    "City",
+                    ScreenTicket(id(), "", false, 1800),
+                )
+            val ticket = id()
+            val url = "/api/v1/live/screens/" + ticket + "/index.m3u8?key=" + id()
+            server.enqueue(
+                MockResponse()
+                    .setBody(
+                        """{"data":{"id":"$ticket","manifest":"$url","start_at_beginning":false,"window_seconds":1800}}"""
+                    )
+            )
+            browser.switch(-1)
+            assertTrue(browser.tuning!!.contains("Stadium"))
+            browser.switch(-1)
+            assertTrue(browser.tuning!!.contains("Coast"))
+            assertEquals(0, server.requestCount)
+            kotlinx.coroutines.withTimeout(6000) {
+                while (browser.tuning != null || browser.busy) kotlinx.coroutines.delay(20)
+            }
+            assertNull(browser.error)
+            assertEquals(stations[2].id, browser.playing!!.target.channel)
+            assertEquals(1, server.requestCount)
+            assertTrue(server.takeRequest().body.readUtf8().contains(stations[2].id))
+            browser.switch(1)
+            browser.stop()
+            kotlinx.coroutines.delay(340)
+            assertEquals(1, server.requestCount)
+            assertNull(browser.tuning)
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test
@@ -80,6 +155,113 @@ class BroadcastTest {
         assertEquals(timer.request, at(0, 5)?.request)
         val autumn = timer.startOn(java.time.LocalDate.parse("2026-10-24"))
         assertEquals(205, autumn.endingAt(java.time.LocalTime.of(2, 15))?.minutes)
+    }
+
+    @Test
+    fun alignedIntervalsKeepBothRepeatedHoursAndCoverEveryGap() {
+        val zone = java.time.ZoneId.of("Europe/London")
+        fun anchor(isotime: String): Long {
+            val now = java.time.Instant.parse(isotime).epochSecond
+            return BroadcastGuide(1, now, now - 1800, now + 10800, 0, emptyList(), emptyList())
+                .anchor(false, zone)
+        }
+        val first = anchor("2026-10-25T00:47:32Z")
+        val second = anchor("2026-10-25T01:47:32Z")
+        assertEquals(java.time.Instant.parse("2026-10-25T00:30:00Z").epochSecond, first)
+        assertEquals(3600L, second - first)
+        assertEquals(second, otherOccurrence(first, zone))
+        assertEquals(first, otherOccurrence(second, zone))
+        assertNull(otherOccurrence(second + 3600L, zone))
+        assertNotEquals(clock(first, "HH:mm", zone), clock(second, "HH:mm", zone))
+        val draft =
+            RecordingDraft(id(), id(), "News", "timer", false, start = first, zone = zone.id)
+        assertEquals(60, draft.endingAt(java.time.LocalTime.of(1, 30))?.minutes)
+        assertEquals(45, draft.endingAt(java.time.LocalTime.of(1, 15))?.minutes)
+        assertEquals(90, draft.endingAtSecond(second + 1800L)?.minutes)
+        fun listing(from: Long, to: Long) =
+            Airing(id(), "News", start = from, end = to, genre = "news")
+        val station =
+            Station(
+                id(),
+                id(),
+                "City News",
+                "7",
+                favourite = false,
+                hidden = false,
+                programmes =
+                    listOf(
+                        listing(-60, 60),
+                        listing(60, 305),
+                        listing(450, 3600),
+                        listing(4100, 9999),
+                    ),
+            )
+        val cells = station.slots(0)
+        assertEquals(2, cells.first().programmes.size)
+        assertEquals(listOf(305L, 145L, 3150L, 500L, 3100L), cells.map { it.span })
+        assertEquals(GuideQuery.WINDOW, cells.sumOf { it.span })
+        assertTrue(cells.single { it.contains(305) }.programmes.isEmpty())
+        assertNull(station.nowAt(305))
+        assertEquals(8, station.gapMinutes(3600))
+        assertEquals(60, station.gapMinutes(10020))
+        assertEquals(station.programmes[2], station.nextAfter(305))
+        assertEquals(station.programmes[2], station.nowAt(450))
+        assertEquals(
+            GuideQuery.WINDOW,
+            station.copy(programmes = emptyList()).slots(0).single().span,
+        )
+    }
+
+    @Test
+    fun onAirMetadataFollowsTheBufferAcrossAChangeAndAMissingListing() {
+        val news = AirTime(100, 135, "News")
+        val film = AirTime(140, 180, "Film")
+        val next = AirTime(180, 240, "Weather", end_inferred = true)
+        val air = OnAir(id(), "Live", "6", 192, true, false, listOf(news, film, next))
+        val r = Signal(false, duration_ms = 80000, first_ms = 110000, air = air)
+        assertEquals(news, air.playing(requireNotNull(r.playhead(134999, 0, 0))))
+        assertNull(air.playing(requireNotNull(r.playhead(null, 55, 0))))
+        assertEquals(film, air.following(136))
+        assertEquals(next, air.playing(requireNotNull(r.playhead(null, 15, 5000))))
+        assertEquals(
+            film,
+            air.playing(requireNotNull(r.copy(ended = true).playhead(null, 15, 5000))),
+        )
+        assertNull(r.copy(air = null).playhead(null, 0, 0))
+        val live = RecordingDraft("", air.channel, air.station, "now", false, expectedAiring = next)
+        val sent = live.command()
+        assertEquals(
+            next,
+            Json.decodeFromJsonElement(AirTime.serializer(), sent.getValue("expected_airing")),
+        )
+        assertTrue(
+            sent
+                .getValue("expected_airing")
+                .jsonObject
+                .getValue("end_inferred")
+                .jsonPrimitive
+                .boolean
+        )
+        assertFalse("seconds" in sent.getValue("schedule").jsonObject)
+        assertEquals(sent, live.command())
+        val selected = next.copy(season = 2, episode = 6)
+        assertEquals("Weather · S2 E6", selected.label)
+        for (kind in listOf("programme", "series")) {
+            val plan = live.copy(kind = kind, programme = id(), expectedAiring = selected).command()
+            assertEquals(
+                selected,
+                Json.decodeFromJsonElement(AirTime.serializer(), plan.getValue("expected_airing")),
+            )
+        }
+        val missing = live.copy(expectedAiring = null).command()
+        assertFalse("expected_airing" in missing)
+        assertEquals(
+            3600,
+            missing.getValue("schedule").jsonObject.getValue("seconds").jsonPrimitive.int,
+        )
+        val legacy = live.copy(expectedAiring = null, programme = id()).command()
+        assertFalse("expected_airing" in legacy)
+        assertFalse("seconds" in legacy.getValue("schedule").jsonObject)
     }
 
     @Test
@@ -194,17 +376,59 @@ class BroadcastTest {
             val station = guide.channels.single()
             val schedule = session.schedule()
             val archived = session.guide(GuideQuery())
-            assertTrue(archived.sources.isEmpty() && archived.hasRecorder)
+            assertTrue(archived.sources.isEmpty() && archived.hasRecorder && archived.read_only)
             assertFalse(archived.copy(recordings_available = false).hasRecorder)
             assertTrue(schedule.rules.single().newOnly)
             assertEquals(station.programmes.first(), schedule.recordings.first().programme)
             assertNull(station.programmes.last().new)
+            val current = schedule.recordings.first()
+            val overlap =
+                current.copy(
+                    id = id(),
+                    programme = current.programme.copy(id = id()),
+                    start = current.start + 1,
+                )
+            val both = schedule.copy(recordings = listOf(current, overlap))
+            assertEquals(current, both.recordingOn(station.id, current.programme.id))
+            assertEquals(overlap, both.recordingOn(station.id, null))
+            assertNull(both.recordingOn(id(), null))
+            assertNull(
+                both
+                    .copy(recordings = listOf(current.copy(shared = true)))
+                    .recordingOn(station.id, null)
+            )
+            val source = guide.sources.single()
+            assertEquals("1 in use", source.usage(false))
+            assertEquals("Unavailable", source.copy(streams = 0).usage(false))
+            assertEquals("Loading…", source.copy(streams = 0).usage(true))
             val saved = schedule.recordings.last()
             val household = session.schedule()
             assertTrue(household.rules.isEmpty())
             val edition = household.recordings.single()
             assertFalse(saved.shared)
             assertTrue(edition.shared && !edition.protected)
+            val tile = schedule.watchCards().single { it.lead.id == saved.id }
+            assertEquals(saved, tile.lead)
+            assertEquals(734000L, tile.progress?.position_ms)
+            assertEquals(true, tile.progress?.resume)
+            assertNull(household.watchCards().single().progress)
+            val sibling = saved.copy(id = id())
+            val active = saved.copy(id = id(), status = "recording", media = null)
+            val group = schedule.shelf.single()
+            val many =
+                schedule.copy(
+                    recordings =
+                        listOf(saved, sibling, active, saved.copy(id = id(), status = "deleted")),
+                    shelf =
+                        listOf(
+                            group.copy(
+                                editions = group.editions + WatchEdition(sibling.id, 0, true, false)
+                            )
+                        ),
+                )
+            assertEquals(listOf(active, saved), many.watchCards().map { it.lead })
+            assertEquals(2, many.watchCards().last().count)
+            assertTrue(many.watchCards("news").isEmpty())
             assertEquals(saved.media, edition.media)
             assertEquals(4_394_000_000L, saved.bytes)
             assertEquals(saved.id, saved.media?.item)
@@ -216,6 +440,32 @@ class BroadcastTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun choosingOneAiringSendsExactlyTheTwoBookingsReviewed() {
+        val fixture =
+            requireNotNull(javaClass.getResourceAsStream("/broadcast/series.json"))
+                .bufferedReader()
+                .use { Json.parseToJsonElement(it.readText()).jsonObject }
+        val codec = Json { ignoreUnknownKeys = true }
+        val schedule =
+            codec.decodeFromJsonElement(
+                BroadcastSchedule.serializer(),
+                fixture.getValue("competition"),
+            )
+        val job = schedule.recordings.first()
+        val (choice, other) = schedule.alternatives(job).single()
+        assertEquals(fixture.getValue("record_instead"), choice.command())
+        assertEquals("Northern Coast", other.programme.title)
+        assertTrue(schedule.copy(read_only = true).alternatives(job).isEmpty())
+        assertTrue(
+            schedule
+                .copy(recordings = listOf(job, other.copy(protected = true)))
+                .alternatives(job)
+                .isEmpty()
+        )
+        assertTrue(schedule.alternatives(job.copy(start = job.start + 1)).isEmpty())
     }
 
     @Test
@@ -248,6 +498,15 @@ class BroadcastTest {
                 }
             assertEquals("DELETE", last.method)
             assertEquals(route + "?position_ms=36412", last.path)
+            for (code in listOf(404, 410)) {
+                server.enqueue(MockResponse().setResponseCode(code).setBody("Expired"))
+                val expired =
+                    runCatching { session.renew(ticket(false)) }.exceptionOrNull()
+                        as BroadcastFailure
+                assertEquals(code, expired.status)
+                assertTrue(expired.reason.contains("another screen"))
+                assertFalse(expired.reason.contains(screen))
+            }
         } finally {
             server.shutdown()
         }

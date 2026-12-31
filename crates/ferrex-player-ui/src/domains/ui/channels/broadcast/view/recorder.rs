@@ -18,47 +18,10 @@ const GENRES: [(Genre, &str); 5] = [
     (Genre::Other, "Other"),
 ];
 
-pub(super) fn recordings<'a>(
-    c: Context<'a>,
-    s: &'a Live,
-    filter: Filter,
-) -> Face<'a> {
-    let Some(r) = &s.recorder else {
-        return c
-            .muted(
-                if s.show_loading() {
-                    "Loading recordings…"
-                } else {
-                    "Live TV is unavailable."
-                },
-                size(c, 17.),
-            )
-            .into();
-    };
-    let mut filters = row![].spacing(gap(c) * 0.6).align_y(Alignment::Center);
-    for (f, icon, name) in [
-        (Filter::All, Icon::List, "All"),
-        (Filter::Saved, Icon::Play, "Watch"),
-        (Filter::Scheduled, Icon::Calendar, "Schedule"),
-        (Filter::Problems, Icon::TriangleAlert, "Needs attention"),
-        (Filter::Trash, Icon::Trash2, "Trash"),
-    ] {
-        let count = r.recordings.iter().filter(|row| f.accepts(row)).count();
-        let title = if count > 0 {
-            format!("{name}  {count}")
-        } else {
-            name.into()
-        };
-        filters = filters.push(tool(
-            c,
-            &format!("filter-{f:?}"),
-            icon,
-            &title,
-            Message::Go(Page::Library(f)),
-            filter == f,
-        ));
+fn capacity<'a>(c: Context<'a>, storage: &Storage) -> Face<'a> {
+    if storage.quota == 0 {
+        return iced::widget::Space::new().into();
     }
-    let storage = &r.storage;
     let used = (storage.used as f32 / storage.quota.max(1) as f32).min(1.);
     let low = used >= 0.9 || storage.problem.is_some();
     let capacity = row![
@@ -88,16 +51,68 @@ pub(super) fn recordings<'a>(
     ]
     .spacing(gap(c) * 1.3)
     .align_y(Alignment::Center);
-    let mut list = column![
-        filters.wrap(),
-        container(capacity.wrap()).padding([gap(c) * 0.5, gap(c)])
-    ]
-    .spacing(gap(c));
+    container(capacity.wrap())
+        .padding([gap(c) * 0.5, gap(c)])
+        .into()
+}
+
+pub(super) fn recordings<'a>(
+    c: Context<'a>,
+    s: &'a Live,
+    filter: Filter,
+) -> Face<'a> {
+    let Some(r) = &s.recorder else {
+        return c
+            .muted(
+                if s.show_loading() {
+                    "Loading recordings…"
+                } else {
+                    "Live TV is unavailable."
+                },
+                size(c, 17.),
+            )
+            .into();
+    };
+    let mut filters = row![].spacing(gap(c) * 0.6).align_y(Alignment::Center);
+    for (f, icon, name) in [
+        (Filter::Saved, Icon::Play, "Watch"),
+        (Filter::Scheduled, Icon::Calendar, "Schedule"),
+        (Filter::Problems, Icon::TriangleAlert, "Needs attention"),
+        (Filter::Trash, Icon::Trash2, "Trash"),
+        (Filter::All, Icon::List, "All activity"),
+    ] {
+        let count = if f == Filter::Saved {
+            shelf::count(r)
+        } else {
+            r.recordings.iter().filter(|row| f.accepts(row)).count()
+        };
+        let title = if count > 0 {
+            format!("{name}  {count}")
+        } else {
+            name.into()
+        };
+        filters = filters.push(tool(
+            c,
+            &format!("filter-{f:?}"),
+            icon,
+            &title,
+            Message::Go(Page::Library(f)),
+            filter == f,
+        ));
+    }
+    let storage = &r.storage;
+    let low = storage.quota > 0
+        && (storage.used as f64 / storage.quota as f64) >= 0.9
+        || storage.problem.is_some();
+    let mut list = column![filters.wrap()].spacing(gap(c) * 1.4);
+    if low {
+        list = list.push(capacity(c, storage));
+    }
     if let Some(e) = &storage.problem {
         list = list
             .push(c.label(e.as_str(), size(c, 17.)).color(word::attention()));
     }
-    let mut items = r
+    let items = r
         .recordings
         .iter()
         .filter(|j| filter.accepts(j))
@@ -107,10 +122,10 @@ pub(super) fn recordings<'a>(
             .into_iter()
             .filter(|(g, _)| items.iter().any(|j| j.programme.genre == *g))
             .collect::<Vec<_>>();
+        let selected = s.category.filter(|g| {
+            available.len() > 1 && available.iter().any(|(kind, _)| g == kind)
+        });
         if available.len() > 1 {
-            let selected = s
-                .category
-                .filter(|g| available.iter().any(|(kind, _)| g == kind));
             let mut categories = row![action(
                 c,
                 "category-all",
@@ -129,10 +144,12 @@ pub(super) fn recordings<'a>(
                 ));
             }
             list = list.push(categories.wrap());
-            items.retain(|j| {
-                selected.is_none_or(|kind| kind == j.programme.genre)
-            });
         }
+        list = list.push(shelf::grid(c, s, r, selected));
+        if !low {
+            list = list.push(capacity(c, storage));
+        }
+        return list.into();
     }
     let offset = s
         .list_offset
@@ -179,7 +196,7 @@ pub(super) fn recordings<'a>(
             status(j.status),
             j.station,
             when(j.start),
-            time(j.end)
+            ending(j.start, j.end)
         );
         let mut body = column![
             c.label(programme(&j.programme), size(c, 18.)),
@@ -209,7 +226,68 @@ pub(super) fn recordings<'a>(
             Length::Fill,
         ));
     }
-    list.push(pages(c, offset, items.len(), PAGE, true)).into()
+    if items.len() > PAGE {
+        list = list.push(pages(c, offset, items.len(), PAGE, true));
+    }
+    if !low {
+        list = list.push(capacity(c, storage));
+    }
+    list.into()
+}
+
+pub(super) fn alternatives<'a>(
+    s: &'a Live,
+    j: &'a Recording,
+) -> Vec<(AiringChoice, &'a Recording)> {
+    let Some(r) = s.recorder.as_ref() else {
+        return vec![];
+    };
+    if s.read_only() || j.shared || j.status != Status::Conflict {
+        return vec![];
+    }
+    let booked = BookedAiring::from(j);
+    r.choices
+        .iter()
+        .filter(|choice| choice.record == booked)
+        .filter_map(|choice| {
+            let other = r.recordings.iter().find(|o| o.id == choice.skip.id)?;
+            (choice.skip == BookedAiring::from(other)
+                && other.status == Status::Upcoming
+                && !other.protected
+                && !other.shared)
+                .then_some((*choice, other))
+        })
+        .collect()
+}
+
+fn choice_label(keep: &str, skip: &str) -> String {
+    let title = keep.trim();
+    if (1..=16).contains(&title.chars().count())
+        && title.to_lowercase() != skip.trim().to_lowercase()
+    {
+        format!("Record {title} instead")
+    } else {
+        "Compare airings".into()
+    }
+}
+
+fn booking_time(row: &Recording) -> String {
+    let end = ending(row.start, row.end);
+    let note = if padded(row) { " (with padding)" } else { "" };
+    format!("{} – {end}{note}", when(row.start))
+}
+
+fn padded(row: &Recording) -> bool {
+    row.start < row.programme.start || row.end > row.programme.end
+}
+
+fn booking(row: &Recording) -> String {
+    format!(
+        "{}   ·   {}   ·   {}",
+        programme(&row.programme),
+        row.station,
+        booking_time(row)
+    )
 }
 
 pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
@@ -219,19 +297,33 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
     let Some(j) = r.recordings.iter().find(|r| r.id == id) else {
         return gone(c);
     };
-    let mut list = column![
-        c.label(
-            format!(
-                "{}   ·   {}   ·   {}",
-                status(j.status),
-                j.station,
-                bytes(j.bytes)
-            ),
-            size(c, 21.)
+    let mut state = format!("{}   ·   {}", status(j.status), j.station);
+    if j.bytes > 0 {
+        state.push_str(&format!("   ·   {}", bytes(j.bytes)));
+    }
+    let mut facts = column![
+        c.label(state, size(c, 16.)).color(
+            if matches!(
+                j.status,
+                Status::Conflict | Status::Failed | Status::Partial
+            ) {
+                word::attention()
+            } else {
+                c.palette.accent
+            }
         ),
-        details(c, &j.programme)
+        c.label(programme(&j.programme), size(c, 26.))
+            .font(ferrex_player_kit::Kit::font(iced::font::Weight::Semibold)),
+        c.muted(times(&j.programme), size(c, 16.))
     ]
-    .spacing(gap(c) * 1.5);
+    .width(Length::Fill)
+    .spacing(gap(c));
+    if j.protected && !j.permanent {
+        facts = facts
+            .push(c.muted("Protected from automatic cleanup", size(c, 15.)));
+    }
+    let mut list = column![cover::heading(c, &j.programme, facts.into())]
+        .spacing(gap(c) * 1.45);
     if let Some(error) = &j.problem {
         list = list.push(
             c.label(error.as_str(), size(c, 17.))
@@ -240,14 +332,76 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
     }
     if j.status == Status::Conflict {
         if let Some(rule) = r.rules.iter().find(|rule| rule.id == j.rule) {
+            let slot = if padded(j) {
+                booking_time(j)
+            } else {
+                "No padding".into()
+            };
             list = list.push(c.muted(
-                format!(
-                    "Priority {}   ·   Reserved {} – {}",
-                    rule.options.priority,
-                    when(j.start),
-                    time(j.end)
-                ),
+                format!("Priority {}   ·   {slot}", rule.options.priority),
                 size(c, 16.),
+            ));
+        }
+        let pairs = alternatives(s, j);
+        for &(choice, other) in &pairs {
+            let prompt = format!(
+                "Record {}?\n\nSkip only this airing of {}. Both recording rules stay the same.",
+                booking(j),
+                booking(other)
+            );
+            let mut buttons = row![action(
+                c,
+                format!("instead-{}", other.id),
+                choice_label(&j.programme.title, &other.programme.title),
+                Message::Confirm(prompt, Command::RecordInstead { choice }),
+                true
+            )]
+            .spacing(gap(c));
+            if let Some(rule) =
+                r.rules.iter().find(|rule| rule.id == other.rule)
+            {
+                buttons = buttons.push(action(
+                    c,
+                    format!("overlap-{}", other.id),
+                    format!(
+                        "Edit other rule  ·  Priority {}",
+                        rule.options.priority
+                    ),
+                    Message::Edit(other.rule),
+                    false,
+                ));
+            }
+            list = list.push(panel(
+                c,
+                column![
+                    column![
+                        c.muted("Would skip", size(c, 15.)),
+                        c.label(programme(&other.programme), size(c, 17.))
+                            .font(ferrex_player_kit::Kit::font(
+                                iced::font::Weight::Semibold
+                            )),
+                        c.muted(
+                            format!(
+                                "{}   ·   {}",
+                                other.station,
+                                booking_time(other)
+                            ),
+                            size(c, 16.)
+                        )
+                    ]
+                    .spacing(c.scale(4.)),
+                    buttons.wrap()
+                ]
+                .spacing(gap(c)),
+            ));
+        }
+        if !s.read_only() && r.rules.iter().any(|rule| rule.id == j.rule) {
+            list = list.push(action(
+                c,
+                "edit",
+                "Change priority or padding",
+                Message::Edit(j.rule),
+                pairs.is_empty(),
             ));
         }
         for other in j
@@ -255,16 +409,14 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
             .iter()
             .filter_map(|id| r.recordings.iter().find(|o| o.id == *id))
         {
-            let note = format!(
-                "{}   ·   {}   ·   {} – {}",
-                programme(&other.programme),
-                other.station,
-                when(other.start),
-                time(other.end)
-            );
+            if pairs.iter().any(|(_, offered)| offered.id == other.id) {
+                continue;
+            }
+            let note = booking(other);
             if let Some(rule) =
                 r.rules.iter().find(|rule| rule.id == other.rule)
                 && other.status == Status::Upcoming
+                && !s.read_only()
             {
                 let decision = format!(
                     "Also scheduled   ·   Priority {}   ·   Edit rule",
@@ -282,6 +434,11 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
                     false,
                     Length::Fill,
                 ));
+            } else if other.status == Status::Upcoming {
+                list = list.push(c.muted(
+                    format!("Also scheduled   ·   {note}"),
+                    size(c, 16.),
+                ));
             } else if other.status == Status::Recording {
                 list = list.push(c.muted(
                     format!("Recording now   ·   {note}"),
@@ -291,6 +448,7 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
         }
     }
     if !j.shared
+        && !s.read_only()
         && matches!(
             j.status,
             Status::Conflict | Status::Failed | Status::Partial
@@ -299,20 +457,27 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
             .as_ref()
             .is_some_and(|guide| !guide.sources.is_empty())
     {
-        list = list.push(action(
-            c,
-            "showings",
-            "Search guide for this title",
-            Message::Showings(j.programme.title.clone()),
-            false,
-        )).push(c.muted("Check the episode before booking. To record another copy, choose Allow repeats.", size(c, 15.)));
+        list = list
+            .push(action(
+                c,
+                "showings",
+                "Search guide for this title",
+                Message::Showings(j.programme.title.clone()),
+                false,
+            ))
+            .push(c.muted(
+                "To book a second airing, turn on Allow repeats under More options.",
+                size(c, 15.),
+            ));
     }
     if let Some(until) = j.recover_until {
+        list = list.push(
+            c.muted(format!("Recoverable until {}", when(until)), size(c, 16.)),
+        );
+        if s.read_only() {
+            return list.into();
+        }
         return list
-            .push(c.muted(
-                format!("Recoverable until {}", when(until)),
-                size(c, 16.),
-            ))
             .push(action(
                 c,
                 "restore",
@@ -327,10 +492,19 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
         actions = actions.push(play(
             c,
             "watch",
-            "Play recording",
+            &shelf::play_name(r, j),
             Action::Play(media),
         ));
-    } else if j.status == Status::Recording {
+        if shelf::mark(r, j.id).is_some_and(|m| m.resume) {
+            actions = actions.push(action(
+                c,
+                "restart",
+                "Start over",
+                playback::message(Action::Restart(media)),
+                false,
+            ));
+        }
+    } else if matches!(j.status, Status::Recording | Status::Finalizing) {
         actions = actions.push(play(
             c,
             "watch",
@@ -338,11 +512,39 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
             Action::Watch(Tune::Recording { recording: id }),
         ));
     }
-    if j.shared {
-        return list
-            .push(c.muted("Shared recording. Only the person who scheduled it can make changes.",size(c,16.)))
-            .push(actions.wrap())
-            .into();
+    if j.shared || s.read_only() {
+        list = list.push(actions.wrap());
+        if j.shared {
+            list=list.push(c.muted("Shared recording. Only the person who scheduled it can make changes.",size(c,16.)));
+        }
+        if let Some(description) = &j.programme.description {
+            list = list.push(c.label(description.as_str(), size(c, 17.)));
+        }
+        return list.push(shelf::others(c, r, id)).into();
+    }
+    if j.status != Status::Conflict
+        && r.rules.iter().any(|rule| rule.id == j.rule)
+    {
+        actions = actions.push(action(
+            c,
+            "edit",
+            "Recording options",
+            Message::Edit(j.rule),
+            false,
+        ));
+    }
+    if matches!(
+        j.status,
+        Status::Conflict | Status::Failed | Status::Cancelled
+    ) && (j.end > r.now || j.bytes > 0)
+    {
+        actions = actions.push(action(
+            c,
+            "retry",
+            "Retry",
+            Message::Send(Command::Retry { recording: id }),
+            false,
+        ));
     }
     if matches!(
         j.status,
@@ -369,32 +571,6 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
             false,
         ));
     }
-    if matches!(
-        j.status,
-        Status::Conflict | Status::Failed | Status::Cancelled
-    ) && (j.end > r.now || j.bytes > 0)
-    {
-        actions = actions.push(action(
-            c,
-            "retry",
-            "Retry",
-            Message::Send(Command::Retry { recording: id }),
-            false,
-        ));
-    }
-    if r.rules.iter().any(|rule| rule.id == j.rule) {
-        actions = actions.push(action(
-            c,
-            "edit",
-            if j.status == Status::Conflict {
-                "Change priority or padding"
-            } else {
-                "Recording options"
-            },
-            Message::Edit(j.rule),
-            false,
-        ));
-    }
     if !j.permanent {
         actions = actions.push(action(
             c,
@@ -404,7 +580,7 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
                 recording: id,
                 protected: !j.protected,
             }),
-            j.protected,
+            false,
         ));
         if matches!(
             j.status,
@@ -427,23 +603,24 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
         }
     }
     list = list.push(actions.wrap());
+    if let Some(description) = &j.programme.description {
+        list = list.push(c.label(description.as_str(), size(c, 17.)));
+    }
     if j.permanent {
         list = list.push(c.muted(
             "Filed permanently. Automatic DVR cleanup cannot remove this edition.",
             size(c, 16.),
         ));
     } else if let Some(media) = j.media {
-        list = list
-            .push(c.label("Add to Library", size(c, 20.)))
-            .push(c.muted(
-                "Protect keeps this item in Recordings. Adding it to a library keeps it permanently with its watch history.",
-                size(c, 16.),
-            ));
+        list = list.push(c.label("Add to Library", size(c, 20.)));
         let mut count = 0;
         for d in r.destinations.iter().filter(|d| {
             d.sources.contains(&j.source) && d.series == media.series.is_some()
         }) {
             count += 1;
+            if count == 1 {
+                list=list.push(c.muted("Keep a permanent edition and its watch history in a library. Protection alone keeps it in Recordings.",size(c,16.)));
+            }
             list = list.push(action(
                 c,
                 d.id.to_string(),
@@ -460,12 +637,12 @@ pub(super) fn recording<'a>(c: Context<'a>, s: &'a Live, id: Uuid) -> Face<'a> {
         }
         if count == 0 {
             list = list.push(c.muted(
-                "No eligible library. Check the library type, who can watch it and whether you can add recordings.",
+                "No compatible library with the same or a smaller audience is available to this account.",
                 size(c, 16.),
             ));
         }
     }
-    list.into()
+    list.push(shelf::others(c, r, id)).into()
 }
 
 pub(super) fn rules<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
@@ -496,6 +673,10 @@ pub(super) fn rules<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
         if let Some(e) = &rule.problem {
             body = body.push(c.label(e.as_str(), size(c, 16.)));
         }
+        if s.read_only() {
+            list = list.push(panel(c, body));
+            continue;
+        }
         list = list.push(card(
             c,
             rule.id.to_string(),
@@ -506,4 +687,20 @@ pub(super) fn rules<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
         ));
     }
     list.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choice_label;
+
+    #[test]
+    fn comparing_two_airings_names_the_choice_only_when_unambiguous() {
+        assert_eq!(
+            choice_label("Match Report", "Northern Coast"),
+            "Record Match Report instead"
+        );
+        for title in ["News", " NEWS ", "An exceptionally long programme", ""] {
+            assert_eq!(choice_label(title, "News"), "Compare airings");
+        }
+    }
 }

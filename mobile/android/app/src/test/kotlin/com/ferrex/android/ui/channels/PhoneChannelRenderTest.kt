@@ -25,6 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.broadcast.BroadcastTransport
+import com.ferrex.android.core.broadcast.AirTime
+import com.ferrex.android.core.broadcast.OnAir
+import com.ferrex.android.ui.broadcast.airingChoiceLabel
+import com.ferrex.android.ui.broadcast.LiveBanner
+import com.ferrex.android.ui.broadcast.LiveReadout
 import com.ferrex.android.ui.broadcast.BroadcastScreen
 import com.ferrex.android.ui.broadcast.BroadcastTab
 import okhttp3.mockwebserver.MockResponse
@@ -131,6 +136,177 @@ class PhoneChannelRenderTest {
         }
     }
     @Test(timeout = 60_000)
+    fun broadcastActionsLeaveTheCentreOfTheVideoClear() {
+        val earlier = AirTime(1799998200, 1800000000, "Along the Coast", "Headlands")
+        val now = AirTime(1800000000, 1800003600, "Evening report")
+        val air = OnAir("news", "City News", "7", 1800000300, true, false, listOf(earlier, now))
+        for ((height, density, scale) in listOf(
+            Triple(2350, 2.75f, 1f), Triple(2040, 3.25f, 1.6f), Triple(520, 1.5f, 1f)
+        )) {
+            var chosen = ""
+            val info = mutableStateOf(LiveReadout("News", air, 1799999700, now, 600L, false, false))
+            PhoneScreen(height) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density, scale)
+                ) {
+                    FerrexTheme {
+                        Surface(Modifier.fillMaxSize()) {
+                            Box {
+                                LiveBanner(
+                                    info.value, busy = false, recordEnabled = true, retry = false,
+                                    jump = { chosen = "live" }, beginning = { chosen = "start" },
+                                    switch = if (info.value.growing) null else { { direction -> chosen = "step $direction" } },
+                                    record = if (info.value.growing) null else { { chosen = "record" } },
+                                    dismiss = { chosen = "exit" }, onFocus = {}
+                                )
+                            }
+                        }
+                    }
+                }
+            }.use { screen ->
+                screen.awaitLabel("Along the Coast · Headlands")
+                val labels = listOf("Jump to live", "Previous channel", "Next channel", "Record now")
+                val targets = labels.map { screen.actions(it).single().boundsInRoot }
+                assertTrue(targets.toString(), targets.all {
+                    it.left >= 0 && it.right <= 1080 && it.bottom < height / 2f && it.width >= 36 * density
+                })
+                assertTrue(targets.toString(), targets.zipWithNext().all { (a,b) -> a.right <= b.left && kotlin.math.abs(a.center.y - b.center.y) <= 1f })
+                screen.tap("Next channel")
+                assertEquals("step 1", chosen)
+                screen.tap("Record now")
+                assertEquals("record", chosen)
+                screen.tap("Jump to live")
+                assertEquals("live", chosen)
+                info.value = info.value.copy(lag = 2L, at = air.now)
+                screen.awaitLabel("Evening report")
+                assertTrue(screen.actions("Jump to live").isEmpty())
+                info.value = info.value.copy(growing = true, air = null, at = null)
+                screen.awaitLabel("Beginning")
+                assertTrue(screen.actions("Next channel").isEmpty())
+                assertTrue(screen.actions("Record now").isEmpty())
+                screen.tap("Beginning")
+                assertEquals("start", chosen)
+            }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun broadcastWatchShelfOpensTheExactResumeEditionAndCanInspectFutureProgrammes() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val fixture = requireNotNull(javaClass.getResourceAsStream("/broadcast/series.json"))
+                .bufferedReader().use { org.json.JSONObject(it.readText()) }
+            for (section in listOf("guide", "recorder")) {
+                val envelope = org.json.JSONObject().put("data", fixture.getJSONObject(section))
+                server.enqueue(MockResponse().setBody(envelope.toString()))
+            }
+            val binding = channelBinding(server.url("/").toString())
+            val transport = BroadcastTransport(scope, { ChannelCredentials("viewer") { true } }, { true })
+            var played: String? = null
+            PhoneScreen(height = 2350) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.75f)
+                ) {
+                    FerrexTheme {
+                        BroadcastScreen(transport, binding, BroadcastTab.Library, false, { item, fromStart, current ->
+                            if (current()) played = item.file + if (fromStart) ":start" else ""
+                            true
+                        }, {})
+                    }
+                }
+            }.use { screen ->
+                screen.awaitLabel("Resume at 12:14")
+                screen.awaitLabel("Resume at 12:14 · Northern Coast · S1 E1 · Sandbanks")
+                // The populated guide must not use the short startup poll.
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4))
+                screen.tap("Resume at 12:14")
+                val media = fixture.getJSONObject("recorder").getJSONArray("recordings")
+                    .getJSONObject(1).getJSONObject("media")
+                assertEquals(media.getString("file"), played)
+                screen.tap("Northern Coast · S1 E1 · Sandbanks")
+                screen.awaitLabel("Start over")
+                screen.tap("Start over")
+                assertEquals(media.getString("file") + ":start", played)
+                screen.tap("Back")
+                screen.awaitLabel("Resume at 12:14")
+                screen.tap("Live TV")
+                screen.tap("Field Notes")
+                screen.awaitLabel("Watch live")
+                screen.awaitLabel("Watch from beginning")
+                screen.awaitLabel("Recording options")
+                assertTrue(screen.actions("Record now").isEmpty())
+                screen.tap("Back")
+                screen.tap("Northern Coast · S1 E3 · Headlands")
+                screen.awaitLabel("Record programme")
+                assertTrue(screen.actions("Record now").isEmpty())
+                assertTrue(screen.actions("Watch live").isEmpty())
+                screen.tap("Record programme")
+                screen.awaitLabel("Schedule recording")
+                assertTrue(screen.actions("Allow repeats").isEmpty())
+                screen.tap("More options")
+                assertTrue(screen.actions("Allow repeats").isNotEmpty())
+                screen.tap("Back")
+                screen.awaitLabel("Record programme")
+                assertEquals(2, server.requestCount)
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun broadcastConflictUsesTheComparisonWhenTheTitleWouldBeAmbiguous() {
+        for (title in listOf("News", " NEWS ", "An exceptionally long programme", "")) {
+            assertEquals("Compare airings", airingChoiceLabel(title, "News"))
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun broadcastConflictComparesTheOtherAiringBeforeSendingAnyChange() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val fixture = requireNotNull(javaClass.getResourceAsStream("/broadcast/series.json"))
+                .bufferedReader().use { org.json.JSONObject(it.readText()) }
+            for (section in listOf("guide", "competition")) {
+                val envelope = org.json.JSONObject().put("data", fixture.getJSONObject(section))
+                server.enqueue(MockResponse().setBody(envelope.toString()))
+            }
+            val binding = channelBinding(server.url("/").toString())
+            val transport = BroadcastTransport(scope, { ChannelCredentials("viewer") { true } }, { true })
+            PhoneScreen(height = 2350) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.75f)
+                ) {
+                    FerrexTheme {
+                        BroadcastScreen(transport, binding, BroadcastTab.Library, false, { _, _, _ -> false }, {})
+                    }
+                }
+            }.use { screen ->
+                screen.awaitLabel("Needs attention")
+                screen.tap("Needs attention")
+                screen.awaitLabel("Match Report")
+                screen.tap("Match Report")
+                screen.awaitLabel("Priority 0  ·  No padding")
+                screen.awaitLabel("Would skip")
+                screen.awaitLabel("Northern Coast · S1 E3 · Headlands")
+                screen.awaitLabel("Record Match Report instead")
+                screen.awaitLabel("Edit other rule  ·  Priority 3")
+                screen.tap("Record Match Report instead")
+                // Entering the comparison dialog must never cancel the other booking.
+                assertEquals(2, server.requestCount)
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test(timeout = 60_000)
     fun broadcastSharedRecordingOpensThePublishedFileWithoutManagementActions() {
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         val server = MockWebServer()
@@ -150,8 +326,8 @@ class PhoneChannelRenderTest {
                     androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.75f)
                 ) {
                     FerrexTheme {
-                        BroadcastScreen(transport, binding, BroadcastTab.Library, false, { item, current ->
-                            if (current()) played = item.file
+                        BroadcastScreen(transport, binding, BroadcastTab.Library, false, { item, fromStart, current ->
+                            if (current()) played = item.file + if (fromStart) ":start" else ""
                             true
                         }, {})
                     }
@@ -201,19 +377,21 @@ class PhoneChannelRenderTest {
                     androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.75f)
                 ) {
                     FerrexTheme {
-                        BroadcastScreen(transport, binding, BroadcastTab.Guide, false, { _, _ -> error("No playback") }, {})
+                        BroadcastScreen(transport, binding, BroadcastTab.Guide, false, { _, _, _ -> error("No playback") }, {})
                     }
                 }
             }.use { screen ->
                 screen.awaitLabel("Evening report")
-                screen.tap("Evening report")
+                screen.awaitLabel("Watch City News live")
+                screen.tap("City News")
                 screen.tap("Set timer")
-                for (day in listOf("Mon", "Tue", "Wed", "Thu", "Fri")) screen.tap(day)
+                screen.tap("Weekdays")
+                screen.tap("More options")
                 for (count in listOf("default", "1", "2")) screen.tap("Increase Keep latest · " + count)
                 assertTrue(screen.actions("Keep latest · 3").isNotEmpty())
                 assertEquals(2, server.requestCount)
                 screen.tap("Schedule recording")
-                val saved = "Schedule saved. Check the list for conflicts."
+                val saved = "Recording settings saved."
                 screen.awaitLabel(saved)
                 assertEquals(3, server.requestCount)
                 repeat(2) { assertEquals("GET", server.takeRequest().method) }
@@ -226,6 +404,50 @@ class PhoneChannelRenderTest {
                 assertEquals("timer", sent.getJSONObject("schedule").getString("kind"))
                 assertEquals("[1,2,3,4,5]", sent.getJSONObject("schedule").getJSONArray("weekdays").toString())
                 assertEquals(3, sent.getJSONObject("options").getInt("keep_latest"))
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun broadcastPollsWhileTheLineupLoadsAndSlowsDownWhenItArrives() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val fixture = requireNotNull(javaClass.getResourceAsStream("/broadcast/series.json"))
+                .bufferedReader().use { org.json.JSONObject(it.readText()) }
+            val guide = fixture.getJSONObject("guide")
+            val loading = org.json.JSONObject(guide.toString())
+                .put("initializing", true).put("total", 0).put("channels", org.json.JSONArray())
+            val schedule = fixture.getJSONObject("recorder")
+            for (page in listOf(loading, schedule, guide, schedule)) {
+                server.enqueue(MockResponse().setBody(org.json.JSONObject().put("data", page).toString()))
+            }
+            val binding = channelBinding(server.url("/").toString())
+            val transport = BroadcastTransport(scope, { ChannelCredentials("viewer") { true } }, { true })
+            PhoneScreen(height = 2350) {
+                FerrexTheme {
+                    BroadcastScreen(transport, binding, BroadcastTab.Guide, false, { _, _, _ -> false }, {})
+                }
+            }.use { screen ->
+                screen.awaitLabel("Loading channels and programmes…")
+                val clock = Shadows.shadowOf(Looper.getMainLooper())
+                // Only an incomplete guide should trigger another read within these six seconds.
+                repeat(2) {
+                    clock.idleFor(Duration.ofMillis(3100))
+                    screen.settle()
+                }
+                screen.awaitLabel("Field Notes")
+                repeat(10) {
+                    if (server.requestCount < 4) screen.settle()
+                }
+                clock.idleFor(Duration.ofSeconds(4))
+                screen.settle()
+                assertEquals(4, server.requestCount)
+                repeat(4) { assertEquals("GET", server.takeRequest().method) }
             }
         } finally {
             scope.cancel()
