@@ -697,6 +697,7 @@
               ${nixpkgs.lib.concatMapStringsSep "\n" (file:
                 "install -Dm644 ${./. + "/${file}"} ${file}") [
                 "design/assets/curated-cinema-001/stalker/poster.jpg"
+                "crates/ferrex-api-types/fixtures/broadcast/series.json"
                 "crates/ferrex-client-core/fixtures/catalog_directory/permitted.json"
                 "crates/ferrex-client-core/fixtures/catalog_page/music.json"
                 "crates/ferrex-server/tests/fixtures/channels/command-errors.json"
@@ -733,10 +734,31 @@
             '';
           });
 
+          # Both desktop UI suites exercise a native renderer in the sandbox.
+          headlessPlayerCheck = ''
+            isolated=$(mktemp -d)
+            export XDG_CONFIG_HOME="$isolated/config"
+            export XDG_DATA_HOME="$isolated/data"
+            export XDG_CACHE_HOME="$isolated/cache"
+            export XDG_STATE_HOME="$isolated/state"
+            export XDG_RUNTIME_DIR="$isolated/runtime"
+            mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+            unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+            # The sandbox has no physical GPU; keep real WGPU rendering via lavapipe.
+            export RUST_MIN_STACK=33554432
+            export ICED_TEST_BACKEND=wgpu
+            export WGPU_BACKEND=vulkan
+            export VK_DRIVER_FILES="$(echo ${pkgsPlayer.mesa}/share/vulkan/icd.d/lvp_icd.*.json)"
+            test -f "$VK_DRIVER_FILES"
+            export LD_LIBRARY_PATH="${pkgsPlayer.lib.makeLibraryPath [ pkgsPlayer.vulkan-loader ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          '';
+
           # UI/API regressions must see the same patched Iced vendor and native
           # media closure as the artifact. An ordinary dev shell is insufficient.
           ferrexPlayerVulkanUiTests = craneLibPlayer.cargoTest (vulkanTestCommonArgs // {
             pname = "ferrex-player-vulkan-composited-ui-tests";
+            preCheck = headlessPlayerCheck;
+            RUST_TEST_THREADS = "4";
             cargoExtraArgs = "--locked";
             cargoTestExtraArgs = "-p ferrex-player-api -p ferrex-player-ui --features ferrex-player-ui/mpv-vulkan-composited --lib";
           });
@@ -747,22 +769,7 @@
             pname = "ferrex-setup-recovery-tests";
             cargoExtraArgs = "--locked";
             cargoTestExtraArgs = "-p ferrex-player-ui --features ferrex-player-ui/mpv-vulkan-composited --test setup_submission_tests -- --test-threads=1";
-            preCheck = ''
-              isolated=$(mktemp -d)
-              export XDG_CONFIG_HOME="$isolated/config"
-              export XDG_DATA_HOME="$isolated/data"
-              export XDG_CACHE_HOME="$isolated/cache"
-              export XDG_STATE_HOME="$isolated/state"
-              export XDG_RUNTIME_DIR="$isolated/runtime"
-              mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
-              unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
-              # The sandbox has no physical GPU; keep real WGPU rendering via lavapipe.
-              export ICED_TEST_BACKEND=wgpu
-              export WGPU_BACKEND=vulkan
-              export VK_DRIVER_FILES="$(echo ${pkgsPlayer.mesa}/share/vulkan/icd.d/lvp_icd.*.json)"
-              test -f "$VK_DRIVER_FILES"
-              export LD_LIBRARY_PATH="${pkgsPlayer.lib.makeLibraryPath [ pkgsPlayer.vulkan-loader ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            '';
+            preCheck = headlessPlayerCheck;
           });
 
           ferrexServerBin = craneLib.buildPackage (commonArgs // {
