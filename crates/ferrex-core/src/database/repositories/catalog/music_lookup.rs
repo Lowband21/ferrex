@@ -3,7 +3,9 @@
 //! same commit fence, including current membership and Review edits.
 use super::*;
 use crate::domain::server_changes::{Change, Target};
-use music_review::{Action, Album, Decision, Page, Request};
+use music_review::{
+    Action, Album, Decision, Diagnostic, Page, Request, Stage, Status,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -60,15 +62,61 @@ impl PostgresCatalogRepository {
         Ok(())
     }
 
+    /// Revalidated after waiting for the shared permit. Do not keep a
+    /// connection open while the remote request is in progress.
+    pub async fn music_reference_allowed(
+        &self,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+    ) -> Result<()> {
+        self.require_family(LibraryFamily::Music)?;
+        let mut tx = self.authorized(corpus, LibraryId(id)).await?;
+        sqlx::query!("SELECT id FROM ferrex.libraries WHERE id=$1 AND enabled
+            AND library_type='music' AND private_owner_id IS NULL AND music_lookup", id)
+            .fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn album_status(
+        tx: &mut PgConnection,
+        library: Uuid,
+        id: Uuid,
+    ) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar!(r#"SELECT CASE
+            WHEN m.chosen IS NOT NULL THEN 'Edition matched'
+            WHEN m.skipped THEN 'Local tags kept'
+            WHEN NOT l.music_lookup THEN NULL
+            WHEN s.music_generation IS DISTINCT FROM s.generation OR s.completed_at IS NULL THEN 'Waiting for a completed scan'
+            WHEN m.retry_at IS NOT NULL THEN 'Waiting to retry'
+            WHEN m.album_id IS NOT NULL THEN 'Needs edition review'
+            WHEN EXISTS (SELECT FROM ferrex.catalog_music_work w WHERE w.library_id=$1 AND w.album_id=$2) THEN 'Queued for matching'
+            END AS "state?"
+            FROM ferrex.libraries l
+            LEFT JOIN ferrex.catalog_scans s ON s.library_id=l.id
+            LEFT JOIN ferrex.catalog_music_current m ON m.library_id=l.id AND m.album_id=$2
+            WHERE l.id=$1 AND l.enabled AND l.private_owner_id IS NULL AND l.library_type='music'"#,library,id)
+            .fetch_optional(tx).await?.flatten())
+    }
+
     pub async fn next_music_lookup(&self) -> Result<Option<Work>> {
+        self.music_job(false).await
+    }
+
+    /// The walk must advance in UUID order. Only retries *behind* its
+    /// cursor can be reordered without skipping unvisited albums.
+    pub async fn music_job(&self, prefer_retry: bool) -> Result<Option<Work>> {
         self.require_family(LibraryFamily::Music)?;
         let mut tx = self.pool.begin().await?;
         sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
             .await?;
         let Some(row)=sqlx::query!(r#"WITH job AS MATERIALIZED (
-            SELECT * FROM ferrex.catalog_music_work
-            ORDER BY library_id,album_id LIMIT 1
+            SELECT w.* FROM ferrex.catalog_music_work w
+            JOIN ferrex.catalog_scans s USING (library_id)
+            ORDER BY ((w.album_id<=s.music_after) IS TRUE)=$1 DESC,
+                     CASE WHEN w.album_id<=s.music_after THEN w.retry_at END,
+                     w.library_id,w.album_id LIMIT 1
         )
         SELECT w.library_id AS "library!",w.album_id AS "album!",w.generation AS "generation!",
                w.album_revision AS "album_revision!", w.revision AS "revision!",
@@ -77,7 +125,7 @@ impl PostgresCatalogRepository {
                m.evidence AS "previous?",m.chosen AS "chosen?",m.failures AS "failures?",m.reviewed AS "reviewed?",
                (w.retry_at IS NULL OR w.retry_at>now()) AS "reusable!"
           FROM job w LEFT JOIN ferrex.catalog_music_matches m
-            ON m.library_id=w.library_id AND m.album_id=w.album_id"#)
+            ON m.library_id=w.library_id AND m.album_id=w.album_id"#,prefer_retry)
             .fetch_optional(&mut *tx).await? else { return Ok(None) };
         let unchanged = row.previous.as_ref() == Some(&row.evidence);
         let cached = unchanged && row.reusable;
@@ -252,6 +300,17 @@ impl PostgresCatalogRepository {
                 comparison.reason = "Release chosen in Review.".into();
                 (Some(release), false)
             }
+            Action::Retry
+                if !decided
+                    && row.music_lookup
+                    && comparison
+                        .diagnostic
+                        .as_ref()
+                        .is_some_and(Diagnostic::can_retry) =>
+            {
+                comparison.reason = "Another comparison is queued.".into();
+                (None, false)
+            }
             Action::Skip if !decided => (None, true),
             Action::Undo if decided => {
                 comparison.reason =
@@ -261,16 +320,20 @@ impl PostgresCatalogRepository {
             }
             _ => return Err(conflict()),
         };
+        let retry = decision.action == Action::Retry;
+        comparison.diagnostic = None;
         let changed = sqlx::query!(
             "UPDATE ferrex.catalog_music_matches SET revision=revision+1,
-            chosen=$4,skipped=$5,comparison=$6,retry_at=NULL,reviewed=true
-            WHERE library_id=$1 AND album_id=$2 AND revision=$3",
+            chosen=$4,skipped=$5,comparison=$6,
+            retry_at=CASE WHEN $7 AND retry_at IS NULL THEN now() END,
+            reviewed=reviewed OR NOT $7
+            WHERE library_id=$1 AND album_id=$2 AND revision=$3 AND (NOT $7 OR retry_at IS NULL)",
             library,
             id,
             decision.revision,
             chosen,
             skipped,
-            serde_json::to_value(comparison)?
+            serde_json::to_value(comparison)?, retry
         )
         .execute(&mut *tx)
         .await?;
@@ -311,8 +374,13 @@ impl PostgresCatalogRepository {
             ).after(json!({"album":decision.album,"action":decision.action}))).await?;
         }
         let rows=sqlx::query!(r#"SELECT comparison AS "comparison!",revision AS "revision!",
-              chosen AS "chosen?",skipped AS "skipped!"
-            FROM ferrex.catalog_music_review WHERE library_id=$1 AND ($2::uuid IS NULL OR album_id>$2)
+              chosen AS "chosen?",skipped AS "skipped!",retry_at AS "retry_at?",
+              (SELECT f.retry_at FROM ferrex.catalog_music_fronts f
+                 WHERE f.library_id=m.library_id AND f.item_id=m.album_id AND f.picture IS NULL
+                   AND f.release_id=ferrex.catalog_tagged_release(m.library_id,m.album_id)
+                   AND NOT EXISTS (SELECT FROM ferrex.catalog_artwork a WHERE a.library_id=m.library_id
+                                   AND a.item_id=m.album_id AND a.slot='cover')) AS "cover_retry?"
+            FROM ferrex.catalog_music_review m WHERE library_id=$1 AND ($2::uuid IS NULL OR album_id>$2)
               AND (chosen IS NOT NULL OR skipped)=$3
               AND ($4::text IS NULL
                    OR strpos(lower(comparison->>'title'),lower($4))>0
@@ -336,6 +404,16 @@ impl PostgresCatalogRepository {
             album.revision = row.revision;
             album.chosen = row.chosen;
             album.skipped = row.skipped;
+            if let Some(when) = row.retry_at {
+                let diagnostic = album.diagnostic.get_or_insert_with(|| {
+                    Diagnostic::new(Stage::Release, Status::Cooldown)
+                });
+                diagnostic.retry_at = Some(when);
+            }
+            album.cover = row.cover_retry.map(|when| Diagnostic {
+                retry_at: Some(when),
+                ..Diagnostic::new(Stage::Cover, Status::CoverMiss)
+            });
             bytes += serde_json::to_vec(&album)?.len();
             page.items.push(album);
         }

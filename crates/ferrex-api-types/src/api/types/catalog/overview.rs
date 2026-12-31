@@ -9,6 +9,9 @@ pub struct CatalogOverview {
     /// the exact release when more than one album has the same name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parents: Vec<Summary>,
+    /// Coarse album state only. Provider failures and evidence stay in Review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_status: Option<String>,
     pub tracks: u32,
     pub albums: u32,
     pub discs: u32,

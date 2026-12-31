@@ -1,10 +1,11 @@
 //! Manual exact lookups and the scan queue share one process-wide permit.
 mod albums;
 mod compare;
+mod transport;
 pub(crate) use albums::MusicBrainz;
+pub(crate) use transport::{music_client, reference};
 
 use super::*;
-use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
 #[derive(Deserialize)]
@@ -13,9 +14,6 @@ pub(super) struct Profile {
     contact: String,
     libraries: Vec<Uuid>,
 }
-
-static NEXT: LazyLock<Mutex<tokio::time::Instant>> =
-    LazyLock::new(|| Mutex::new(tokio::time::Instant::now()));
 
 impl Profile {
     pub(super) fn enabled(&self, library: Uuid) -> bool {
@@ -46,9 +44,10 @@ impl Profile {
             if cache.len() >= 5 {
                 return None;
             }
-            let url = albums::release_url(id);
-            let answer =
-                albums::fetch(client, &self.contact, url, None).await.ok();
+            let url = transport::release_url(id);
+            let answer = transport::fetch(client, &self.contact, url, None)
+                .await
+                .ok();
             cache.insert(key.clone(), answer.unwrap_or_default());
         }
         resolve(tags, cache.get(&key)?)

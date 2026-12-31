@@ -472,6 +472,10 @@ impl Console {
                         self.review.markers.hear_edge(*number, answer);
                         return Vec::new();
                     }
+                    About::MusicReference => {
+                        self.review.albums.probe_answer(*number, read(answer));
+                        return Vec::new();
+                    }
                     About::Albums => {
                         self.review.album_answer(*number, read(answer));
                         return Vec::new();

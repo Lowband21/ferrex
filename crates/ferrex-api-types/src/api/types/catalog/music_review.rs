@@ -27,6 +27,7 @@ pub enum Action {
     Choose(Uuid),
     Skip,
     Undo,
+    Retry,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,11 @@ pub struct Album {
     pub edition: String,
     pub tracks: Vec<Track>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<Diagnostic>,
+    /// Only the current edition's cached, unsuccessful front lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Diagnostic>,
     pub candidates: Vec<Candidate>,
     pub chosen: Option<Uuid>,
     pub skipped: bool,
@@ -68,4 +74,81 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub duration_ms: Option<u64>,
+}
+
+/// The reference is fixed on the server. The library is for authorization only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    pub library: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Tags,
+    Search,
+    Release,
+    Edition,
+    Cover,
+    Reference,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Verified,
+    LocalEvidence,
+    Dns,
+    Tls,
+    Connect,
+    Timeout,
+    Transport,
+    Http,
+    RateLimited,
+    IpLimited,
+    AgentLimited,
+    ProviderBusy,
+    SearchBusy,
+    Cooldown,
+    Parse,
+    TooLarge,
+    NoResults,
+    Uncertain,
+    CoverMiss,
+}
+
+/// Closed vocabulary only. No upstream text, URLs, query terms or contact details.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub stage: Stage,
+    pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    /// The prior refusal that paused the shared client, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_cause: Option<Status>,
+    /// Earliest retry, in UTC. A reference check is never retried automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Diagnostic {
+    pub fn new(stage: Stage, status: Status) -> Self {
+        Self {
+            stage,
+            status,
+            http_status: None,
+            cooldown_cause: None,
+            retry_at: None,
+        }
+    }
+
+    pub fn can_retry(&self) -> bool {
+        self.retry_at.is_none()
+            && matches!(
+                self.status,
+                Status::Http | Status::Parse | Status::TooLarge | Status::Tls
+            )
+    }
 }

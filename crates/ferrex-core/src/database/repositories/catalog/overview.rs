@@ -98,6 +98,11 @@ impl PostgresCatalogRepository {
                 info.albums = row.albums as u32;
             }
             "music.release" => {
+                #[cfg(feature = "scan-runtime")]
+                {
+                    info.match_status =
+                        Self::album_status(tx, library, id).await?;
+                }
                 let row = sqlx::query_file!(
                     "src/database/repositories/catalog/album_overview.sql",
                     library,

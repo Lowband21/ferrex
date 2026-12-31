@@ -222,7 +222,7 @@ pub async fn music(
         ));
     }
     let repo = crate::handlers::catalog::repository(&state).by(author);
-    let page=repo.review_music(&corpus,&request).await.map_err(|e|match e {
+    let mut page=repo.review_music(&corpus,&request).await.map_err(|e|match e {
         MediaError::NotFound(_)=>gone(),
         MediaError::InvalidMedia(_)=>AppError::bad_request("Check the album or artist filter."),
         MediaError::Conflict(_) | MediaError::RetryableTransaction(_) =>
@@ -232,5 +232,33 @@ pub async fn music(
             AppError::conflict("The album changed. Reload Music Review before choosing a release."),
         _=>unrecorded(e)
     })?;
+    if !crate::infra::config::music_cover_archive(state.config()) {
+        for album in &mut page.items {
+            album.cover = None;
+        }
+    }
     Ok(Json(ApiResponse::success(page)))
+}
+
+/// Admin-only route. Neither browsing nor deciding matches sends a probe.
+pub async fn music_reference(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Json(request): Json<ferrex_console::review::music::Reference>,
+) -> Answer<ferrex_console::review::music::Diagnostic> {
+    if crate::infra::demo_mode::is_demo_mode(&state) {
+        return Err(AppError::conflict(
+            "Music checks are unavailable on the demo server.",
+        ));
+    }
+    let repo = crate::handlers::catalog::repository(&state);
+    let report = metadata::reference(&repo, &corpus, request.library)
+        .await
+        .map_err(|e| match e {
+            ferrex_core::error::MediaError::NotFound(_) => gone(),
+            _ => unrecorded(e),
+        })?;
+    Ok(Json(ApiResponse::success(report)))
 }

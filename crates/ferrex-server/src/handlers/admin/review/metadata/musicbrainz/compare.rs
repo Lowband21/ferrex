@@ -107,6 +107,11 @@ pub(super) fn album(work: &Work) -> Album {
             .map(local_track)
             .collect(),
         reason: String::new(),
+        diagnostic: Some(music_review::Diagnostic::new(
+            music_review::Stage::Tags,
+            music_review::Status::LocalEvidence,
+        )),
+        cover: None,
         candidates: Vec::new(),
         chosen: None,
         skipped: false,
@@ -174,6 +179,12 @@ fn tracks(release: &Value) -> Option<(Vec<Song>, Vec<usize>)> {
         return None;
     }
     Some((songs, counts))
+}
+
+pub(super) fn valid_release(value: &Value) -> bool {
+    label(&value["title"]).is_some()
+        && credit(&value["artist-credit"]).is_some()
+        && tracks(value).is_some()
 }
 
 fn differs(local: &Option<String>, remote: &Option<String>) -> bool {
@@ -287,6 +298,15 @@ pub(super) fn candidate(
         differences: Vec::new(),
         selectable: true,
     };
+    if release["label-info"]
+        .as_array()
+        .is_some_and(|labels| labels.len() > 1)
+    {
+        note(
+            &mut c,
+            "This release lists multiple labels or catalog numbers.",
+        );
+    }
     if work.reviewed {
         note(&mut c, "The album changed after a Review decision.");
     }
@@ -322,7 +342,8 @@ pub(super) fn candidate(
         if !same(&artist(local), &c.artist) {
             note(&mut c, "Album credits differ.");
         }
-        if local.release_id.is_some_and(|v| v != id)
+        if m.embedded.release_id.is_some_and(|v| v != id)
+            || local.release_id.is_some_and(|v| v != id)
             || local
                 .release_group_id
                 .is_some_and(|v| Some(v) != tags.release_group_id)

@@ -18,6 +18,13 @@ fn button<'a>(
 
 pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
     let form = &desk.console.review.albums;
+    let probe = desk.console.access.is_administrator()
+        && form
+            .library()
+            .and_then(|id| desk.console.libraries.as_ref()?.library(id))
+            .is_some_and(|library| {
+                library.on && library.music_lookup == Some(true)
+            });
     let name = form
         .library()
         .and_then(|id| desk.console.libraries.as_ref()?.library(id))
@@ -107,6 +114,22 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
     .align_y(Alignment::Center)
     .spacing(kit.px(8.0));
     let mut body = Column::new().spacing(kit.px(10.0)).padding(kit.px(16.0));
+    if probe {
+        body = body.push(
+            row![
+                button(kit, form, "Check MusicBrainz", Input::Probe),
+                prose(
+                    kit,
+                    "Uses one public release. No library data is sent.",
+                    Type::Small,
+                    Ink::Dim
+                ),
+            ]
+            .spacing(kit.px(8.0))
+            .align_y(Alignment::Center)
+            .wrap(),
+        );
+    }
     if let Some(notice) = &form.notice {
         body = body.push(prose(kit, notice.as_str(), Type::Body, Ink::Text));
     }

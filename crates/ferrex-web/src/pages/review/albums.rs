@@ -14,6 +14,13 @@ fn button(bench: Bench, word: &'static str, input: Input) -> Element {
 pub(super) fn view(bench: Bench) -> Parts {
     let desk = bench.desk.read();
     let form = &desk.console.review.albums;
+    let probe = desk.console.access.is_administrator()
+        && form
+            .library()
+            .and_then(|id| desk.console.libraries.as_ref()?.library(id))
+            .is_some_and(|library| {
+                library.on && library.music_lookup == Some(true)
+            });
     let name = form
         .library()
         .and_then(|id| desk.console.libraries.as_ref()?.library(id))
@@ -184,6 +191,12 @@ pub(super) fn view(bench: Bench) -> Parts {
     Parts::new(rsx!{
         {header}
         div{key:"{pane_key}",class:"scroll compared",
+            if probe {
+                div {class:"album-actions",
+                    {button(bench,"Check MusicBrainz",Input::Probe)}
+                    span {class:"dim","Uses one public release. No library data is sent."}
+                }
+            }
             if let Some(message)=&form.notice{p{class:"summary",role:"status","{message}"}}
             {content}
         }

@@ -947,6 +947,11 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(review::DECIDE, post(admin_review::decide))
         .route(review::local::PATH, post(admin_review::local))
         .route(review::music::PATH, post(admin_review::music))
+        .route(
+            review::music::REFERENCE,
+            post(admin_review::music_reference)
+                .layer(axum::extract::DefaultBodyLimit::max(256)),
+        )
         .route(review::progress::PATH, post(admin_review::progress::handle))
         .route(review::CASE, get(admin_review::case))
         .route(review::SHOKO, post(admin_review::compare_shoko))

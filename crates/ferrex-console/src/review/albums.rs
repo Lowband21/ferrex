@@ -26,6 +26,8 @@ pub enum Input {
     Next,
     /// Re-read the current page without replaying a change.
     Reload,
+    /// Test the server using a fixed public release, without sending the filter.
+    Probe,
     /// Compare an album's editions.
     Album(Uuid),
     /// Display the differences for a particular MusicBrainz release.
@@ -44,6 +46,7 @@ pub struct Editor {
     library: Option<Uuid>,
     serial: u64,
     pending: Option<music::Request>,
+    probing: bool,
     decided: bool,
     after: Option<Uuid>,
     previous: Vec<Option<Uuid>>,
@@ -65,7 +68,7 @@ impl Editor {
     }
     /// Awaiting a page or confirmation.
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.probing
     }
     /// Viewing part of the list, across all its pages.
     pub fn filtered(&self) -> bool {
@@ -120,6 +123,13 @@ impl Editor {
             choices
                 .push(("Use this edition", make(Action::Choose(candidate.id))));
         }
+        if album
+            .diagnostic
+            .as_ref()
+            .is_some_and(music::Diagnostic::can_retry)
+        {
+            choices.push(("Retry match", make(Action::Retry)));
+        }
         choices.push(("Keep local tags", make(Action::Skip)));
         choices
     }
@@ -147,6 +157,9 @@ impl Editor {
                     c.title
                 )
             }
+            Action::Retry => format!(
+                "Retry matching “{title}”? Ferrex will send the tagged release ID or the album and artist tags to MusicBrainz and compare the tracks locally."
+            ),
             Action::Skip => format!(
                 "Keep the local tags for {title}? This moves the album to Decided. You can undo it there."
             ),
@@ -226,6 +239,29 @@ impl Editor {
                 self.after = self.page.as_ref().and_then(|p| p.next);
             }
             Input::Reload => {}
+            Input::Probe => {
+                let Some(library) = self.library else {
+                    return vec![];
+                };
+                let Ok(body) =
+                    serde_json::to_string(&music::Reference { library })
+                else {
+                    return vec![];
+                };
+                self.confirm = None;
+                self.serial = self.serial.wrapping_add(1);
+                self.probing = true;
+                self.notice = Some(
+                    "Checking a public reference release from the server…"
+                        .into(),
+                );
+                return vec![Request {
+                    ask: Ask::Review(self.serial, About::MusicReference),
+                    method: Method::Post,
+                    path: music::REFERENCE.into(),
+                    body: Some(body),
+                }];
+            }
             Input::Album(id) => {
                 self.select(id);
                 return vec![];
@@ -265,6 +301,25 @@ impl Editor {
             _ => return vec![],
         }
         self.load(None)
+    }
+
+    pub(crate) fn probe_answer(
+        &mut self,
+        serial: u64,
+        reply: Result<music::Diagnostic, Trouble>,
+    ) {
+        if self.serial != serial || !self.probing {
+            return;
+        }
+        self.probing = false;
+        self.notice = Some(match reply {
+            Ok(report) if report.stage == music::Stage::Reference => describe(&report),
+            Err(err) if err.is_denied() => {
+                self.close();
+                return;
+            }
+            _ => "The server could not run this check. Verify that MusicBrainz matching is enabled for this library.".into(),
+        });
     }
 
     fn load(&mut self, decision: Option<Decision>) -> Vec<Request> {
@@ -334,6 +389,9 @@ impl Editor {
         let decision = request.decision?;
         self.notice = Some(
             match decision.action {
+                Action::Retry => {
+                    "Comparison queued. Reload to see the latest result."
+                }
                 Action::Choose(_) => {
                     "Edition applied. You can undo it in Decided."
                 }
@@ -344,7 +402,8 @@ impl Editor {
             }
             .into(),
         );
-        Some((request.library, request.decided))
+        (decision.action != Action::Retry)
+            .then_some((request.library, request.decided))
     }
 }
 
@@ -361,7 +420,10 @@ fn valid(page: &Page, request: &music::Request) -> bool {
             && (a.chosen.is_some() || a.skipped) == request.decided
             && !(a.chosen.is_some() && a.skipped)
             && a.candidates.iter().all(|c| releases.insert(c.id))
-            && request.decision.as_ref().is_none_or(|d| d.album != a.album)
+            && request
+                .decision
+                .as_ref()
+                .is_none_or(|d| d.action == Action::Retry || d.album != a.album)
     })
 }
 
@@ -435,7 +497,7 @@ pub fn compare(album: &Album, candidate: Option<&Candidate>) -> Vec<Pair> {
 
 /// Names and release facts shared between the two consoles.
 pub fn status(a: &Album) -> String {
-    if a.skipped {
+    let mut line = if a.skipped {
         "Kept local tags".into()
     } else if let Some(id) = a.chosen {
         a.candidates.iter().find(|c| c.id == id).map_or_else(
@@ -444,7 +506,90 @@ pub fn status(a: &Album) -> String {
         )
     } else {
         a.reason.clone()
+    };
+    if a.chosen.is_none()
+        && !a.skipped
+        && let Some(d) = &a.diagnostic
+    {
+        line.push_str(" · ");
+        line.push_str(&describe(d));
     }
+    if let Some(cover) = &a.cover {
+        line.push_str(" · ");
+        line.push_str(&describe(cover));
+    }
+    line
+}
+
+fn describe(d: &music::Diagnostic) -> String {
+    use music::{Stage, Status};
+    let stage = match d.stage {
+        Stage::Reference => "Server reference check",
+        Stage::Tags => "Local tags",
+        Stage::Search => "Album search",
+        Stage::Release => "Release lookup",
+        Stage::Edition => "Edition comparison",
+        Stage::Cover => "Cover Art Archive",
+    };
+    let cause = d.cooldown_cause.unwrap_or(d.status);
+    let result = match cause {
+        Status::Verified => "MusicBrainz responded with the expected release",
+        Status::LocalEvidence => "Insufficient evidence",
+        Status::Dns => "DNS resolution failed",
+        Status::Tls => "TLS verification failed",
+        Status::Connect => "Connection failed",
+        Status::Timeout => "Request timed out",
+        Status::Transport => "Network request failed",
+        Status::RateLimited => "Rate limited",
+        Status::IpLimited => "Rate limit on the server's public IP address",
+        Status::AgentLimited => "Rate limit on the application",
+        Status::ProviderBusy => "MusicBrainz web service busy",
+        Status::SearchBusy => "MusicBrainz search service busy",
+        Status::Http if d.http_status == Some(429) => "Request rate limited",
+        Status::Http if d.http_status == Some(503) => {
+            "Service busy or rate limited"
+        }
+        Status::Http => "Request unsuccessful",
+        Status::Cooldown => "Waiting to retry",
+        Status::TooLarge => "Response exceeds the size limit",
+        Status::Parse => "Unexpected response format",
+        Status::Uncertain => "Edition uncertain",
+        Status::NoResults => "No results",
+        Status::CoverMiss => "No usable cover returned",
+    };
+    let mut line = if d.cooldown_cause.is_some() {
+        format!("{stage} · Paused after previous request · {result}")
+    } else {
+        format!("{stage} · {result}")
+    };
+    if let Some(code) = d.http_status {
+        line.push_str(&format!(" · HTTP {code}"));
+    }
+    if d.stage == Stage::Reference {
+        let advice = match cause {
+            Status::Dns => "Check DNS on the server.",
+            Status::Tls => "Check the server clock and certificate chain.",
+            Status::Connect | Status::Transport | Status::Timeout => {
+                "Check outbound HTTPS on the server."
+            }
+            Status::Http if d.retry_at.is_none() => {
+                "Check provider access on the server."
+            }
+            Status::Parse | Status::TooLarge => {
+                "Check the provider response format."
+            }
+            _ => "",
+        };
+        if !advice.is_empty() {
+            line.push_str(" · ");
+            line.push_str(advice);
+        }
+    }
+    if let Some(time) = d.retry_at {
+        let when = time.format("%Y-%m-%d %H:%M:%S UTC");
+        line.push_str(&format!(" · Earliest retry {when}"));
+    }
+    line
 }
 
 /// Explain why the choice is missing even when there were no provider results.
@@ -454,6 +599,18 @@ pub fn guidance(
 ) -> Option<&'static str> {
     if a.skipped || a.chosen.is_some() {
         return None;
+    }
+    if let Some(d) = &a.diagnostic {
+        if d.retry_at.is_some() {
+            return Some(
+                "Ferrex retries automatically when eligible. Reload for the latest result.",
+            );
+        }
+        if d.can_retry() {
+            return Some(
+                "Check server access and the release details before retrying.",
+            );
+        }
     }
     match selection {
         None => Some(
@@ -501,6 +658,8 @@ mod tests {
                 edition: String::new(),
                 tracks: vec![track(1), track(2), track(3)],
                 reason: "Two editions".into(),
+                diagnostic: None,
+                cover: None,
                 candidates: vec![c(7, false), c(8, true)],
                 chosen: None,
                 skipped: false,
@@ -518,6 +677,71 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].path, music::PATH);
         serde_json::from_str(requests[0].body.as_ref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn musicbrainz_probe_is_explicit_and_never_includes_a_filter_or_decision() {
+        let mut e = editor();
+        e.act(Input::Query("private".into()));
+        let request = e.act(Input::Probe).pop().unwrap();
+        assert_eq!(request.path, music::REFERENCE);
+        assert_eq!(
+            request.body.unwrap(),
+            format!(r#"{{"library":"{}"}}"#, id(1))
+        );
+        assert!(e.busy() && e.act(Input::Probe).is_empty());
+        let serial = e.serial;
+        e.probe_answer(
+            serial,
+            Ok(music::Diagnostic::new(
+                music::Stage::Reference,
+                music::Status::Dns,
+            )),
+        );
+        assert!(e.notice.as_ref().unwrap().contains("DNS"));
+        assert!(!e.busy() && e.album().is_some());
+        e.open(id(3), false);
+        e.probe_answer(
+            serial,
+            Ok(music::Diagnostic::new(
+                music::Stage::Reference,
+                music::Status::Verified,
+            )),
+        );
+        assert!(e.busy() && e.notice.is_none());
+    }
+
+    #[test]
+    fn musicbrainz_only_stopped_lookups_offer_a_confirmed_retry() {
+        let mut e = editor();
+        let mut page = preview();
+        let mut d =
+            music::Diagnostic::new(music::Stage::Release, music::Status::Http);
+        d.http_status = Some(503);
+        d.retry_at = Some("2026-01-01T12:00:00Z".parse().unwrap());
+        page.items[0].diagnostic = Some(d.clone());
+        e.page = Some(page.clone());
+        let text = status(e.album().unwrap());
+        assert!(text.contains("503") && text.contains("12:00:00 UTC"));
+        assert!(e.actions().iter().all(|(_, d)| d.action != Action::Retry));
+        d.retry_at = None;
+        d.http_status = Some(403);
+        page.items[0].diagnostic = Some(d);
+        e.page = Some(page.clone());
+        let retry = e
+            .actions()
+            .into_iter()
+            .find(|(_, d)| d.action == Action::Retry)
+            .unwrap()
+            .1;
+        assert!(e.act(Input::Confirm(retry.clone())).is_empty());
+        e.act(Input::Propose(retry.clone()));
+        assert_eq!(
+            read(&e.act(Input::Confirm(retry.clone()))).decision,
+            Some(retry)
+        );
+        assert!(e.hear(e.serial, Ok(page)).is_none());
+        assert!(e.album().is_some());
     }
 
     #[test]

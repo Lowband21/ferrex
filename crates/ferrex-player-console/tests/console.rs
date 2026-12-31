@@ -1416,6 +1416,8 @@ fn review_music_album_editions_in_the_desktop_console() {
         edition: "1998".into(),
         tracks: copies,
         reason: "Two editions have the same track order.".into(),
+        diagnostic: None,
+        cover: None,
         chosen: None,
         skipped: false,
         candidates: vec![

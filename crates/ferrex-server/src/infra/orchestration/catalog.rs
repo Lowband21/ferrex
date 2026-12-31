@@ -336,7 +336,7 @@ impl ScanOrchestrator {
             let weak = Arc::downgrade(self);
             let repo = self.catalog.repository.clone().with_features(features);
             tokio::spawn(async move {
-                let Some(service) =
+                let Some(mut service) =
                     crate::handlers::admin::review::MusicBrainz::new(repo)
                 else {
                     tracing::warn!("Music metadata client unavailable");

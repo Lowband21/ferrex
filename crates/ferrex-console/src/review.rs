@@ -783,6 +783,8 @@ struct Waits {
 pub enum About {
     /// Accounts and progress affected by one optional watch merge.
     Progress,
+    /// A manually requested server connectivity check.
+    MusicReference,
     /// A page or an individual MusicBrainz decision.
     Albums,
     /// An operator preview, commit or list of local metadata.
@@ -1423,6 +1425,7 @@ impl ReviewDesk {
             About::List { .. } => self.lists,
             About::Case | About::Search(_) | About::Effect(_) => self.cases,
             About::Albums
+            | About::MusicReference
             | About::Local
             | About::Progress
             | About::Decision
@@ -1570,6 +1573,7 @@ impl ReviewDesk {
             About::Decision => self.waits.decision = None,
             // The choice can still be made.
             About::Albums
+            | About::MusicReference
             | About::Local
             | About::Progress
             | About::MarkerLibrary

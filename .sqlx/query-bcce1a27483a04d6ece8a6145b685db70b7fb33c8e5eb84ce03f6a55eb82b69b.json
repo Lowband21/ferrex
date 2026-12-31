@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT comparison AS \"comparison!\",revision AS \"revision!\",\n              chosen AS \"chosen?\",skipped AS \"skipped!\",retry_at AS \"retry_at?\",\n              (SELECT f.retry_at FROM ferrex.catalog_music_fronts f\n                 WHERE f.library_id=m.library_id AND f.item_id=m.album_id AND f.picture IS NULL\n                   AND f.release_id=ferrex.catalog_tagged_release(m.library_id,m.album_id)\n                   AND NOT EXISTS (SELECT FROM ferrex.catalog_artwork a WHERE a.library_id=m.library_id\n                                   AND a.item_id=m.album_id AND a.slot='cover')) AS \"cover_retry?\"\n            FROM ferrex.catalog_music_review m WHERE library_id=$1 AND ($2::uuid IS NULL OR album_id>$2)\n              AND (chosen IS NOT NULL OR skipped)=$3\n              AND ($4::text IS NULL\n                   OR strpos(lower(comparison->>'title'),lower($4))>0\n                   OR strpos(lower(comparison->>'artist'),lower($4))>0)\n            ORDER BY album_id LIMIT 6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "comparison!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "chosen?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "skipped!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "retry_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "cover_retry?",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "bcce1a27483a04d6ece8a6145b685db70b7fb33c8e5eb84ce03f6a55eb82b69b"
+}

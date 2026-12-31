@@ -22,7 +22,7 @@ mod sequences;
 mod shoko;
 mod tmdb;
 pub(crate) use automatic::anime_directory;
-pub(crate) use musicbrainz::MusicBrainz;
+pub(crate) use musicbrainz::{MusicBrainz, reference};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,7 +98,11 @@ impl Service {
         library: Uuid,
         inputs: &[ReviewInput],
     ) -> Vec<SuggestedCorrection> {
-        let Ok(client) = client() else {
+        let build = match self {
+            Self::MusicBrainz(_) => musicbrainz::music_client,
+            Self::Shoko(_) => client,
+        };
+        let Ok(client) = build() else {
             return vec![];
         };
         let mut results = vec![];

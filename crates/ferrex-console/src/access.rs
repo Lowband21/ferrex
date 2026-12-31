@@ -213,6 +213,7 @@ const TABLE: &[Row] = &[
         ],
         &["libraries:update"],
     ),
+    (Post, &[review::music::REFERENCE], &[]),
     (Get, &[admin::dev::RESET_CHECK], &["server:reset_database"]),
     (
         Post,
@@ -576,6 +577,9 @@ impl Desk {
                 | review::markers::Action::UseFrame(_),
             ) => (Post, admin::playback_markers::EDGE),
             Message::MarkerReview(_) => (Post, admin::playback_markers::FILE),
+            Message::AlbumReview(review::albums::Input::Probe) => {
+                (Post, review::music::REFERENCE)
+            }
             Message::AlbumReview(_) => (Post, review::music::PATH),
             Message::LocalReview(_)
             | Message::Also(_)
@@ -829,6 +833,12 @@ mod tests {
 
     #[test]
     fn musicbrainz_comparisons_require_library_update() {
+        let probe = review::music::REFERENCE;
+        assert!(
+            !somebody(&["libraries:update", "libraries:scan"])
+                .allows(Post, probe)
+        );
+        assert!(Access::all().allows(Post, probe));
         let path = review::music::PATH;
         assert!(!somebody(&["libraries:scan"]).allows(Post, path));
         assert!(somebody(&["libraries:update"]).allows(Post, path));

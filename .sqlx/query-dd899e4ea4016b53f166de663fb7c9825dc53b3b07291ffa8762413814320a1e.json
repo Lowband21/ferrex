@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_music_matches SET revision=revision+1,\n            chosen=$4,skipped=$5,comparison=$6,\n            retry_at=CASE WHEN $7 AND retry_at IS NULL THEN now() END,\n            reviewed=reviewed OR NOT $7\n            WHERE library_id=$1 AND album_id=$2 AND revision=$3 AND (NOT $7 OR retry_at IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Bool",
+        "Jsonb",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dd899e4ea4016b53f166de663fb7c9825dc53b3b07291ffa8762413814320a1e"
+}

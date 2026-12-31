@@ -16,6 +16,8 @@ use ferrex_core::{
 use music_review::{Action, Decision, Request};
 use sqlx::PgPool;
 use std::process::Command;
+use tokio::time::Instant;
+use transport::{permit, retry_after};
 
 #[test]
 fn musicbrainz_search_sends_only_two_literal_fields() {
@@ -98,7 +100,7 @@ impl Source for Fixture {
             return Ok(json!({"count":self.count,"offset":0,"releases":rows}));
         }
         if self.failed {
-            return Err(Failure::Retry(420));
+            return Err(Failure::Failed(Status::Http, Some(503), Some(420)));
         }
         let id = self.ids.iter().find(|id| url == release_url(**id)).unwrap();
         Ok(release(*id))
@@ -209,8 +211,19 @@ async fn musicbrainz_scans_are_local_and_release_choices_are_reversible(
     let (repo, scanner, source, corpus) =
         library(&pool, &temp.path().canonicalize()?, None).await?;
     assert_eq!(scanner.full(&source).await?.published, 2);
+    assert!(
+        repo.music_reference_allowed(&corpus, source.id.0)
+            .await
+            .is_err()
+    );
     assert!(repo.next_music_lookup().await?.is_none());
     enable(&pool, true).await?;
+    repo.music_reference_allowed(&corpus, source.id.0).await?;
+    assert!(
+        repo.music_reference_allowed(&corpus, Uuid::new_v4())
+            .await
+            .is_err()
+    );
     assert!(repo.next_music_lookup().await?.is_none());
     scanner.full(&source).await?;
     let work = repo.next_music_lookup().await?.unwrap();
@@ -390,7 +403,7 @@ async fn musicbrainz_exact_release_backoff_and_revision_fence(
 ) -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let id = Uuid::new_v4();
-    let (repo, scanner, source, _) =
+    let (repo, scanner, source, corpus) =
         library(&pool, &temp.path().canonicalize()?, Some(id)).await?;
     scanner.full(&source).await?;
     assert!(repo.next_music_lookup().await?.is_none());
@@ -403,14 +416,58 @@ async fn musicbrainz_exact_release_backoff_and_revision_fence(
     let failure = lookup(&fixture, &work).await.unwrap();
     assert_eq!(fixture.calls.lock().await.as_slice(), [release_url(id)]);
     assert_eq!(failure.retry_seconds, Some(420));
+    let d = failure.album.diagnostic.as_ref().unwrap();
+    assert_eq!(
+        (d.stage, d.status, d.http_status),
+        (Stage::Release, Status::Http, Some(503))
+    );
     assert!(failure.album.chosen.is_none());
     repo.save_music_lookup(&work, Some(failure)).await?;
+    let mut request = Request {
+        library: source.id.0,
+        query: None,
+        after: None,
+        decision: None,
+        decided: false,
+    };
+    let page = repo.review_music(&corpus, &request).await?;
+    let album = &page.items[0];
+    assert!(album.diagnostic.as_ref().unwrap().retry_at.is_some());
+    request.decision = Some(Decision {
+        album: album.album,
+        revision: album.revision,
+        action: Action::Retry,
+    });
+    assert!(repo.review_music(&corpus, &request).await.is_err());
     assert!(repo.next_music_lookup().await?.is_none());
     sqlx::query("UPDATE catalog_music_matches SET retry_at=now()")
         .execute(&pool)
         .await?;
     let retry = repo.next_music_lookup().await?.unwrap();
     assert_eq!(retry.failures, 1);
+    let mut stopped = lookup(&fixture, &retry).await.unwrap();
+    stopped.retry_seconds = None;
+    stopped.album.diagnostic =
+        Some(Diagnostic::new(Stage::Release, Status::Tls));
+    repo.save_music_lookup(&retry, Some(stopped)).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+    request.decision = None;
+    let page = repo.review_music(&corpus, &request).await?;
+    request.decision = Some(Decision {
+        album: retry.album,
+        revision: page.items[0].revision,
+        action: Action::Retry,
+    });
+    let page = repo.review_music(&corpus, &request).await?;
+    assert!(
+        page.items[0]
+            .diagnostic
+            .as_ref()
+            .unwrap()
+            .retry_at
+            .is_some()
+    );
+    let retry = repo.music_job(true).await?.unwrap();
     fixture.failed = false;
     let result = lookup(&fixture, &retry).await.unwrap();
     assert_eq!(result.album.chosen, Some(id));
@@ -432,11 +489,89 @@ async fn musicbrainz_exact_release_backoff_and_revision_fence(
             .fetch_one(&pool)
             .await?;
     assert_eq!(matched, id);
+    let target = ItemRef {
+        library: source.id,
+        item: ItemId(work.album),
+    };
+    let detail = repo.detail(&corpus, target).await?;
+    let overview = detail.overview.unwrap();
+    assert_eq!(overview.match_status.as_deref(), Some("Edition matched"));
+    sqlx::query(
+        "INSERT INTO catalog_music_fronts
+        (library_id,item_id,release_id,retry_at)
+        VALUES ($1,$2,$3,now()+interval '1 hour')",
+    )
+    .bind(source.id.0)
+    .bind(work.album)
+    .bind(id)
+    .execute(&pool)
+    .await?;
+    request.decision = None;
+    request.decided = true;
+    let page = repo.review_music(&corpus, &request).await?;
+    let album = &page.items[0];
+    assert_eq!(album.chosen, Some(id));
+    let cover = album.cover.as_ref().unwrap();
+    assert_eq!(cover.status, Status::CoverMiss);
+    assert!(cover.retry_at.is_some());
+    sqlx::query("UPDATE catalog_music_fronts SET release_id=$1")
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+    let page = repo.review_music(&corpus, &request).await?;
+    assert!(page.items[0].cover.is_none());
     sqlx::query(
         "UPDATE catalog_assets SET probe_notes=probe_notes-'exact_release'",
     )
     .execute(&pool)
     .await?;
     assert!(covers(&pool).await?.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn musicbrainz_due_retries_cannot_starve_unvisited_albums(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (repo, scanner, source, _) = library(&pool, &root, None).await?;
+    assert!(
+        Command::new("ffmpeg")
+            .current_dir(root.join("Private"))
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-i",
+                "Never Send 1.flac",
+                "-metadata",
+                "album=Another",
+                "-c",
+                "copy",
+                "other.flac"
+            ])
+            .status()?
+            .success()
+    );
+    enable(&pool, true).await?;
+    scanner.full(&source).await?;
+    let first = repo.music_job(false).await?.unwrap();
+    let mut fixture = Fixture::new(&[Uuid::new_v4()]);
+    fixture.failed = true;
+    let failed = lookup(&fixture, &first).await.unwrap();
+    repo.save_music_lookup(&first, Some(failed)).await?;
+    sqlx::query("UPDATE catalog_music_matches SET retry_at=now()")
+        .execute(&pool)
+        .await?;
+    assert_eq!(repo.music_job(true).await?.unwrap().album, first.album);
+    let fresh = repo.music_job(false).await?.unwrap();
+    assert_ne!(fresh.album, first.album);
+    repo.save_music_lookup(
+        &fresh,
+        Some(lookup(&fixture, &fresh).await.unwrap()),
+    )
+    .await?;
+    assert_eq!(repo.music_job(false).await?.unwrap().album, first.album);
     Ok(())
 }

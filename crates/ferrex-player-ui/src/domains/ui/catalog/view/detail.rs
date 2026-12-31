@@ -730,6 +730,14 @@ fn panels(s: &Surface, detail: &CatalogDetail) -> Vec<DetailSection> {
         add("Subtitles", notes.subtitles.join(", "));
         add("Dialogue", dialogue(notes).unwrap_or_default());
     }
+    if detail.summary.kind == "music.release"
+        && let Some(status) = detail
+            .overview
+            .as_ref()
+            .and_then(|o| o.match_status.as_ref())
+    {
+        add("MusicBrainz", status.clone());
+    }
     let versions =
         detail.choices.iter().take(4).map(|choice| {
             let name = choice.label.as_deref().unwrap_or(
