@@ -735,6 +735,11 @@ async fn wire_app_resources(
     #[cfg(not(feature = "demo"))]
     let watch_catalog = true;
     let features = ferrex_server::infra::config::catalog_features(&config);
+    if watch_catalog
+        && ferrex_server::infra::config::music_cover_archive(&config)
+    {
+        orchestrator.configure_music_cover_archive();
+    }
     if watch_catalog && features.anime {
         orchestrator.actors().enable_anime_profiles(&unit_of_work);
         orchestrator.configure_anime_directory(tmdb_provider.clone());

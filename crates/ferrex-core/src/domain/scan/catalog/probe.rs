@@ -63,6 +63,10 @@ pub struct ProbeNotes {
     // Only persist a successful choice or a confirmed absence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) embedded_cover: Option<bool>,
+    // Absent in older inventories. Never infer permission to look up an
+    // album from a merged release alias or a Review correction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) exact_release: Option<bool>,
     // A missing clock can also mean the edit list is not usable. Remember
     // that distinction so a coarse MP4 is not inspected on every scan.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -196,6 +200,14 @@ fn parse(
     let audio = streams
         .iter()
         .find(|s| s.codec_type.as_deref() == Some("audio"));
+    let mut evidence = local.release;
+    for (key, value) in format
+        .tags
+        .iter()
+        .chain(streams.iter().flat_map(|s| &s.tags))
+    {
+        evidence.observe(key, value);
+    }
     let mut tags = format.tags;
     // Ogg and some Matroska files carry credits on the audio stream.
     if let Some(stream) = audio {
@@ -287,6 +299,7 @@ fn parse(
     let notes = ProbeNotes {
         audio_digest: None,
         embedded_cover: None,
+        exact_release: music.release_id.map(|id| evidence.confirms(id)),
         aac_checked,
         music,
         lyrics,
@@ -377,6 +390,31 @@ impl MediaTools {
             data = self.run(root, relative, file, None, true).await?;
         }
         parse(&data.ok_or_else(unreadable)?, embedded)
+    }
+
+    /// Upgrade old tagged entries on the first opted-in walk. Keep the
+    /// existing recording identity and all metadata, even on probe failure.
+    pub(crate) async fn confirm_release(
+        &self,
+        known: &mut StreamFacts,
+        candidate: &Candidate,
+    ) {
+        if known.notes.exact_release.is_none()
+            && let Some(id) = known.notes.music.release_id
+            && let Ok(current) = self
+                .probe_streams(
+                    &candidate.root,
+                    &candidate.relative,
+                    &candidate.observed,
+                    true,
+                )
+                .await
+        {
+            known.notes.exact_release = Some(
+                current.notes.exact_release == Some(true)
+                    && current.notes.music.release_id == Some(id),
+            );
+        }
     }
 
     /// Bring a previously verified, unchanged AAC file up to date using

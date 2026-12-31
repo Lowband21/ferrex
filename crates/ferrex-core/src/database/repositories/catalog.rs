@@ -18,6 +18,8 @@ mod inventory;
 mod video_membership;
 mod video_selection;
 #[cfg(feature = "scan-runtime")]
+pub(crate) use inventory::CoverCandidate;
+#[cfg(feature = "scan-runtime")]
 pub use inventory::{ProviderPicture, ReviewInput};
 #[cfg(feature = "scan-runtime")]
 mod sources;

@@ -38,6 +38,7 @@ pub(super) struct CatalogCommands {
     fallback: Arc<dyn LibraryCommandExecutor>,
     sources: RwLock<HashMap<LibraryId, CatalogSource>>,
     scanner: OnceLock<CatalogScanner>,
+    music_cover_archive: OnceLock<()>,
     directory:
         OnceLock<Arc<dyn ferrex_core::domain::scan::catalog::AnimeDirectory>>,
     walks: RwLock<HashMap<LibraryId, Walk>>,
@@ -61,17 +62,21 @@ impl CatalogCommands {
             sources: Default::default(),
             walks: Default::default(),
             scanner: OnceLock::new(),
+            music_cover_archive: OnceLock::new(),
             directory: OnceLock::new(),
         }
     }
     fn configure(&self, tools: MediaTools) -> &CatalogScanner {
         self.scanner.get_or_init(|| {
-            let scanner = CatalogScanner::new(
+            let mut scanner = CatalogScanner::new(
                 self.repository.clone(),
                 self.filters.clone(),
                 tools,
                 self.grace,
             );
+            if self.music_cover_archive.get().is_some() {
+                scanner = scanner.with_music_cover_archive();
+            }
             if let Some(directory) = self.directory.get() {
                 scanner.with_anime_directory(directory.clone())
             } else {
@@ -135,6 +140,11 @@ impl LibraryCommandExecutor for CatalogCommands {
 }
 
 impl ScanOrchestrator {
+    /// Startup only. All scheduled and watched scans share one client.
+    pub fn configure_music_cover_archive(&self) {
+        let _ = self.catalog.music_cover_archive.set(());
+    }
+
     /// Configure before starting watchers or scheduled scans. Only libraries
     /// explicitly enabled for automatic matching are included.
     pub fn configure_anime_directory(

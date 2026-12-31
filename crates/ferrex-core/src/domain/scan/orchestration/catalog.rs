@@ -1,6 +1,8 @@
 //! A manual inventory and a watched change enter through the same resolver.
 //! Match notifications to stored dependencies, including absent fallback art.
 //! Any event affecting attribution or membership requires a complete walk.
+mod archive;
+
 use crate::{
     api::types::catalog::{LibraryFamily, LibraryId, ScanReport},
     database::repositories::catalog::{
@@ -123,6 +125,7 @@ pub struct CatalogScanner {
     queues: Arc<Mutex<HashMap<LibraryId, Weak<Mutex<()>>>>>,
     budget: Arc<Semaphore>,
     anime: Option<Arc<dyn AnimeDirectory>>,
+    archive: Option<Arc<archive::Archive>>,
 }
 
 impl CatalogScanner {
@@ -140,7 +143,13 @@ impl CatalogScanner {
             queues: Default::default(),
             budget: Arc::new(Semaphore::new(2)),
             anime: None,
+            archive: None,
         }
+    }
+
+    pub fn with_music_cover_archive(mut self) -> Self {
+        self.archive = archive::Archive::new().map(Arc::new);
+        self
     }
 
     pub fn with_anime_directory(
@@ -279,6 +288,8 @@ impl CatalogScanner {
                             candidate,
                             &self.tools,
                             notified,
+                            self.archive.is_some()
+                                && source.family == LibraryFamily::Music,
                         )
                         .await
                 })
@@ -397,6 +408,22 @@ impl CatalogScanner {
         self.repository
             .complete_inventory(&run, settle, self.grace, &mut report)
             .await?;
+        // Complete local publication before any optional network I/O. A
+        // stopped walk drops its pending fetch. A provider outage cannot
+        // undo local work or turn a completed inventory into a failure.
+        if source.family == LibraryFamily::Music
+            && let Some(archive) = &self.archive
+        {
+            control.checkpoint().await?;
+            control
+                .inspecting(archive.fill(
+                    &self.repository,
+                    source.id,
+                    run.generation,
+                    control,
+                ))
+                .await?;
+        }
         Ok(report)
     }
 

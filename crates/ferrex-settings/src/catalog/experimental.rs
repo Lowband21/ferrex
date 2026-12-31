@@ -9,6 +9,12 @@ section! {
         Kind::Switch,
         Fallback::Switch(false),
     }
+    MUSIC_COVER_ART_ARCHIVE: bool = "experimental.music_cover_art_archive" {
+        "Cover Art Archive for Music",
+        "With Music enabled, request missing front covers from the Cover Art Archive using only exact MusicBrainz release IDs from file tags. Local pictures and pinned covers take priority.",
+        Kind::Switch,
+        Fallback::Switch(false),
+    }
     MUSIC_BRIDGE: bool = "experimental.music_bridge" {
         "Music Assistant and OpenSubsonic (Experimental)",
         "With Music enabled, allow read-only program keys for individual Music libraries. Use TLS and hide query strings in proxy logs. Each key can be revoked in Connections.",
@@ -70,7 +76,12 @@ mod tests {
         assert!(settings.get(&MUSIC_ROOMS).is_none());
         assert!(settings.get(&super::REVIEW_SOURCES).is_none());
         assert_eq!(settings.get(&super::OFFLINE_DAYS), 0);
-        for key in [&MUSIC, &ANIME, &MUSIC_BRIDGE] {
+        for key in [
+            &MUSIC,
+            &ANIME,
+            &MUSIC_BRIDGE,
+            &super::MUSIC_COVER_ART_ARCHIVE,
+        ] {
             assert!(!settings.get(key));
             assert_eq!(key.setting().applies, Applies::Restart);
         }

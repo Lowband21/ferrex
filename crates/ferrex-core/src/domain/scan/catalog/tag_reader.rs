@@ -21,9 +21,55 @@ const MAX_FIELDS: usize = 2048;
 #[derive(Default)]
 pub(super) struct Embedded {
     pub fields: BTreeMap<String, String>,
+    pub release: ReleaseEvidence,
     pub timed: Option<Lyrics>,
     pub simple_audio_edit: bool,
     pub(super) covers: pictures::Covers,
+}
+
+/// The public album summary and metadata edits are not evidence of a
+/// unique tag. Compare values before the tag maps collapse duplicates.
+#[derive(Default)]
+pub(super) struct ReleaseEvidence {
+    id: Option<uuid::Uuid>,
+    invalid: bool,
+}
+
+impl ReleaseEvidence {
+    pub fn observe(&mut self, key: &str, value: &str) {
+        if !matches!(
+            field_key(key).as_str(),
+            "musicbrainzalbumid" | "musicbrainzreleaseid"
+        ) {
+            return;
+        }
+        // The ordinary metadata importer accepts punctuation variants.
+        // Only conventional release tag names qualify for external use.
+        self.invalid |= !matches!(
+            key.to_ascii_lowercase().as_str(),
+            "musicbrainz_albumid"
+                | "musicbrainz_releaseid"
+                | "musicbrainz_album_id"
+                | "musicbrainz_release_id"
+                | "musicbrainz album id"
+                | "musicbrainz release id"
+                | "musicbrainzalbumid"
+                | "musicbrainzreleaseid"
+        );
+        let raw = value.trim_matches('\0').trim();
+        let Ok(id) = uuid::Uuid::parse_str(raw) else {
+            self.invalid = true;
+            return;
+        };
+        self.invalid |= id.is_nil()
+            || !raw.eq_ignore_ascii_case(&id.to_string())
+            || self.id.is_some_and(|prior| prior != id);
+        self.id = Some(id);
+    }
+
+    pub fn confirms(&self, id: uuid::Uuid) -> bool {
+        !self.invalid && self.id == Some(id)
+    }
 }
 
 impl Embedded {
@@ -31,6 +77,7 @@ impl Embedded {
         if !key.is_ascii() || key.len() > 128 {
             return;
         }
+        self.release.observe(key, value);
         let key = field_key(key);
         let multi = matches!(
             key.as_str(),
@@ -371,6 +418,38 @@ mod tests {
             .await
             .unwrap();
         read(&mut file, bytes.len() as u64).await
+    }
+
+    #[test]
+    fn archive_requires_one_exact_tagged_release() {
+        let id = uuid::Uuid::new_v4();
+        let value = id.to_string();
+        let mut tags = Embedded::default();
+        for name in [
+            "MUSICBRAINZ_RELEASEGROUPID",
+            "MUSICBRAINZ_TRACKID",
+            "MusicBrainz Release Track Id",
+            "MusicBrainz Artist Id",
+        ] {
+            tags.add(name, &value);
+        }
+        assert!(!tags.release.confirms(id));
+        tags.add("MusicBrainz Album Id", &value);
+        tags.add("MUSICBRAINZ_RELEASEID", &value.to_uppercase());
+        assert!(tags.release.confirms(id));
+        tags.add("MusicBrainz Album Id", &uuid::Uuid::new_v4().to_string());
+        assert!(!tags.release.confirms(id));
+        for bad in [
+            id.simple().to_string(),
+            uuid::Uuid::nil().to_string(),
+            format!("{value};{value}"),
+            "invalid".into(),
+        ] {
+            let mut tags = Embedded::default();
+            tags.add("MUSICBRAINZ_ALBUMID", &value);
+            tags.add("MUSICBRAINZ_RELEASEID", &bad);
+            assert!(!tags.release.confirms(id));
+        }
     }
 
     // Binary Vorbis comments for one thousand positions. Each pair of

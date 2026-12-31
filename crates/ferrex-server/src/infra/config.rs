@@ -20,3 +20,10 @@ pub fn catalog_features(
         anime: config.settings.get(&experimental::ANIME),
     }
 }
+
+/// Separate consent for release ID lookups. Enabling Music alone is local.
+pub fn music_cover_archive(config: &Config) -> bool {
+    use ferrex_settings::catalog::experimental;
+    config.settings.get(&experimental::MUSIC)
+        && config.settings.get(&experimental::MUSIC_COVER_ART_ARCHIVE)
+}

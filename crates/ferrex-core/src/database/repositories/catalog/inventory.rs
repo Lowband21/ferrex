@@ -11,7 +11,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod archive;
 mod arrivals;
+pub(crate) use archive::CoverCandidate;
 mod corrections;
 pub use corrections::ReviewInput;
 mod cues;
@@ -340,6 +342,7 @@ impl PostgresCatalogRepository {
         candidate: Candidate,
         tools: &crate::domain::scan::catalog::MediaTools,
         notified: bool,
+        confirm_release: bool,
     ) -> Result<Inspected> {
         let mut previous = self.previous(run, &candidate).await?;
         let moved = previous
@@ -360,6 +363,9 @@ impl PostgresCatalogRepository {
             .as_ref()
             .filter(|p| !recheck && p.observed == candidate.observed)
             .and_then(|p| p.facts.clone());
+        if confirm_release && let Some(facts) = &mut cached {
+            tools.confirm_release(facts, &candidate).await;
+        }
         if let Some(facts) = &mut cached
             && facts.notes.embedded_cover == Some(true)
         {

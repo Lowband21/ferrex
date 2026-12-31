@@ -114,6 +114,18 @@ To choose between translations, put language files such as `Recording.fr.lrc` an
 
 The primary sheet and up to six additional languages share a size limit with the other local tags. Ferrex reads UTF-8 files up to 64 KiB apiece. Use a short language tag and leave the default untagged. A recording without an untagged sheet or embedded lyrics uses the first available language. The [OpenSubsonic lyrics response](https://opensubsonic.github.io/docs/responses/structuredlyrics/) also carries the available sheets.
 
+### Fill missing album covers
+
+**Cover Art Archive for Music** starts off. To allow release lookups across Music libraries, enable it under **All settings → Experimental** alongside **Music libraries**, then restart Ferrex. The corresponding file setting is `music_cover_art_archive = true` under `[experimental]`, or set `FERREX__EXPERIMENTAL__MUSIC_COVER_ART_ARCHIVE=true`. Run a library scan to include existing albums. The first scan can recheck older file tags without repeating audio identification.
+
+A pinned cover wins. Otherwise, Ferrex uses local sidecars and embedded pictures first. For a published album still missing a cover, the file tags and the catalog must agree on one MusicBrainz **release** ID. Use `MUSICBRAINZ_ALBUMID` or **MusicBrainz Album Id** for the specific edition. A release group, recording ID or Review match alone cannot start a lookup.
+
+Ferrex requests the [500-pixel front thumbnail](https://musicbrainz.org/doc/Cover_Art_Archive/API) over HTTPS. The Cover Art Archive and Internet Archive can see the release ID, server IP address and Ferrex version. Ferrex sends no names, paths, audio, fingerprints, account details or listening history. A redirect must identify the same release. The server checks and normalizes the JPEG and delivers it through the usual library permissions. Tracks without their own pictures and the artist can inherit it.
+
+Each scan considers up to 24 missing covers and allows 30 seconds for requests, spaced at least one second apart across libraries. Scans still publish local changes offline. A missing or invalid image waits a day. Service failures pause requests for at least 15 minutes. Later scans retry eligible albums. A new local picture takes priority on rescan. Restoring automatic selection can reuse a cached front while the switch is enabled. Turning the switch off and restarting stops retrieval and leaves published covers in place.
+
+Artwork comes from the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive), curated by the MusicBrainz community and hosted by the Internet Archive. [MusicBrainz data licenses](https://musicbrainz.org/doc/About/Data_License) exclude cover art. Respect the rights of artists and labels and check permissions before sharing images. See [copyright and removal information](https://musicbrainz.org/doc/Copyright_and_DMCA_Compliance).
+
 ### Publish a playlist
 
 [Music playlists](/start/music-playlists/) use the same visibility picker as channels. The library owner controls library access. The playlist owner chooses the audience, progress and listening history for that list. A shared list starts with a common bookmark. New personal playlists are private.

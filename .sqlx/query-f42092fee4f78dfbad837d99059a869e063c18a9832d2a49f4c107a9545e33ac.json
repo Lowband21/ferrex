@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT FROM ferrex.catalog_music_cover_candidates\n                 WHERE library_id=$1 AND generation=$2 AND album_id=$3 AND release_id=$4 AND NOT cached) AS \"needed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "needed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f42092fee4f78dfbad837d99059a869e063c18a9832d2a49f4c107a9545e33ac"
+}
