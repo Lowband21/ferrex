@@ -37,6 +37,7 @@ members = [
   "crates/ferrex-uniffi-bindgen",
   "crates/ferrex-contracts",
   "crates/ferrex-flatbuffers",
+  "crates/ferrex-sources",
   "crates/ferrex-transcode",
   "crates/ferrexctl",
 ]

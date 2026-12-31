@@ -128,6 +128,8 @@ data-encoding = "2"
 # Cryptography
 sha2.workspace = true
 base64.workspace = true
+aes-gcm.workspace = true
+zeroize.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 # Emails go over TLS, and a home may have a certificate authority of its own.
@@ -152,6 +154,7 @@ tar.workspace = true
 tempfile.workspace = true
 
 ferrex-settings = { path = "../ferrex-settings" }
+ferrex-sources = { path = "../ferrex-sources" }
 ferrex-console = { path = "../ferrex-console" }
 rustix = { version = "1", features = ["fs", "param", "process"] }
 ferrexctl = { path = "../ferrexctl" }

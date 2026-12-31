@@ -3437,6 +3437,7 @@ dependencies = [
  "ferrex-api-types",
  "ferrex-contracts",
  "ferrex-model",
+ "ferrex-sources",
  "ferrex-transcode",
  "ffmpeg-next",
  "futures",
@@ -3977,6 +3978,7 @@ dependencies = [
 name = "ferrex-server"
 version = "0.1.2-alpha"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "argon2",
  "async-stream",
@@ -4001,6 +4003,7 @@ dependencies = [
  "ferrex-model",
  "ferrex-remote-core",
  "ferrex-settings",
+ "ferrex-sources",
  "ferrex-transcode",
  "ferrexctl",
  "ffmpeg-next",
@@ -4053,6 +4056,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -4070,6 +4074,26 @@ version = "0.1.2-alpha"
 dependencies = [
  "dioxus",
  "dioxus-ssr",
+]
+
+[[package]]
+name = "ferrex-sources"
+version = "0.1.2-alpha"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
