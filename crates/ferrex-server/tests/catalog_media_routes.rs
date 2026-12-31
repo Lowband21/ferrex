@@ -775,3 +775,113 @@ async fn client_round_trip(
     assert!(delta.entries.is_empty());
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn anime_watch_is_personal_and_rechecks_the_login(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_settings::{Layer, Value, catalog::experimental};
+    let tmp = tempfile::tempdir()?;
+    let mut layer = Layer::default();
+    layer.set(experimental::ANIME.setting(), Some(Value::Switch(true)));
+    let app = common::build_test_app_with_presets(
+        pool.clone(),
+        &NoopStartupHooks,
+        tmp.path().canonicalize()?,
+        layer,
+    )
+    .await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::new(router.with_state(state.clone()))
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (viewer, token) =
+        common::create_test_account(&server, &state, "anime_viewer").await?;
+    let (_, other) =
+        common::create_test_account(&server, &state, "anime_other").await?;
+    let target = ItemRef {
+        library: LibraryId::new(),
+        item: ItemId::generate(),
+    };
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes)
+        VALUES($1,'Films','mixed_video',ARRAY['/test'],false,false)")
+        .bind(target.library.0).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO catalog_items(library_id,id,kind,family,title)
+        VALUES($1,$2,'film.movie','mixed_video','Arrival')",
+    )
+    .bind(target.library.0)
+    .bind(target.item.0)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO catalog_editions(library_id,item_id,id) VALUES($1,$2,$2)",
+    )
+    .bind(target.library.0)
+    .bind(target.item.0)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO catalog_renditions(library_id,edition_id,id,content) VALUES($1,$2,$2,'video')")
+        .bind(target.library.0).bind(target.item.0).execute(&pool).await?;
+    sqlx::query("INSERT INTO catalog_assets(library_id,id,root_path,relative_path,byte_len,modified_ns,content,duration_ms)
+        VALUES($1,$2,'/test','film.mkv',123,456,'video',42000)")
+        .bind(target.library.0).bind(target.item.0).execute(&pool).await?;
+    sqlx::query("INSERT INTO catalog_parts(library_id,rendition_id,id,position,asset_id)
+        VALUES($1,$2,$2,0,$2)").bind(target.library.0).bind(target.item.0).execute(&pool).await?;
+    let auth = |request: axum_test::TestRequest, token: &str| {
+        request
+            .add_header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .add_header(VERSION_HEADER, VERSION)
+    };
+    let directory = auth(server.get(routes::LIBRARIES), &token)
+        .await
+        .json::<ApiResponse<CatalogReply<Directory>>>()
+        .data
+        .unwrap();
+    assert!(directory.value.controls.unwrap().video_watch);
+    let mut request = VideoWatchRequest {
+        expected: directory.scope,
+        target,
+        watched: true,
+        confirmation: None,
+    };
+    let post = |token: &str, body: &VideoWatchRequest| {
+        auth(server.post(routes::VIDEO_WATCH), token).json(body)
+    };
+    let response = post(&token, &request).await;
+    response.assert_status_ok();
+    let preview = response
+        .json::<ApiResponse<CatalogReply<VideoWatchResult>>>()
+        .data
+        .unwrap();
+    assert_eq!(preview.scope.account_id, viewer);
+    assert_eq!((preview.value.resolved, preview.value.changed), (1, 1));
+    request.confirmation = preview.value.confirmation;
+    assert!(request.confirmation.is_some());
+    post(&other, &request)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let applied = post(&token, &request).await;
+    applied.assert_status_ok();
+    assert!(
+        applied
+            .json::<ApiResponse<CatalogReply<VideoWatchResult>>>()
+            .data
+            .unwrap()
+            .value
+            .confirmation
+            .is_none()
+    );
+    for (login, watched) in [(&token, true), (&other, false)] {
+        let response =
+            auth(server.post(routes::DETAIL), login).json(&target).await;
+        let detail = response
+            .json::<ApiResponse<CatalogReply<Detail>>>()
+            .data
+            .unwrap();
+        assert_eq!(
+            detail.value.media.unwrap().viewer.unwrap().finished,
+            watched
+        );
+    }
+    Ok(())
+}

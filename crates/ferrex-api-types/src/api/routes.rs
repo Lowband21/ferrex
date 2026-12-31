@@ -55,6 +55,7 @@ pub mod v1 {
         pub const OFFLINE: &str = v1_path!("/catalog/offline");
         pub const OFFLINE_EVENT: &str = v1_path!("/catalog/offline/event");
         pub const ROOM: &str = v1_path!("/catalog/room");
+        pub const VIDEO_WATCH: &str = v1_path!("/catalog/video-watch");
         pub const VIEWER: &str = v1_path!("/catalog/viewer");
         pub const MEMBERSHIP: &str = v1_path!("/catalog/membership");
         pub const SCAN: &str = v1_path!("/catalog/libraries/{library}/scan");

@@ -18,6 +18,7 @@ mod grid;
 mod inventory;
 mod video_membership;
 mod video_selection;
+mod video_watch;
 #[cfg(feature = "scan-runtime")]
 pub(crate) use inventory::CoverCandidate;
 #[cfg(feature = "scan-runtime")]

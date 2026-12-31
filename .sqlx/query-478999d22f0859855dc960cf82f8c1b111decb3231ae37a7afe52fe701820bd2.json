@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.watch_events\n                (owner_id,event_id,canonical_media_key,media_id,kind,\n                 count_contribution,status_contribution,command_id,created_at)\n             SELECT $1,gen_random_uuid(),ferrex.catalog_video_watch_key($2,id),\n                    jsonb_build_object('library',$2::uuid,'item',id),\n                    CASE WHEN $4 THEN 'legacy_watched' ELSE 'legacy_unwatched' END,\n                    CASE WHEN $4 THEN 1 ELSE 0 END,$4,$5,statement_timestamp()\n               FROM unnest($3::uuid[]) selected(id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "478999d22f0859855dc960cf82f8c1b111decb3231ae37a7afe52fe701820bd2"
+}

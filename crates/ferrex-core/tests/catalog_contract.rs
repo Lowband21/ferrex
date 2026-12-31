@@ -2438,3 +2438,6 @@ mod playlist_groups;
 
 #[path = "fixtures/catalog_grid.rs"]
 mod catalog_grid;
+
+#[path = "fixtures/catalog_video_watch.rs"]
+mod catalog_video_watch;

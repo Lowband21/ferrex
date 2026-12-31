@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ferrex.refresh_watch_groups(ARRAY(\n                SELECT DISTINCT target_key FROM ferrex.reviewed_watch_versions\n                 WHERE library_id=$2 AND item_id=ANY($3)), $1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refresh_watch_groups",
+        "type_info": "Void"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4aef85154cec3ca654209e867300589e2d6a8e6d30212034731f4bc40980fd49"
+}

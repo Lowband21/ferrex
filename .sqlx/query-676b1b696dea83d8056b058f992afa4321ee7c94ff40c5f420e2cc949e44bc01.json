@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_viewer_heads AS h(account_id,library_id)\n             SELECT $1::uuid,$2::uuid UNION\n             SELECT $1,peer.library_id FROM ferrex.reviewed_watch_versions v\n               JOIN ferrex.reviewed_watch_versions peer USING(target_key)\n              WHERE v.library_id=$2 AND v.item_id=ANY($3) AND starts_with(peer.source_key,'mixed:')\n             ON CONFLICT(account_id,library_id) DO UPDATE SET revision=h.revision+1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "676b1b696dea83d8056b058f992afa4321ee7c94ff40c5f420e2cc949e44bc01"
+}

@@ -547,9 +547,36 @@ pub struct ScopedPosition {
     pub command: SavePosition,
 }
 
+/// Preview one film, episode or the playable episodes of a season or series.
+/// Echo the preview's confirmation only after reviewing the affected totals.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoWatchRequest {
+    pub expected: Scope,
+    pub target: ItemRef,
+    pub watched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoWatchResult {
+    pub target: ItemRef,
+    pub watched: bool,
+    /// Alternate versions of an episode count once.
+    pub resolved: u32,
+    pub changed: u32,
+    /// Present on previews only. A conflict requires a fresh preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
+}
+
 /// Rights offered by the current login. Recheck at execution time.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryControls {
+    /// May preview and set personal watched status in mixed video libraries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_watch: bool,
     /// Existing visible Films and Series using anime release evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anime_profiles: Vec<LibraryId>,

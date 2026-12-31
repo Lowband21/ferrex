@@ -43,13 +43,10 @@ impl PostgresCatalogRepository {
         // A completed episode is shared across confirmed versions. Position,
         // dialogue overrides, edits and CAS revisions stay with their own cut.
         let seen = sqlx::query!(
-            r#"SELECT sum(v.plays)::bigint AS "plays?",bool_or(v.finished) AS "finished?"
-                 FROM ferrex.catalog_media_notes m JOIN ferrex.catalog_media_notes s
-                   ON s.library_id=m.library_id AND (s.notes#>>'{anime,episode_key}')=(m.notes#>>'{anime,episode_key}')
-                 JOIN ferrex.catalog_items i ON i.library_id=s.library_id AND i.id=s.item_id AND i.kind='tv.episode'
-                 JOIN ferrex.catalog_items j ON j.library_id=m.library_id AND j.id=m.item_id AND j.kind='tv.episode'
-                 JOIN ferrex.catalog_viewers v ON v.account_id=$1 AND v.library_id=s.library_id AND v.item_id=s.item_id
-                WHERE m.library_id=$2 AND m.item_id=$3 AND m.notes#>>'{anime,episode_key}' IS NOT NULL"#,
+            r#"SELECT sum(v.plays)::bigint AS "plays?",bool_or(v.finished OR v.plays>0) AS "finished?"
+                 FROM ferrex.catalog_watch_peers p JOIN ferrex.catalog_viewers v
+                   ON v.account_id=$1 AND v.library_id=p.library_id AND v.item_id=p.peer_id
+                WHERE p.library_id=$2 AND p.item_id=$3"#,
             account,target.library.0,target.item.0
         ).fetch_one(&mut *tx).await?;
         if let Some(plays) = seen.plays {

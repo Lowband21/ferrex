@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Series can reference the same episode in several orders, with or without\n-- a season. A film in Story is still a separate decision, as is a franchise.\nWITH root AS (\n    SELECT id,kind FROM ferrex.catalog_items\n     WHERE library_id=$2 AND id=$3 AND family='mixed_video'\n), selected AS (\n    SELECT id FROM root WHERE kind IN ('film.movie','tv.episode')\n    UNION\n    SELECT p.child_id FROM root r\n      JOIN ferrex.catalog_placements p ON p.library_id=$2 AND p.parent_id=r.id\n      JOIN ferrex.catalog_items i ON i.library_id=$2 AND i.id=p.child_id\n     WHERE i.kind='tv.episode' AND (r.kind='tv.series' OR (r.kind='tv.season' AND p.scheme='episode'))\n    UNION\n    SELECT p.child_id FROM root r\n      JOIN ferrex.catalog_placements s ON s.library_id=$2 AND s.parent_id=r.id AND s.scheme='season'\n      JOIN ferrex.catalog_placements p ON p.library_id=$2 AND p.parent_id=s.child_id AND p.scheme='episode'\n     WHERE r.kind='tv.series'\n), playable AS (\n    SELECT s.id,coalesce(l.target_key,\n           CASE WHEN e.kind='tv.episode' THEN 'episode:' || (n.notes#>>'{anime,episode_key}') END,\n           ferrex.catalog_video_watch_key($2,s.id)) AS identity\n      FROM selected s\n      JOIN ferrex.catalog_entries e ON e.library_id=$2 AND e.id=s.id AND e.available\n      LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=$2 AND n.item_id=s.id\n      LEFT JOIN ferrex.reviewed_watch_versions l ON l.library_id=$2 AND l.item_id=s.id\n     WHERE e.kind IN ('film.movie','tv.episode')\n), targets AS (\n    SELECT DISTINCT ON (identity) id,identity FROM playable ORDER BY identity,id\n)\nSELECT t.id AS \"id!\",t.identity AS \"identity!\",\n       coalesce(g.is_watched,EXISTS (\n          SELECT FROM ferrex.catalog_watch_peers p JOIN ferrex.catalog_viewers v\n            ON v.account_id=$1 AND v.library_id=p.library_id AND v.item_id=p.peer_id\n           WHERE p.library_id=$2 AND p.item_id=t.id AND (v.finished OR v.plays>0)\n       )) AS \"watched!\"\n  FROM targets t LEFT JOIN ferrex.shared_catalog_completions g\n    ON g.account_id=$1 AND g.library_id=$2 AND g.item_id=t.id\n ORDER BY t.identity\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "identity!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "watched!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "63cd40700d78cb899e9441f6112be408bf56d496d8272a07fa88f5f5e71022f2"
+}

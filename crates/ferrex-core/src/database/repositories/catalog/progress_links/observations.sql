@@ -42,7 +42,9 @@ WITH pairs AS MATERIALIZED (
     UNION ALL
     SELECT m.pair,m.here,m.member,e.owner_id,NULL,NULL,
            jsonb_build_array('events',count(*),max(e.event_order),count(e.undone_by),max(e.event_order) FILTER(WHERE e.undone_by IS NULL))
-      FROM members m JOIN ferrex.watch_events e ON e.canonical_media_key=m.member
+      FROM members m JOIN ferrex.watch_events e ON e.canonical_media_key=
+          CASE WHEN starts_with(m.member,'mixed:') THEN ferrex.catalog_video_watch_key(m.library_id,m.item_id)
+               ELSE m.member END
      GROUP BY m.pair,m.here,m.member,e.owner_id
     UNION ALL
     SELECT m.pair,m.here,m.member,h.account_id,NULL,NULL,

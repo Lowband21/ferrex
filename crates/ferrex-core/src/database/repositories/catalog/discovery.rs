@@ -45,21 +45,33 @@ impl PostgresCatalogRepository {
         // The newest activity in a story is the only one that can advance it.
         // A newer unfinished occurrence belongs in Resume and suppresses Next.
         let rows = sqlx::query!(
-            r#"WITH watched AS (
+            r#"WITH completions AS MATERIALIZED (
+                SELECT library_id,item_id,is_watched FROM ferrex.shared_catalog_completions
+                 WHERE $3::text IS NULL AND account_id=$1 AND library_id=ANY($2)
+            ), watched AS (
                 SELECT v.*,coalesce(c.primary_item,v.item_id) AS chapter,
                    row_number() OVER (PARTITION BY v.library_id,coalesce(c.primary_item,v.item_id)
                                       ORDER BY v.last_play DESC,v.item_id) AS priority
                   FROM ferrex.catalog_viewers v
                   LEFT JOIN ferrex.catalog_episode_cuts c ON c.library_id=v.library_id AND c.item_id=v.item_id
                  WHERE $3::text IS NULL AND v.account_id=$1 AND v.library_id=ANY($2) AND v.last_play IS NOT NULL
+            ), activity AS (
+                -- Keep Resume tied to actual playback. A manual completion can
+                -- advance a story without adding a fictitious play to Recent.
+                SELECT v.library_id,v.chapter,v.finished,v.last_play
+                  FROM watched v LEFT JOIN completions g USING(library_id,item_id)
+                 WHERE v.priority=1 AND (NOT v.finished OR g.is_watched IS DISTINCT FROM false)
+                UNION ALL
+                SELECT d.library_id,coalesce(c.primary_item,d.item_id),true,max(d.created_at)
+                  FROM ferrex.catalog_video_decisions d JOIN completions g USING(library_id,item_id)
+                  LEFT JOIN ferrex.catalog_episode_cuts c ON c.library_id=d.library_id AND c.item_id=d.item_id
+                 WHERE $3 IS NULL AND d.account_id=$1 AND d.library_id=ANY($2) AND d.watched AND g.is_watched
+                 GROUP BY d.library_id,coalesce(c.primary_item,d.item_id)
             ), contexts AS (
                 SELECT DISTINCT ON (p.library_id, p.child_id)
-                    p.library_id, p.parent_id, p.scheme, p.position,
-                    v.finished AND coalesce((SELECT x.is_watched FROM ferrex.shared_catalog_completions x
-                       WHERE x.account_id=$1 AND x.library_id=v.library_id AND x.item_id=v.item_id),true) AS finished,
-                    v.last_play
-                FROM watched v JOIN ferrex.catalog_placements p
-                  ON p.library_id=v.library_id AND p.child_id=v.chapter AND v.priority=1
+                    p.library_id, p.parent_id, p.scheme, p.position,v.finished,v.last_play
+                FROM activity v JOIN ferrex.catalog_placements p
+                  ON p.library_id=v.library_id AND p.child_id=v.chapter
                 JOIN ferrex.catalog_items parent ON parent.library_id=p.library_id AND parent.id=p.parent_id
                 LEFT JOIN ferrex.catalog_viewers pref ON pref.library_id=p.library_id
                     AND pref.account_id=$1 AND pref.item_id=p.parent_id
@@ -68,9 +80,8 @@ impl PostgresCatalogRepository {
                         SELECT FROM ferrex.catalog_placements selected
                          WHERE selected.library_id=p.library_id AND selected.parent_id=p.parent_id
                            AND selected.scheme=pref.watch_order
-                    ) THEN pref.watch_order ELSE 'story' END AND v.account_id=$1 AND v.library_id=ANY($2)
-                    AND v.last_play IS NOT NULL
-                ORDER BY p.library_id,p.child_id,pref.order_chosen_at DESC NULLS LAST,
+                    ) THEN pref.watch_order ELSE 'story' END
+                ORDER BY p.library_id,p.child_id,v.last_play DESC,pref.order_chosen_at DESC NULLS LAST,
                          (parent.kind='tv.franchise'),p.parent_id,p.position DESC
             ), recent AS (
                 SELECT DISTINCT ON (library_id,parent_id) *
@@ -94,12 +105,14 @@ impl PostgresCatalogRepository {
                        JOIN ferrex.catalog_entries e ON e.library_id=p.library_id AND e.id=p.child_id AND e.available
                       WHERE p.library_id=r.library_id AND p.parent_id=r.parent_id
                         AND p.scheme=r.scheme AND p.position>r.position
-                        AND NOT EXISTS (SELECT FROM ferrex.shared_catalog_completions g
-                             WHERE g.account_id=$1 AND g.library_id=p.library_id AND g.item_id=p.child_id AND g.is_watched)
+                        AND NOT EXISTS (SELECT FROM completions g
+                             WHERE g.library_id=p.library_id AND g.item_id=p.child_id AND g.is_watched)
+                        AND NOT EXISTS (SELECT FROM activity a
+                             WHERE a.library_id=p.library_id AND a.chapter=p.child_id AND a.finished)
                       ORDER BY p.position,p.id LIMIT 1
                   ) next_item ON r.finished
                  WHERE NOT EXISTS (
-                    SELECT FROM watched v WHERE v.library_id=r.library_id AND v.chapter=next_item.child_id)
+                    SELECT FROM activity v WHERE v.library_id=r.library_id AND v.chapter=next_item.child_id)
                 UNION ALL
                 SELECT i.library_id,i.id,CASE WHEN i.family='music' THEN 'albums' ELSE 'anime' END,i.created_at,0
                   FROM ferrex.catalog_items i

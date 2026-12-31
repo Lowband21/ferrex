@@ -76,6 +76,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(route::COLLECTION_VIDEO, post(collection_video))
         .route(route::VIDEO_SELECTION, post(video_selection))
         .route(route::VIEWER, post(edit_viewer))
+        .route(route::VIDEO_WATCH, post(video_watch))
         .route(
             route::PLAY_QUEUE,
             post(play_queue).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -562,6 +563,29 @@ async fn playlists(
             .await;
     }
     success(&corpus, value, MAX_PAGE_BYTES)
+}
+
+async fn video_watch(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Json(request): Json<VideoWatchRequest>,
+) -> Result<Response, StatusCode> {
+    if session != SessionScope::Full {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let result = repository(&state)
+        .video_watch(&corpus, &request)
+        .await
+        .map_err(status)?;
+    if result.confirmation.is_none() && result.changed > 0 {
+        crate::handlers::users::watch_status_handlers::stale_after_identified_commit(
+            &state,
+            corpus.account_id(),
+        )
+        .await;
+    }
+    success(&corpus, result, MAX_PAGE_BYTES)
 }
 
 async fn edit_viewer(
