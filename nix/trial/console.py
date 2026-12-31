@@ -34,8 +34,14 @@ TELEVISION = {
 }
 
 
-def ask(method, path, body=None, wanted=range(200, 300), jar="/tmp/anna"):
+def owner():
+    """Who looks after this server. Another household is that of a friend."""
+    return "ben" if machine.name == "friend" else "anna"
+
+
+def ask(method, path, body=None, wanted=range(200, 300), jar=None):
     """Asks the server and returns what it says."""
+    jar = jar or f"/tmp/{owner()}"
     sent = "" if body is None else f"--json {shlex.quote(json.dumps(body))}"
     said = machine.succeed(
         f"curl -sS -X {method} -b {jar} -c {jar} -H 'x-ferrex-console: 1' "
@@ -141,20 +147,20 @@ def setup_code():
 
 
 def first_account():
-    """Anna looks after the server. For that she needs the setup code."""
+    """Somebody looks after the server. For that they need the setup code."""
     claim = ask("POST", "/setup/claim/start", {"device_name": "Trial"})
     given = {"claim_code": claim["claim_code"]}
     claim = ask("POST", "/setup/claim/confirm", given)
     account = {
-        "username": "anna",
-        "display_name": "Anna",
+        "username": owner(),
+        "display_name": owner().title(),
         "password": PASSWORD,
         "setup_token": "NOT-THE-CODE",
         "claim_token": claim["claim_token"],
     }
     ask("POST", "/setup/admin", account, range(400, 500))
     ask("POST", "/setup/admin", {**account, "setup_token": setup_code()})
-    assert sign_in("anna")["access"]["everything"]
+    assert sign_in(owner())["access"]["everything"]
 
 
 visits = itertools.count(1)

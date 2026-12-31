@@ -1,0 +1,44 @@
+{
+  "films": [
+    {
+      "id": 961, "title": "The General", "year": 1926, "minutes": 78,
+      "by": "Buster Keaton", "with": ["Buster Keaton", "Marion Mack"]
+    },
+    {
+      "id": 992, "title": "Sherlock Jr.", "year": 1924, "minutes": 45,
+      "by": "Buster Keaton", "with": ["Buster Keaton", "Kathryn McGuire"]
+    },
+    {
+      "id": 25768, "title": "Steamboat Bill, Jr.", "year": 1928, "minutes": 70,
+      "by": "Charles Reisner", "with": ["Buster Keaton", "Ernest Torrence"]
+    },
+    {
+      "id": 19, "title": "Metropolis", "year": 1927, "minutes": 153,
+      "by": "Fritz Lang", "with": ["Brigitte Helm", "Alfred Abel"]
+    },
+    {
+      "id": 653, "title": "Nosferatu", "year": 1922, "minutes": 94,
+      "by": "F. W. Murnau", "with": ["Max Schreck", "Gustav von Wangenheim"]
+    }
+  ],
+  "series": [
+    {
+      "id": 90015, "title": "Les Vampires", "year": 1915, "episodes": 5,
+      "minutes": 40, "with": ["Musidora", "Édouard Mathé"]
+    }
+  ],
+  "sections": { "1": "Comedies", "2": "Others", "3": "Serials" },
+  "panel": {
+    "films": {
+      "11": { "id": 25768, "name": "Steamboat Bill, Jr. (1928)", "section": "1" },
+      "12": { "id": 19, "name": "Metropolis (1927)", "section": "2" },
+      "13": { "id": 653, "name": "Nosferatu (1922)", "section": "2" }
+    },
+    "series": {
+      "31": {
+        "id": 90015, "name": "Les Vampires (1915)", "section": "3",
+        "episodes": { "33": 3, "34": 4 }
+      }
+    }
+  }
+}

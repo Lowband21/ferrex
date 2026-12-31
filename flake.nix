@@ -1125,6 +1125,15 @@
           ferrexServerTrials = pkgs.callPackage ./nix/trial {
             module = self.nixosModules.ferrex-server;
             server = self.packages.${system}.ferrex-server;
+            serverAsking =
+              address:
+              releaseWrapped (ferrexServerBin.overrideAttrs (old: {
+                postPatch = (old.postPatch or "") + ''
+                  substituteInPlace \
+                    crates/ferrex-core/src/infra/media/providers/tmdb_api_provider.rs \
+                    --replace-fail 'TMDB_V3_BASE.into()' '"${address}".into()'
+                '';
+              })) "ferrex-server";
             ctl = self.packages.${system}.ferrexctl;
           };
           ferrexGuideTrials = pkgs.callPackage ./nix/trial/guides {
@@ -1189,12 +1198,13 @@
           ferrex-web = ferrexWeb;
           ferrex-web-trial = ferrexWeb.trial;
           # Households on NixOS: one loses its database, in another one several
-          # things break at once, and the third one is looked after in a
-          # browser. They need KVM.
+          # things break at once, the third one is looked after in a browser,
+          # and two more share films with each other. They need KVM.
           ferrex-server-trial = ferrexServerTrials.household;
           ferrex-server-faults = ferrexServerTrials.faults;
           ferrex-server-programs = ferrexServerTrials.programs;
           ferrex-server-browser = ferrexServerTrials.browser;
+          ferrex-server-neighbours = ferrexServerTrials.neighbours;
           ferrexctl =
             pkgs.runCommand "ferrexctl-${workspaceVersion}" {
               nativeBuildInputs = [ pkgs.makeWrapper ];
