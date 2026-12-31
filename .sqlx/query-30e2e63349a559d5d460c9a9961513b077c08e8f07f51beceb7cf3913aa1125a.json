@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.media_files SET offer_id = NULL\n                     WHERE id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "30e2e63349a559d5d460c9a9961513b077c08e8f07f51beceb7cf3913aa1125a"
+}

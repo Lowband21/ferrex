@@ -288,7 +288,10 @@ async fn upgrade_republishes_an_already_inspected_movie(
         ).fetch_one(&pool)
     };
     assert_eq!(card().await?, (None, None));
-    assert!(waiting(&store).await?.is_empty());
+    // The store cannot ask this older schema what is waiting.
+    let seen = "SELECT complete FROM media_inspections WHERE media_file_id=$1";
+    let seen = sqlx::query_scalar::<_, bool>(seen).bind(file);
+    assert!(seen.fetch_one(&pool).await?);
 
     MIGRATOR.run(&mut *conn).await?;
     assert!(sqlx::query_scalar::<_, bool>(

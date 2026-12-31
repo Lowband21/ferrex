@@ -28,6 +28,8 @@ pub(crate) struct FilmChange {
     stays: bool,
     /// The old film itself has the title now.
     renamed: bool,
+    /// An entry of an origin was taken for the old film.
+    was_wrong: bool,
 }
 
 /// Makes room for a film if its file had another title until now, or is still
@@ -43,7 +45,8 @@ pub(crate) async fn prepare(
     let tmdb_id = number(movie.tmdb_id)?;
     let file = sqlx::query!(
         r#"
-        SELECT file.id, file.library_id, film.id AS "film?"
+        SELECT file.id, file.library_id, film.id AS "film?",
+               film.tmdb_id AS "tmdb_id?", file.origin_id
         FROM ferrex.media_files file
         LEFT JOIN ferrex.movie_references film
           ON film.id = file.media_id AND film.library_id = file.library_id
@@ -60,15 +63,16 @@ pub(crate) async fn prepare(
     let Some(file) = file else { return Ok(None) };
     let Some(old) = file.film else {
         // It was an episode there, and nothing about that is true for a film.
-        series::take_over(tx, library, path).await?;
+        series::take_over(tx, library, None, path).await?;
         remove_files(tx, &[file.id]).await?;
         return Ok(None);
     };
     let is_here = file.library_id == library;
+    let was_wrong = file.origin_id.is_some() && file.tmdb_id != Some(tmdb_id);
 
     // Whoever stores a title locks its files first, then the catalog, and then
     // the title and accounts. What people decided comes after that.
-    let (files, stays) = files_of(tx, old, movie).await?;
+    let (files, stays) = files_of(tx, old, movie, was_wrong).await?;
     lock_catalog(tx).await?;
     let film = sqlx::query_scalar!(
         "SELECT tmdb_id FROM ferrex.movie_references WHERE id = $1 FOR UPDATE",
@@ -121,6 +125,7 @@ pub(crate) async fn prepare(
         files,
         stays,
         renamed,
+        was_wrong,
     }))
 }
 
@@ -175,10 +180,15 @@ pub(crate) async fn take_away(
 /// whether there are others. Versions of the film beside it go along, unless
 /// somebody wants another title for them, or they are still in another library.
 /// A file that is gone does not hold a film back.
+///
+/// If an entry of an origin `was_wrong`, it goes alone. Each of them says for
+/// itself which film it is, and every other file, even one that is gone, is
+/// still of the old one.
 async fn files_of(
     tx: &mut Tx<'_>,
     film: Uuid,
     movie: &MovieReference,
+    was_wrong: bool,
 ) -> Result<(Vec<Uuid>, bool)> {
     let library = movie.library_id.to_uuid();
     let path = movie.file.path.to_string_lossy();
@@ -206,7 +216,9 @@ async fn files_of(
         let chosen =
             chosen_on(tx, library, Subject::Film, &file.file_path).await?;
         let goes = match chosen {
-            _ if !file.counts || file.file_path == path => true,
+            _ if file.file_path == path => true,
+            _ if was_wrong => false,
+            _ if !file.counts => true,
             _ if file.library_id != library => false,
             Some(chosen) => chosen.tmdb_id == Some(movie.tmdb_id),
             None => same_film(&file.file_path, &path),
@@ -228,9 +240,9 @@ async fn leave(tx: &mut Tx<'_>, film: Uuid, files: &[Uuid]) -> Result<()> {
         SET file_id = (
             SELECT file.id
             FROM ferrex.media_files file
-            WHERE file.media_id = film.id AND file.is_available
-              AND file.id <> ALL($2)
-            ORDER BY file.discovered_at DESC, file.id
+            WHERE file.media_id = film.id AND file.id <> ALL($2)
+            ORDER BY file.is_available DESC, file.origin_id IS NOT NULL,
+                     file.discovered_at DESC, file.id
             LIMIT 1
         )
         WHERE film.id = $1 AND film.file_id = ANY($2)
@@ -300,6 +312,11 @@ impl FilmChange {
     ) -> Result<()> {
         if !self.renamed {
             set_media(tx, &self.files, film.id, self.library).await?;
+        }
+        if self.was_wrong && self.stays {
+            // Nobody can say whether somebody has seen this one or a file that
+            // really is the old film, so everything stays with that.
+            return leave(tx, self.old.id, &self.files).await;
         }
         let change = Change {
             old: self.old,

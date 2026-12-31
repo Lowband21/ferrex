@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_offers SET episodes_at = NULL\n                         WHERE id = ANY($1) AND episodes_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2061187f8939e84094dd8e4576db17505f0509795262ff0d2e5eb9d84732719d"
+}

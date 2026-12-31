@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.media_files file SET offer_id = next.offer\n                     FROM (\n                         SELECT DISTINCT ON (offer.id)\n                                offer.id AS offer, known.id AS file\n                         FROM ferrex.media_files known\n                         JOIN ferrex.episode_references episode\n                           ON episode.id = known.media_id\n                         JOIN ferrex.origin_offers offer\n                           ON offer.season = episode.season_number\n                          AND offer.episode = episode.episode_number\n                         WHERE known.id = ANY($1) AND offer.series_id = $2\n                           AND offer.withdrawn_at IS NULL\n                           AND NOT EXISTS (\n                               SELECT FROM ferrex.media_files other\n                               WHERE other.offer_id = offer.id)\n                         ORDER BY offer.id, known.id\n                     ) next\n                     WHERE file.id = next.file",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c69eab9888fe7018a315f78cfa43f64ac00632e1898d091a8b861c9a1acbae45"
+}

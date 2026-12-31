@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT $1::uuid <> $2::uuid OR EXISTS (\n            SELECT FROM ferrex.series WHERE tmdb_id = $3 AND id <> $4\n        ) AS \"elsewhere!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "elsewhere!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3dd2eafbc347242b0c5617326569d15224cdb056f738262025fcd6c20d1e5b1e"
+}

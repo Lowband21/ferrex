@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT offer.id, offer.name, offer.title, offer.year, offer.language,\n               offer.height, offer.hdr, offer.adult, offer.sections,\n               offer.tmdb_id, offer.matched, offer.verdict,\n               taken.any AS \"taken!\"\n        FROM ferrex.origin_offers offer\n        CROSS JOIN LATERAL (\n            SELECT EXISTS (\n                SELECT FROM ferrex.media_files file\n                LEFT JOIN ferrex.origin_offers episode\n                  ON episode.id = file.offer_id\n                WHERE file.origin_id = $1 AND file.is_available\n                  AND offer.id IN (file.offer_id, episode.series_id)\n            ) AS any\n        ) taken\n        WHERE offer.origin_id = $1 AND offer.withdrawn_at IS NULL\n          AND offer.kind = CASE WHEN $2 THEN 'series' ELSE 'film' END\n          AND ($3::text IS NULL OR offer.title ILIKE $3)\n          AND ($4::text IS NULL OR offer.sections @> ARRAY[$4])\n          AND CASE $5::text\n              WHEN 'taken' THEN taken.any\n              WHEN 'doubtful' THEN offer.matched IN ('doubtful', 'none')\n              WHEN 'decided' THEN offer.verdict IS NOT NULL\n              ELSE true END\n          AND ($6::uuid IS NULL OR (lower(offer.title), offer.id) > (\n              SELECT lower(last.title), last.id\n              FROM ferrex.origin_offers last WHERE last.id = $6))\n        ORDER BY lower(offer.title), offer.id\n        LIMIT $7\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "year",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "language",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "height",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "hdr",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "adult",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "sections",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 9,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "matched",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "verdict",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "taken!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "de80f338371091cecd8d13fb0e8942d6f44d41582f3ed4f8dacaadc8ae9eb35f"
+}

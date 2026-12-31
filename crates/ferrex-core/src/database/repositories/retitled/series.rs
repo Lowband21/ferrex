@@ -321,7 +321,7 @@ async fn leave(tx: &mut Tx<'_>, series: Uuid, files: &[Uuid]) -> Result<()> {
                   WHERE series_id = $1 AND file_id = ANY($2)
               )
             ORDER BY member.episode_id, file.is_available DESC,
-                     member.file_id
+                     file.origin_id IS NOT NULL, member.file_id
         ) other
         WHERE episode.series_id = $1 AND episode.file_id = ANY($2)
           AND other.episode_id = episode.id
@@ -757,7 +757,8 @@ struct Moved {
     is_new: bool,
 }
 
-/// An episode file that was in another library until now.
+/// An episode file that was in another library or under another series until
+/// now.
 pub(crate) struct Arrival {
     file: Uuid,
     /// The series there, and the episodes of it that are in this file.
@@ -767,27 +768,37 @@ pub(crate) struct Arrival {
     episodes: Vec<Held>,
     /// Episodes of that series that are in other files, too.
     stay: HashSet<Uuid>,
+    /// Another library can have that series as well.
+    is_elsewhere: bool,
+    /// It is an entry of an origin.
+    is_remote: bool,
 }
 
 /// Takes an episode file out of another library that has none of its folders
-/// any more. This comes before it is stored, and [`Arrival::finish`] comes
-/// after that.
+/// any more, and a file of an origin out of a series that it is not from.
+/// `series` is where it goes. This comes before it is stored, and
+/// [`Arrival::finish`] comes after that.
 pub(crate) async fn take_over(
     tx: &mut Tx<'_>,
     library: Uuid,
+    series: Option<Uuid>,
     path: &str,
 ) -> Result<Option<Arrival>> {
     let file = sqlx::query!(
         r#"
-        SELECT file.id, file.library_id, episode.series_id AS "series?"
+        SELECT file.id, file.library_id, file.origin_id,
+               episode.series_id AS "series?"
         FROM ferrex.media_files file
         LEFT JOIN ferrex.episode_references episode
           ON episode.id = file.media_id
-        WHERE file.file_path = $2 AND file.library_id <> $1
-          AND ferrex.place_in(file.library_id, $2) = $2
+        WHERE file.file_path = $2
+          AND CASE WHEN file.library_id = $1
+              THEN file.origin_id IS NOT NULL AND episode.series_id <> $3
+              ELSE ferrex.place_in(file.library_id, $2) = $2 END
         "#,
         library,
         path,
+        series,
     )
     .fetch_optional(&mut **tx)
     .await?;
@@ -832,6 +843,19 @@ pub(crate) async fn take_over(
         id: series,
         tmdb_id: known.tmdb_id.unsigned_abs(),
     };
+    let is_elsewhere = sqlx::query_scalar!(
+        r#"
+        SELECT $1::uuid <> $2::uuid OR EXISTS (
+            SELECT FROM ferrex.series WHERE tmdb_id = $3 AND id <> $4
+        ) AS "elsewhere!"
+        "#,
+        file.library_id,
+        library,
+        known.tmdb_id,
+        series,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
     carried::lock_accounts(tx).await?;
     let (episodes, others): (Vec<_>, Vec<_>) = held(tx, series)
         .await?
@@ -863,14 +887,20 @@ pub(crate) async fn take_over(
         .execute(&mut **tx)
         .await?;
     }
-    let stay = others.iter();
-    let stay = stay.filter(|one| one.is_available && !one.is_leaving);
+    // Inside one library only an entry that was wrong gets here. Every other
+    // file, even one that is gone, is still of the old series.
+    let was_wrong = file.library_id == library;
+    let stay = others
+        .iter()
+        .filter(|one| was_wrong || one.is_available && !one.is_leaving);
     Ok(Some(Arrival {
         file: file.id,
         old,
         added: known.discovered_at,
         episodes,
         stay: stay.map(|one| one.episode).collect(),
+        is_elsewhere,
+        is_remote: file.origin_id.is_some(),
     }))
 }
 
@@ -903,11 +933,19 @@ impl Arrival {
                 seasons.push((one.season_id, episode.season_id.to_uuid()));
             }
         }
+        if self.is_remote && tmdb_id != self.old.tmdb_id {
+            // Somebody was wrong about this entry. Where there is another file
+            // of what it was taken for, nobody can say which of them people
+            // have seen, so that stays with the old one.
+            moves.retain(|one: &Move| {
+                !self.is_elsewhere && !self.stay.contains(&one.from.id())
+            });
+        }
         // What people watched is known by the number at TMDB as well. If that
         // is another one now, it can still count in a third library.
         let (copied, moved): (Vec<_>, Vec<_>) =
             moves.iter().copied().partition(|one| {
-                tmdb_id != self.old.tmdb_id
+                (tmdb_id != self.old.tmdb_id && self.is_elsewhere)
                     || self.stay.contains(&one.from.id())
             });
         let change = Change {

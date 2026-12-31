@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins SET enabled = $2, revision = revision + 1\n         WHERE id = $1 AND removed_at IS NULL AND enabled <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aecbfa38ea52efd2edb7dd62cab83e9829f0518a627bc4088a86a4bfaaae41af"
+}

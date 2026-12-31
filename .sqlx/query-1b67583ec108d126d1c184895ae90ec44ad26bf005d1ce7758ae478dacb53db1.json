@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT title.library_id AS \"library!\"\n        FROM (\n            SELECT film.library_id, film.discovered_at,\n                   file.is_available AND file.origin_id IS NULL AS own\n            FROM ferrex.movie_references film\n            JOIN ferrex.media_files file ON file.id = film.file_id\n            WHERE NOT $2 AND film.tmdb_id = $1\n            UNION ALL\n            SELECT show.library_id, show.discovered_at, EXISTS (\n                SELECT FROM ferrex.episode_references episode\n                JOIN ferrex.media_files file ON file.id = episode.file_id\n                WHERE episode.series_id = show.id AND file.is_available\n                  AND file.origin_id IS NULL)\n            FROM ferrex.series show WHERE $2 AND show.tmdb_id = $1\n        ) title\n        JOIN ferrex.libraries library ON library.id = title.library_id\n        WHERE library.private_owner_id IS NULL AND library.enabled\n        ORDER BY title.own DESC, title.discovered_at\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1b67583ec108d126d1c184895ae90ec44ad26bf005d1ce7758ae478dacb53db1"
+}

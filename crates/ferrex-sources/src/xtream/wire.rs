@@ -2,7 +2,9 @@
 
 use crate::{
     error::SourceError,
-    offer::{Account, Claims, Offer, OfferKind, Release, Section, SectionOf},
+    offer::{
+        self, Account, Claims, Offer, OfferKind, Release, Section, SectionOf,
+    },
     provider::Details,
 };
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -84,11 +86,7 @@ fn year(said: Option<u64>, released: Option<NaiveDate>) -> Option<u16> {
 
 fn claims(tmdb: [Option<u64>; 2], imdb: Option<String>) -> Claims {
     let one = |tmdb: &Option<u64>| tmdb.filter(|id| *id > 0);
-    let imdb = imdb.filter(|id| {
-        let digits = id.strip_prefix("tt").unwrap_or_default();
-        (5..=10).contains(&digits.len())
-            && digits.bytes().all(|one| one.is_ascii_digit())
-    });
+    let imdb = imdb.filter(|id| offer::is_imdb(id));
     Claims {
         tmdb: tmdb.iter().find_map(one),
         imdb,
@@ -107,9 +105,7 @@ fn sections(all: Vec<String>, one: Option<String>) -> Vec<String> {
 }
 
 fn container(word: Option<String>) -> Option<String> {
-    let word = word?.trim_start_matches('.').to_ascii_lowercase();
-    let plain = word.bytes().all(|one| one.is_ascii_alphanumeric());
-    (plain && (1..=8).contains(&word.len())).then_some(word)
+    word.and_then(offer::container)
 }
 
 /// The answer to a sign-in.

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.origin_offers WHERE id IN (\n                 SELECT id FROM ferrex.origin_offers WHERE origin_id = $1\n                 ORDER BY series_id IS NULL, id LIMIT 1000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ca7725574c1fd30976c5c60d821d818bea4eaf6825d731ddf51a59b0dce9395e"
+}

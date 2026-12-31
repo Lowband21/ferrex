@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins SET\n             answered_at = now(), trouble = NULL, trouble_since = NULL,\n             code = NULL, allowed_streams = $2, access_ends = $3\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3457d3517ba2da5784731ce387e4191113bf8e61781f8a8721a138c56dd49e70"
+}

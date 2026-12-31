@@ -263,6 +263,40 @@ pub(super) async fn choose(
     })
 }
 
+/// The title that another system means by a name, and by the numbers that it
+/// has for it. Such numbers are often those of another film. So one counts only
+/// if the name and the year fit what it leads to, and otherwise the name has to
+/// do.
+pub(super) async fn claimed(
+    catalog: &dyn Catalog,
+    subject: Subject,
+    said: &Said,
+    claims: &[ProviderId],
+) -> Result<Choice> {
+    for claim in claims {
+        let found = look_up(catalog, subject, claim, false).await?;
+        let Some(number) = found else { continue };
+        let about = match catalog.about(subject, number).await {
+            Ok(about) => about,
+            Err(ProviderError::NotFound) => continue,
+            Err(error) => {
+                return Err(MediaError::Internal(format!(
+                    "TMDB lookup of a claimed title failed: {error}"
+                )));
+            }
+        };
+        let fits = |name: &Reading| {
+            let title = title_fit(Some(&name.title), &about);
+            matches!(title, Fit::Same | Fit::Close)
+                && year_fit(name.year, about.title.year) != Fit::Different
+        };
+        if said.readings().iter().any(fits) {
+            return Ok(Choice::known(number, How::Id));
+        }
+    }
+    by_name(catalog, subject, said, None).await
+}
+
 /// The film that a trailer is about, as its name says. A file with such a name
 /// has no title of its own, wherever it is.
 pub async fn film_of_trailer(

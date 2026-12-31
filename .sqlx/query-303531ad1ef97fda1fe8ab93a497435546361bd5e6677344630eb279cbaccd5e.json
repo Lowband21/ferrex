@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_offers offer SET episodes_at = NULL\n         WHERE origin_id = $1 AND kind = 'series' AND episodes_at IS NOT NULL\n           AND NOT EXISTS (\n               SELECT FROM ferrex.origin_offers part\n               JOIN ferrex.media_files file\n                 ON file.offer_id = part.id AND file.is_available\n               WHERE part.series_id = offer.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "303531ad1ef97fda1fe8ab93a497435546361bd5e6677344630eb279cbaccd5e"
+}

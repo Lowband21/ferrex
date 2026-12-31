@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT file.id\n                     FROM ferrex.media_files file\n                     JOIN ferrex.origin_offers offer ON offer.id = file.offer_id\n                     JOIN ferrex.episode_references episode\n                       ON episode.id = file.media_id\n                     WHERE offer.series_id = $1\n                       AND (episode.season_number, episode.episode_number)\n                           <> (offer.season, offer.episode)\n                     ORDER BY file.id\n                     FOR NO KEY UPDATE OF file",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d975eb8967c940c4ec0692b4baee320c7b89f4f556c6cda7f2c71488c0affc38"
+}

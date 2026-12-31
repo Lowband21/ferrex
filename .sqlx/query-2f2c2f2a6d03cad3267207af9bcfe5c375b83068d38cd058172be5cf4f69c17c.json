@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins SET\n             trouble = $2,\n             trouble_since = CASE WHEN trouble = $2 THEN trouble_since\n                                  ELSE now() END\n         WHERE id = $1 AND removed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f2c2f2a6d03cad3267207af9bcfe5c375b83068d38cd058172be5cf4f69c17c"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_refreshes\n         SET ended_at = now(), result = 'stopped'\n         WHERE origin_id = $1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9f439ae359746cf53ed91da5ef349e6ff18bc0d01b3e795c26443b7905dc30d1"
+}

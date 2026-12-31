@@ -1928,6 +1928,8 @@ async fn miss_some(
         FROM libraries library
         JOIN media_files file ON file.library_id = library.id
         WHERE library.id = $1 AND library.paths = $2
+          -- What another system has lies in no folder of ours.
+          AND file.origin_id IS NULL
           AND file.is_available AND file.missing_since IS NULL
           AND NOT file.file_path ^@ ANY($3::text[])
         ORDER BY file.id
@@ -1955,9 +1957,9 @@ async fn miss_some(
 }
 
 /// These files have left. A title that is in another file as well goes by that
-/// one from now on, so it only leaves with its last file. Nothing remembers a
-/// trailer.
-async fn go_by_other_files(
+/// one from now on, so it only leaves with its last file. One of our own comes
+/// before one that another system has. Nothing remembers a trailer.
+pub(crate) async fn go_by_other_files(
     connection: &mut PgConnection,
     left: &[Uuid],
 ) -> Result<()> {
@@ -1979,7 +1981,8 @@ async fn go_by_other_files(
                 FROM movie_references film
                 JOIN media_files file ON file.media_id = film.id
                 WHERE film.file_id = ANY($1) AND file.is_available
-                ORDER BY film.id, file.discovered_at DESC
+                ORDER BY film.id, file.origin_id IS NOT NULL,
+                         file.discovered_at DESC
             ) other
             WHERE film.id = other.id
         )
@@ -1991,7 +1994,8 @@ async fn go_by_other_files(
             JOIN episode_file_memberships copy ON copy.episode_id = episode.id
             JOIN media_files file ON file.id = copy.file_id
             WHERE episode.file_id = ANY($1) AND file.is_available
-            ORDER BY episode.id, file.discovered_at DESC
+            ORDER BY episode.id, file.origin_id IS NOT NULL,
+                     file.discovered_at DESC
         ) other
         WHERE episode.id = other.id
         "#,

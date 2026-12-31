@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT holds, library_id, sections, languages, min_height, adult,\n                unsure\n         FROM ferrex.origin_rules WHERE origin_id = $1\n         ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "holds",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "sections",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 3,
+        "name": "languages",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 4,
+        "name": "min_height",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "adult",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "unsure",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "ebd88c1ed24ddc615ce6777664f705f8b0bdbe871c3b09d13fb43ff263ca3d10"
+}

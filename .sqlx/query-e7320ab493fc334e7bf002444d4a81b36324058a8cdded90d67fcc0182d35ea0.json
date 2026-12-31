@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ferrex.media_files\n                         WHERE origin_id = $1 AND is_available\n                         ORDER BY id LIMIT 256 FOR NO KEY UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e7320ab493fc334e7bf002444d4a81b36324058a8cdded90d67fcc0182d35ea0"
+}

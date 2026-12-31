@@ -253,6 +253,14 @@ pub trait MediaReferencesRepository: Send + Sync {
         &self,
         movie: &MovieReference,
     ) -> Result<MediaID>;
+    /// Adds a file to a film that a library has already. `movie` is that film
+    /// with the new file. What is known about the film stays as it is.
+    async fn join_movie_reference(
+        &self,
+        movie: &MovieReference,
+    ) -> Result<MediaID> {
+        self.store_movie_reference(movie).await
+    }
     async fn store_series_reference(&self, series: &Series) -> Result<MediaID>;
 
     /// A new provider-free series needs a live verdict, locked in the write
@@ -502,6 +510,15 @@ pub trait MediaReferencesRepository: Send + Sync {
         &self,
         path: &str,
     ) -> Result<Option<MovieReference>>;
+    /// The film with this number at TMDB, with all that is known about it, if
+    /// the library has it. Its file can be gone.
+    async fn get_movie_by_tmdb_id(
+        &self,
+        _library_id: LibraryId,
+        _tmdb_id: u64,
+    ) -> Result<Option<MovieReference>> {
+        Ok(None)
+    }
     async fn get_series_by_tmdb_id(
         &self,
         library_id: LibraryId,

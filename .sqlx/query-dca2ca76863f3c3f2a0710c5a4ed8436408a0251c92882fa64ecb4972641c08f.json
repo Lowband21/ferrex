@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.media_files SET\n             is_available = false, tombstoned_at = now(),\n             tombstone_reason = $2, missing_since = NULL, updated_at = now()\n         WHERE id = ANY($1) AND origin_id IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dca2ca76863f3c3f2a0710c5a4ed8436408a0251c92882fa64ecb4972641c08f"
+}

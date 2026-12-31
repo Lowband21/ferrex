@@ -1,0 +1,118 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, kind, name, address, home,\n                      login IS NOT NULL AS \"has_login!\",\n                      'live' = ANY(uses) AS \"live!\", enabled, position,\n                      allowed_streams, stream_limit, access_ends, trouble,\n                      trouble_since, answered_at, code, revision\n               FROM ferrex.origins WHERE removed_at IS NULL AND id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "address",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "home",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "has_login!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "live!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "position",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "allowed_streams",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "stream_limit",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "access_ends",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "trouble",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "trouble_since",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "answered_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "e8e8581c1854210815ffd9df3c6b1463593e43c542bd65ac33c0030527e0dbf4"
+}

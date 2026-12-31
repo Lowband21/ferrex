@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.id, file.library_id, file.origin_id,\n               episode.series_id AS \"series?\"\n        FROM ferrex.media_files file\n        LEFT JOIN ferrex.episode_references episode\n          ON episode.id = file.media_id\n        WHERE file.file_path = $2\n          AND CASE WHEN file.library_id = $1\n              THEN file.origin_id IS NOT NULL AND episode.series_id <> $3\n              ELSE ferrex.place_in(file.library_id, $2) = $2 END\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "origin_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "series?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "a9122084d6a27899d584b396f4c31d25f165d8cb8fe8561beaf3f848aa1e15ee"
+}

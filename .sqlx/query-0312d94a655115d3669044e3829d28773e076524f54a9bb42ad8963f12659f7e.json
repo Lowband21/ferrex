@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_offers SET episodes_at = now()\n         WHERE id = $1 AND tmdb_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0312d94a655115d3669044e3829d28773e076524f54a9bb42ad8963f12659f7e"
+}

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins SET\n             removed_at = now(), login = NULL, enabled = false,\n             revision = revision + 1\n         WHERE id = $1 AND removed_at IS NULL\n         RETURNING name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5f753301dfd4eac671b0eabcf344f0feac890a32383edb4c65a1901d26f4502b"
+}

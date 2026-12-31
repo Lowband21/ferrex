@@ -216,6 +216,23 @@ impl<'a> TmdbMetadataRepository<'a> {
         &self,
         movie: &MovieReference,
     ) -> Result<MovieID> {
+        self.save_movie(movie, true).await
+    }
+
+    /// Adds the file of a film that is as this library has it already. What is
+    /// known about the film stays, so nobody has to ask for it again.
+    pub async fn join_movie_reference(
+        &self,
+        movie: &MovieReference,
+    ) -> Result<MovieID> {
+        self.save_movie(movie, false).await
+    }
+
+    async fn save_movie(
+        &self,
+        movie: &MovieReference,
+        with_details: bool,
+    ) -> Result<MovieID> {
         let mut tx = self.pool.begin().await.map_err(|e| {
             MediaError::Internal(format!(
                 "Failed to begin transaction for movie reference {}: {}",
@@ -272,15 +289,17 @@ impl<'a> TmdbMetadataRepository<'a> {
             })?;
         }
 
-        persist_movie_metadata(
-            &mut tx,
-            canonical.id,
-            movie.tmdb_id,
-            &movie.details,
-            movie.library_id.as_uuid(),
-            canonical.batch_id,
-        )
-        .await?;
+        if with_details {
+            persist_movie_metadata(
+                &mut tx,
+                canonical.id,
+                movie.tmdb_id,
+                &movie.details,
+                movie.library_id.as_uuid(),
+                canonical.batch_id,
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(|e| {
             MediaError::Internal(format!(
@@ -461,8 +480,10 @@ impl<'a> TmdbMetadataRepository<'a> {
                 return Err(retitled::changed());
             }
         }
+        let series = Some(first.series_id.to_uuid());
         let arrival =
-            retitled::series::take_over(&mut tx, library, &path).await?;
+            retitled::series::take_over(&mut tx, library, series, &path)
+                .await?;
         let actual_file_id =
             store_media_file(&mut tx, &first.file, arrival.is_some()).await?;
         // The series can have got another title since its episodes were
@@ -613,7 +634,8 @@ impl<'a> TmdbMetadataRepository<'a> {
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             ON CONFLICT (series_id, season_number, episode_number) DO UPDATE SET
                 tmdb_series_id = EXCLUDED.tmdb_series_id,
-                file_id = EXCLUDED.file_id,
+                file_id = ferrex.file_that_plays(
+                    episode_references.file_id, EXCLUDED.file_id),
                 updated_at = NOW()
             WHERE (EXCLUDED.tmdb_series_id IS NOT NULL AND episode_references.tmdb_series_id IS NOT NULL)
                OR (episode_references.tmdb_series_id IS NULL AND EXCLUDED.tmdb_series_id IS NULL
@@ -3301,7 +3323,8 @@ async fn upsert_tmdb_movie_reference(
         INSERT INTO movie_references (id, library_id, file_id, tmdb_id, title, theme_color)
         VALUES ($1, $2, $3, $4, $5, $6)
         ON CONFLICT (tmdb_id, library_id) DO UPDATE SET
-            file_id = EXCLUDED.file_id,
+            file_id = ferrex.file_that_plays(
+                movie_references.file_id, EXCLUDED.file_id),
             title = EXCLUDED.title,
             theme_color = EXCLUDED.theme_color,
             updated_at = NOW()

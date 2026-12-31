@@ -135,6 +135,39 @@ const LANGUAGES: &[&str] = &[
     "th", "tl", "tr", "ua", "uk", "ur", "us", "vi", "vn", "zh",
 ];
 
+/// One word for each language, whichever a provider or a person writes for it.
+/// Some providers write a country.
+pub fn language(word: &str) -> &str {
+    match word {
+        "ara" => "ar",
+        "ces" | "cze" | "cz" => "cs",
+        "chi" | "zho" | "cn" => "zh",
+        "dan" | "dk" => "da",
+        "deu" | "ger" => "de",
+        "dut" | "nld" => "nl",
+        "ell" | "gre" | "gr" => "el",
+        "eng" | "uk" | "us" => "en",
+        "esp" | "mx" | "spa" => "es",
+        "fas" | "per" | "ir" => "fa",
+        "fin" => "fi",
+        "fra" | "fre" => "fr",
+        "ita" => "it",
+        "jpn" | "jp" => "ja",
+        "kor" | "kr" => "ko",
+        "nor" => "no",
+        "pol" => "pl",
+        "br" | "pb" | "por" => "pt",
+        "rus" => "ru",
+        "rs" | "srp" => "sr",
+        "se" | "swe" => "sv",
+        "al" | "sqi" => "sq",
+        "tur" => "tr",
+        "ukr" => "ua",
+        "vie" | "vn" => "vi",
+        word => word,
+    }
+}
+
 fn is_file_word(word: &str) -> bool {
     FILE_WORDS.contains(&word)
 }
@@ -234,7 +267,9 @@ impl Name {
         Self {
             title: tidy(title.trim_matches(ends)),
             year,
-            language: words().find(|word| is_language(word)),
+            language: words()
+                .find(|word| is_language(word))
+                .map(|word| language(&word).to_owned()),
             cut,
             height: [
                 (2160, &["4k", "uhd", "2160p"][..]),
@@ -270,6 +305,19 @@ impl Name {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_has_one_word_whoever_writes_it() {
+        for name in
+            ["EN - Heat (1995)", "UK | Heat (1995)", "ENG - Heat (1995)"]
+        {
+            let read = Name::read(name);
+            assert_eq!(read.title, "Heat", "{name}");
+            assert_eq!(read.language.as_deref(), Some("en"), "{name}");
+        }
+        assert_eq!(language("ger"), language("deu"));
+        assert_eq!(language("tl"), "tl", "one that has a single word");
+    }
 
     fn read(name: &str) -> (String, Option<u16>) {
         let read = Name::read(name);

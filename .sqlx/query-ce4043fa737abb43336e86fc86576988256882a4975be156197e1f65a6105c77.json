@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_offers SET withdrawn_at = now()\n             WHERE id = ANY($1) OR series_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce4043fa737abb43336e86fc86576988256882a4975be156197e1f65a6105c77"
+}

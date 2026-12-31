@@ -48,6 +48,48 @@ pub enum OfferKind {
     },
 }
 
+impl Offer {
+    /// The same without anything that no file has. All of it goes into the
+    /// library and from there to every player, whoever wrote it.
+    pub fn tidy(mut self) -> Self {
+        let Self {
+            claims, release, ..
+        } = &mut self;
+        claims.tmdb = claims.tmdb.filter(|id| *id > 0);
+        claims.imdb = claims.imdb.take().filter(|id| is_imdb(id));
+        release.container = release.container.take().and_then(container);
+        for codec in [&mut release.video, &mut release.audio] {
+            *codec = codec.take().filter(|word| is_codec(word));
+        }
+        let day = 24 * 60 * 60 * 1000;
+        release.duration_ms = release.duration_ms.filter(|ms| *ms < 7 * day);
+        for side in [&mut release.width, &mut release.height] {
+            *side = side.filter(|side| *side <= 1 << 16);
+        }
+        release.bit_rate = release.bit_rate.filter(|rate| *rate < 1 << 40);
+        self
+    }
+}
+
+/// `tt0083658`, and nothing that would lead a question at TMDB elsewhere.
+pub(crate) fn is_imdb(id: &str) -> bool {
+    let digits = id.strip_prefix("tt").unwrap_or_default();
+    (5..=10).contains(&digits.len())
+        && digits.bytes().all(|one| one.is_ascii_digit())
+}
+
+/// The extension of a file.
+pub(crate) fn container(word: String) -> Option<String> {
+    let word = word.trim_start_matches('.').to_ascii_lowercase();
+    let plain = word.bytes().all(|one| one.is_ascii_alphanumeric());
+    (plain && (1..=8).contains(&word.len())).then_some(word)
+}
+
+fn is_codec(word: &str) -> bool {
+    let plain = |one: u8| one.is_ascii_alphanumeric() || b"-_.".contains(&one);
+    (1..=32).contains(&word.len()) && word.bytes().all(plain)
+}
+
 /// Identities that an origin gives for a title. They can be wrong.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claims {

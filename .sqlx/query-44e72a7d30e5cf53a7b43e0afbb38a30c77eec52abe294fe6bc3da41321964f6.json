@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_offers\n         SET matched = 'chosen', tmdb_id = $3, episodes_at = NULL\n         WHERE id = $2 AND origin_id = $1 AND kind <> 'episode'\n           AND withdrawn_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "44e72a7d30e5cf53a7b43e0afbb38a30c77eec52abe294fe6bc3da41321964f6"
+}

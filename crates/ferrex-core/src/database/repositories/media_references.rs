@@ -975,6 +975,60 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         Ok(MediaID::from(movie_id))
     }
 
+    async fn join_movie_reference(
+        &self,
+        movie: &MovieReference,
+    ) -> Result<MediaID> {
+        let movie_id = TmdbMetadataRepository::new(&self.pool)
+            .join_movie_reference(movie)
+            .await?;
+        Ok(MediaID::from(movie_id))
+    }
+
+    async fn get_movie_by_tmdb_id(
+        &self,
+        library: LibraryId,
+        tmdb_id: u64,
+    ) -> Result<Option<MovieReference>> {
+        let Ok(tmdb_id) = i64::try_from(tmdb_id) else {
+            return Ok(None);
+        };
+        // Also one that nobody can play now.
+        let row = sqlx::query_as!(
+            MovieReferenceRow,
+            r#"
+            SELECT
+                mr.id,
+                mr.tmdb_id,
+                mr.title,
+                mr.theme_color,
+                mr.batch_id,
+                mr.library_id,
+                mf.id AS "file_id!",
+                mf.file_path AS "file_path!",
+                mf.filename AS "filename!",
+                mf.file_size AS "file_size!",
+                mf.discovered_at AS "file_discovered_at!",
+                COALESCE(mf.created_at,mf.discovered_at) AS "file_created_at!",
+                mf.technical_metadata
+            FROM movie_references mr
+            JOIN media_files mf ON mr.file_id = mf.id
+            WHERE mr.library_id = $1 AND mr.tmdb_id = $2
+              AND EXISTS (
+                  SELECT FROM movie_metadata about WHERE about.movie_id = mr.id)
+            "#,
+            library.as_uuid(),
+            tmdb_id,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let repository = TmdbMetadataRepository::new(&self.pool);
+        match row {
+            Some(row) => repository.load_movie_reference(row).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     async fn publish_reviewed_series(
         &self,
         series: &Series,

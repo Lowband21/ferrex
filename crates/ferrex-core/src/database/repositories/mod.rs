@@ -24,6 +24,7 @@ pub mod media;
 pub mod media_inspections;
 pub mod media_problems;
 pub mod media_references;
+pub mod origins;
 pub mod people;
 pub mod playback_markers;
 pub mod playbacks;

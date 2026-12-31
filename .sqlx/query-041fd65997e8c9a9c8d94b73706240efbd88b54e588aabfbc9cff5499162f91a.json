@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH looked AS (\n                         DELETE FROM ferrex.media_inspections\n                         WHERE media_file_id = ANY($1)\n                     )\n                     UPDATE ferrex.media_files\n                     SET offer_id = NULL, file_size = 0 WHERE id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "041fd65997e8c9a9c8d94b73706240efbd88b54e588aabfbc9cff5499162f91a"
+}

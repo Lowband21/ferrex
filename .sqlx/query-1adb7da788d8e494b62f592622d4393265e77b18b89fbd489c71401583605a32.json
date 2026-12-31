@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH twice AS (\n            SELECT apart.id, apart.library_id AS from_here,\n                   own.library_id AS home, true AS is_film\n            FROM ferrex.movie_references apart\n            JOIN ferrex.movie_references own\n                ON own.tmdb_id = apart.tmdb_id\n               AND own.library_id <> apart.library_id\n            WHERE EXISTS (\n                SELECT FROM ferrex.media_files file\n                WHERE file.media_id = own.id AND file.is_available\n                  AND file.origin_id IS NULL)\n              AND NOT EXISTS (\n                SELECT FROM ferrex.media_files file\n                WHERE file.media_id = apart.id AND file.is_available\n                  AND file.origin_id IS NULL)\n            UNION ALL\n            SELECT apart.id, apart.library_id, own.library_id, false\n            FROM ferrex.series apart\n            JOIN ferrex.series own\n                ON own.tmdb_id = apart.tmdb_id\n               AND own.library_id <> apart.library_id\n            WHERE EXISTS (\n                SELECT FROM ferrex.episode_references episode\n                JOIN ferrex.media_files file ON file.id = episode.file_id\n                WHERE episode.series_id = own.id AND file.is_available\n                  AND file.origin_id IS NULL)\n              AND NOT EXISTS (\n                SELECT FROM ferrex.episode_references episode\n                JOIN ferrex.media_files file ON file.id = episode.file_id\n                WHERE episode.series_id = apart.id AND file.is_available\n                  AND file.origin_id IS NULL)\n        ), moves AS (\n            SELECT DISTINCT ON (twice.id) twice.id, twice.is_film, twice.home\n            FROM twice\n            JOIN ferrex.libraries home ON home.id = twice.home\n            JOIN ferrex.libraries from_here ON from_here.id = twice.from_here\n            WHERE home.enabled AND home.private_owner_id IS NULL\n              AND from_here.private_owner_id IS NULL\n              AND NOT EXISTS (\n                SELECT FROM ferrex.users one\n                WHERE ferrex.content_account_can_read_library(\n                          one.id, from_here.id)\n                  AND NOT ferrex.content_account_can_read_library(\n                          one.id, home.id))\n            ORDER BY twice.id, home.created_at, home.id\n        )\n        SELECT offer.id AS \"offer!\", offer.series_id, moves.home AS \"home!\"\n        FROM moves\n        JOIN ferrex.media_files file ON CASE\n            WHEN moves.is_film THEN file.media_id = moves.id\n            ELSE file.media_id IN (\n                SELECT episode.id FROM ferrex.episode_references episode\n                WHERE episode.series_id = moves.id) END\n        JOIN ferrex.origin_offers offer ON offer.id = file.offer_id\n        WHERE file.origin_id = $1 AND file.is_available\n          AND offer.withdrawn_at IS NULL\n        ORDER BY offer.series_id, offer.season, offer.episode, offer.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offer!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "series_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "home!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "1adb7da788d8e494b62f592622d4393265e77b18b89fbd489c71401583605a32"
+}

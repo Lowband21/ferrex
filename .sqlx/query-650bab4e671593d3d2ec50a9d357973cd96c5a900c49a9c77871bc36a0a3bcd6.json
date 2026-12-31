@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH rules AS (DELETE FROM ferrex.origin_rules WHERE origin_id = $1)\n         DELETE FROM ferrex.origin_sections WHERE origin_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "650bab4e671593d3d2ec50a9d357973cd96c5a900c49a9c77871bc36a0a3bcd6"
+}

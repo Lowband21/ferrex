@@ -18,9 +18,9 @@ use ferrex_model::{
 };
 use tracing::{error, warn};
 
-use super::choice::{Choice, How, choose};
+use super::choice::{Choice, How, choose, claimed};
 use super::decision::{Decision, MatchLog};
-use super::evidence::{About, Said, Subject};
+use super::evidence::{About, ProviderId, Said, Subject};
 
 use crate::{
     database::repository_ports::{
@@ -58,13 +58,15 @@ use crate::{
     },
 };
 
+use crate::database::repositories::origins::REMOTE;
 use crate::domain::scan::actors::metadata::{
     DefaultMetadataActor, MediaReadyForIndex, MetadataActor, MetadataCommand,
 };
 use crate::domain::scan::orchestration::context::{
-    EpisodeLink, EpisodeRef, FolderScanContext, MovieScanHierarchy,
-    ScanNodeKind, SeasonLink, SeasonRef, SeriesHint, SeriesLink, SeriesRef,
-    SeriesRootPath, SeriesScanHierarchy,
+    EpisodeHint, EpisodeLink, EpisodeRef, EpisodeScanHierarchy,
+    FolderScanContext, MovieRootPath, MovieScanHierarchy, ScanNodeKind,
+    SeasonLink, SeasonRef, SeriesHint, SeriesLink, SeriesRef, SeriesRootPath,
+    SeriesScanHierarchy,
 };
 use crate::domain::scan::{
     AnalyzeScanHierarchy, MediaFingerprint,
@@ -151,6 +153,38 @@ fn episode_catalog_error(error: ProviderError) -> MediaError {
             "episode catalog lookup failed: {error}"
         )),
     }
+}
+
+/// A file as it is on disk, or one that another system has. What that one is
+/// like is only known from there.
+fn file_at(
+    media_id: MediaID,
+    path: &str,
+    library_id: LibraryId,
+    allow_zero_length: bool,
+    known: Option<&MediaFileMetadata>,
+) -> Result<MediaFile> {
+    if !path.starts_with(REMOTE) {
+        let path = PathBuf::from(path);
+        return Ok(MediaFile::new_with_policy(
+            media_id,
+            path,
+            library_id,
+            allow_zero_length,
+        )?);
+    }
+    let filename = Path::new(path).file_name().unwrap_or_default();
+    Ok(MediaFile {
+        id: Uuid::now_v7(),
+        media_id,
+        filename: filename.to_string_lossy().into_owned(),
+        path: PathBuf::from(path),
+        size: known.map_or(0, |known| known.file_size),
+        discovered_at: Utc::now(),
+        created_at: Utc::now(),
+        media_file_metadata: known.cloned(),
+        library_id,
+    })
 }
 
 impl TmdbMetadataActor {
@@ -547,6 +581,178 @@ impl TmdbMetadataActor {
             scan_reason: ScanReason::UserRequested,
         };
         self.enrich_movie(job.into()).await
+    }
+
+    /// Finds out which title another system means. `None` if nobody can be
+    /// sure.
+    pub async fn identify(
+        &self,
+        subject: Subject,
+        said: &Said,
+        claims: &[ProviderId],
+    ) -> Result<Option<u64>> {
+        let choice = claimed(&*self.tmdb, subject, said, claims).await?;
+        if let Err(refusal) = &choice.outcome {
+            tracing::info!(
+                title = said.title(),
+                ?refusal,
+                "nobody can be sure what another system means"
+            );
+        }
+        Ok(choice.outcome.ok().map(|(tmdb_id, _)| tmdb_id))
+    }
+
+    /// Stores a film that another system has. `path` is made up and names its
+    /// offer, and nothing is read from there. `metadata` is what is known about
+    /// the file.
+    pub async fn store_remote_film(
+        &self,
+        library: LibraryId,
+        path: &str,
+        tmdb_id: u64,
+        metadata: Option<MediaFileMetadata>,
+    ) -> Result<MediaReadyForIndex> {
+        let folder = Path::new(path).parent().unwrap_or(Path::new(path));
+        let folder = folder.to_string_lossy().into_owned();
+        let job = MetadataEnrichJob {
+            library_id: library,
+            media_id: MediaID::Movie(MovieID::new()),
+            variant: VideoMediaType::Movie,
+            hierarchy: AnalyzeScanHierarchy::Movie(MovieScanHierarchy {
+                movie_root_path: MovieRootPath::try_from(folder)?,
+                movie_id: None,
+                extra_tag: None,
+            }),
+            node: ScanNodeKind::MovieFolder,
+            path_norm: path.to_owned(),
+            fingerprint: MediaFingerprint {
+                size: metadata.as_ref().map_or(0, |known| known.file_size),
+                ..MediaFingerprint::default()
+            },
+            scan_reason: ScanReason::UserRequested,
+        };
+        let said = Said::of_film_name(Path::new(path), true);
+        let decision = Decision::new(
+            library,
+            Subject::Film,
+            path,
+            said.unwrap_or_default(),
+            &Choice::known(tmdb_id, How::Id),
+        );
+        let known = self.media_refs.get_movie_by_tmdb_id(library, tmdb_id);
+        if let Some(film) = known.await? {
+            let command = job.into();
+            return self.join_movie(command, decision, film, metadata).await;
+        }
+        self.settle_movie(job.into(), decision, Some(tmdb_id), metadata, false)
+            .await
+    }
+
+    /// Adds a file to a film that this library has already. Nobody asks TMDB
+    /// about it again, because a question without an answer would cost what is
+    /// known.
+    async fn join_movie(
+        &self,
+        mut command: MetadataCommand,
+        mut decision: Decision,
+        mut film: MovieReference,
+        metadata: Option<MediaFileMetadata>,
+    ) -> Result<MediaReadyForIndex> {
+        let library = command.analyzed.library_id;
+        let path = command.analyzed.path_norm.clone();
+        let id = MediaID::Movie(film.id);
+        film.file = file_at(id, &path, library, true, metadata.as_ref())?;
+        film.file.id = self.media_refs.id_for(CatalogKey::File(&path)).await?;
+        let media_id = self.media_refs.join_movie_reference(&film).await?;
+        decision.recall(&*self.matches).await?;
+        decision.settle(film.id.to_uuid(), &(&film.details).into());
+        self.keep(&decision).await;
+        self.media_files_write
+            .mark_available_with_fingerprint(
+                library,
+                &path,
+                &command.analyzed.fingerprint,
+            )
+            .await?;
+        command.analyzed.analysis.tmdb_id_hint = Some(film.tmdb_id);
+        if let AnalyzeScanHierarchy::Movie(hierarchy) =
+            &mut command.analyzed.hierarchy
+        {
+            hierarchy.movie_id = Some(film.id);
+        }
+        Ok(MediaReadyForIndex {
+            library_id: library,
+            media_id,
+            variant: command.analyzed.variant,
+            hierarchy: command.analyzed.hierarchy.clone(),
+            node: command.analyzed.node.clone(),
+            normalized_title: Some(film.title.to_string()),
+            analyzed: command.analyzed,
+            prepared_at: Utc::now(),
+            image_jobs: Vec::new(),
+        })
+    }
+
+    /// Stores an episode that another system has, and its series if this
+    /// library does not have it yet. `root` is the made-up folder of the
+    /// series.
+    pub async fn store_remote_episode(
+        &self,
+        library: LibraryId,
+        root: &str,
+        path: &str,
+        series: u64,
+        (season, episode): (u16, u16),
+        title: Option<String>,
+        metadata: Option<MediaFileMetadata>,
+    ) -> Result<MediaReadyForIndex> {
+        let known = async || {
+            self.media_refs.get_series_by_tmdb_id(library, series).await
+        };
+        let series = match known().await? {
+            Some(series) => series,
+            None => {
+                let new = self.build_series_reference(library, series).await?;
+                self.media_refs.store_series_reference(&new).await?;
+                self.image_service
+                    .prewarm_card_backdrop(new.details.primary_backdrop_iid);
+                known().await?.unwrap_or(new)
+            }
+        };
+        let address = EpisodeAddress::Numbered {
+            season,
+            first: episode,
+            last: episode,
+        };
+        let job = MetadataEnrichJob {
+            library_id: library,
+            media_id: MediaID::Episode(EpisodeID::new()),
+            variant: VideoMediaType::Episode,
+            hierarchy: AnalyzeScanHierarchy::Episode(EpisodeScanHierarchy {
+                series_root_path: SeriesRootPath::try_from(root.to_owned())?,
+                series: SeriesLink::Resolved(SeriesRef {
+                    id: series.id,
+                    slug: None,
+                    title: Some(series.title.to_string()),
+                }),
+                season: SeasonLink::Number(season),
+                episode: EpisodeLink::Hint(EpisodeHint {
+                    number: episode,
+                    title,
+                    address: Some(address),
+                    sidecar: None,
+                }),
+                additional_episodes: Vec::new(),
+            }),
+            node: ScanNodeKind::EpisodeFile,
+            path_norm: path.to_owned(),
+            fingerprint: MediaFingerprint {
+                size: metadata.as_ref().map_or(0, |known| known.file_size),
+                ..MediaFingerprint::default()
+            },
+            scan_reason: ScanReason::UserRequested,
+        };
+        self.enrich_episode(job.into()).await
     }
 
     /// Gives the folder of a series the title that somebody chose for it. This
@@ -2260,7 +2466,7 @@ impl TmdbMetadataActor {
 
     async fn enrich_movie(
         &self,
-        mut command: MetadataCommand,
+        command: MetadataCommand,
     ) -> Result<MediaReadyForIndex> {
         let metadata =
             Self::extract_technical_metadata(&command.analyzed.analysis);
@@ -2293,7 +2499,7 @@ impl TmdbMetadataActor {
                 said.anime_film(&path).await?;
             }
         }
-        let (mut decision, provider) = self
+        let (decision, provider) = self
             .match_video(
                 library_id,
                 subject,
@@ -2305,6 +2511,22 @@ impl TmdbMetadataActor {
                 None,
             )
             .await?;
+        self.settle_movie(command, decision, provider, metadata, anime_profile)
+            .await
+    }
+
+    /// Stores a film once it is decided which one it is.
+    async fn settle_movie(
+        &self,
+        mut command: MetadataCommand,
+        mut decision: Decision,
+        provider: Option<u64>,
+        metadata: Option<MediaFileMetadata>,
+        anime_profile: bool,
+    ) -> Result<MediaReadyForIndex> {
+        let library_id = command.analyzed.library_id;
+        let path = PathBuf::from(&command.analyzed.path_norm);
+        let path_norm = command.analyzed.path_norm.as_str();
         let movie_ref = if let Some(tmdb_id) = provider {
             decision.recall(&*self.matches).await?;
             self.build_movie_reference(
@@ -2640,11 +2862,12 @@ impl TmdbMetadataActor {
         };
         let movie_id = MovieID(self.media_refs.id_for(key).await?);
 
-        let mut media_file = MediaFile::new_with_policy(
+        let mut media_file = file_at(
             MediaID::Movie(movie_id),
-            PathBuf::from(path_norm),
+            path_norm,
             library_id,
             allow_zero_length,
+            metadata,
         )?;
         media_file.id =
             self.media_refs.id_for(CatalogKey::File(path_norm)).await?;
@@ -3779,11 +4002,12 @@ impl TmdbMetadataActor {
         };
         let episode_id = EpisodeID(self.media_refs.id_for(key).await?);
 
-        let mut media_file = MediaFile::new_with_policy(
+        let mut media_file = file_at(
             MediaID::Episode(episode_id),
-            PathBuf::from(&command.analyzed.path_norm),
+            &command.analyzed.path_norm,
             command.analyzed.library_id,
             allow_zero_length,
+            metadata.as_ref(),
         )?;
         let key = CatalogKey::File(&command.analyzed.path_norm);
         media_file.id = self.media_refs.id_for(key).await?;

@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, origin_id, kind, key, name, title, year, season, episode,\n                tmdb_claim, imdb_claim, release, tmdb_id\n         FROM ferrex.origin_offers WHERE id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "origin_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "year",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "season",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "episode",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 9,
+        "name": "tmdb_claim",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "imdb_claim",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "release",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 12,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "4d0c6c85ed3af4b145af76edd41472314a85497f7dfd3f3312b34086f3c7596a"
+}

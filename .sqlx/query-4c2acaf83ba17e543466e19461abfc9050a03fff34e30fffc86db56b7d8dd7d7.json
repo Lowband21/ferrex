@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT origin.id, origin.name, offer.key, offer.kind,\n               offer.release ->> 'container' AS container, file.file_size\n        FROM ferrex.media_files file\n        JOIN ferrex.origins origin ON origin.id = file.origin_id\n        JOIN ferrex.origin_offers offer ON offer.id = file.offer_id\n        WHERE file.id = $1 AND origin.removed_at IS NULL\n          AND offer.withdrawn_at IS NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "container",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "file_size",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "4c2acaf83ba17e543466e19461abfc9050a03fff34e30fffc86db56b7d8dd7d7"
+}

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins SET\n             name = btrim($2), address = $3, login = coalesce($4, login),\n             stream_limit = $5, home = $6,\n             -- Another limit does not end what runs.\n             revision = revision + CASE\n                 WHEN address <> $3 OR $4::bytea IS NOT NULL THEN 1 ELSE 0 END\n         WHERE id = $1 AND removed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int4",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6164d90f00be2d580de05a9b8d84d5cd7a5a0e8670396b9bbea58185103f7639"
+}

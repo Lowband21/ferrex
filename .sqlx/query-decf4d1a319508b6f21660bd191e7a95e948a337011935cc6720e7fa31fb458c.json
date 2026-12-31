@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT count(DISTINCT began_at::date) >= 2 AS \"sure!\"\n        FROM (\n            SELECT began_at, held_back FROM ferrex.origin_refreshes\n            WHERE origin_id = $1 AND result = 'completed'\n            ORDER BY began_at DESC LIMIT 2\n        ) last\n        WHERE held_back > 0\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sure!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "decf4d1a319508b6f21660bd191e7a95e948a337011935cc6720e7fa31fb458c"
+}

@@ -147,6 +147,29 @@ pub struct Said {
 }
 
 impl Said {
+    /// What another system calls a title, the likeliest name first.
+    pub fn of_names(names: &[(String, Option<u16>)]) -> Self {
+        let from = Source::Name;
+        let mut names = names.iter().map(|(title, year)| Reading {
+            title: title.clone(),
+            year: *year,
+            from,
+        });
+        let first = names.next();
+        Self {
+            year: first
+                .as_ref()
+                .and_then(|name| name.year)
+                .map(|value| Told { value, from }),
+            title: first.map(|name| Told {
+                value: name.title,
+                from,
+            }),
+            otherwise: names.collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn title(&self) -> Option<&str> {
         self.title.as_ref().map(|title| title.value.as_str())
     }

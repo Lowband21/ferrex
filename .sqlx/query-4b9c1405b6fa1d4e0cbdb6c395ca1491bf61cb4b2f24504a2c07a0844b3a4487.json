@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.origin_refreshes\n         WHERE origin_id = $1 AND began_at < now() - interval '1 year'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b9c1405b6fa1d4e0cbdb6c395ca1491bf61cb4b2f24504a2c07a0844b3a4487"
+}

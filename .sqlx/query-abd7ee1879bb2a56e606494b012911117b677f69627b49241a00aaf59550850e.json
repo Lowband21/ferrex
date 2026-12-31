@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_refreshes SET\n             ended_at = now(), result = $2, trouble = $3, listed = $4,\n             unreadable = $5, added = $6, withdrawn = $7, held_back = $8\n         WHERE id = $1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "abd7ee1879bb2a56e606494b012911117b677f69627b49241a00aaf59550850e"
+}

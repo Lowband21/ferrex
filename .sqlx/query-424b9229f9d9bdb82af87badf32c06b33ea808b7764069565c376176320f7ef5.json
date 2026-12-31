@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.origin_sections\n             (origin_id, holds, key, name, position)\n         SELECT $1, holds, key, name, place::integer\n         FROM unnest($2::text[], $3::text[], $4::text[])\n              WITH ORDINALITY AS now(holds, key, name, place)\n         ON CONFLICT (origin_id, holds, key) DO UPDATE\n         SET name = EXCLUDED.name, position = EXCLUDED.position",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "424b9229f9d9bdb82af87badf32c06b33ea808b7764069565c376176320f7ef5"
+}

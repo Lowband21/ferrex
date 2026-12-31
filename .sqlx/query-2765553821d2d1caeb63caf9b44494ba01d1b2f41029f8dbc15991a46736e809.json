@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH changed AS (\n             UPDATE ferrex.media_files SET file_size = $2, updated_at = now()\n             WHERE id = $1 AND origin_id IS NOT NULL AND file_size <> $2\n             RETURNING id\n         )\n         DELETE FROM ferrex.media_inspections looked USING changed\n         WHERE looked.media_file_id = changed.id AND looked.source_size <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2765553821d2d1caeb63caf9b44494ba01d1b2f41029f8dbc15991a46736e809"
+}

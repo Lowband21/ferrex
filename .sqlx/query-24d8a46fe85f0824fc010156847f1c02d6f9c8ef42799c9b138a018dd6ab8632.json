@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ferrex.origins origin\n         WHERE removed_at IS NOT NULL AND (\n             EXISTS (SELECT FROM ferrex.media_files file\n                     WHERE file.origin_id = origin.id AND file.is_available)\n             OR EXISTS (SELECT FROM ferrex.origin_offers offer\n                        WHERE offer.origin_id = origin.id))\n         ORDER BY removed_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "24d8a46fe85f0824fc010156847f1c02d6f9c8ef42799c9b138a018dd6ab8632"
+}

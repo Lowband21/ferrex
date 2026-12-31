@@ -244,6 +244,8 @@ impl MediaInspections {
             WHERE mf.is_available
               AND mf.tombstoned_at IS NULL
               AND mf.missing_since IS NULL
+              -- Reading what another system has takes one of its streams.
+              AND mf.origin_id IS NULL
               AND mf.file_size > 0
               AND (
                 i.media_file_id IS NULL
@@ -290,6 +292,7 @@ impl MediaInspections {
             FROM media_files mf
             LEFT JOIN media_inspections i ON i.media_file_id = mf.id
             WHERE mf.is_available AND mf.tombstoned_at IS NULL
+              AND mf.origin_id IS NULL
             "#,
             FACTS_VERSION
         )
