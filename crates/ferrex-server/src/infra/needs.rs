@@ -13,6 +13,7 @@ use crate::infra::{
     connections,
     database::Database,
     folders::{MISSING, PATIENCE, SILENT, Wrong},
+    origins,
 };
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
@@ -119,10 +120,11 @@ enum Part {
     Jobs,
     Match,
     Connection,
+    Source,
 }
 
 impl Part {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Home,
         Self::Settings,
         Self::Database,
@@ -135,6 +137,7 @@ impl Part {
         Self::Jobs,
         Self::Match,
         Self::Connection,
+        Self::Source,
     ];
 
     /// How the keys of what it needs begin.
@@ -152,6 +155,7 @@ impl Part {
             Self::Jobs => "jobs",
             Self::Match => "match",
             Self::Connection => "connection",
+            Self::Source => "source",
         }
     }
 }
@@ -258,6 +262,7 @@ async fn keep_looking(state: &AppState, part: Part) {
             Part::Jobs => jobs(state).await,
             Part::Match => matches(state).await,
             Part::Connection => connections::needs(state).await,
+            Part::Source => origins::needs::needs(state).await,
         };
         // While nobody can tell, what was wrong before still is.
         if let Some(found) = found {

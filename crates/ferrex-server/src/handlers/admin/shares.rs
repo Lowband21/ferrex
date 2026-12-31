@@ -225,6 +225,7 @@ async fn in_one(
     if make(&mut transaction).await? {
         author.record(&mut *transaction, change(&share)).await?;
         transaction.commit().await?;
+        state.needs().soon();
     }
     Ok(())
 }

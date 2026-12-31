@@ -4,6 +4,7 @@
 //! Everything that needs one asks [`Origins::get`]. There is one connection
 //! for each account, and one count of its streams, whoever uses them.
 
+pub(crate) mod needs;
 pub mod refresh;
 pub mod stream;
 pub mod take;
@@ -13,7 +14,7 @@ pub mod window;
 use crate::infra::{direct_identity, log};
 use ferrex_connect::{Bridge, ConnectionDescriptor, SecretKey};
 use ferrex_core::{
-    database::repositories::origins::{self, Kind, Origin, REMOTE, viewers},
+    database::repositories::origins::{self, Kind, REMOTE, viewers},
     error::MediaError,
 };
 use ferrex_sources::{
@@ -407,11 +408,6 @@ pub fn sentence(code: &str) -> &'static str {
         }
         _ => "Its answer makes no sense. Is this the right address?",
     }
-}
-
-/// Whether an origin needs somebody, for the overview.
-pub fn is_well(origin: &Origin) -> bool {
-    origin.trouble.is_none()
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {

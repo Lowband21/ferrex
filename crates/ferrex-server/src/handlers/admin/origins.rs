@@ -693,5 +693,6 @@ async fn in_one(
         author.record(&mut *transaction, change).await?;
     }
     transaction.commit().await?;
+    state.needs().soon();
     Ok(())
 }
