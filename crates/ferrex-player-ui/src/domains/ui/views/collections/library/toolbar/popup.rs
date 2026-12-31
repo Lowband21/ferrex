@@ -267,6 +267,9 @@ fn view_options<'a>(
     let details = crate::domains::ui::collections::collections_tab(state)
         .is_some_and(|tab| tab.details_are_open(id));
     let toggle = CollectionsMessage::ToggleDetails(id);
+    let order = CollectionsMessage::Ordered(
+        crate::domains::ui::collections::ordered::Action::Open(id),
+    );
     lines
         .then(
             [opens("Filter titles", P::Query)]
@@ -276,6 +279,11 @@ fn view_options<'a>(
         )
         .then(orders(kit, id, workspace))
         .then(modes(kit, id, mode))
+        .then([line(
+            kit,
+            "Order and repeats",
+            (!workspace.is_editing()).then(|| order.into()),
+        )])
         .then([line(kit, "Collection Details", Some(toggle.into()))
             .selected(details)])
 }

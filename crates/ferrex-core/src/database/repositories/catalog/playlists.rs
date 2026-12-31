@@ -8,6 +8,36 @@ mod sharing;
 use sharing::access;
 
 impl PostgresCatalogRepository {
+    /// Project the authorized station in the same snapshot as the order.
+    /// Never infer listening policy from the collection presentation.
+    pub(crate) async fn playlist_access_on(
+        tx: &mut PgConnection,
+        library: LibraryId,
+        family: LibraryFamily,
+        account: Uuid,
+        id: Uuid,
+        revision: i64,
+    ) -> Result<Option<PlaylistAccess>> {
+        let row = sqlx::query!(
+            r#"SELECT owner_id, revision AS "revision!", name AS "name!", rule,visibility AS "visibility!",shared_progress AS "shared_progress!",record_listens AS "record_listens!", station AS "station!"
+                       FROM ferrex.readable_playlists($3,$1)
+                      WHERE id=$2 AND ($4 OR (visibility='private' AND record_listens))"#, library.0, id, account, true
+        ).fetch_optional(tx).await?.ok_or_else(missing)?;
+        if row.revision != revision {
+            return Err(conflict());
+        }
+        access(
+            family,
+            account,
+            row.owner_id,
+            &row.visibility,
+            row.shared_progress,
+            row.record_listens,
+            row.rule.is_some(),
+            row.station,
+        )
+    }
+
     pub async fn playlists(
         &self,
         corpus: &AuthorizedCorpus,

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT payload_hash,receipt FROM ferrex.collection_order_receipts WHERE owner_id=$1 AND operation_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "payload_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "receipt",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d5bdfcc401d2699de429439e169d6560f73e53fbd4eb9e9c59cb13b08ea00137"
+}

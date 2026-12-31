@@ -328,6 +328,7 @@ impl PostgresCollectionRepository {
     ) -> Result<CollectionEditableSnapshot> {
         let state =
             Self::authoring_state_on(&mut *connection, &corpus, id).await?;
+        Self::require_unique_members(connection, id).await?;
         let (items, live_version) = match &state.definition {
             CollectionAuthoringDefinition::BrowseQuery { query, .. } => {
                 let members = super::browse_query::members_on(

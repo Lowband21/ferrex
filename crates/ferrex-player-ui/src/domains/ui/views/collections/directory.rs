@@ -14,7 +14,8 @@ use crate::{
     state::State,
 };
 use ferrex_core::api::types::collections::{
-    CollectionKind, CollectionMaterializationState, CollectionSummary,
+    CollectionKind, CollectionMaterializationState, CollectionPresentationMode,
+    CollectionSummary,
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, empty, failed, icon, label, paint::Paint,
@@ -137,6 +138,14 @@ fn head<'a>(
         .id("collection-builder")
         .on_press(UiMessage::SearchSession(builder));
     let ways = Row::new()
+        .push(
+            action(kit, "Playlists").bare().on_press(
+                CollectionsMessage::Ordered(
+                    collections::ordered::Action::Playlists,
+                )
+                .into(),
+            ),
+        )
         .push(if compact {
             refresh.only_icon(Icon::RefreshCw)
         } else {
@@ -261,8 +270,29 @@ fn face<'a>(
     let inset = Size::new(kit.px(66.), kit.px(99.));
     let left =
         cards.inset + inset_poster.map_or(0., |_| inset.width + cards.inset);
-    let count = title_count(summary.item_count.into());
-    let kind = format!("{count} · {}", kept(summary.kind));
+    // Legacy counts cover the video grid. Use only an authorized order
+    // at the same revision to label a playlist with its actual size.
+    let order = collections::collections_tab(state)
+        .and_then(|tab| tab.workspaces.get(&id))
+        .map(|w| &w.ordered)
+        .filter(|e| e.authority.as_ref().is_some_and(|a| a.is_current(state)))
+        .and_then(|e| e.base.as_ref())
+        .filter(|page| page.revision == summary.version.revision);
+    let playlist = summary.presentation == CollectionPresentationMode::Playlist;
+    let kind = if let Some(page) = order {
+        let name = if playlist {
+            "Playlist"
+        } else {
+            kept(summary.kind)
+        };
+        let entries = if page.total == 1 { "entry" } else { "entries" };
+        format!("{} {entries} · {name}", page.total)
+    } else if playlist {
+        "Playlist".to_owned()
+    } else {
+        let count = title_count(summary.item_count.into());
+        format!("{count} · {}", kept(summary.kind))
+    };
     let note = remark(summary).or_else(|| {
         summary
             .description

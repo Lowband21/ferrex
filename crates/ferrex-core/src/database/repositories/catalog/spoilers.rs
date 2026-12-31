@@ -5,7 +5,7 @@ use super::*;
 use uuid::Uuid;
 
 impl PostgresCatalogRepository {
-    pub(super) async fn hide_titles_on<'a>(
+    pub(crate) async fn hide_titles_on<'a>(
         tx: &mut PgConnection,
         account: Uuid,
         rows: impl IntoIterator<Item = &'a mut Summary> + Send,

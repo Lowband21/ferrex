@@ -95,6 +95,7 @@ pub enum CollectionToolbarAction {
 /// Owned by CollectionsTabState; never by a renderer or navigation route.
 #[derive(Debug, Clone, Default)]
 pub struct CollectionWorkspace {
+    pub(crate) ordered: super::ordered::Editor,
     pub(crate) projection: std::cell::RefCell<Option<std::sync::Arc<super::projection::CollectionProjection>>>,
     pub(crate) selection_projection: std::cell::RefCell<Option<(usize, Option<CollectionMemberKey>)>>,
     pub(crate) retained_draft_stale: bool,

@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 #[path = "catalog_contract/desktop.rs"]
 mod desktop;
+#[path = "catalog_contract/ordered_collections.rs"]
+mod ordered_collections;
 
 async fn account(pool: &PgPool, name: &str) -> AuthorizedCorpus {
     let id = Uuid::new_v4();

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM collection_manual_memberships WHERE collection_id=$1 AND NOT(id=ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "45e09898856cef5b39f1228600cf08c8f55efca9a50f3dae4078556123a71fae"
+}

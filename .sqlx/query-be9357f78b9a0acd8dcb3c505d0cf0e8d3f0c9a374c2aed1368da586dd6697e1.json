@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT FROM ferrex.collection_occurrences WHERE collection_id=$1) AS \"mixed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mixed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "be9357f78b9a0acd8dcb3c505d0cf0e8d3f0c9a374c2aed1368da586dd6697e1"
+}

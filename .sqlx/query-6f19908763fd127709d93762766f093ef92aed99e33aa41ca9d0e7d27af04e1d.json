@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.collection_order_receipts(owner_id,operation_id,payload_hash,receipt) VALUES($1,$2,$3,$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6f19908763fd127709d93762766f093ef92aed99e33aa41ca9d0e7d27af04e1d"
+}

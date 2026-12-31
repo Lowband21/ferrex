@@ -200,6 +200,7 @@ impl LiveCollectionRepository {
                 "Live policy requires an owned movie/series collection".into(),
             ));
         }
+        super::collections::PostgresCollectionRepository::require_unique_members(tx, collection).await?;
         Ok(row.revision)
     }
 

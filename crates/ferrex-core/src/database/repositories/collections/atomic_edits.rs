@@ -436,6 +436,7 @@ impl PostgresCollectionRepository {
             let scope_libraries = self.authorized_libraries();
             let row = sqlx::query!("SELECT kind::text AS \"kind!\",definition_engine,contract_version,revision,etag FROM collection_definitions WHERE id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR owner_user_id=$2) AND ($3::uuid[] IS NULL OR library_id IS NULL OR library_id=ANY($3)) FOR UPDATE",id.0,scope_account,scope_libraries.as_deref())
                 .fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
+            Self::require_unique_members(&mut tx, id).await?;
             if row.kind != "manual" || row.definition_engine != "legacy" {
                 return Err(edit_error("collection_owner_aware_edit_required"));
             }

@@ -613,3 +613,131 @@ struct PreIntentHttpSaveRequest {
     #[serde(default)]
     order: Option<Vec<CollectionEditKey>>,
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn ordered_music_collection_roundtrip(pool: PgPool) -> Result<()> {
+    use OrderedCollectionEdit::{Append, Move, Save};
+    use ferrex_core::api::types::catalog::{ItemId, ItemRef, LibraryId};
+
+    let root = tempfile::tempdir()?;
+    let app = common::build_test_app_with_media_root(
+        pool.clone(),
+        &NoopStartupHooks,
+        root.path().to_owned(),
+    )
+    .await?;
+    let (router, state, _temp) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (_, token) =
+        common::create_test_account(&server, &state, "order_http").await?;
+    let auth = format!("Bearer {token}");
+    let library = LibraryId::new();
+    let item = ItemId::generate();
+    let target = CollectionTarget::Catalog {
+        target: ItemRef { library, item },
+    };
+    let folder = root.path().display().to_string();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Records','music',ARRAY[$2])")
+        .bind(library.0).bind(&folder).execute(&pool).await?;
+    sqlx::query("INSERT INTO catalog_items(library_id,id,kind,family,title) VALUES($1,$2,'music.recording','music','One song')")
+        .bind(library.0).bind(item.0).execute(&pool).await?;
+    let edition = Uuid::now_v7();
+    let rendition = Uuid::now_v7();
+    let asset = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO catalog_editions(library_id,item_id,id) VALUES($1,$2,$3)",
+    )
+    .bind(library.0)
+    .bind(item.0)
+    .bind(edition)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO catalog_renditions(library_id,edition_id,id,content) VALUES($1,$2,$3,'audio')")
+        .bind(library.0).bind(edition).bind(rendition).execute(&pool).await?;
+    sqlx::query("INSERT INTO catalog_assets(library_id,id,root_path,relative_path,byte_len,modified_ns,content,duration_ms)
+        VALUES($1,$2,$3,'one.flac',400,1000,'audio',42000)")
+        .bind(library.0).bind(asset).bind(folder).execute(&pool).await?;
+    sqlx::query("INSERT INTO catalog_parts(library_id,rendition_id,id,position,asset_id) VALUES($1,$2,$3,0,$4)")
+        .bind(library.0).bind(rendition).bind(Uuid::now_v7()).bind(asset).execute(&pool).await?;
+
+    let created = server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .add_header("authorization", &auth)
+        .json(&json!({
+            "request_id": Uuid::now_v7(),
+            "collection": {"title":"Encore","presentation":"playlist","duplicate_policy":"keep_all"}
+        }))
+        .await;
+    created.assert_status_ok();
+    let created: CreateManualCollectionOnceResponse =
+        serde_json::from_value(created.json::<Value>()["data"].clone())?;
+    let id = created.collection.summary.identity.id;
+    let path = format!("/api/v1/collections/{id}/ordered");
+    server
+        .get(&path)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let read = async || {
+        let page = server.get(&path).add_header("authorization", &auth).await;
+        page.assert_status_ok();
+        serde_json::from_value::<OrderedCollectionPage>(
+            page.json::<Value>()["data"].clone(),
+        )
+    };
+    let write = async |base: &OrderedCollectionPage, edit| {
+        let request = EditOrderedCollection {
+            operation_id: Uuid::now_v7(),
+            expected_revision: base.revision,
+            observation: base.observation.clone(),
+            edits: vec![edit],
+            keep_all: true,
+        };
+        let reply = server
+            .post(&path)
+            .add_header("authorization", &auth)
+            .json(&request)
+            .await;
+        reply.assert_status_ok();
+        serde_json::from_value::<OrderedCollectionReceipt>(
+            reply.json::<Value>()["data"].clone(),
+        )
+    };
+    let empty = read().await?;
+    assert!(empty.editable);
+    let a = write(&empty, Save { target }).await?.added[0];
+    let once = read().await?;
+    assert!(write(&once, Save { target }).await?.added.is_empty());
+    let again = Append {
+        targets: vec![target],
+    };
+    let b = write(&once, again).await?.added[0];
+    assert_ne!(a, b);
+    let twice = read().await?;
+    assert_eq!(twice.entries[0].id, a);
+    assert_eq!(twice.entries[1].id, b);
+    let moved = write(
+        &twice,
+        Move {
+            entry: b,
+            before: Some(a),
+        },
+    )
+    .await?;
+    let reopened = read().await?;
+    assert_eq!(reopened.collection_id, id);
+    assert!(reopened.access.is_none());
+    assert_eq!(
+        reopened.entries[0].catalog_kind.as_deref(),
+        Some("music.recording")
+    );
+    assert_eq!(reopened.revision, moved.revision);
+    assert_eq!(reopened.total, 2);
+    assert_eq!(reopened.entries[0].id, b);
+    assert_eq!(reopened.entries[1].id, a);
+    assert!(reopened.entries.iter().all(|v| v.target == Some(target)));
+    Ok(())
+}

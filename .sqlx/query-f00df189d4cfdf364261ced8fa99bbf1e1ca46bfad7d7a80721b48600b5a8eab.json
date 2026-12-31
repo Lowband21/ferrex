@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH input AS (SELECT * FROM jsonb_to_recordset($2) AS r(id uuid, library uuid,kind text,item uuid,pos bigint,native boolean)),\n        video AS (INSERT INTO collection_manual_memberships(collection_id,id,item_key,media_type,media_id,position_key,added_by)\n        SELECT $1,id,kind||':'||item::text,kind::media_type,item,pos,$3 FROM input WHERE native)\n        INSERT INTO ferrex.collection_occurrences(collection_id,id,library_id,kind,target_id,position_key,added_by)\n        SELECT $1,id,library,kind,item,pos,$3 FROM input WHERE NOT native",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f00df189d4cfdf364261ced8fa99bbf1e1ca46bfad7d7a80721b48600b5a8eab"
+}

@@ -217,7 +217,8 @@ fn route(state: &State) -> Option<SharingTarget> {
     match ui.view {
         ViewState::Library => super::catalog::sharing_playlist(state),
         ViewState::CollectionDetail { collection_id } => {
-            Some(Collection(collection_id.0))
+            super::collections::ordered::legacy_sharing(state, collection_id)
+                .or(Some(Collection(collection_id.0)))
         }
         ViewState::Channels => {
             use super::channels::authoring::personal::model::Route;
@@ -407,6 +408,17 @@ pub(super) fn update(
                     let target = editor.target;
                     state.domains.ui.state.sharing = None;
                     match target {
+                        Playlist(_, id, _)
+                            if matches!(state.domains.ui.state.view, ViewState::CollectionDetail { .. }) =>
+                        {
+                            use super::collections::{
+                                CollectionsMessage, ordered::Action,
+                            };
+                            let open = Action::Open(CollectionId(id));
+                            work = Task::done(DomainMessage::Ui(
+                                CollectionsMessage::Ordered(open).into(),
+                            ));
+                        }
                         Playlist(..) => {
                             work = super::catalog::playlist_changed(
                                 state,

@@ -1,4 +1,5 @@
 //! Login-scoped collection authoring. No automatic submission or receipt replay.
+mod ordered;
 use crate::history::{Delivery, HistoryError, HistoryFailure};
 use crate::{ApiClient, api_client::NativeLineage};
 use ferrex_core::api::routes::v1;
@@ -1706,5 +1707,98 @@ mod tests {
             requests[7].split_once("\r\n\r\n").unwrap().1.as_bytes(),
             stored.request_bytes()
         );
+    }
+
+    #[tokio::test]
+    async fn ordered_pages_and_lost_append_retry_keep_occurrences() {
+        use ferrex_core::api::types::collections::*;
+        use ferrex_model::{
+            LibraryId,
+            catalog::{ItemId, ItemRef},
+        };
+        let id = CollectionId::new();
+        let target = CollectionTarget::Catalog {
+            target: ItemRef {
+                library: LibraryId::new(),
+                item: ItemId::generate(),
+            },
+        };
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        let request = EditOrderedCollection {
+            operation_id: Uuid::now_v7(),
+            expected_revision: 1,
+            observation: "one".into(),
+            keep_all: true,
+            edits: vec![OrderedCollectionEdit::Append {
+                targets: vec![target],
+            }],
+        };
+        let page = |key, next: Option<usize>, revision: u64| {
+            let page = OrderedCollectionPage {
+                access: None,
+                collection_id: id,
+                revision,
+                editable: true,
+                title: "Mix".into(),
+                requires_ordered: true,
+                duplicate_policy: CollectionDuplicatePolicy::KeepAll,
+                entries: vec![OrderedCollectionEntry {
+                    id: key,
+                    target: Some(target),
+                    catalog_kind: Some("music.recording".into()),
+                    title: "One".into(),
+                    available: true,
+                }],
+                next,
+                total: 2,
+                observation: "two".into(),
+            };
+            Some((200, json!({"status":"success","data":page})))
+        };
+        let ack = OrderedCollectionReceipt {
+            operation_id: request.operation_id,
+            collection_id: id,
+            revision: 2,
+            added: vec![b],
+            replayed: true,
+        };
+        let mut replies = qualification_replies(json!({
+            "schema_version":1,"browse_query_v1":true,"atomic_edit_v1":true,
+            "live_order_v1":false,"supported_media_types":[],"supported_sorts":[],
+            "supported_search_modes":[],"max_query_members":100,"max_batch_edits":10
+        }));
+        replies.extend([
+            None,
+            Some((200, json!({"status":"success","data":ack}))),
+            page(a, Some(1), 2),
+            page(b, None, 2),
+            page(a, Some(1), 2),
+            page(b, None, 3),
+        ]);
+        let (url, server) = fixture_replies(replies);
+        let client = client(url).await;
+        let session = client
+            .collection_authoring_session(ACCOUNT, SERVER)
+            .await
+            .unwrap();
+        let lost = session.edit_ordered(id, &request).await.unwrap_err();
+        assert_eq!(lost.delivery, Delivery::Uncertain);
+        assert_eq!(session.edit_ordered(id, &request).await.unwrap(), ack);
+        let saved = session.ordered(id).await.unwrap();
+        assert_eq!(saved.entries[0].id, a);
+        assert_eq!(saved.entries[1].id, b);
+        assert_eq!(
+            session.ordered(id).await.unwrap_err().failure,
+            HistoryFailure::Conflict
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[2].split_once("\r\n\r\n").unwrap().1,
+            requests[3].split_once("\r\n\r\n").unwrap().1
+        );
+        assert!(requests[5].starts_with(&format!(
+            "GET /api/v1/collections/{id}/ordered?offset=1 "
+        )));
     }
 }

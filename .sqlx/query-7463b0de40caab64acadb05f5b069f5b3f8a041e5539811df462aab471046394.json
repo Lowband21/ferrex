@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.library_id AS \"library!\",p.owner_id,p.name AS \"title!\",p.revision AS \"revision!\",p.rule,l.library_type AS \"family!\"\n        FROM ferrex.catalog_playlists k\n        JOIN ferrex.libraries l ON l.id=k.library_id\n        CROSS JOIN LATERAL ferrex.readable_playlists($1,k.library_id) p\n        WHERE k.id=$2 AND p.id=k.id AND ferrex.playlist_collection_matches($1,p.library_id,p.id,p.revision)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "rule",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "family!",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "7463b0de40caab64acadb05f5b069f5b3f8a041e5539811df462aab471046394"
+}

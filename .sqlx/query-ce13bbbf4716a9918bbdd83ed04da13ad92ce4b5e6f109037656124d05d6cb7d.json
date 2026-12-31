@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.collection_occurrences m SET position_key=k.rank FROM unnest($2::uuid[]) WITH ORDINALITY AS k(id,rank) WHERE m.collection_id=$1 AND m.id=k.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce13bbbf4716a9918bbdd83ed04da13ad92ce4b5e6f109037656124d05d6cb7d"
+}

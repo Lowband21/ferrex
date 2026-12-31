@@ -30,6 +30,7 @@ pub(crate) fn presentation_changed(state: &mut State) -> Task<DomainMessage> {
 }
 
 pub mod model;
+pub mod ordered;
 pub(crate) mod readback;
 pub mod recovery;
 pub mod state;
@@ -120,6 +121,8 @@ pub(crate) enum CollectionOperation {
     Create,
     Detail(CollectionId),
     EditRead(CollectionId),
+    Ordered(CollectionId),
+    OrderedDirectory,
     Items(CollectionId),
     Refresh(CollectionId),
     Picker(CollectionId),
@@ -140,6 +143,7 @@ pub(crate) struct CollectionAsyncState {
     requests: HashMap<CollectionOperation, Uuid>,
     metadata_reload: HashSet<CollectionId>,
     directory: Option<DirectoryRead>,
+    picker: Option<ordered::Picker>,
     item_cursors: HashMap<CollectionId, paging::Read>,
 }
 
@@ -265,6 +269,7 @@ fn collection_mutation_pending(state: &State, id: CollectionId) -> bool {
 
 #[derive(Debug, Clone)]
 pub enum CollectionsMessage {
+    Ordered(ordered::Action),
     HydratedMemberAction { collection_id: CollectionId, item_key: CollectionMemberKey, play: bool, visit: Uuid },
     EnsureMemberMedia(CollectionId),
     MemberMediaScrolled(CollectionId, iced::widget::scrollable::Viewport),
@@ -397,6 +402,7 @@ impl From<CollectionsMessage> for UiMessage {
 impl CollectionsMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Ordered(_) => "UI::OrderedCollection",
             Self::Candidates { .. }
             | Self::CandidatesLoaded { .. }
             | Self::CandidateSeedLoaded { .. } => "UI::CollectionCandidates",
@@ -776,6 +782,7 @@ pub fn update_collections_ui(
 ) -> DomainUpdateResult {
     sync_collection_account(state);
     match message {
+        CollectionsMessage::Ordered(action) => ordered::update(state, action),
         CollectionsMessage::Toolbar {
             collection_id,
             action,
@@ -1560,10 +1567,10 @@ pub fn update_collections_ui(
                     tab.mark_detail_error(collection_id, message);
                 }
             }
-            DomainUpdateResult::task(member_media::ensure_presentation(
-                state,
-                collection_id,
-            ))
+            DomainUpdateResult::task(Task::batch([
+                member_media::ensure_presentation(state, collection_id),
+                ordered::inspect(state, collection_id),
+            ]))
         }
         CollectionsMessage::RetryDetailItems(collection_id) => {
             DomainUpdateResult::task(start_collection_items_load(

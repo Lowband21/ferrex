@@ -238,7 +238,9 @@ pub fn collection_status_summary(
 
 /// All collections.
 pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
-    editor(state).unwrap_or_else(|| directory::view(state))
+    editor(state)
+        .or_else(|| collections::ordered::picker_view(state))
+        .unwrap_or_else(|| directory::view(state))
 }
 
 /// One collection, or that it is still on its way.
@@ -250,6 +252,9 @@ pub fn view_collection_detail(
         return editor;
     }
     let tab = collections::collections_tab(state);
+    if let Some(order) = collections::ordered::detail_view(state, collection_id) {
+        return order;
+    }
     let found = tab.and_then(|tab| tab.detail_states.get(&collection_id));
     if let Some(CollectionDetailLoadState::Loaded(detail)) = found {
         return library::collection_detail_content(

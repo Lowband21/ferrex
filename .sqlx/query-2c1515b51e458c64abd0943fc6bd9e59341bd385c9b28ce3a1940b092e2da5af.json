@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE collection_manual_memberships m SET position_key=k.rank,updated_at=now() FROM unnest($2::uuid[]) WITH ORDINALITY AS k(id,rank) WHERE m.collection_id=$1 AND m.id=k.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2c1515b51e458c64abd0943fc6bd9e59341bd385c9b28ce3a1940b092e2da5af"
+}

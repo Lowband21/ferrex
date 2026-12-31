@@ -6,6 +6,7 @@ mod browse_query;
 pub(crate) mod channel_source;
 mod current_rules;
 mod directory;
+mod ordered;
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
@@ -3404,6 +3405,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         .ok_or_else(|| {
             MediaError::NotFound(format!("collection {id} not found"))
         })?;
+        Self::require_unique_members(&mut tx, id).await?;
         if Self::decode_kind(&row.kind)? != CollectionKind::Manual {
             return Err(MediaError::InvalidMedia(format!(
                 "collection {id} is not a manual collection"
@@ -3661,6 +3663,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         .ok_or_else(|| {
             MediaError::NotFound(format!("collection {id} not found"))
         })?;
+        Self::require_unique_members(&mut tx, id).await?;
         if Self::decode_kind(&row.kind)? != CollectionKind::Manual {
             return Err(MediaError::InvalidMedia(format!(
                 "collection {id} is not a manual collection"

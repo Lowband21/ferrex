@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH wanted AS (SELECT DISTINCT * FROM unnest($1::uuid[],$2::uuid[]) k(lib,item))\n        SELECT e.library_id AS \"library!\",e.id AS \"item!\",e.kind AS \"kind!\",e.title AS \"title!\",\n          e.revision AS \"revision!\",e.available AS \"available!\",l.library_type AS \"family!\"\n        FROM wanted w JOIN ferrex.catalog_entries e ON e.library_id=w.lib AND e.id=w.item\n        JOIN ferrex.libraries l ON l.id=w.lib AND l.enabled\n        WHERE ferrex.content_account_can_read_library($3,w.lib)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "family!",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "df28a16546e41da9e1319f2f286b54a0bcd157f4d60d4ae4233d0b9a860a18ca"
+}
