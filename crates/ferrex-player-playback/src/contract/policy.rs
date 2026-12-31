@@ -30,6 +30,23 @@ pub fn default_in_process_mpv_target() -> Option<PlaybackTarget> {
 }
 
 impl BackendRequest {
+    /// The target for one source. On Linux sound without a picture never
+    /// waits for the renderer. The source decides, not the request, so that a
+    /// request left over from music cannot open a video without its picture.
+    pub(crate) fn resolve_for_source(
+        self,
+        audio_only: bool,
+    ) -> Result<PlaybackTarget, PlaybackError> {
+        const AUDIO: PlaybackTarget = PlaybackTarget::MPV_AUDIO_ONLY;
+        if cfg!(target_os = "linux")
+            && audio_only
+            && matches!(self, Self::Auto | Self::Exact(AUDIO))
+        {
+            return Ok(AUDIO);
+        }
+        self.resolve()
+    }
+
     /// Ordinary loads and preallocated companion workers share this boundary.
     /// A missing renderer never authorizes a second target or a separate window.
     pub(crate) fn resolve(self) -> Result<PlaybackTarget, PlaybackError> {
@@ -61,6 +78,31 @@ pub(crate) fn embedded_playback_unavailable(detail: &str) -> PlaybackError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_source_without_a_picture_selects_the_audio_target() {
+        let audio = PlaybackTarget::MPV_AUDIO_ONLY;
+        let auto = BackendRequest::Auto;
+        assert_eq!(auto.resolve_for_source(false), auto.resolve());
+        assert!(
+            BackendRequest::Exact(audio)
+                .resolve_for_source(false)
+                .is_err()
+        );
+        // An empty receiver runtime does not know its source yet.
+        assert!(BackendRequest::Exact(audio).resolve().is_err());
+        #[cfg(target_os = "linux")]
+        for request in [auto, BackendRequest::Exact(audio)] {
+            assert_eq!(request.resolve_for_source(true), Ok(audio));
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(auto.resolve_for_source(true), auto.resolve());
+        #[cfg(feature = "test-support")]
+        assert_eq!(
+            BackendRequest::NativeWindowProbe.resolve_for_source(true),
+            Ok(PlaybackTarget::MPV_NATIVE_WINDOW)
+        );
+    }
 
     #[test]
     fn desktop_selection_never_substitutes_a_separate_window() {

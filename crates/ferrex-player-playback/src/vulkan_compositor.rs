@@ -430,6 +430,16 @@ impl MpvVulkanCompositorBroker {
             && state.active.is_none()
     }
 
+    /// Hold the renderer as an opening video does, or let it go again. The test
+    /// devices have no Vulkan with which to open a real one.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self, held: bool) {
+        let mut state = self.lock();
+        let device = state.device.as_ref().expect("a registered device").id;
+        state.reservation =
+            held.then_some((SessionGeneration::INITIAL, device));
+    }
+
     /// Register the app-owned Vulkan graph used by future mpv sessions.
     pub fn register_device(
         self: &Arc<Self>,

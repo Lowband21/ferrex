@@ -33,8 +33,17 @@ mod cut_frame;
 mod film;
 mod gapless;
 mod meter;
+mod music_gain;
 #[cfg(feature = "mpv")]
 pub(crate) mod silent_preparation;
+
+#[cfg(all(
+    test,
+    feature = "mpv",
+    feature = "test-support",
+    target_os = "linux"
+))]
+mod audio_only_tests;
 
 #[cfg(feature = "mpv-vulkan-composited")]
 use crate::vulkan_compositor::{
@@ -77,6 +86,11 @@ const STREAM_LEAD: &str = "0.4";
 /// first second of the film to find out how often pictures come, but each of
 /// them says when it is due.
 const WITHOUT_DELAY: &str = "http_multiple=0,fpsprobesize=0";
+
+/// `MPV_ERROR_AO_INIT_FAILED`, which ends a file that has no picture.
+const NO_AUDIO_OUTPUT: i64 = -14;
+/// `MPV_ERROR_NOTHING_TO_PLAY`
+const NOTHING_TO_PLAY: i64 = -16;
 
 const MPV_CONFIG_POLICY_ENV: &str = "FERREX_MPV_CONFIG_POLICY";
 const MPV_LOG_LEVEL_ENV: &str = "FERREX_MPV_LOG_LEVEL";
@@ -326,6 +340,7 @@ pub(crate) struct MpvPlaybackAdapter {
     cut: cut_frame::CutFrames,
     gapless: gapless::Handoff,
     meter: Option<meter::Meter>,
+    gain: music_gain::SessionGain,
     companion_outstanding: HashSet<MpvRequestId>,
     companion_seek_requests: HashSet<MpvRequestId>,
     companion_retired_requests: HashSet<MpvRequestId>,
@@ -410,6 +425,47 @@ fn linked_mpv_functions() -> Result<MpvFunctionTable, PlaybackError> {
             "This build does not include libmpv.",
         ))
     }
+}
+
+/// Whether the libmpv of this build can be used at all. Opens nothing.
+pub(crate) fn library_availability() -> Result<(), PlaybackError> {
+    compatible_mpv_functions().map(|_| ())
+}
+
+fn compatible_mpv_functions()
+-> Result<(MpvFunctionTable, MpvCompatibilityReport), PlaybackError> {
+    let functions = linked_mpv_functions()?;
+    let compatibility = functions.compatibility_report();
+    if !compatibility.compatible {
+        return Err(mpv_error(
+            PlaybackErrorKind::BackendUnavailable,
+            format!(
+                "incompatible libmpv client API {}; Ferrex requires {}",
+                compatibility.runtime, compatibility.minimum
+            ),
+            true,
+        ));
+    }
+    Ok((functions, compatibility))
+}
+
+/// What an audio-only session plays of a source. Without a known mono or stereo
+/// layout the spectrum is a video that FFmpeg draws, and there is no video here.
+/// All channels then reach the output as they are, with no analysis.
+fn without_picture(
+    target: PlaybackTarget,
+    source: &PlaybackSource,
+) -> std::borrow::Cow<'_, PlaybackSource> {
+    use std::borrow::Cow;
+    if target.is_audio_only()
+        && source.spectrum.is_some()
+        && meter::layout(source).is_none()
+    {
+        let mut source = source.clone();
+        source.spectrum = None;
+        return Cow::Owned(source);
+    }
+    Cow::Borrowed(source)
 }
 
 impl MpvPlaybackAdapter {
@@ -514,8 +570,19 @@ impl MpvPlaybackAdapter {
             Arc<MpvVulkanCompositorBroker>,
         >,
     ) -> Result<Self, PlaybackError> {
+        // A receiver without a source yet may be given a video.
+        if target.is_audio_only()
+            && !(cfg!(target_os = "linux")
+                && source.is_some_and(PlaybackSource::audio_only))
+        {
+            return Err(crate::contract::embedded_playback_unavailable(
+                "Playback without a picture is only for sound on Linux.",
+            ));
+        }
         #[cfg(not(any(test, feature = "test-support")))]
-        if Some(target) != crate::contract::default_in_process_mpv_target() {
+        if !target.is_audio_only()
+            && Some(target) != crate::contract::default_in_process_mpv_target()
+        {
             return Err(crate::contract::embedded_playback_unavailable(
                 "The requested presentation mode is unavailable.",
             ));
@@ -529,18 +596,7 @@ impl MpvPlaybackAdapter {
                 "This build lacks the embedded Vulkan renderer.",
             ));
         }
-        let functions = linked_mpv_functions()?;
-        let compatibility = functions.compatibility_report();
-        if !compatibility.compatible {
-            return Err(mpv_error(
-                PlaybackErrorKind::BackendUnavailable,
-                format!(
-                    "incompatible libmpv client API {}; Ferrex requires {}",
-                    compatibility.runtime, compatibility.minimum
-                ),
-                true,
-            ));
-        }
+        let (functions, compatibility) = compatible_mpv_functions()?;
 
         // OSC and native input are enabled only for this explicit
         // test probe. User config and arbitrary
@@ -707,7 +763,7 @@ impl MpvPlaybackAdapter {
             (worker, config_policy)
         };
 
-        let capabilities = mpv_capabilities(config_policy);
+        let capabilities = mpv_capabilities(target, config_policy);
         #[cfg(feature = "mpv-vulkan-composited")]
         let capabilities = {
             let mut capabilities = capabilities;
@@ -760,6 +816,7 @@ impl MpvPlaybackAdapter {
             cut: Default::default(),
             gapless: Default::default(),
             meter: None,
+            gain: Default::default(),
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),
@@ -792,11 +849,13 @@ impl MpvPlaybackAdapter {
         adapter.register_observations()?;
         // Not among the options, where an mpv that does not know the value
         // would not start.
-        adapter.submit_property(
-            "deinterlace",
-            MpvNode::String("auto".into()),
-            "deinterlace what is interlaced",
-        )?;
+        if !target.is_audio_only() {
+            adapter.submit_property(
+                "deinterlace",
+                MpvNode::String("auto".into()),
+                "deinterlace what is interlaced",
+            )?;
+        }
         if let Some(source) = source {
             adapter.submit_load(source, start)?;
         }
@@ -1153,8 +1212,11 @@ impl MpvPlaybackAdapter {
                 Ok(())
             }
             PlaybackCommand::SetContentFit(content_fit) => {
-                for (name, value) in content_fit_properties(content_fit) {
-                    self.submit_property(name, value, "set content fit")?;
+                // Without a picture this only keeps the viewer's choice.
+                if !self.snapshot.target.is_audio_only() {
+                    for (name, value) in content_fit_properties(content_fit) {
+                        self.submit_property(name, value, "set content fit")?;
+                    }
                 }
                 self.record(PlaybackEvent::ContentFitChanged(content_fit));
                 Ok(())
@@ -1167,8 +1229,8 @@ impl MpvPlaybackAdapter {
                         "set fullscreen",
                     )?;
                 } else {
-                    // A composited session renders into the Ferrex/Iced
-                    // window. Mirror that window-owned state in the playback
+                    // The Ferrex/Iced window goes fullscreen, whether it shows
+                    // a composited video or music. Mirror that state in the playback
                     // snapshot without asking mpv to manage a native window.
                     self.record(PlaybackEvent::FullscreenChanged(fullscreen));
                 }
@@ -1591,6 +1653,12 @@ impl MpvPlaybackAdapter {
         start: Duration,
         preferences: &crate::companion_receiver::selected_start::NativeStartPreferences,
     ) -> Result<MpvRequestId, PlaybackError> {
+        if self.snapshot.target.is_audio_only() && !source.audio_only() {
+            return Err(unsupported_mpv_extension(
+                "a video needs a session with a picture",
+            ));
+        }
+        let source = &*without_picture(self.snapshot.target, source);
         let start = source.starts_at().unwrap_or(start);
         self.automatic_tracks = crate::automatic_tracks::AutomaticTracks::new(
             source.playback_defaults().cloned(),
@@ -1608,8 +1676,12 @@ impl MpvPlaybackAdapter {
         }));
         self.automatic_release_pause = None;
         self.automatic_file_loaded = None;
-        let command =
+        let mut command =
             build_load_command_with_preferences(source, start, preferences)?;
+        if self.snapshot.target.is_audio_only() {
+            command = music_gain::without_file_gain(command);
+            self.prepare_music_gain(source)?;
+        }
         self.meter = meter::layout(source).map(|_| meter::Meter::default());
         let before = self.playing.take();
         self.playing = film::Playing::new(source, start, before);
@@ -2799,11 +2871,21 @@ impl MpvEventMapper {
                     }
                     MpvEndFileReason::Error => {
                         let code = end.error.map(|error| i64::from(error.code));
-                        let mut error = mpv_error(
-                            PlaybackErrorKind::UnsupportedMedia,
-                            "mpv playback ended with a native media error",
-                            true,
-                        );
+                        let (kind, message) = match code {
+                            Some(NO_AUDIO_OUTPUT) => (
+                                PlaybackErrorKind::BackendInitialization,
+                                "No sound output could be opened. Check the sound settings of this computer.",
+                            ),
+                            Some(NOTHING_TO_PLAY) => (
+                                PlaybackErrorKind::UnsupportedMedia,
+                                "This file contains nothing that can be played.",
+                            ),
+                            _ => (
+                                PlaybackErrorKind::UnsupportedMedia,
+                                "mpv playback ended with a native media error",
+                            ),
+                        };
+                        let mut error = mpv_error(kind, message, true);
                         error.code = code;
                         vec![PlaybackEvent::Error(error)]
                     }
@@ -3375,7 +3457,6 @@ fn build_load_command_with_preferences(
     }
 
     if source.audio_only() {
-        use crate::contract::MusicGain;
         if let Some(clock) = source.aac_clock {
             // Keep the priming packet. Expanding a simple edit into a
             // packet index drops its overlap on the first cold open.
@@ -3417,11 +3498,7 @@ fn build_load_command_with_preferences(
             ));
         }
         options.push(("audio-display".into(), MpvNode::String("no".into())));
-        let mode = match source.music_gain {
-            MusicGain::Off => "no",
-            MusicGain::Track => "track",
-            MusicGain::Album => "album",
-        };
+        let mode = music_gain::mode_name(source.music_gain);
         options.push(("replaygain".into(), MpvNode::String(mode.into())));
         options.push(("replaygain-clip".into(), MpvNode::String("no".into())));
     }
@@ -4244,6 +4321,9 @@ fn mpv_session_config(
         MpvVulkanOutputProfile,
     >,
 ) -> MpvSessionConfig {
+    if target.is_audio_only() {
+        return MpvSessionConfig::audio_only();
+    }
     #[cfg(feature = "mpv-vulkan-composited")]
     if target.is_mpv_vulkan_composited() {
         return MpvSessionConfig::vulkan_composited_profile(
@@ -4253,8 +4333,6 @@ fn mpv_session_config(
     }
     #[cfg(feature = "mpv-vulkan-composited")]
     let _ = output_profile;
-    #[cfg(not(feature = "mpv-vulkan-composited"))]
-    let _ = target;
 
     MpvSessionConfig::native_window_with_config_policy(config_policy)
 }
@@ -4264,11 +4342,11 @@ fn mpv_native_controls_enabled(target: PlaybackTarget) -> bool {
 }
 
 fn mpv_uses_native_fullscreen_property(target: PlaybackTarget) -> bool {
-    !target.is_mpv_vulkan_composited()
+    !target.host_owns_fullscreen()
 }
 
 fn mpv_property_is_observed(target: PlaybackTarget, name: &str) -> bool {
-    !target.is_mpv_vulkan_composited()
+    !target.host_owns_fullscreen()
         || !matches!(name, "fullscreen" | "window-id")
 }
 
@@ -4352,7 +4430,11 @@ fn configured_mpv_config_policy() -> MpvConfigPolicy {
     }
 }
 
-fn mpv_capabilities(config_policy: MpvConfigPolicy) -> PlaybackCapabilities {
+fn mpv_capabilities(
+    target: PlaybackTarget,
+    config_policy: MpvConfigPolicy,
+) -> PlaybackCapabilities {
+    let picture = !target.is_audio_only();
     PlaybackCapabilities {
         seek: true,
         correlated_seek: true,
@@ -4362,10 +4444,10 @@ fn mpv_capabilities(config_policy: MpvConfigPolicy) -> PlaybackCapabilities {
         chapter_selection: true,
         edition_selection: true,
         speed: true,
-        content_fit: true,
+        content_fit: picture,
         fullscreen: true,
-        screenshot: true,
-        video_shader_passthrough: true,
+        screenshot: picture,
+        video_shader_passthrough: picture,
         // Named user profiles come from standard mpv config and therefore
         // exist only under the explicit trusted-code policy.
         video_profile_passthrough: config_policy.user_config_enabled(),
@@ -4430,7 +4512,10 @@ mod tests {
         let mut snapshot = PlaybackSnapshot::new(
             SessionGeneration::INITIAL,
             PlaybackTarget::MPV_NATIVE_WINDOW,
-            mpv_capabilities(MpvConfigPolicy::Deterministic),
+            mpv_capabilities(
+                PlaybackTarget::MPV_NATIVE_WINDOW,
+                MpvConfigPolicy::Deterministic,
+            ),
         );
         let requested = Duration::from_millis(2400);
         let decoded = Duration::from_millis(2417);
@@ -5270,6 +5355,41 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_makes_no_sound_says_why() {
+        for (code, kind, words) in [
+            (
+                -14,
+                PlaybackErrorKind::BackendInitialization,
+                "sound output",
+            ),
+            (-16, PlaybackErrorKind::UnsupportedMedia, "nothing that can"),
+            (
+                -13,
+                PlaybackErrorKind::UnsupportedMedia,
+                "native media error",
+            ),
+        ] {
+            let events = MpvEventMapper::default().map_event(
+                &MpvEvent::EndFile(MpvEndFile {
+                    reason: MpvEndFileReason::Error,
+                    error: Some(ferrex_player_mpv::MpvError {
+                        code,
+                        description: "",
+                    }),
+                    playlist_entry_id: 1,
+                    playlist_insert_id: 0,
+                    playlist_insert_count: 0,
+                }),
+            );
+            let [PlaybackEvent::Error(error)] = events.as_slice() else {
+                panic!("{events:?}");
+            };
+            assert_eq!((error.code, error.kind), (Some(code.into()), kind));
+            assert!(error.message.contains(words), "{}", error.message);
+        }
+    }
+
+    #[test]
     fn native_window_quit_is_distinct_from_unexpected_core_shutdown() {
         let mut mapper = MpvEventMapper::default();
         mapper.map_event(&MpvEvent::StartFile {
@@ -5392,7 +5512,10 @@ mod tests {
         let snapshot = PlaybackSnapshot::new(
             SessionGeneration::new(9),
             PlaybackTarget::MPV_NATIVE_WINDOW,
-            mpv_capabilities(MpvConfigPolicy::Deterministic),
+            mpv_capabilities(
+                PlaybackTarget::MPV_NATIVE_WINDOW,
+                MpvConfigPolicy::Deterministic,
+            ),
         );
         let mut diagnostics = PlaybackDiagnosticSnapshot::from_snapshot(
             &snapshot,
@@ -5552,7 +5675,10 @@ mod tests {
 
     #[test]
     fn native_window_capabilities_report_policy_gated_extensions() {
-        let deterministic = mpv_capabilities(MpvConfigPolicy::Deterministic);
+        let deterministic = mpv_capabilities(
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            MpvConfigPolicy::Deterministic,
+        );
         assert!(!deterministic.integrated_presentation);
         assert!(!deterministic.native_window_fallback);
         assert!(!deterministic.native_hdr);
@@ -5564,7 +5690,10 @@ mod tests {
         assert!(deterministic.video_shader_passthrough);
         assert!(!deterministic.video_profile_passthrough);
 
-        let trusted = mpv_capabilities(MpvConfigPolicy::TrustedUser);
+        let trusted = mpv_capabilities(
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            MpvConfigPolicy::TrustedUser,
+        );
         assert!(trusted.video_profile_passthrough);
     }
 
@@ -5617,6 +5746,14 @@ mod tests {
         ));
         assert!(!mpv_uses_native_fullscreen_property(
             PlaybackTarget::MPV_VULKAN_COMPOSITED
+        ));
+        assert!(!mpv_native_controls_enabled(PlaybackTarget::MPV_AUDIO_ONLY));
+        assert!(!mpv_uses_native_fullscreen_property(
+            PlaybackTarget::MPV_AUDIO_ONLY
+        ));
+        assert!(!mpv_property_is_observed(
+            PlaybackTarget::MPV_AUDIO_ONLY,
+            "window-id"
         ));
         assert!(mpv_property_is_observed(
             PlaybackTarget::MPV_NATIVE_WINDOW,

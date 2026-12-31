@@ -220,6 +220,9 @@ impl PlaybackDiagnosticSnapshot {
             crate::contract::PresentationMode::NativeWindow => {
                 "Native window probe"
             }
+            crate::contract::PresentationMode::AudioOnly => {
+                "None. This session has no picture"
+            }
         }
         .to_string();
 
@@ -258,7 +261,7 @@ impl PlaybackDiagnosticSnapshot {
             .to_string(),
             native_hdr_evidence: native_hdr_evidence.to_string(),
             hardware_decode_expectation: hardware_decode_expectation(
-                self.selected_target.backend,
+                self.selected_target,
             )
             .to_string(),
             observed_hardware_decoder: self
@@ -303,13 +306,15 @@ fn presentation_label(
             "Vulkan in the Ferrex window"
         }
         crate::contract::PresentationMode::NativeWindow => "Native window",
+        crate::contract::PresentationMode::AudioOnly => "Audio only",
     }
 }
 
-fn hardware_decode_expectation(
-    backend: crate::contract::BackendKind,
-) -> &'static str {
-    match backend {
+fn hardware_decode_expectation(target: PlaybackTarget) -> &'static str {
+    if target.is_audio_only() {
+        return "Not used for sound";
+    }
+    match target.backend {
         crate::contract::BackendKind::Mpv => "auto-safe requested",
     }
 }

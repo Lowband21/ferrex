@@ -433,8 +433,8 @@ fn apply_snapshot_to_domain(
         PlaybackContentFit::None => ContentFit::None,
         PlaybackContentFit::ScaleDown => ContentFit::ScaleDown,
     };
-    // Iced owns the composited window's fullscreen state.
-    if !snapshot.target.is_mpv_vulkan_composited() {
+    // Iced owns the fullscreen state of its own window.
+    if !snapshot.target.host_owns_fullscreen() {
         state.is_fullscreen = snapshot.fullscreen;
     }
     state.is_loading_video = snapshot.state == PlaybackState::Loading;
@@ -1835,10 +1835,10 @@ where
         }
 
         PlayerMessage::ToggleFullscreen => {
-            let (native_mpv_fullscreen, composited_mpv) =
+            let (native_mpv_fullscreen, host_owned) =
                 state.playback_snapshot().map_or((None, false), |snapshot| {
-                    let composited = snapshot.target.is_mpv_vulkan_composited();
-                    ((!composited).then_some(snapshot.fullscreen), composited)
+                    let host_owned = snapshot.target.host_owns_fullscreen();
+                    ((!host_owned).then_some(snapshot.fullscreen), host_owned)
                 });
 
             if let Some(confirmed_fullscreen) = native_mpv_fullscreen {
@@ -1855,7 +1855,7 @@ where
                 DomainUpdateResult::task(Task::none())
             } else {
                 let requested_fullscreen = !state.is_fullscreen;
-                if composited_mpv
+                if host_owned
                     && let Some(video) = state.video_opt.as_mut()
                     && let Err(error) = video.apply_command(
                         crate::contract::PlaybackCommand::SetFullscreen(
@@ -1864,7 +1864,7 @@ where
                     )
                 {
                     warn!(
-                        "Could not mirror composited fullscreen state: {error}"
+                        "Could not mirror the window's fullscreen state: {error}"
                     );
                 }
                 state.is_fullscreen = requested_fullscreen;
@@ -1883,10 +1883,10 @@ where
         }
 
         PlayerMessage::DisableFullscreen => {
-            let (native_mpv_fullscreen, composited_mpv) =
+            let (native_mpv_fullscreen, host_owned) =
                 state.playback_snapshot().map_or((None, false), |snapshot| {
-                    let composited = snapshot.target.is_mpv_vulkan_composited();
-                    ((!composited).then_some(snapshot.fullscreen), composited)
+                    let host_owned = snapshot.target.host_owns_fullscreen();
+                    ((!host_owned).then_some(snapshot.fullscreen), host_owned)
                 });
             if native_mpv_fullscreen == Some(true) {
                 if let Some(video) = state.video_opt.as_mut()
@@ -1900,14 +1900,14 @@ where
             } else if native_mpv_fullscreen.is_some() {
                 DomainUpdateResult::task(Task::none())
             } else if state.is_fullscreen {
-                if composited_mpv
+                if host_owned
                     && let Some(video) = state.video_opt.as_mut()
                     && let Err(error) = video.apply_command(
                         crate::contract::PlaybackCommand::SetFullscreen(false),
                     )
                 {
                     warn!(
-                        "Could not mirror composited fullscreen state: {error}"
+                        "Could not mirror the window's fullscreen state: {error}"
                     );
                 }
                 state.is_fullscreen = false;

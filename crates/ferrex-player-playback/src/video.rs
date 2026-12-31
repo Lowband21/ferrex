@@ -218,21 +218,58 @@ where
 }
 
 /// Whether the compiled player has the presentation host required to open
-/// a new item. File compatibility is still decided by the decoder itself.
+/// a new video. File compatibility is still decided by the decoder itself.
 pub fn embedded_playback_ready(
-    _state: &PlayerDomainState,
+    state: &PlayerDomainState,
     request: BackendRequest,
 ) -> bool {
-    cfg!(feature = "mpv")
-        && request.resolve().is_ok_and(|target| {
-            mpv_vulkan_composited_host_unavailability(
-                target,
-                #[cfg(feature = "mpv-vulkan-composited")]
-                _state.mpv_vulkan_compositor.as_ref(),
-            )
-            .is_none()
-                && packaged_mpv_platform_unavailability(target).is_none()
-        })
+    source_playback_availability(state, request, false).is_ok()
+}
+
+/// Why a new item could not start now, with a message for the viewer in
+/// [`PlaybackError::message`]. Nothing is opened or reserved to find out.
+///
+/// `audio_only` is that of the [`PlaybackSource`]. On Linux such a source needs
+/// libmpv alone, so a renderer that is missing, busy or stopping does not
+/// matter. Whether there is a sound output, and whether it can decode the file,
+/// is only known once it opens. That arrives as an error of the session.
+pub fn source_playback_availability(
+    _state: &PlayerDomainState,
+    request: BackendRequest,
+    audio_only: bool,
+) -> Result<(), PlaybackError> {
+    let target = request.resolve_for_source(audio_only)?;
+    target_availability(
+        target,
+        #[cfg(feature = "mpv-vulkan-composited")]
+        _state.mpv_vulkan_compositor.as_ref(),
+    )?;
+    crate::mpv_adapter::library_availability()
+}
+
+/// [`source_playback_availability`] without the cause.
+pub fn source_playback_ready(
+    state: &PlayerDomainState,
+    request: BackendRequest,
+    audio_only: bool,
+) -> bool {
+    source_playback_availability(state, request, audio_only).is_ok()
+}
+
+fn target_availability(
+    target: PlaybackTarget,
+    #[cfg(feature = "mpv-vulkan-composited")] compositor: Option<
+        &Arc<MpvVulkanCompositorBroker>,
+    >,
+) -> Result<(), PlaybackError> {
+    let detail = mpv_vulkan_composited_host_unavailability(
+        target,
+        #[cfg(feature = "mpv-vulkan-composited")]
+        compositor,
+    )
+    .map(|(_, detail)| detail)
+    .or_else(|| packaged_mpv_platform_unavailability(target));
+    detail.map_or(Ok(()), |detail| Err(embedded_playback_unavailable(detail)))
 }
 
 /// Open the embedded player for an already resolved source.
@@ -265,17 +302,12 @@ pub(crate) fn open_playback_session_impl(
         &Arc<MpvVulkanCompositorBroker>,
     >,
 ) -> Result<PlaybackSession, PlaybackError> {
-    let target = request.resolve()?;
-    if let Some((_, detail)) = mpv_vulkan_composited_host_unavailability(
+    let target = request.resolve_for_source(source.audio_only())?;
+    target_availability(
         target,
         #[cfg(feature = "mpv-vulkan-composited")]
         compositor,
-    ) {
-        return Err(embedded_playback_unavailable(detail));
-    }
-    if let Some(detail) = packaged_mpv_platform_unavailability(target) {
-        return Err(embedded_playback_unavailable(detail));
-    }
+    )?;
 
     let presentation =
         PlaybackSession::preflight_mpv_presentation(target, generation)?;
@@ -370,6 +402,7 @@ fn mpv_linux_platform_unavailability(
     // Composited playback presents through Iced's window on either display
     // server. Only mpv's own output depends on the packaged X11 driver.
     if !target.is_mpv_vulkan_composited()
+        && !target.is_audio_only()
         && x11_profile == Some("disabled")
         && !has_wayland_display
         && !has_wayland_socket
@@ -386,6 +419,7 @@ fn playback_target_label(target: PlaybackTarget) -> &'static str {
         PlaybackTarget::MPV_INTEGRATED => "mpv-integrated",
         PlaybackTarget::MPV_VULKAN_COMPOSITED => "mpv-vulkan-composited",
         PlaybackTarget::MPV_NATIVE_WINDOW => "mpv-native-window",
+        PlaybackTarget::MPV_AUDIO_ONLY => "mpv-audio-only",
     }
 }
 
@@ -536,6 +570,54 @@ mod tests {
     }
 
     #[test]
+    fn sound_does_not_ask_for_a_renderer() {
+        use crate::{contract::BackendRequest, state::PlayerDomainState};
+        let state = PlayerDomainState::default();
+        let ready = |audio_only| {
+            super::source_playback_availability(
+                &state,
+                BackendRequest::Auto,
+                audio_only,
+            )
+        };
+        #[cfg(not(target_os = "windows"))]
+        assert!(ready(false).is_err(), "a video needs the renderer");
+        assert_eq!(
+            super::embedded_playback_ready(&state, BackendRequest::Auto),
+            ready(false).is_ok()
+        );
+        #[cfg(all(target_os = "linux", feature = "mpv"))]
+        assert_eq!(ready(true), Ok(()));
+        #[cfg(all(target_os = "linux", not(feature = "mpv")))]
+        assert!(ready(true).unwrap_err().message.contains("libmpv"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+    #[test]
+    fn a_busy_renderer_holds_up_video_but_not_sound() {
+        use crate::{contract::BackendRequest, state::PlayerDomainState};
+        let broker = Arc::new(MpvVulkanCompositorBroker::new());
+        let _device =
+            broker.register_device(Arc::new(ReadyTestDevice)).unwrap();
+        let state = PlayerDomainState {
+            mpv_vulkan_compositor: Some(broker.clone()),
+            ..Default::default()
+        };
+        let ready = |audio_only| {
+            super::source_playback_ready(
+                &state,
+                BackendRequest::Auto,
+                audio_only,
+            )
+        };
+        assert!(ready(false) && ready(true));
+        broker.hold_for_test(true);
+        assert!(!ready(false) && ready(true));
+        broker.hold_for_test(false);
+        assert!(ready(false) && ready(true));
+    }
+
+    #[test]
     fn absent_compositor_and_separate_window_requests_fail_before_open() {
         use crate::contract::{
             BackendRequest, PlaybackErrorKind, PlaybackSource,
@@ -570,16 +652,21 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn only_mpv_owned_output_needs_the_packaged_x11_driver() {
-        assert_eq!(
-            mpv_linux_platform_unavailability(
-                PlaybackTarget::MPV_VULKAN_COMPOSITED,
-                Some("disabled"),
-                false,
-                false,
-                true,
-            ),
-            None
-        );
+        for target in [
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            PlaybackTarget::MPV_AUDIO_ONLY,
+        ] {
+            assert_eq!(
+                mpv_linux_platform_unavailability(
+                    target,
+                    Some("disabled"),
+                    false,
+                    false,
+                    true,
+                ),
+                None
+            );
+        }
         assert!(
             mpv_linux_platform_unavailability(
                 PlaybackTarget::MPV_NATIVE_WINDOW,

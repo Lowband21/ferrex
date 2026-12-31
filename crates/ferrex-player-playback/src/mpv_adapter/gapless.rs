@@ -60,6 +60,7 @@ impl MpvPlaybackAdapter {
         id: Uuid,
         source: &PlaybackSource,
     ) -> bool {
+        let source = &*without_picture(self.snapshot.target, source);
         if self.gapless.pending.is_some()
             || self.gapless.accepted.is_some()
             || self.gapless.started.is_some()
@@ -71,13 +72,17 @@ impl MpvPlaybackAdapter {
             || self.meter.is_some() != source.spectrum.is_some()
             || (source.spectrum.is_some() && meter::layout(source).is_none())
             || !source.audio_only()
+            || !self.gain_admits(source)
             || !source.is_direct_bridge()
         {
             return false;
         }
-        let Some(append) = append_command(source) else {
+        let Some(mut append) = append_command(source) else {
             return false;
         };
+        if self.snapshot.target.is_audio_only() {
+            append = music_gain::without_file_gain(append);
+        }
         self.redactor.replace_source(source);
         let Ok(worker) = self.worker() else {
             return false;
@@ -316,8 +321,7 @@ fn capture_pcm(
     use std::{fs, time::Instant};
     let capture =
         root.join(format!("captured-{}-{spectrum}.pcm", start.as_millis()));
-    let config = MpvSessionConfig::native_window()
-        .with_option("vo", "null")
+    let config = MpvSessionConfig::audio_only()
         .with_option("ao", "pcm")
         .with_option("ao-pcm-file", capture.to_str().unwrap())
         .with_option("ao-pcm-waveheader", "no")
@@ -325,8 +329,7 @@ fn capture_pcm(
         .with_option("audio-format", "s16")
         .with_option("audio-channels", "stereo")
         .with_option("idle", "yes")
-        .with_option("keep-open", "no")
-        .with_option("force-window", "no");
+        .with_option("keep-open", "no");
     let mut mpv = MpvWorker::spawn(
         MpvFunctionTable::linked(),
         config,

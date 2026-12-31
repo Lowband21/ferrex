@@ -393,6 +393,33 @@ impl MpvSessionConfig {
         }
     }
 
+    /// Built-in profile for sound without any picture.
+    ///
+    /// No video track is selected and no window is forced, so mpv never needs
+    /// a display, a GPU or a render context. User configuration is always off:
+    /// it could otherwise bring a window back.
+    pub fn audio_only() -> Self {
+        Self {
+            options: vec![
+                MpvOption::new("config", "no"),
+                MpvOption::new("load-scripts", "no"),
+                MpvOption::new("ytdl", "no"),
+                MpvOption::new("terminal", "no"),
+                MpvOption::new("osc", "no"),
+                MpvOption::new("input-default-bindings", "no"),
+                MpvOption::new("input-vo-keyboard", "no"),
+                MpvOption::new("vid", "no"),
+                MpvOption::new("audio-display", "no"),
+                MpvOption::new("force-window", "no"),
+                MpvOption::new("vo", "null"),
+                MpvOption::new("hwdec", "no"),
+            ],
+            log_level: MpvLogLevel::Info,
+            node_limits: MpvNodeLimits::default(),
+            config_policy: MpvConfigPolicy::Deterministic,
+        }
+    }
+
     /// Built-in profile for a Ferrex-owned Vulkan compositing target.
     ///
     /// This profile always disables user configuration, scripts, OSC, and mpv
@@ -2548,6 +2575,29 @@ mod tests {
             Some("no"),
             "trusted config does not implicitly package an external resolver"
         );
+    }
+
+    #[test]
+    fn audio_only_profile_has_no_picture_window_or_user_config() {
+        let config = MpvSessionConfig::audio_only();
+        assert_eq!(config.config_policy(), MpvConfigPolicy::Deterministic);
+        for (name, expected) in [
+            ("config", "no"),
+            ("load-scripts", "no"),
+            ("vid", "no"),
+            ("force-window", "no"),
+            ("vo", "null"),
+        ] {
+            let values: Vec<_> = config
+                .options
+                .iter()
+                .filter(|option| option.name == name)
+                .map(|option| option.value.as_str())
+                .collect();
+            assert_eq!(values, [expected], "{name}");
+        }
+        // The sound itself goes to the ordinary system output.
+        assert!(!config.options.iter().any(|option| option.name == "ao"));
     }
 
     #[cfg(feature = "vulkan-render")]

@@ -449,6 +449,7 @@ pub(crate) mod tests {
             cut: Default::default(),
             gapless: Default::default(),
             meter: None,
+            gain: Default::default(),
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),

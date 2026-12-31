@@ -300,6 +300,30 @@ impl PlaybackSession {
         }
     }
 
+    #[cfg(all(
+        test,
+        feature = "mpv",
+        feature = "test-support",
+        target_os = "linux"
+    ))]
+    pub(crate) fn test_adapter(&mut self) -> &mut MpvPlaybackAdapter {
+        &mut self.backend
+    }
+
+    /// Change ReplayGain without a restart. It applies to the playing song, to
+    /// one staged behind it and to every later one of this session, whatever
+    /// mode their sources ask for. `Ok` means that mpv was sent the change.
+    ///
+    /// Only an audio-only session can do this. Any other returns
+    /// [`crate::contract::PlaybackErrorKind::UnsupportedOperation`] and stays
+    /// as it is.
+    pub fn set_music_gain(
+        &mut self,
+        gain: crate::contract::MusicGain,
+    ) -> Result<(), PlaybackError> {
+        self.backend.set_music_gain(gain)
+    }
+
     /// Read a frame from the running local audio filter, if enabled.
     pub fn request_spectrum(&mut self) {
         self.backend.request_spectrum()

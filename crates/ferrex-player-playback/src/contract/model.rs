@@ -471,6 +471,8 @@ pub enum PresentationMode {
     GpuComposited,
     /// Backend-owned ordinary top-level window.
     NativeWindow,
+    /// Sound alone. There is no video output, surface or renderer.
+    AudioOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -492,6 +494,21 @@ impl PlaybackTarget {
         backend: BackendKind::Mpv,
         presentation: PresentationMode::NativeWindow,
     };
+    pub const MPV_AUDIO_ONLY: Self = Self {
+        backend: BackendKind::Mpv,
+        presentation: PresentationMode::AudioOnly,
+    };
+
+    /// Whether this session has no picture. Nothing needs to be reserved or
+    /// drawn for it, and it says nothing about the state of the renderer.
+    pub const fn is_audio_only(self) -> bool {
+        matches!(self.presentation, PresentationMode::AudioOnly)
+    }
+
+    /// Whether the app's own window is what goes fullscreen, not the backend's.
+    pub const fn host_owns_fullscreen(self) -> bool {
+        self.is_mpv_vulkan_composited() || self.is_audio_only()
+    }
 
     /// Whether this target uses the in-process mpv backend.
     pub const fn is_in_process_mpv(self) -> bool {
