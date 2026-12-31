@@ -366,6 +366,8 @@ pub(crate) async fn reset_library_with_runtime_cleanup(
 
     if applied {
         state.scan_control().forget_library(library_id).await;
+        // What sources have of it comes back as well.
+        state.origins().changed();
     }
 
     let restored_library = libraries

@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 /// it. Without a year or a length, nobody has written it down.
 type Film = (u64, &'static str, u16, u32, &'static str);
 
-const FILMS: [Film; 13] = [
+const FILMS: [Film; 14] = [
     (14784, "The Fall", 2006, 117, "Tarsem Singh"),
     (621191, "The Fall", 2019, 7, "Jonathan Glazer"),
     (841, "Dune", 1984, 137, "David Lynch"),
@@ -31,6 +31,7 @@ const FILMS: [Film; 13] = [
     (1366, "Rocky", 1976, 119, "John G. Avildsen"),
     (78, "Blade Runner", 1982, 117, "Ridley Scott"),
     (335984, "Blade Runner 2049", 2017, 164, "Denis Villeneuve"),
+    (329865, "Arrival", 2016, 116, "Denis Villeneuve"),
     (530915, "1917", 2019, 119, "Sam Mendes"),
     (14161, "2012", 2009, 158, "Roland Emmerich"),
     (77338, "The Intouchables", 2011, 113, "Olivier Nakache"),
@@ -56,8 +57,8 @@ const SERIES: [Series; 4] = [
 const SPECIALS: [(u64, u16); 1] = [(91975, 2)];
 
 /// Nobody has sent in a picture of these.
-const NO_PICTURES: [u64; 10] = [
-    78, 161, 14161, 77338, 91961, 91962, 91974, 91975, 335984, 530915,
+const NO_PICTURES: [u64; 11] = [
+    78, 161, 14161, 77338, 91961, 91962, 91974, 91975, 329865, 335984, 530915,
 ];
 
 fn picture(kind: &str, id: u64) -> Value {

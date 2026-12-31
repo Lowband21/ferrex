@@ -205,6 +205,7 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
                 disks,
                 presets: Vec::new(),
                 anime_lookup: false,
+                from_sources: false,
             });
             reply.body_gate = script.hold_libraries.take();
             reply

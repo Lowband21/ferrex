@@ -5,6 +5,7 @@
 //! for each account, and one count of its streams, whoever uses them.
 
 pub mod refresh;
+pub mod take;
 pub mod vault;
 
 use crate::infra::log;
@@ -20,7 +21,7 @@ use ferrex_sources::{
 };
 use sqlx::PgPool;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -53,6 +54,10 @@ struct Inner {
     vault: Vault,
     open: Mutex<HashMap<Uuid, Arc<Connection>>>,
     refreshing: Mutex<HashMap<Uuid, refresh::Running>>,
+    /// Origins whose titles somebody takes in now.
+    taking: Mutex<HashSet<Uuid>>,
+    /// Whoever finds out where a title belongs has a turn until it is there.
+    storing: tokio::sync::Mutex<()>,
     /// Somebody changed something that the background sees to.
     changed: Notify,
 }
@@ -125,6 +130,8 @@ impl Origins {
             vault: Vault::at(home),
             open: Mutex::default(),
             refreshing: Mutex::default(),
+            taking: Mutex::default(),
+            storing: tokio::sync::Mutex::default(),
             changed: Notify::new(),
         }))
     }

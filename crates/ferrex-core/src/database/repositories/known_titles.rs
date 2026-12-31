@@ -79,10 +79,11 @@ pub async fn id_for(pool: &PgPool, key: CatalogKey<'_>) -> Result<Uuid> {
 pub async fn library_id(
     pool: &PgPool,
     library_type: &str,
+    name: &str,
     folders: &[String],
 ) -> Result<Option<LibraryId>> {
-    let id =
-        known(pool, "library", &library_key(library_type, folders)).await?;
+    let key = library_key(library_type, name, folders);
+    let id = known(pool, "library", &key).await?;
     Ok(id.map(LibraryId))
 }
 
@@ -106,10 +107,14 @@ async fn known(pool: &PgPool, kind: &str, key: &str) -> Result<Option<Uuid>> {
 }
 
 /// The order of its folders makes no other library. All of them together can
-/// be too long for an index.
-fn library_key(library_type: &str, folders: &[String]) -> String {
+/// be too long for an index. One without a folder is known by its name.
+fn library_key(library_type: &str, name: &str, folders: &[String]) -> String {
     let mut folders = folders.to_vec();
     folders.sort_unstable();
+    if folders.is_empty() {
+        // The path of a folder begins in another way.
+        folders.push(format!("name:{}", name.trim().to_lowercase()));
+    }
     let folders = Sha256::digest(folders.join("\n"));
     format!("{library_type}:{}", hex::encode(folders))
 }
@@ -128,6 +133,16 @@ pub async fn start_over(
     }
     remember(connection, library).await?;
     let library = library.to_uuid();
+    // What sources have comes back as well, and not only once they change it.
+    sqlx::query!(
+        "UPDATE origin_offers SET episodes_at = NULL WHERE id IN (
+             SELECT offer.series_id FROM media_files file
+             JOIN origin_offers offer ON offer.id = file.offer_id
+             WHERE file.library_id = $1)",
+        library,
+    )
+    .execute(&mut *connection)
+    .await?;
     // Whatever was answered about the old titles has to be asked for again,
     // as after the deletion of a library.
     sqlx::query!(
@@ -190,7 +205,8 @@ pub async fn remember_library(
     connection: &mut PgConnection,
     library: LibraryId,
 ) -> Result<()> {
-    let Some((library_type, folders)) = hold(connection, library).await? else {
+    let Some((library_type, name, folders)) = hold(connection, library).await?
+    else {
         return Ok(());
     };
     remember(connection, library).await?;
@@ -198,7 +214,7 @@ pub async fn remember_library(
         "INSERT INTO known_titles (kind, key, id) VALUES ('library', $1, $2)
          ON CONFLICT (kind, key) DO UPDATE
          SET id = EXCLUDED.id, since = EXCLUDED.since",
-        library_key(&library_type, &folders),
+        library_key(&library_type, &name, &folders),
         library.to_uuid(),
     )
     .execute(connection)
@@ -206,12 +222,12 @@ pub async fn remember_library(
     Ok(())
 }
 
-/// Lets nobody add to a library until the transaction ends. Returns its type
-/// and its folders.
+/// Lets nobody add to a library until the transaction ends. Returns its type,
+/// its name and its folders.
 async fn hold(
     connection: &mut PgConnection,
     library: LibraryId,
-) -> Result<Option<(String, Vec<String>)>> {
+) -> Result<Option<(String, String, Vec<String>)>> {
     // Everybody who writes to the catalog takes the locks in this order.
     sqlx::query!("SELECT singleton FROM content_access_server FOR UPDATE")
         .fetch_one(&mut *connection)
@@ -220,12 +236,13 @@ async fn hold(
         .fetch_one(&mut *connection)
         .await?;
     let row = sqlx::query!(
-        "SELECT library_type, paths FROM libraries WHERE id = $1 FOR UPDATE",
+        "SELECT library_type, name, paths FROM libraries
+         WHERE id = $1 FOR UPDATE",
         library.to_uuid(),
     )
     .fetch_optional(connection)
     .await?;
-    Ok(row.map(|row| (row.library_type, row.paths)))
+    Ok(row.map(|row| (row.library_type, row.name, row.paths)))
 }
 
 /// The keys are those of [`CatalogKey::storage_key`].

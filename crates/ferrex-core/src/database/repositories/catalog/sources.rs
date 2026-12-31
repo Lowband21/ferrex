@@ -137,6 +137,7 @@ impl PostgresCatalogRepository {
             crate::database::repositories::known_titles::library_id(
                 &self.pool,
                 request.family.code(),
+                name,
                 &roots,
             )
             .await?

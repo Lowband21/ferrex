@@ -13,6 +13,7 @@ use ferrex_console::libraries::{
 use ferrex_core::{
     database::repositories::{
         library_facts::{self, EndedScan, FolderSize},
+        origins,
         reviews::Reviews,
     },
     error::Result,
@@ -181,6 +182,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
             && features.anime
             && presets.contains(&Kind::Anime),
         presets,
+        from_sources: !origins::all(pool).await?.is_empty(),
     })
 }
 

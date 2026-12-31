@@ -22,6 +22,8 @@ pub const PASSWORD: &str = "open-sesame";
 struct Inside {
     films: Vec<Value>,
     series: Vec<Value>,
+    /// Episodes by the key of their series: key, season and number.
+    episodes: HashMap<String, Vec<(u32, u16, u16)>>,
     /// Questions by their action, in order.
     asked: Vec<String>,
     /// It answers nobody.
@@ -75,6 +77,13 @@ impl Provider {
         self.inside.lock().unwrap().series = series.iter().map(one).collect();
     }
 
+    pub fn episodes(&self, series: u32, episodes: &[(u32, u16, u16)]) {
+        let mut inside = self.inside.lock().unwrap();
+        inside
+            .episodes
+            .insert(series.to_string(), episodes.to_vec());
+    }
+
     pub fn go_down(&self, down: bool) {
         self.inside.lock().unwrap().down = down;
     }
@@ -120,6 +129,21 @@ async fn answer(
         "get_series_categories" => sections(&[(9, "Drama")]),
         "get_vod_streams" => inside.films.clone().into(),
         "get_series" => inside.series.clone().into(),
+        "get_series_info" => {
+            let series = word("series_id").unwrap_or_default();
+            let mut seasons: HashMap<String, Vec<Value>> = HashMap::new();
+            let known = inside.episodes.get(series).cloned();
+            for (key, season, number) in known.unwrap_or_default() {
+                let one = json!({
+                    "id": key.to_string(), "season": season,
+                    "episode_num": number, "title": format!("Part {number}"),
+                    "container_extension": "mkv",
+                    "info": { "duration_secs": 2520 },
+                });
+                seasons.entry(season.to_string()).or_default().push(one);
+            }
+            json!({ "seasons": [], "info": {}, "episodes": seasons })
+        }
         _ => json!([]),
     })
     .into_response()

@@ -34,6 +34,9 @@ pub struct Libraries {
     /// The server accepts per-library TMDB settings on a new Anime library.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub anime_lookup: bool,
+    /// Titles can come from elsewhere, so a library can do without a folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_sources: bool,
     /// The libraries, by name.
     pub all: Vec<Library>,
     /// The disks with their files.
@@ -1341,10 +1344,9 @@ mod tests {
             free: 1 << 40,
         };
         let all = Libraries {
-            presets: Vec::new(),
-            anime_lookup: false,
             all: vec![library(), series],
             disks: vec![disk],
+            ..Libraries::default()
         };
         assert_eq!(all.summary(), "2 libraries with 12 TB");
         let parts = all.parts(0);
@@ -1362,10 +1364,8 @@ mod tests {
     #[test]
     fn a_form_goes_on_from_what_somebody_else_saved() {
         let mut all = Libraries {
-            presets: Vec::new(),
-            anime_lookup: false,
             all: vec![library()],
-            disks: Vec::new(),
+            ..Libraries::default()
         };
         let one = &mut all.all[0];
         let [mut untouched, mut draft] = [Draft::of(one), Draft::of(one)];

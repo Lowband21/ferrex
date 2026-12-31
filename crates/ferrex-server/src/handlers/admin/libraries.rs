@@ -27,6 +27,7 @@ use chrono::Utc;
 use ferrex_console::libraries::{Kind, Libraries, New, Order, Place, Wanted};
 use ferrex_core::{
     api::types::{ApiResponse, ScanRunMode, ScanStartDisposition},
+    database::repositories::origins,
     domain::{
         content_access::AuthorizedCorpus, server_changes::Author,
         users::user::User,
@@ -417,7 +418,15 @@ async fn checked(
         return Err(refuse("Give it a name that is not too long".into()));
     }
     if wanted.folders.is_empty() {
-        return Err(refuse("Choose at least one folder".into()));
+        // Titles can also come from elsewhere. Whoever takes the last folder
+        // out of a library would lose all that is in it.
+        let does_without = match was {
+            Some(was) => was.paths.is_empty(),
+            None => !origins::all(state.postgres().pool()).await?.is_empty(),
+        };
+        if !does_without {
+            return Err(refuse("Choose at least one folder".into()));
+        }
     }
     if wanted.every_minutes == 0 {
         return Err(refuse("Choose at least one minute between scans".into()));

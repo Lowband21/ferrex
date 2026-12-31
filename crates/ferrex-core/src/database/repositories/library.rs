@@ -209,8 +209,13 @@ impl LibraryRepository for PostgresLibraryRepository {
             .collect();
 
         let library_type = Self::encode_type(library.library_type);
-        let known =
-            known_titles::library_id(self.pool(), library_type, &paths).await?;
+        let known = known_titles::library_id(
+            self.pool(),
+            library_type,
+            &library.name,
+            &paths,
+        )
+        .await?;
         library.id = known.unwrap_or(library.id);
         let mut tx = self.pool().begin().await?;
 

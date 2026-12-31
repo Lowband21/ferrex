@@ -1,0 +1,391 @@
+//! Takes titles from origins into the library, and out again.
+//!
+//! One title at a time goes the same way as a file that a scan has found. So
+//! it gets the same artwork and the same place in every list, and a scan of
+//! this server's own folders never waits for more than one of them.
+
+use super::{GetError, Origins, lock};
+use crate::infra::app_state::AppState;
+use ferrex_core::{
+    database::repositories::origins::{
+        self, Kind,
+        offers::{self, Which},
+        rules::{self, Take},
+        taken::{self, Offered},
+    },
+    domain::scan::{
+        actors::provider::{
+            TmdbMetadataActor,
+            evidence::{ProviderId, Said, Subject},
+        },
+        orchestration::dispatcher::work_after,
+    },
+    error::MediaError,
+    types::LibraryId,
+};
+use ferrex_sources::SourceError;
+use std::{collections::HashSet, sync::Arc};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+/// Titles that are looked up together before the next look at what is wanted.
+const PAGE: i64 = 50;
+
+/// What came of one round.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// Files that are new in the library.
+    pub added: u64,
+    /// Files that have left it.
+    pub left: u64,
+    /// Titles that somebody has to look at.
+    pub doubtful: u64,
+    /// Titles that did not work out and are tried again next time.
+    pub failed: u64,
+    /// Files that went to where this server has the title itself by now.
+    pub joined: u64,
+}
+
+/// Why a round ended early.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error(transparent)]
+    Get(#[from] GetError),
+    #[error(transparent)]
+    Source(#[from] SourceError),
+    #[error(transparent)]
+    Store(#[from] MediaError),
+}
+
+/// Takes in what is wanted of an origin and takes out what is not. Only one
+/// round for each origin goes on at a time.
+pub async fn round(
+    state: &AppState,
+    origin: Uuid,
+    stop: &CancellationToken,
+) -> Result<Taken, MediaError> {
+    let origins = state.origins();
+    if !lock(&origins.0.taking).insert(origin) {
+        return Ok(Taken::default());
+    }
+    let _done = Done(origins.clone(), origin);
+    let known = origins::find(origins.pool(), origin).await?;
+    let round = Round {
+        origins,
+        origin,
+        is_friend: known.is_some_and(|known| known.kind == Kind::Peer),
+        titles: state.scan_control().orchestrator().actors().titles(),
+        state,
+    };
+    let mut all = Taken {
+        left: taken::leave(origins.pool(), origin).await?,
+        ..Taken::default()
+    };
+    // Without a key for TMDB nobody can say who anything is.
+    if state.metadata_provider().is_configured() {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => {}
+            done = round.take(&mut all) => match done {
+                Ok(()) => {}
+                Err(Failure::Store(error)) => return Err(error),
+                Err(Failure::Source(error)) => {
+                    origins.note(origin, Err(&error)).await?;
+                }
+                Err(Failure::Get(error)) => {
+                    info!(%origin, %error, "no titles are taken in now");
+                }
+            },
+        }
+    }
+    if all != Taken::default() {
+        info!(%origin, ?all, "took titles from a source");
+    }
+    Ok(all)
+}
+
+struct Done(Origins, Uuid);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        lock(&self.0.0.taking).remove(&self.1);
+    }
+}
+
+struct Round<'a> {
+    origins: &'a Origins,
+    origin: Uuid,
+    /// A friend's server names each file by its own id, whatever it says that
+    /// the file is.
+    is_friend: bool,
+    titles: Arc<TmdbMetadataActor>,
+    state: &'a AppState,
+}
+
+impl Round<'_> {
+    async fn take(&self, all: &mut Taken) -> Result<(), Failure> {
+        self.reunite(all).await?;
+        for which in [Which::Films, Which::Series] {
+            let mut after = None;
+            loop {
+                let pool = self.origins.pool();
+                let page =
+                    rules::taken(pool, self.origin, which, true, after, PAGE);
+                let page = page.await?;
+                let Some(last) = page.last() else { break };
+                after = Some(last.offer);
+                self.take_page(which, &page, all).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings titles together that this server has in another library by now.
+    /// What people watched goes along.
+    async fn reunite(&self, all: &mut Taken) -> Result<(), Failure> {
+        let pool = self.origins.pool();
+        let astray = taken::astray(pool, self.origin).await?;
+        let ids = astray.iter().flat_map(|one| [Some(one.offer), one.series]);
+        let ids: Vec<Uuid> = ids.flatten().collect();
+        let offered = taken::offered(pool, &ids).await?;
+        let known = |id: Uuid| offered.iter().find(|one| one.id == id);
+        for one in &astray {
+            let Some(offer) = known(one.offer) else {
+                continue;
+            };
+            let title = one.series.map_or(Some(offer), known);
+            let Some((title, tmdb_id)) =
+                title.and_then(|title| Some((title, title.tmdb_id?)))
+            else {
+                continue;
+            };
+            let stored = match one.series {
+                Some(_) => {
+                    let library = one.library;
+                    self.store_episode(title, offer, tmdb_id, library).await
+                }
+                None => self.store_film(offer, tmdb_id, one.library).await,
+            };
+            match stored {
+                Ok(()) => all.joined += 1,
+                Err(error) => {
+                    all.failed += 1;
+                    warn!(offer = %offer.id, %error, "a title stays apart");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn store_film(
+        &self,
+        offer: &Offered,
+        tmdb_id: u64,
+        library: LibraryId,
+    ) -> Result<(), MediaError> {
+        let path = self.path_for(offer, offer, tmdb_id).await?.1;
+        let ready = self.titles.store_remote_film(
+            library,
+            &path,
+            tmdb_id,
+            Some(offer.metadata()),
+        );
+        self.announce(&ready.await?).await;
+        Ok(())
+    }
+
+    async fn store_episode(
+        &self,
+        series: &Offered,
+        episode: &Offered,
+        tmdb_id: u64,
+        library: LibraryId,
+    ) -> Result<(), MediaError> {
+        let Some(place) = episode.place else {
+            return Ok(());
+        };
+        let (root, path) = self.path_for(series, episode, tmdb_id).await?;
+        let ready = self.titles.store_remote_episode(
+            library,
+            &root,
+            &path,
+            tmdb_id,
+            place,
+            Some(episode.title.clone()),
+            Some(episode.metadata()),
+        );
+        self.announce(&ready.await?).await;
+        Ok(())
+    }
+
+    /// Where an offer is, and the folder of its title. A file that was there
+    /// before keeps its path, and with it everything that is known about it,
+    /// also if somebody was wrong about what it is. But a provider can use a
+    /// key again for something else. Then nobody has watched this one yet.
+    async fn path_for(
+        &self,
+        title: &Offered,
+        offer: &Offered,
+        tmdb_id: u64,
+    ) -> Result<(String, String), MediaError> {
+        let pool = self.origins.pool();
+        let (root, new) =
+            taken::path_of(self.origin, &title.title, title.year, offer);
+        let Some(before) = taken::before(pool, offer.id).await? else {
+            return Ok((root, new));
+        };
+        let is_same = before.tmdb_id == Some(tmdb_id);
+        if is_same || self.is_friend || before.path == new {
+            return Ok((root, before.path));
+        }
+        taken::release(pool, self.origin, offer.id, &new).await?;
+        Ok((root, new))
+    }
+
+    async fn take_page(
+        &self,
+        which: Which,
+        page: &[Take],
+        all: &mut Taken,
+    ) -> Result<(), Failure> {
+        let ids: Vec<Uuid> = page.iter().map(|take| take.offer).collect();
+        let offered = taken::offered(self.origins.pool(), &ids).await?;
+        for take in page {
+            let offer = offered.iter().find(|one| one.id == take.offer);
+            let Some(offer) = offer else { continue };
+            let done = match which {
+                Which::Series => self.series(offer, take, all).await,
+                _ => self.film(offer, take, all).await,
+            };
+            match done {
+                Ok(()) => {}
+                // The origin is the matter, and not this title.
+                Err(Failure::Source(error)) if error != SourceError::Gone => {
+                    return Err(error.into());
+                }
+                Err(Failure::Get(error)) => return Err(error.into()),
+                Err(error) => {
+                    all.failed += 1;
+                    warn!(offer = %offer.id, %error, "a title was not taken in");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Who an offer is. Nobody is asked about it twice.
+    async fn who(
+        &self,
+        offer: &Offered,
+        subject: Subject,
+        all: &mut Taken,
+    ) -> Result<Option<u64>, Failure> {
+        if offer.tmdb_id.is_some() {
+            return Ok(offer.tmdb_id);
+        }
+        let tmdb = offer.claims.tmdb.map(ProviderId::Tmdb);
+        let imdb = offer.claims.imdb.clone().map(ProviderId::Imdb);
+        let claims: Vec<_> = tmdb.into_iter().chain(imdb).collect();
+        let said = Said::of_names(&offer.names());
+        let found = self.titles.identify(subject, &said, &claims).await?;
+        // What somebody has said meanwhile counts from the next round on.
+        if !taken::settle(self.origins.pool(), offer, found).await? {
+            return Ok(None);
+        }
+        all.doubtful += u64::from(found.is_none());
+        Ok(found)
+    }
+
+    async fn film(
+        &self,
+        offer: &Offered,
+        take: &Take,
+        all: &mut Taken,
+    ) -> Result<(), Failure> {
+        let Some(tmdb_id) = self.who(offer, Subject::Film, all).await? else {
+            return Ok(());
+        };
+        let pool = self.origins.pool();
+        // Two origins with the same new film must not store it twice.
+        let _turn = self.origins.0.storing.lock().await;
+        let library = taken::library_of(pool, false, tmdb_id).await?;
+        let library = library.unwrap_or(take.library);
+        self.store_film(offer, tmdb_id, library).await?;
+        all.added += 1;
+        Ok(())
+    }
+
+    async fn series(
+        &self,
+        offer: &Offered,
+        take: &Take,
+        all: &mut Taken,
+    ) -> Result<(), Failure> {
+        let Some(tmdb_id) = self.who(offer, Subject::Series, all).await? else {
+            return Ok(());
+        };
+        let pool = self.origins.pool();
+        let connection = self.origins.get(self.origin).await?;
+        let provider = connection.provider();
+        let episodes = provider.episodes(&offer.key).await?;
+        if episodes.is_empty() && taken::has_episodes(pool, offer.id).await? {
+            // That is more often a fault than a decision, and what a login
+            // hears that has ended. What is known stays until the next look.
+            provider.account().await?;
+            taken::read_episodes(pool, offer.id, tmdb_id).await?;
+            all.failed += 1;
+            warn!(offer = %offer.id, "a series has no episodes any more");
+            return Ok(());
+        }
+        let which = Which::EpisodesOf(offer.id);
+        offers::keep(pool, self.origin, which, &episodes).await?;
+        let present: HashSet<String> =
+            episodes.into_iter().map(|one| one.key).collect();
+        offers::withdraw(pool, self.origin, which, &present, false).await?;
+        taken::renumber(pool, offer.id).await?;
+        let mut turn = Some(self.origins.0.storing.lock().await);
+        let library = taken::library_of(pool, true, tmdb_id).await?;
+        let library = library.unwrap_or(take.library);
+        let mut failed = false;
+        for episode in taken::missing_episodes(pool, offer.id, tmdb_id).await? {
+            let stored = self.store_episode(offer, &episode, tmdb_id, library);
+            match stored.await {
+                Ok(()) => {
+                    all.added += 1;
+                    // Others find the series where it is now.
+                    turn.take();
+                }
+                // TMDB does not know every special. That is for good, and the
+                // other episodes play without it.
+                Err(MediaError::InvalidMedia(why)) => {
+                    info!(offer = %episode.id, why, "an episode is left out");
+                }
+                Err(error) => {
+                    failed = true;
+                    all.failed += 1;
+                    warn!(offer = %episode.id, %error,
+                        "an episode was not taken in");
+                }
+            }
+        }
+        if !failed {
+            taken::part(pool, offer.id, tmdb_id).await?;
+            taken::read_episodes(pool, offer.id, tmdb_id).await?;
+        }
+        Ok(())
+    }
+
+    /// Has the rest of the server hear of a title, as after a scan.
+    async fn announce(
+        &self,
+        ready: &ferrex_core::domain::scan::actors::metadata::MediaReadyForIndex,
+    ) {
+        let scans = self.state.scan_control().orchestrator();
+        for work in work_after(ready) {
+            if let Err(error) = scans.enqueue(work).await {
+                warn!(%error, "work that follows a new title is missing");
+            }
+        }
+    }
+}

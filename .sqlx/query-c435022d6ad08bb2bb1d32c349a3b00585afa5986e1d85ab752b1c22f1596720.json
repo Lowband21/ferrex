@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE origin_offers SET episodes_at = NULL WHERE id IN (\n             SELECT offer.series_id FROM media_files file\n             JOIN origin_offers offer ON offer.id = file.offer_id\n             WHERE file.library_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c435022d6ad08bb2bb1d32c349a3b00585afa5986e1d85ab752b1c22f1596720"
+}

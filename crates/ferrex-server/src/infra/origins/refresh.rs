@@ -3,7 +3,7 @@
 //! This only changes what administrators see of a catalogue. A look that does
 //! not get to its end withdraws nothing.
 
-use super::{GetError, Origins, lock};
+use super::{GetError, Origins, lock, take};
 use crate::infra::app_state::AppState;
 use chrono::{DateTime, TimeDelta, Utc};
 use ferrex_core::{
@@ -222,16 +222,17 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
             () = origins.0.changed.notified() => {}
         }
         pause = LOOK;
-        if let Err(error) = look_after(&origins, &stop).await {
+        if let Err(error) = look_after(&state, &stop).await {
             warn!(%error, "cannot look after the sources");
         }
     }
 }
 
 async fn look_after(
-    origins: &Origins,
+    state: &AppState,
     stop: &CancellationToken,
 ) -> Result<(), MediaError> {
+    let origins = state.origins();
     let pool = origins.pool();
     for id in origins::left_behind(pool).await? {
         origins.stop_refresh(id);
@@ -240,9 +241,20 @@ async fn look_after(
         info!(origin = %id, titles, "took out what a source had");
     }
     for origin in origins::all(pool).await? {
-        if origin.enabled && is_due(pool, origin.id).await? {
+        if !origin.enabled {
+            continue;
+        }
+        if is_due(pool, origin.id).await? {
             origins.refresh(origin.id, stop);
         }
+        // A slow origin keeps nobody else waiting.
+        let (state, stop) = (state.clone(), stop.clone());
+        tokio::spawn(async move {
+            let id = origin.id;
+            if let Err(error) = take::round(&state, id, &stop).await {
+                warn!(origin = %id, %error, "cannot take titles in");
+            }
+        });
     }
     Ok(())
 }

@@ -714,6 +714,7 @@ pub fn libraries() -> Libraries {
         disks,
         presets: Vec::new(),
         anime_lookup: false,
+        from_sources: false,
     }
 }
 
