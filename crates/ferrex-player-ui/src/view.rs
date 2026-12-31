@@ -283,14 +283,15 @@ fn view_signed_in_or_away<'a>(
                 crate::domains::player::cut::overlay(state, None, loading)
             }
             ViewState::VideoError { message } => {
+                let offer = state.domains.player.state.offer();
                 if state.interface_mode.is_tenfoot() {
-                    view_video_error(message).map(DomainMessage::from)
+                    view_video_error(message, offer)
                 } else {
                     crate::domains::ui::views::error::desktop_video_error(
                         &state.domains.ui.state.size_provider,
                         message,
+                        offer,
                     )
-                    .map(DomainMessage::from)
                 }
             }
             ViewState::MovieDetail { movie_id, .. } => {

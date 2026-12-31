@@ -262,16 +262,20 @@ fn finish_native_presenter_update<P: PlaybackUpdatePort + 'static>(
 /// Resolve a playback-scoped source using the existing authenticated ticket
 /// owner. Connected callers additionally fence their captured Full publication.
 /// `start` and `intent` decide what the server prepares when this computer
-/// needs something else than the original file.
+/// needs something else than the original file. `together` gets the title's own
+/// cut at that very place, whatever the viewer has picked for themselves.
 pub async fn resolve_playback_stream_source(
     api: Arc<dyn ApiService>,
     server_url: String,
     file_id: Uuid,
     start: Duration,
     intent: Option<TrackPreferenceIntent>,
+    together: bool,
 ) -> Result<PlaybackSource, String> {
     let languages = film::languages(intent.as_ref());
-    film::open(api, &server_url, file_id, start, languages).await
+    let opened =
+        film::open(api, &server_url, file_id, start, languages, None, together);
+    opened.await.map_err(|refusal| refusal.message)
 }
 
 fn cancel_seek_drag(state: &mut PlayerDomainState) {
@@ -590,12 +594,18 @@ where
                 .as_ref()
                 .map(|error| error.message.clone())
                 .unwrap_or_else(|| "Embedded mpv playback failed".to_string());
-            let progress = final_snapshot_progress(state, snapshot)
-                .map_or_else(Task::none, |(media_id, position, duration)| {
+            let progress = final_snapshot_progress(state, snapshot);
+            let place = progress.map_or(0.0, |(_, position, _)| position);
+            let offer = state.film().and_then(film::OpenFilm::offer);
+            state.offer = offer.map(|offer| (offer, place as f32));
+            let progress = progress.map_or_else(
+                Task::none,
+                |(media_id, position, duration)| {
                     reported_progress_task::<P>(
                         media_id, position, duration, state,
                     )
-                });
+                },
+            );
             close_video(state);
             ui.set_video_error(message);
             Some(progress)
@@ -742,6 +752,8 @@ where
             | PlayerMessage::Reload
             | PlayerMessage::SetStreamSource(_)
             | PlayerMessage::QualitySelected(_)
+            | PlayerMessage::SourceSelected(_)
+            | PlayerMessage::PlayOffer
             | PlayerMessage::EditionSelected(_)
     ) {
         state.invalidate_companion_execution();
@@ -1096,8 +1108,8 @@ where
                 context,
                 match result {
                     Ok(source) => PlayerMessage::SetStreamSource(source),
-                    Err(error) => {
-                        PlayerMessage::StreamUrlResolutionFailed(error)
+                    Err(refusal) => {
+                        PlayerMessage::StreamUrlResolutionFailed(refusal)
                     }
                 },
             )
@@ -1211,11 +1223,12 @@ where
                     file,
                     Duration::ZERO,
                     None,
+                    false,
                 ),
                 move |result| {
                     P::playback_message(PlayerMessage::StreamSourceResolved {
                         attempt,
-                        result,
+                        result: result.map_err(Into::into),
                     })
                 },
             ))
@@ -2078,6 +2091,42 @@ where
             DomainUpdateResult::task(Task::none())
         }
 
+        PlayerMessage::SourceSelected(file) => {
+            state.update_controls(true);
+            state.show_quality_scale = false;
+            // A party can have begun, or another title, since it was shown.
+            let known = state.sources().iter().any(|one| one.file == file);
+            if known
+                && let Some(video) = state.video_opt.as_mut()
+                && let Err(error) = video.pick_source(file)
+            {
+                warn!("Could not change the source: {error}");
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+
+        PlayerMessage::PlayOffer => {
+            let (Some((offer, place)), Some(media), Some(media_id), false) = (
+                state.offer.clone(),
+                state.current_media.clone(),
+                state.current_media_id,
+                state.in_step,
+            ) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            context.ui.clear_error();
+            context.ui.set_loading_video_view(String::new());
+            state.pending_pick = Some((media_id, offer.file, place));
+            if state.identified_playback.is_none() {
+                return update_player::<P>(
+                    context,
+                    PlayerMessage::PlayMediaWithId(media, media_id),
+                );
+            }
+            // An identified viewing only goes on once the server knows.
+            DomainUpdateResult::task(request_ordinary_recovery::<P>(state))
+        }
+
         PlayerMessage::CycleAudioTrack => {
             if let Err(e) = state.cycle_audio_track() {
                 error!("{}", e);
@@ -2292,6 +2341,19 @@ where
                     Some(ticket.resume_position_ms as f32 / 1000.0)
                 }
             };
+            let together = state.in_party
+                || matches!(
+                    state.playback_context,
+                    PlaybackContext::Channel(_)
+                );
+            let pick = state
+                .pending_pick
+                .take()
+                .filter(|(title, ..)| *title == media_id && !together);
+            let pick = pick.map(|(_, file, place)| {
+                state.pending_resume_position = Some(place);
+                file
+            });
 
             // Seed playback UI with the position we expect to resume from (or clear if none)
             state.last_valid_position = state
@@ -2326,14 +2388,24 @@ where
             let start = Duration::try_from_secs_f32(start).unwrap_or_default();
             let intent = state.pending_track_intent.as_ref();
             let intent = intent.filter(|(id, _)| *id == media_id);
-            let intent = intent.map(|(_, intent)| intent.clone());
+            let languages = film::languages(intent.map(|(_, intent)| intent));
             let api = Arc::clone(&context.api_service);
             DomainUpdateResult::task(Task::batch([
                 outgoing,
                 Task::perform(
-                    resolve_playback_stream_source(
-                        api, server_url, file_id, start, intent,
-                    ),
+                    async move {
+                        let pick = pick.as_deref();
+                        film::open(
+                            api,
+                            &server_url,
+                            file_id,
+                            start,
+                            languages,
+                            pick,
+                            together,
+                        )
+                        .await
+                    },
                     move |result| {
                         P::playback_message(
                             PlayerMessage::StreamSourceResolved {
@@ -2393,7 +2465,7 @@ where
             DomainUpdateResult::task(Task::none())
         }
 
-        PlayerMessage::StreamUrlResolutionFailed(message) => {
+        PlayerMessage::StreamUrlResolutionFailed(refusal) => {
             let channel_failure = match state.playback_context.clone() {
                 PlaybackContext::Channel(ticket) => {
                     bound_channel_command_task::<P>(
@@ -2417,7 +2489,9 @@ where
             state.is_resolving_stream_url = false;
             state.stream_url_resolution_failed = true;
             state.is_loading_video = false;
-            context.ui.set_video_error(message);
+            let place = state.pending_resume_position.unwrap_or_default();
+            state.offer = refusal.offer.map(|offer| (offer, place));
+            context.ui.set_video_error(refusal.message);
             DomainUpdateResult::task(channel_failure)
         }
 
@@ -3198,7 +3272,7 @@ fn final_snapshot_progress(
 mod tests {
     use super::*;
     use crate::contract::{BackendRequest, PlaybackTarget};
-    use ferrex_core::player_prelude::MovieID;
+    use ferrex_core::player_prelude::{MediaFile, MovieID};
     use ferrex_player_api::testing::TestApiService;
     use std::sync::{Arc, Mutex};
 
@@ -4892,6 +4966,7 @@ mod tests {
             Uuid::from_u128(42),
             Duration::ZERO,
             None,
+            false,
         )
         .await
         .expect("ticket resolution succeeds");
@@ -4921,6 +4996,7 @@ mod tests {
             Uuid::from_u128(42),
             Duration::ZERO,
             None,
+            false,
         )
         .await
         .expect_err("ticket failure must not return a bare stream source");
@@ -4940,6 +5016,7 @@ mod tests {
             Uuid::from_u128(42),
             Duration::ZERO,
             None,
+            false,
         )
         .await
         .expect_err("control characters must not enter a playback header");
@@ -6930,6 +7007,131 @@ mod tests {
             record_update(&mut state, &mut ui, PlayerMessage::Reload)
                 .is_empty()
         );
+    }
+
+    /// A film from Aunt Olive that broke off. The server has offered another
+    /// one with this sentence.
+    async fn broken_off(sentence: &str) -> PlaybackSource {
+        use crate::film::tests as server;
+        let api = TestApiService::new("https://ferrex.example");
+        let plays = server::plays(None, serde_json::json!([]));
+        let answer = server::among(Some(server::OLIVE), plays);
+        let source = server::opened(&api, answer).await.unwrap();
+        api.show_film([Some(server::says(503, Some("internal")))]);
+        api.answer_film_requests([server::offers(server::BOB, sentence)]);
+        let verdict = server::settled(&source, film::Doubt::Failed).await;
+        assert_eq!(verdict, film::Verdict::GiveUp(Some(sentence.into())));
+        source
+    }
+
+    #[tokio::test]
+    async fn whoever_agrees_to_an_offer_goes_on_at_the_same_place() {
+        let mut state = m1_ordinary_state(m1_snapshot(10_000, Some(100_000)));
+        let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
+            state.identified_playback.clone()
+        else {
+            unreachable!()
+        };
+        let media = MediaFile {
+            id: Uuid::new_v4(),
+            media_id: binding.media_id,
+            path: "/films/film.mkv".into(),
+            filename: "film.mkv".into(),
+            size: 1,
+            discovered_at: Default::default(),
+            created_at: Default::default(),
+            media_file_metadata: None,
+            library_id: ferrex_core::player_prelude::LibraryId::new(),
+        };
+        state.current_media = Some(media.clone());
+        let sentence = "Nothing comes from Aunt Olive right now. Uncle Bob \
+                        has it in 720p.";
+        state.set_playback_source(broken_off(sentence).await);
+        let mut snapshot = m1_snapshot(10_000, Some(100_000));
+        snapshot.state = PlaybackState::Failed;
+        snapshot.last_error = Some(crate::contract::PlaybackError::new(
+            crate::contract::PlaybackErrorKind::UnsupportedMedia,
+            sentence,
+        ));
+        let label = |state: &PlayerDomainState| {
+            state.offer().map(crate::state::Offer::label)
+        };
+
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut ui = TestUi::default();
+        drop(handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &snapshot,
+        ));
+        assert_eq!(ui.error.as_deref(), Some(sentence));
+        assert_eq!(label(&state).as_deref(), Some("Play from Uncle Bob"));
+
+        // Others keep step with this screen.
+        state.in_step = true;
+        assert_eq!(label(&state), None);
+        let attempt = state.playback_attempt;
+        let agree = PlayerMessage::PlayOffer;
+        assert!(record_update(&mut state, &mut ui, agree.clone()).is_empty());
+        assert_eq!(state.playback_attempt, attempt);
+        state.in_step = false;
+
+        // The viewing goes on once the server knows, and then from there.
+        let records = record_update(&mut state, &mut ui, agree);
+        let [RecordedMessage::Recovery(asked)] = records.as_slice() else {
+            panic!("{records:?}");
+        };
+        assert_eq!((asked, ui.error.as_ref()), (&binding, None));
+        assert_eq!(label(&state), None);
+        let binding = crate::channel_mode::OrdinaryViewingBinding {
+            delivery_id: Uuid::new_v4(),
+            revision: binding.revision + 1,
+            ..binding
+        };
+        record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::PlayIdentifiedOrdinary { binding, media },
+        );
+        assert!(state.is_resolving_stream_url);
+        assert_eq!(state.pending_resume_position, Some(10.0));
+        assert_eq!(state.pending_pick, None, "it went along");
+    }
+
+    #[tokio::test]
+    async fn sources_are_for_a_screen_that_plays_alone() {
+        use crate::film::tests::{FILM, OLIVE, among, opened, plays, weighs};
+        let api = TestApiService::new("https://ferrex.example");
+        let mut state = PlayerDomainState::default();
+        assert_eq!(state.film_choice(), None);
+        let answer = among(Some(FILM), plays(None, serde_json::json!([])));
+        state.set_playback_source(opened(&api, answer).await.unwrap());
+        assert_eq!(state.film_choice(), Some("Source"));
+        assert_eq!(state.sources().len(), 3);
+        state.is_hdr_content = true;
+        assert!(state.plays_own_file() && state.is_hdr());
+        state.in_step = true;
+        assert!(state.sources().is_empty());
+        assert_eq!(state.film_choice(), None);
+        state.in_step = false;
+        state.watch_together(true);
+        assert_eq!(state.film_choice(), None);
+        state.watch_together(false);
+        assert_eq!(state.film_choice(), Some("Source"));
+        state.in_step = true;
+
+        // The qualities are there as before.
+        let answer = weighs(Some("a"), 12_000_000, 2_500_000);
+        let answer = among(Some(OLIVE), answer);
+        state.set_playback_source(opened(&api, answer).await.unwrap());
+        assert_eq!(state.film_choice(), Some("Quality"));
+        state.in_step = false;
+        assert_eq!(state.film_choice(), Some("Quality and source"));
+        assert!(!state.plays_own_file() && !state.is_hdr());
+
+        let _serial = RECORDING_TEST.lock().unwrap();
+        state.show_quality_scale = true;
+        let pick = PlayerMessage::SourceSelected(FILM.into());
+        record_update(&mut state, &mut TestUi::default(), pick);
+        assert!(!state.menu_is_open());
     }
 
     #[test]

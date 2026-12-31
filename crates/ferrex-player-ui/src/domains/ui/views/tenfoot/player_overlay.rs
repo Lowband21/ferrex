@@ -22,7 +22,10 @@ use crate::{
     },
     domains::{
         player::{messages::PlayerMessage, state::PlayerDomainState},
-        ui::shell_ui::{UiShellMessage, tenfoot::Message as ShellInput},
+        ui::{
+            shell_ui::{UiShellMessage, tenfoot::Message as ShellInput},
+            types::ViewState,
+        },
     },
     infra::constants::player::seeking::{
         SEEK_BACKWARD_COURSE, SEEK_FORWARD_COURSE,
@@ -32,7 +35,10 @@ use crate::{
 use ferrex_player_kit::{tone, word};
 use ferrex_player_playback::{
     contract::{FilmQuality, PlaybackState, TrackId},
-    film_panel::{film_details, film_note, quality_scale},
+    film_panel::{
+        SCALE_HEIGHT, SOURCE_HEADING, SOURCE_HEIGHT, SOURCE_WIDTH,
+        film_details, film_note, quality_scale, source_heading, source_list,
+    },
     story::Action as StoryAction,
     theme::{
         accent, amount, button_raised, button_transparent, container_film_note,
@@ -125,6 +131,7 @@ enum TrackChoice {
     Story(StoryAction, &'static str),
     Subtitle(Option<TrackId>),
     Audio(TrackId),
+    Source(String),
     Quality(FilmQuality),
     Queue(String, u64),
     QueuePage(u32),
@@ -145,6 +152,7 @@ impl TrackChoice {
                 PlayerMessage::SubtitleTrackSelected(id.clone())
             }
             Self::Audio(id) => PlayerMessage::AudioTrackSelected(id.clone()),
+            Self::Source(file) => PlayerMessage::SourceSelected(file.clone()),
             Self::Quality(quality) => PlayerMessage::QualitySelected(*quality),
             Self::Queue(key, attempt) => {
                 PlayerMessage::QueueJump(key.clone(), *attempt)
@@ -252,10 +260,14 @@ fn track_choices(
             .map(|t| TrackChoice::Audio(t.id.clone()))
             .collect(),
         PlayerMenu::Quality => {
-            let scale = player.quality_scale().unwrap_or_default();
-            let steps = scale.steps.iter().map(|step| step.quality);
-            let all = std::iter::once(FilmQuality::Auto).chain(steps);
-            return all.map(TrackChoice::Quality).collect();
+            let sources = player.sources().into_iter();
+            let sources = sources.map(|one| TrackChoice::Source(one.file));
+            let steps = player.quality_scale().map(|scale| {
+                let steps = scale.steps.into_iter().map(|step| step.quality);
+                std::iter::once(FilmQuality::Auto).chain(steps)
+            });
+            let steps = steps.into_iter().flatten();
+            return sources.chain(steps.map(TrackChoice::Quality)).collect();
         }
         PlayerMenu::Details => Vec::new(),
         PlayerMenu::Story => {
@@ -609,6 +621,7 @@ struct TenFootPlayerInputSnapshot {
     can_seek: bool,
     can_previous: bool,
     can_next: bool,
+    offer: bool,
     has_qualities: bool,
     has_details: bool,
     has_story: bool,
@@ -634,7 +647,8 @@ impl TenFootPlayerInputSnapshot {
             can_seek: transport.can_seek(player),
             can_previous: transport.can_previous(player),
             can_next: transport.can_next(player),
-            has_qualities: player.quality_scale().is_some(),
+            offer: player.offer().is_some(),
+            has_qualities: player.film_choice().is_some(),
             has_details: player.has_film_details(),
             has_story: player.story.available,
             exchange: player.story.available
@@ -693,9 +707,14 @@ impl TenFootPlayerInputSnapshot {
                 PlayerMenu::Audio => {
                     player.current_audio_track.clone().map(TrackChoice::Audio)
                 }
-                PlayerMenu::Quality => player
-                    .quality_scale()
-                    .map(|scale| TrackChoice::Quality(scale.chosen)),
+                PlayerMenu::Quality => {
+                    let mut sources = player.sources().into_iter();
+                    let plays = sources.find(|one| one.plays);
+                    let scale = player.quality_scale();
+                    let chosen =
+                        scale.map(|it| TrackChoice::Quality(it.chosen));
+                    chosen.or(plays.map(|one| TrackChoice::Source(one.file)))
+                }
                 PlayerMenu::Details | PlayerMenu::Story => None,
                 PlayerMenu::Queue => player
                     .queue
@@ -826,6 +845,30 @@ impl TenFootPlayerInputSnapshot {
         ))
     }
 
+    /// Where this leads from one of the sources, which are one below the other,
+    /// or of the qualities, which are side by side under them.
+    fn beside(&self, index: usize, direction: SpatialDirection) -> usize {
+        let source = |one: &&TrackChoice| matches!(one, TrackChoice::Source(_));
+        let sources = self.choices.iter().take_while(source).count();
+        let last = self.choices.len().saturating_sub(1);
+        match direction {
+            SpatialDirection::Up if index < sources => index.saturating_sub(1),
+            SpatialDirection::Up => sources.checked_sub(1).unwrap_or(index),
+            SpatialDirection::Down if index + 1 < sources => index + 1,
+            SpatialDirection::Down if index < sources => {
+                let mut qualities = self.choices.iter().skip(sources);
+                let chosen = self.selected.as_ref();
+                let chosen = qualities.position(|one| Some(one) == chosen);
+                (sources + chosen.unwrap_or_default()).min(last)
+            }
+            SpatialDirection::Left if index > sources => index - 1,
+            SpatialDirection::Right if index >= sources => {
+                (index + 1).min(last)
+            }
+            _ => index,
+        }
+    }
+
     fn handle_action(&self, action: SpatialAction) -> DomainMessage {
         if self.has_internal_video
             && let Some(menu) = self.menu
@@ -841,11 +884,7 @@ impl TenFootPlayerInputSnapshot {
             let index = menu_focus(menu, &self.choices, self.selected.as_ref());
             return match action {
                 SpatialAction::Move(direction) => {
-                    // The qualities are side by side.
                     let [back, on] = match menu {
-                        PlayerMenu::Quality => {
-                            [SpatialDirection::Left, SpatialDirection::Right]
-                        }
                         PlayerMenu::Story
                             if self.choices.iter().any(|choice| {
                                 matches!(
@@ -862,7 +901,9 @@ impl TenFootPlayerInputSnapshot {
                         }
                         _ => [SpatialDirection::Up, SpatialDirection::Down],
                     };
-                    let next = if direction == back {
+                    let next = if menu == PlayerMenu::Quality {
+                        self.beside(index, direction)
+                    } else if direction == back {
                         index.saturating_sub(1)
                     } else if direction == on {
                         (index + 1).min(self.choices.len().saturating_sub(1))
@@ -887,6 +928,7 @@ impl TenFootPlayerInputSnapshot {
                             TrackChoice::Close(_)
                                 | TrackChoice::Story(StoryAction::Back, _)
                                 | TrackChoice::Subtitle(_)
+                                | TrackChoice::Source(_)
                                 | TrackChoice::Quality(_)
                                 | TrackChoice::SkipTurn(_)
                                 | TrackChoice::ReviewEnd(_)
@@ -920,6 +962,9 @@ impl TenFootPlayerInputSnapshot {
             return match action {
                 SpatialAction::Back => {
                     player_message(PlayerMessage::NavigateBack)
+                }
+                SpatialAction::Activate if self.offer => {
+                    player_message(PlayerMessage::PlayOffer)
                 }
                 SpatialAction::Search => {
                     DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into())
@@ -1063,13 +1108,14 @@ fn spatial_action_for_player_key(
     )
 }
 
-/// Player-view keyboard/controller subscription for 10-foot mode.
+/// Player-view keyboard/controller subscription for 10-foot mode. A film that
+/// does not play leaves something to choose as well.
 pub fn keyboard_subscription(state: &State) -> Subscription<DomainMessage> {
     if !state.interface_mode.is_tenfoot()
         || state.domains.search.state.presentation.is_open()
         || !matches!(
             state.domains.ui.state.view,
-            crate::domains::ui::types::ViewState::Player
+            ViewState::Player | ViewState::VideoError { .. }
         )
     {
         return Subscription::none();
@@ -1391,7 +1437,7 @@ fn overlay(
             QUALITY_ID,
             Icon::Gauge,
             player
-                .quality_scale()
+                .film_choice()
                 .map(|_| PlayerMessage::ToggleQualityScale),
             &focused_id,
             scale,
@@ -1595,26 +1641,56 @@ fn overlay(
     .into()
 }
 
-/// The qualities over the time bar. The controls below stay in sight.
+/// The sources and the qualities over the time bar. The controls below stay in
+/// sight, and so does the title.
 fn quality_menu(state: &State) -> Element<'_, PlayerMessage> {
     let player = &state.domains.player.state;
     let snapshot = TenFootPlayerInputSnapshot::from_state(state);
     let choices = &snapshot.choices;
     let index =
         menu_focus(PlayerMenu::Quality, choices, snapshot.selected.as_ref());
-    let focus = match choices.get(index) {
-        Some(TrackChoice::Quality(quality)) => Some(*quality),
-        _ => None,
+    let (source, quality) = match choices.get(index) {
+        Some(TrackChoice::Source(file)) => (Some(file.as_str()), None),
+        Some(TrackChoice::Quality(quality)) => (None, Some(*quality)),
+        _ => (None, None),
     };
     let viewport = player_viewport_size(state);
     let scale = state.domains.ui.state.size_provider.scale;
     let edge = PlayerOverlayLayout::PANEL_PAD_LEFT * scale;
-    let film = player.quality_scale().unwrap_or_default();
     let width = viewport.width - 2.0 * edge;
-    let line = quality_scale(&film, focus, width, 1.5 * scale);
     let below = PlayerOverlayLayout::panel_height(viewport.width / scale);
+    let large = 1.5 * scale;
+    let film = player.quality_scale();
+    let film = film
+        .map(|film| quality_scale(&film, true, quality, width, large))
+        .map(|line| (line, SCALE_HEIGHT * large));
+    let mut panel = column![];
+    let sources = player.sources();
+    if !sources.is_empty() {
+        let taken = (below + 120.0) * scale
+            + SOURCE_HEADING * large
+            + film.as_ref().map_or(0.0, |(_, height)| *height);
+        let room = (viewport.height - taken) / (SOURCE_HEIGHT * large);
+        let count = room.floor().max(1.0) as usize;
+        // While the focus is elsewhere, the one that plays is in sight.
+        let seen = source
+            .map(|_| index)
+            .or_else(|| sources.iter().position(|one| one.plays));
+        let start =
+            super::home::bounded_window_start(0, seen, sources.len(), count);
+        let end = (start + count).min(sources.len());
+        let heading = match (count, sources.len()) {
+            (count, all) if count >= all => "Source".to_owned(),
+            (1, all) => format!("Source · {end} of {all}"),
+            (_, all) => format!("Source · {}–{end} of {all}", start + 1),
+        };
+        let list = source_list(&sources[start..end], true, source, large);
+        let list = container(list).width(width.min(SOURCE_WIDTH * large));
+        panel = panel.push(source_heading(heading, large)).push(list);
+    }
+    let panel = panel.push(film.map(|(line, _)| line));
     container(
-        container(line)
+        container(panel)
             .width(Length::Fill)
             .padding(Padding::from([8.0 * scale, edge]))
             .style(panel_style),
@@ -1741,6 +1817,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             TrackChoice::Subtitle(None) => "Off".to_owned(),
             TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
             TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
+            TrackChoice::Source(file) => file.clone(),
             TrackChoice::Quality(quality) => format!("{quality:?}"),
             TrackChoice::SkipTurn(_) => "Next turn · Save the rest for later".into(),
             TrackChoice::ReviewEnd(_) | TrackChoice::Finish(_) => "Skip last title".into(),
@@ -1899,6 +1976,11 @@ fn action_label(state: &State, focused_id: &str) -> String {
             _ => {}
         }
     }
+    if focused_id == QUALITY_ID
+        && let Some(choice) = state.domains.player.state.film_choice()
+    {
+        return format!("Choose the {}", choice.to_lowercase());
+    }
     match focused_id {
         PLAY_ID => "Play / pause",
         REWIND_ID => "Seek back 15 seconds",
@@ -1909,7 +1991,6 @@ fn action_label(state: &State, focused_id: &str) -> String {
         NEXT_ID => "Next episode",
         SUBTITLE_ID => "Choose subtitles",
         AUDIO_ID => "Choose audio track",
-        QUALITY_ID => "Choose the quality",
         DETAILS_ID => "About this playback",
         STORY_ID => "Story replay",
         EXCHANGE_ID => "Replay exchange with captions",
@@ -3009,6 +3090,7 @@ mod tests {
             can_seek: true,
             can_previous: true,
             can_next: true,
+            offer: false,
             has_qualities: true,
             has_details: true,
             has_story: true,
@@ -3254,6 +3336,154 @@ mod tests {
             scale.handle_action(SpatialAction::Back),
             DomainMessage::Player(PlayerMessage::ToggleQualityScale)
         ));
+    }
+
+    #[test]
+    fn a_remote_control_moves_through_the_sources_and_the_qualities() {
+        use SpatialDirection::{Down, Left, Right, Up};
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
+        *overlay_runtime() = OverlayRuntime::default();
+        let sources = ["own", "olive", "bob"];
+        let sources = sources.map(|file| TrackChoice::Source(file.into()));
+        let [own, olive, bob] = &sources;
+        let qualities =
+            [FilmQuality::Auto, FilmQuality::P720, FilmQuality::Original];
+        let qualities = qualities.map(TrackChoice::Quality);
+        let [auto, p720, original] = &qualities;
+        let all = sources.iter().chain(&qualities).cloned().collect();
+        let mut panel = completion_snapshot(Some(PlayerMenu::Quality), all);
+        let go = |panel: &TenFootPlayerInputSnapshot, way| {
+            panel.handle_action(SpatialAction::Move(way));
+            overlay_runtime().menu_focus.clone().unwrap()
+        };
+        // It opens on the chosen quality, as it does without sources.
+        panel.selected = Some(p720.clone());
+        for (at, (way, place)) in [
+            (Left, auto),
+            (Left, auto),
+            (Up, bob),
+            (Left, bob),
+            (Right, bob),
+            (Up, olive),
+            (Up, own),
+            (Up, own),
+            (Down, olive),
+            (Down, bob),
+            (Down, p720),
+            (Down, p720),
+            (Right, original),
+            (Right, original),
+            (Up, bob),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(go(&panel, way), *place, "press {at}, {way:?}");
+        }
+        assert!(matches!(
+            panel.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::SourceSelected(file))
+                if file == "bob"
+        ));
+        let opener = Some(SpatialFocusId::from(QUALITY_ID));
+        assert_eq!(overlay_runtime().focused, opener);
+
+        // Without qualities it opens on what plays.
+        panel.choices = sources.to_vec();
+        panel.selected = Some(olive.clone());
+        for (way, place) in
+            [(Down, bob), (Down, bob), (Right, bob), (Up, olive)]
+        {
+            assert_eq!(go(&panel, way), *place, "{way:?}");
+        }
+        assert!(matches!(
+            panel.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::ToggleQualityScale)
+        ));
+    }
+
+    #[test]
+    fn ok_takes_an_offer_where_no_film_plays() {
+        let mut nothing = completion_snapshot(None, Vec::new());
+        nothing.has_internal_video = false;
+        let ok = SpatialAction::Activate;
+        assert!(matches!(nothing.handle_action(ok), DomainMessage::NoOp));
+        nothing.offer = true;
+        assert!(matches!(
+            nothing.handle_action(ok),
+            DomainMessage::Player(PlayerMessage::PlayOffer)
+        ));
+        assert!(matches!(
+            nothing.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::NavigateBack)
+        ));
+    }
+
+    /// What plays and what has the focus are in sight, however many share a
+    /// title and however large the words are.
+    #[tokio::test]
+    async fn a_television_lists_as_many_sources_as_fit() {
+        use crate::{
+            domains::player::{
+                story,
+                view::tests::{ALL, answer, opened, read, renderer},
+            },
+            infra::design_tokens::{ScalingContext, SizeProvider},
+            state::InterfaceMode,
+        };
+        let some = answer(1, &ALL);
+        let mut many = some.clone();
+        let list = many["data"]["sources"].as_array_mut().unwrap();
+        for number in 4..=12 {
+            let mut one = list[0].clone();
+            let file = uuid::Uuid::from_u128(number);
+            one["file"] = file.to_string().into();
+            one["name"] = format!("Friend {number}").into();
+            list.push(one);
+        }
+        let [some, many] = [opened(&some).await, opened(&many).await];
+        let (mut state, ..) = story::tests::fixture().await;
+        state.interface_mode = InterfaceMode::TenFoot;
+        let size = iced::Size::new(1920.0, 1080.0);
+        state.window_size = size;
+
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
+        let mut paper = renderer();
+        let mut draws = |state: &State, name: &str| {
+            let layers =
+                iced::widget::stack![overlay(state), quality_menu(state)];
+            read(&mut paper, layers.into(), size, name)
+        };
+        for (source, all, scale, heading, last_heading) in [
+            (&some, 3, 1.0, "Source", "Source"),
+            (&many, 12, 1.0, "Source · 1–9 of 12", "Source · 4–12 of 12"),
+            (&some, 3, 1.5, "Source", "Source"),
+            (&many, 12, 1.5, "Source · 1–3 of 12", "Source · 10–12 of 12"),
+            (&some, 3, 2.0, "Source · 2 of 3", "Source · 3 of 3"),
+        ] {
+            *overlay_runtime() = OverlayRuntime::default();
+            state.domains.ui.state.size_provider =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            let player = &mut state.domains.player.state;
+            player.set_playback_source(source.clone());
+            player.show_quality_scale = true;
+            let name = format!("television-{all}-at-{}", scale * 100.0);
+            let words = draws(&state, &name);
+            let top = words.at(heading);
+            let plays = words.at("Aunt Olive");
+            let below = words.at("Auto");
+            assert!(top.y > 0.0 && plays.y > top.y && below.y > plays.y);
+            assert!(below.y + below.height < size.height, "{name}");
+
+            // One press leads to the last of them.
+            let mut panel = TenFootPlayerInputSnapshot::from_state(&state);
+            panel.has_internal_video = true;
+            panel.handle_action(SpatialAction::Move(SpatialDirection::Up));
+            let words = draws(&state, &format!("{name}-last"));
+            assert!(words.at(last_heading).y > 0.0, "{name}");
+            let last = if all == 3 { "Uncle Bob" } else { "Friend 12" };
+            assert!(words.at(last).y < words.at("Auto").y, "{name}");
+        }
     }
 
     #[test]

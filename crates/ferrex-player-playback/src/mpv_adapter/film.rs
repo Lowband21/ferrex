@@ -37,6 +37,8 @@ const UNCHANGED: &str = "The server could not change the subtitles.";
 const ABSENT: &str = "The server cannot show these subtitles right now.";
 /// For the viewer who chose another quality.
 const NO_OTHER: &str = "The server could not change the quality.";
+/// For the viewer who picked another source.
+const NO_SOURCE: &str = "The server could not change the source.";
 
 /// What the viewer chose by hand. The inner absence is to see no subtitles.
 type Chosen = Option<Option<TrackId>>;
@@ -292,8 +294,11 @@ impl Playing {
             })
         });
         let before = before.filter(|one| one.film.goes_on_as(film));
+        let again = before.is_some();
+        // Nobody waits for the subtitles of another file.
+        let before = before.filter(|one| one.film.has_file_of(film));
         Some(Self {
-            again: before.is_some(),
+            again,
             stage: Stage::Replacing,
             position,
             sought: false,
@@ -698,6 +703,25 @@ impl MpvPlaybackAdapter {
                 }
                 return None;
             }
+            PlaybackCommand::PickSource(file) => {
+                let awaited = playing.doubt.as_ref().map(|one| &one.doubt);
+                // The last pick counts, even if it goes back to what plays.
+                let other = match awaited {
+                    Some(Doubt::Source(awaited)) => awaited != file,
+                    _ => !playing.film.plays(file),
+                };
+                // An interrupted film comes from it as soon as it goes on.
+                if other && playing.film.pick(file) && !playing.interrupted {
+                    self.doubt_film(Doubt::Source(file.clone()), None);
+                }
+                return None;
+            }
+            PlaybackCommand::WatchTogether => {
+                if !playing.interrupted {
+                    self.doubt_film(Doubt::Together, None);
+                }
+                return None;
+            }
             PlaybackCommand::SeekAbsolute(position) => *position,
             PlaybackCommand::SeekRelative(delta) => {
                 let seconds =
@@ -1019,7 +1043,9 @@ impl MpvPlaybackAdapter {
 
     /// Has the server know, by its own names, what the viewer chose by hand.
     fn note_film_tracks(&mut self) {
-        let Some(playing) = &self.playing else {
+        // The names in another file, which is about to play, are others.
+        let playing = self.playing.as_ref();
+        let Some(playing) = playing.filter(|one| one.film.is_current()) else {
             return;
         };
         let tracks = &self.snapshot.tracks;
@@ -1232,12 +1258,21 @@ impl MpvPlaybackAdapter {
                     return;
                 };
                 playing.film.went_on();
-                let subtitles = match doubt.doubt {
-                    Doubt::Subtitles => true,
-                    // It was about those as well, unless mpv loads them.
-                    Doubt::Quality => {
-                        playing.before.is_some() && playing.wanted.is_none()
+                // It was about those as well, unless mpv loads them.
+                let awaited =
+                    playing.before.is_some() && playing.wanted.is_none();
+                let (subtitles, unchanged) = match doubt.doubt {
+                    // Without an answer it is asked for once more.
+                    Doubt::Together if verdict == Verdict::GiveUp(None) => {
+                        return;
                     }
+                    Doubt::Subtitles => (true, UNCHANGED),
+                    Doubt::Quality | Doubt::Together if awaited => {
+                        (true, UNCHANGED)
+                    }
+                    Doubt::Quality => (false, NO_OTHER),
+                    Doubt::Source(_) => (awaited, NO_SOURCE),
+                    Doubt::Together => (false, NO_SOURCE),
                     _ => return,
                 };
                 let said = match verdict {
@@ -1246,11 +1281,10 @@ impl MpvPlaybackAdapter {
                     _ if !subtitles => return,
                     _ => None,
                 };
+                let said = said.unwrap_or_else(|| unchanged.into());
                 if subtitles {
-                    let said = said.unwrap_or_else(|| UNCHANGED.into());
                     self.film_subtitles_refused(said);
                 } else {
-                    let said = said.unwrap_or_else(|| NO_OTHER.into());
                     self.publish(PlaybackEvent::Notice(said));
                 }
                 return;
@@ -1271,7 +1305,7 @@ impl MpvPlaybackAdapter {
         let Some((source, position)) = self.next_film() else {
             return;
         };
-        log::info!("Playback goes on at {position:?} from the server's answer");
+        log::info!("Playback at {position:?} goes on from the server's answer");
         // It begins where they were to lead, and mpv never finishes them.
         self.absolute_seeks.clear();
         self.companion_seek_requests.clear();
@@ -1286,7 +1320,7 @@ impl MpvPlaybackAdapter {
         }
     }
 
-    /// That form, with all that the viewer wants of it, and where it begins.
+    /// That form, with all that the viewer wants of it, and where they are.
     fn next_film(&mut self) -> Option<(PlaybackSource, Duration)> {
         let source = self.playing.as_mut()?.next.take()?;
         self.note_film_tracks();
@@ -1297,7 +1331,14 @@ impl MpvPlaybackAdapter {
             self.automatic_release_pause.unwrap_or(self.mapper.paused)
         };
         let intent = self.automatic_tracks.intent();
-        let intent = intent.or(playing.source.track_intent().cloned());
+        let mut intent = intent.or(playing.source.track_intent().cloned());
+        let film = source.film();
+        if !film.is_some_and(|film| film.has_file_of(&playing.film))
+            && let Some(intent) = &mut intent
+        {
+            // Another file has other tracks. Only their languages count there.
+            intent.local_target = None;
+        }
         let mut source =
             source.with_start_paused(paused).with_track_intent(intent);
         if let Some(title) = playing.source.title() {

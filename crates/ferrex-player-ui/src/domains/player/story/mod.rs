@@ -225,6 +225,8 @@ fn eligible(state: &State) -> Option<Uuid> {
         || p.pending_identified_playback.is_some()
         || p.pending_channel_ticket.is_some()
         || !matches!(p.playback_context, PlaybackContext::Ordinary)
+        // Its scenes are places in the title's own file.
+        || !p.plays_own_file()
         || !matches!(
             p.current_media_id,
             Some(MediaID::Movie(_) | MediaID::Episode(_))
@@ -1482,6 +1484,7 @@ pub(crate) fn intercept(
             | M::EditionSelected(_)
             | M::ChapterSelected(_)
             | M::QualitySelected(_)
+            | M::SourceSelected(_)
             | M::SetPlaybackSpeed(_)
             | M::Pause
             | M::Play

@@ -1,14 +1,28 @@
 //! The ten-foot details page operated by a remote through the real loop:
 //! input, the shared controller, layout, measuring and scrolling.
 use super::*;
-use crate::domains::ui::{
-    playback_ui::trailers::tests::known,
-    shell_ui::{navigation, tenfoot::HeaderTarget},
-    types::ViewState,
-    views::tenfoot::detail::{focus_id, option_id, tests::series_detail_state},
+use crate::{
+    domains::{
+        player::view::tests::{FILES, answer, bring_fonts, reply},
+        ui::{
+            playback_ui::{
+                self, PlaybackMessage, Starter,
+                trailers::tests::{known, serve},
+            },
+            shell_ui::{navigation, tenfoot::HeaderTarget},
+            types::ViewState,
+            views::tenfoot::detail::{
+                focus_id, option_id,
+                tests::{series_detail_state, story_movie_details},
+            },
+        },
+    },
+    state::InterfaceMode,
 };
-use ferrex_core::player_prelude::UserWatchState;
+use ferrex_core::player_prelude::{MediaID, MovieID, UserWatchState};
+use ferrex_player_api::{services::api::FilmReply, testing::TestApiService};
 use ferrex_presentation::{couch_detail::CouchRow, detail_page::SectionKind};
+use std::sync::Arc;
 
 const SEASONS: CouchRow = CouchRow::Section {
     kind: SectionKind::Seasons,
@@ -242,6 +256,133 @@ async fn back_from_a_trailer_is_on_its_button_again() {
 
     host_a_party(&mut frame.state);
     assert!(!offered(&mut frame));
+}
+
+const MISSING: &str = "The file on this server is not there. Aunt Olive has it \
+                       in 4K HDR.";
+
+/// Nothing plays the film. This file would, if the viewer agreed.
+fn refusal(sentence: &str, offer: Option<&str>) -> FilmReply {
+    let mut body = answer(FILES.len(), &[]);
+    body["status"] = "error".into();
+    body["error"] = sentence.into();
+    body["data"]["offer"] = offer.into();
+    reply(422, &body)
+}
+
+/// The page of a film that was left after ten minutes, on a television.
+async fn film(
+    refusals: impl IntoIterator<Item = FilmReply>,
+) -> (Frame, Arc<TestApiService>, MovieID) {
+    let (mut state, film) = story_movie_details().await;
+    let api = serve(&mut state, &[]);
+    api.set_playback_ticket("ticket");
+    api.answer_film_requests(refusals);
+    let mut watch = UserWatchState::new();
+    watch.update_progress(film.0, 600.0, 7_020.0);
+    state.domains.media.state.user_watch_state = Some(watch);
+    state.interface_mode = InterfaceMode::TenFoot;
+    let mut frame = Frame::new(state).await;
+    frame.size = Size::new(1920.0, 1080.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+    frame.layout_tick().await;
+    (frame, api, film)
+}
+
+/// What the server was asked about films, in that order.
+fn film_requests(api: &TestApiService) -> Vec<serde_json::Value> {
+    let requests = api.film_requests().into_iter();
+    let bodies = requests.filter_map(|request| request.body);
+    bodies
+        .map(|body| serde_json::from_slice(&body).unwrap())
+        .collect()
+}
+
+impl Frame {
+    /// Whether the viewer reads exactly this somewhere.
+    fn says(&mut self, words: &str) -> bool {
+        self.text_bounds().0.iter().any(|(shown, _)| shown == words)
+    }
+
+    /// Leaves a picture where the environment names a folder for them.
+    fn picture(&mut self, name: &str) {
+        if let Some(folder) = std::env::var_os("FERREX_STORY_SHOTS") {
+            let file = format!("{name}.png");
+            let path = std::path::Path::new(&folder).join(file);
+            self.capture_native_root(&path);
+        }
+    }
+}
+
+/// Nothing plays the film, but others have it. Whoever agrees goes on where
+/// they were, with OK on the remote control or a click.
+#[tokio::test]
+async fn a_film_that_does_not_play_can_come_from_somebody_else() {
+    use SpatialDirection as D;
+    bring_fonts();
+    let away = "Nothing comes from Aunt Olive right now. Uncle Bob has it in \
+                720p.";
+    let nothing = "Nothing comes from Uncle Bob right now.";
+    let (mut frame, api, _) = film([
+        refusal(MISSING, Some(FILES[1])),
+        refusal(away, Some(FILES[2])),
+        refusal(nothing, None),
+    ])
+    .await;
+    assert_eq!(frame.go(D::Up).await, (CouchRow::Bar, 0));
+    frame.controller(SpatialAction::Activate).await;
+    assert!(frame.says(MISSING) && frame.says("Play from Aunt Olive"));
+    frame.picture("television-offer");
+    frame.controller(SpatialAction::Activate).await;
+
+    // The same on the desktop.
+    frame.state.interface_mode = InterfaceMode::Desktop;
+    frame.layout_tick().await;
+    assert!(frame.says(away) && frame.says("Back"));
+    assert!(!frame.says("Play from Aunt Olive"));
+    frame.picture("desktop-offer");
+    frame.click_text("Play from Uncle Bob").await;
+    // Somebody who has the film is no offer yet.
+    assert!(frame.says(nothing) && frame.says("Back"));
+    frame.picture("desktop-no-offer");
+    assert!(!frame.says("Play from Uncle Bob"));
+    let asked = film_requests(&api);
+    let picks: Vec<_> = asked.iter().map(|one| one.get("pick")).collect();
+    let [olive, bob] = [FILES[1], FILES[2]].map(serde_json::Value::from);
+    assert_eq!(picks, [None, Some(&olive), Some(&bob)]);
+    assert!(
+        asked.iter().all(|one| one["position"] == 600.0),
+        "{asked:?}"
+    );
+
+    frame.state.interface_mode = InterfaceMode::TenFoot;
+    frame.layout_tick().await;
+    frame.controller(SpatialAction::Back).await;
+    let view = &frame.state.domains.ui.state.view;
+    assert!(matches!(view, ViewState::MovieDetail { .. }), "{view:?}");
+}
+
+/// Everybody in a watch party sees the same cut. The server knows that from
+/// the first request on, and nobody is asked whether they want another one.
+#[tokio::test]
+async fn a_party_gets_no_offer() {
+    let (mut frame, api, film) = film([refusal(MISSING, Some(FILES[1]))]).await;
+    host_a_party(&mut frame.state);
+    let start = PlaybackMessage::PlayMediaWithOptions {
+        id: MediaID::Movie(film),
+        position: 12.0,
+        start_paused: true,
+    };
+    let start =
+        playback_ui::update::start(&mut frame.state, start, Starter::Party);
+    frame.drain(start.task).await;
+    let asked = film_requests(&api);
+    assert_eq!(asked[0]["together"], true);
+    assert_eq!(asked[0]["position"], 12.0);
+    assert!(frame.says(MISSING));
+    assert!(!frame.says("Play from Aunt Olive"));
 }
 
 #[tokio::test]

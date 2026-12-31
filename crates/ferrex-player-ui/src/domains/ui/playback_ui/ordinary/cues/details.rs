@@ -324,12 +324,14 @@ pub(super) fn update(state: &mut State, msg: Event) -> Task<DomainMessage> {
             let server = service.base_url().to_owned();
             return Task::perform(
                 async move {
+                    // The scene is a place in this very cut of the title.
                     let source = resolve_playback_stream_source(
                         service,
                         server,
                         file,
                         Duration::from_millis(scene.target_ms),
                         None,
+                        true,
                     )
                     .await
                     .ok()?;

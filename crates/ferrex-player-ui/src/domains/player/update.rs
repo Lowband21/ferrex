@@ -416,6 +416,8 @@ pub fn update_player(
 
     let api_service: Arc<dyn ApiService> = Arc::clone(&state.api_service);
     let server_url = state.api_service.base_url().to_owned();
+    let in_party = crate::remote::party::watching(state);
+    state.domains.player.state.in_party = in_party;
 
     let previous_generation = state
         .domains

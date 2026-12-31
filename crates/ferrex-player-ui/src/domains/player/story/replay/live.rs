@@ -399,6 +399,7 @@ async fn story_live_player() {
         current,
         position,
         None,
+        false,
     )
     .await
     .expect("obtain a ticket for the ordinary episode")
@@ -964,6 +965,7 @@ async fn story_live_party() {
         media.file,
         position,
         None,
+        true,
     )
     .await
     .expect("ordinary party stream")

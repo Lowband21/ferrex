@@ -1197,3 +1197,17 @@ async fn story_direct_replay_first_visit_explains_missing_track_and_never_enroll
     );
     assert!(!state.domains.player.state.story.enabled);
 }
+
+/// Its scenes are places in the title's own file.
+#[tokio::test]
+async fn story_is_gone_while_another_file_plays() {
+    use crate::domains::player::view::tests::{ALL, answer, opened};
+    let (mut state, ..) = fixture().await;
+    assert!(state.story.visit.is_some());
+    for (plays, there) in [(1, false), (0, true)] {
+        let source = opened(&answer(plays, &ALL)).await;
+        state.domains.player.state.set_playback_source(source);
+        drop(synchronize(&mut state));
+        assert_eq!(state.story.visit.is_some(), there);
+    }
+}

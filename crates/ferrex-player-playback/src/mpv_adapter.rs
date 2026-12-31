@@ -1079,7 +1079,9 @@ impl MpvPlaybackAdapter {
                 Ok(())
             }
             // Nothing but a film comes in several.
-            PlaybackCommand::ChooseQuality(_) => Ok(()),
+            PlaybackCommand::ChooseQuality(_)
+            | PlaybackCommand::PickSource(_)
+            | PlaybackCommand::WatchTogether => Ok(()),
             PlaybackCommand::AddExternalSubtitle { source, select } => {
                 if !self.snapshot.capabilities.external_subtitle_loading {
                     return Err(unsupported_mpv_extension(
@@ -1589,6 +1591,7 @@ impl MpvPlaybackAdapter {
         start: Duration,
         preferences: &crate::companion_receiver::selected_start::NativeStartPreferences,
     ) -> Result<MpvRequestId, PlaybackError> {
+        let start = source.starts_at().unwrap_or(start);
         self.automatic_tracks = crate::automatic_tracks::AutomaticTracks::new(
             source.playback_defaults().cloned(),
         )

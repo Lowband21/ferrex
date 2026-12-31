@@ -12,7 +12,7 @@ use crate::{
 use ferrex_client_core::playback::{
     FilmAdvice, FilmAnswer, FilmAudioSupport, FilmChroma, FilmDetail,
     FilmDevice, FilmHdr, FilmLanguages, FilmLoading, FilmPlayback, FilmPlayer,
-    FilmQuality, FilmRecovery, FilmScale, FilmScreen, FilmStart,
+    FilmQuality, FilmRecovery, FilmScale, FilmScreen, FilmSource, FilmStart,
     FilmStreamSupport, FilmSubtitleChoice, FilmSubtitleFormat,
     FilmSubtitleSource, FilmTrouble, FilmVideoSupport,
 };
@@ -22,7 +22,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -77,6 +77,10 @@ struct Film {
     ended_at: Mutex<Option<Duration>>,
     /// The number in the file of the soundtrack that plays.
     heard: Mutex<Option<u32>>,
+    /// What came with the refusal that ended it.
+    offer: Mutex<Option<Offer>>,
+    /// Others watch along, or can.
+    together: AtomicBool,
     /// The most bits that have come in a second.
     fastest: AtomicU64,
 }
@@ -85,8 +89,25 @@ struct Film {
 #[derive(Clone)]
 pub(crate) struct OpenFilm {
     film: Arc<Film>,
+    /// The file that plays, which can be another one than was asked for.
+    file: String,
     start: FilmStart,
     asked: Wanted,
+}
+
+/// Why a film does not open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// A sentence for the viewer.
+    pub message: String,
+    pub offer: Option<Offer>,
+}
+
+/// Another source that would play the title if the viewer agreed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub(crate) file: String,
+    pub(crate) name: String,
 }
 
 /// What the viewer had chosen when the server was asked.
@@ -115,6 +136,10 @@ pub(crate) enum Doubt {
     Subtitles,
     /// The viewer chose how much of the film to get.
     Quality,
+    /// The viewer picked this file to play the title from.
+    Source(String),
+    /// Others watch along from now on, and they see another cut.
+    Together,
     /// The connection is too slow for it.
     Connection,
     /// What the connection carries now is unknown. So many bytes of the
@@ -158,15 +183,19 @@ enum Asked {
     Refused,
 }
 
-/// Opens a film at `position`. Asking for the way to play it takes no longer
-/// than getting access to it, except for a film new to the server.
+/// Opens a film at `position`, from the source that the viewer has just picked,
+/// if any. Where others watch `together` with them it is the title's own cut.
+/// Asking for the way to play it takes no longer than getting access to it,
+/// except for a film new to the server.
 pub(crate) async fn open(
     api: Arc<dyn ApiService>,
     server_url: &str,
     file: Uuid,
     position: Duration,
     languages: FilmLanguages,
-) -> Result<PlaybackSource, String> {
+    pick: Option<&str>,
+    together: bool,
+) -> Result<PlaybackSource, Refusal> {
     let media = file.to_string();
     let server = server_url.trim_end_matches('/');
     let address = Url::parse(&format!("{server}/api/v1/stream/{media}"));
@@ -174,10 +203,15 @@ pub(crate) async fn open(
         (address, follow(server, &media))
     else {
         warn!("Could not construct a valid protected playback URL");
-        return Err("Could not prepare playback. Check the configured \
-                    server URL."
-            .into());
+        return Err(Refusal::from(
+            "Could not prepare playback. Check the configured server URL.",
+        ));
     };
+    lock(&playback).watch_together(together);
+    if let Some(file) = pick {
+        // Only what names no file is an error, and this came from the server.
+        let _ = lock(&playback).pick(file);
+    }
     let film = Arc::new(Film {
         api,
         runtime: Handle::current(),
@@ -187,21 +221,27 @@ pub(crate) async fn open(
         playback,
         ended_at: Mutex::new(None),
         heard: Mutex::new(None),
+        offer: Mutex::new(None),
+        together: AtomicBool::new(together),
         fastest: AtomicU64::new(0),
     });
     let reply = async { Ok(film.ask(position, &languages).await) };
     let (ticket, reply) = tokio::try_join!(film.ticket(), reply)?;
     let open = match film.read(reply, true) {
         Asked::Play { open, .. } => open,
-        Asked::Unplayable(message) => return Err(message),
+        Asked::Unplayable(message) => {
+            let offer = Offer::of(&lock(&film.playback));
+            return Err(Refusal { message, offer });
+        }
         // The original is there without the server's advice.
         Asked::Nothing | Asked::Refused => OpenFilm {
+            file: film.media.clone(),
             film,
             start: FilmStart::default(),
             asked: Wanted::default(),
         },
     };
-    open.source(ticket)
+    Ok(open.source(ticket)?)
 }
 
 /// A film that is opened after the last one from the same server.
@@ -236,6 +276,32 @@ pub(crate) fn languages(
     languages
 }
 
+impl<T: Into<String>> From<T> for Refusal {
+    fn from(message: T) -> Self {
+        Self {
+            message: message.into(),
+            offer: None,
+        }
+    }
+}
+
+impl Offer {
+    fn of(playback: &FilmPlayback) -> Option<Self> {
+        let file = playback.offered()?;
+        let mut sources = playback.sources().iter();
+        let name = sources.find(|one| one.file == file)?.name.clone();
+        Some(Self { file, name })
+    }
+
+    /// What it does, for a button.
+    pub fn label(&self) -> String {
+        match self.name.as_str() {
+            "This server" => "Play from this server".into(),
+            name => format!("Play from {name}"),
+        }
+    }
+}
+
 impl OpenFilm {
     pub(crate) fn start(&self) -> &FilmStart {
         &self.start
@@ -249,6 +315,51 @@ impl OpenFilm {
     /// Whether `other` is this film again, in whatever form.
     pub(crate) fn goes_on_as(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.film, &other.film)
+    }
+
+    /// Whether that comes from the same file. Another one counts its tracks
+    /// anew.
+    pub(crate) fn has_file_of(&self, other: &Self) -> bool {
+        self.goes_on_as(other) && self.file == other.file
+    }
+
+    /// Whether the server last spoke of the same file.
+    pub(crate) fn is_current(&self) -> bool {
+        self.file == lock(&self.film.playback).file()
+    }
+
+    /// Whether what is known about the times in the file that was asked for
+    /// holds for what plays.
+    pub(crate) fn plays_own_file(&self) -> bool {
+        lock(&self.film.playback).plays_own_file()
+    }
+
+    /// Everything that can play the title, unless that is one file.
+    pub(crate) fn sources(&self) -> Vec<FilmSource> {
+        lock(&self.film.playback).sources().to_vec()
+    }
+
+    /// Whether this is the file that plays.
+    pub(crate) fn plays(&self, file: &str) -> bool {
+        self.file == file
+    }
+
+    /// Takes note of the source that the viewer picked. True if that is a
+    /// [`Doubt::Source`].
+    pub(crate) fn pick(&self, file: &str) -> bool {
+        lock(&self.film.playback).pick(file).is_ok()
+    }
+
+    /// Takes note of whether others watch along. True if that is a
+    /// [`Doubt::Together`].
+    pub(crate) fn watch_together(&self, together: bool) -> bool {
+        let before = self.film.together.swap(together, Ordering::Relaxed);
+        before != together && lock(&self.film.playback).watch_together(together)
+    }
+
+    /// What would play in its place, once it does not play any more.
+    pub(crate) fn offer(&self) -> Option<Offer> {
+        lock(&self.film.offer).clone()
     }
 
     /// The full address of a part of the film.
@@ -371,12 +482,12 @@ impl OpenFilm {
         wake: mpsc::SyncSender<()>,
     ) -> Settling {
         let (answer, verdict) = oneshot::channel();
-        let film = Arc::clone(&self.film);
-        let stream = self.start.stream.is_some();
+        let open = self.clone();
         let task = self.film.runtime.spawn(async move {
             info!("Playback at {position:?} is in doubt: {doubt:?}");
+            let film = &open.film;
             let verdict =
-                film.settle(&source, stream, doubt, position, &languages);
+                film.settle(&source, &open, doubt, position, &languages);
             let _ = answer.send(verdict.await);
             let _ = wake.try_send(());
         });
@@ -438,7 +549,7 @@ pub(crate) fn authorized(
 
 impl PartialEq for OpenFilm {
     fn eq(&self, other: &Self) -> bool {
-        self.goes_on_as(other) && self.start == other.start
+        self.has_file_of(other) && self.start == other.start
     }
 }
 
@@ -549,6 +660,7 @@ impl Film {
             FilmAnswer::Play { start, same } => Asked::Play {
                 open: OpenFilm {
                     film: Arc::clone(self),
+                    file: playback.file(),
                     start,
                     asked,
                 },
@@ -562,14 +674,19 @@ impl Film {
         }
     }
 
+    /// `playing` is the form of it that mpv has.
     async fn settle(
         self: &Arc<Self>,
         source: &PlaybackSource,
-        stream: bool,
+        playing: &OpenFilm,
         doubt: Doubt,
         position: Duration,
         languages: &FilmLanguages,
     ) -> Verdict {
+        let picked = match &doubt {
+            Doubt::Source(file) => Some(file.clone()),
+            _ => None,
+        };
         // Playback goes on meanwhile, and stays as it is if this fails.
         let mut optional = false;
         let mut trouble = match doubt {
@@ -584,7 +701,11 @@ impl Film {
                 optional = true;
                 None
             }
-            Doubt::Subtitles | Doubt::Quality | Doubt::Connection => {
+            Doubt::Subtitles
+            | Doubt::Quality
+            | Doubt::Source(_)
+            | Doubt::Together
+            | Doubt::Connection => {
                 optional = true;
                 None
             }
@@ -614,6 +735,7 @@ impl Film {
         };
         // For the viewer, once nothing helps.
         let mut said = trouble.as_ref().and_then(complaint);
+        let ends = trouble.is_some();
         loop {
             if let Some(trouble) = trouble {
                 let recovery = lock(&self.playback).stopped(
@@ -630,18 +752,37 @@ impl Film {
                 tokio::join!(self.ticket(), self.ask(position, languages));
             let answer = self.read(reply, ticket.is_ok());
             match (ticket, answer) {
-                (_, Asked::Unplayable(message))
-                | (Err(message), Asked::Refused) => {
+                (_, Asked::Unplayable(message)) => {
+                    if ends {
+                        let offer = Offer::of(&lock(&self.playback));
+                        *lock(&self.offer) = offer;
+                    }
+                    return Verdict::GiveUp(Some(message));
+                }
+                (Err(message), Asked::Refused) => {
                     return Verdict::GiveUp(Some(message));
                 }
                 (_, Asked::Refused) => return Verdict::GiveUp(said),
                 (Ok(_), Asked::Play { open, same })
                     if optional
-                        && (same || !stream && open.start.stream.is_none()) =>
+                        && open.file == playing.file
+                        && (same
+                            || playing.start.stream.is_none()
+                                && open.start.stream.is_none()) =>
                 {
-                    return Verdict::Stands;
+                    // Nothing comes from the source that the viewer picked.
+                    let missed = picked.is_some_and(|file| file != open.file);
+                    return if missed {
+                        Verdict::GiveUp(None)
+                    } else {
+                        Verdict::Stands
+                    };
                 }
-                (Ok(ticket), Asked::Play { open, .. }) => {
+                (Ok(ticket), Asked::Play { mut open, .. }) => {
+                    if open.file != playing.file {
+                        // They were chosen among those of the other file.
+                        open.asked.subtitles = None;
+                    }
                     return match open.source(ticket) {
                         Ok(source) => Verdict::Play(Box::new(source)),
                         Err(message) => Verdict::GiveUp(Some(message)),

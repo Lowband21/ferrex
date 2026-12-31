@@ -4,7 +4,10 @@ use ferrex_client_core::feature::FeatureMethod;
 use ferrex_player_api::testing::TestApiService;
 use serde_json::{Value, json};
 
-const FILM: &str = "00000000-0000-0000-0000-000000000051";
+pub(crate) const FILM: &str = "00000000-0000-0000-0000-000000000051";
+/// The files of two others who share the same title.
+pub(crate) const OLIVE: &str = "00000000-0000-0000-0000-0000000000a2";
+pub(crate) const BOB: &str = "00000000-0000-0000-0000-0000000000a3";
 const HERE: Duration = Duration::from_secs(600);
 
 /// Held by every test that depends on the size this computer can play. One
@@ -86,6 +89,37 @@ pub(crate) fn refuses(sentence: &str) -> FilmReply {
     replies(422, &json!({"status": "error", "error": sentence}))
 }
 
+/// An answer that also names all sources of the title. This file plays, if any.
+pub(crate) fn among(plays: Option<&str>, mut reply: FilmReply) -> FilmReply {
+    let source = |file, name: &str, cut: &str, about: &str| {
+        json!({
+            "file": file, "name": name, "cut": cut, "about": about,
+            "plays": plays == Some(file),
+        })
+    };
+    let mut body = serde_json::from_slice::<Value>(&reply.body).unwrap();
+    body["data"]["sources"] = json!([
+        source(FILM, "This server", "1 h 57 min", "1080p · HEVC"),
+        source(OLIVE, "Aunt Olive", "1 h 57 min", "4K HDR · HEVC · 62 Mb/s"),
+        source(BOB, "Uncle Bob", "Director's cut, 2 h 11 min", ""),
+    ]);
+    reply.body = body.to_string().into_bytes();
+    reply
+}
+
+/// The same with one more field.
+pub(crate) fn with(mut reply: FilmReply, name: &str, it: Value) -> FilmReply {
+    let mut body = serde_json::from_slice::<Value>(&reply.body).unwrap();
+    body["data"][name] = it;
+    reply.body = body.to_string().into_bytes();
+    reply
+}
+
+/// Nothing plays unless the viewer agrees to this file.
+pub(crate) fn offers(file: &str, sentence: &str) -> FilmReply {
+    with(among(None, refuses(sentence)), "offer", json!(file))
+}
+
 pub(crate) fn replies(status: u16, body: &Value) -> FilmReply {
     FilmReply {
         status,
@@ -107,7 +141,7 @@ pub(crate) fn says(status: u16, media_error: Option<&str>) -> FilmReply {
 pub(crate) async fn opened(
     api: &TestApiService,
     answer: FilmReply,
-) -> Result<PlaybackSource, String> {
+) -> Result<PlaybackSource, Refusal> {
     static SERVERS: AtomicUsize = AtomicUsize::new(0);
     let server = SERVERS.fetch_add(1, Ordering::Relaxed);
     let server = format!("https://ferrex.example/{server}/..");
@@ -118,12 +152,13 @@ pub(crate) async fn opened_from(
     server: &str,
     api: &TestApiService,
     answer: FilmReply,
-) -> Result<PlaybackSource, String> {
+) -> Result<PlaybackSource, Refusal> {
     api.set_playback_ticket("ticket");
     api.answer_film_requests([answer]);
     let film = Uuid::parse_str(FILM).unwrap();
     let languages = FilmLanguages::default();
-    open(Arc::new(api.clone()), server, film, HERE, languages).await
+    let api = Arc::new(api.clone());
+    open(api, server, film, HERE, languages, None, false).await
 }
 
 fn api() -> TestApiService {
@@ -145,7 +180,7 @@ fn asked(api: &TestApiService) -> Value {
     serde_json::from_slice(&request.body.unwrap()).unwrap()
 }
 
-async fn settled(source: &PlaybackSource, doubt: Doubt) -> Verdict {
+pub(crate) async fn settled(source: &PlaybackSource, doubt: Doubt) -> Verdict {
     settled_at(source, doubt, HERE).await
 }
 
@@ -213,7 +248,7 @@ async fn a_film_opens_in_the_form_the_server_names() {
 
     let sentence = "This device cannot play this video";
     let error = opened(&api, refuses(sentence)).await.unwrap_err();
-    assert_eq!(error, sentence);
+    assert_eq!(error, Refusal::from(sentence));
     // A server that does not know the question still has the original.
     let source = opened(&api, says(404, None)).await.unwrap();
     assert_eq!(source.uri().as_str(), address(""));
@@ -384,6 +419,124 @@ async fn what_mpv_is_not_admitted_to_does_not_play() {
     let playback = lock(&film.film.playback).clone();
     assert_eq!(playback.plays().unwrap().stream, None);
     assert_eq!(playback.quality(), FilmQuality::Auto);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_title_goes_on_from_the_source_that_the_viewer_picks() {
+    let api = api();
+    let first = among(Some(FILM), plays(None, json!([])));
+    let source = opened(&api, first).await.unwrap();
+    let film = source.film().unwrap();
+    let marks = |film: &OpenFilm| {
+        let sources = film.sources().into_iter();
+        sources.map(|one| one.plays).collect::<Vec<_>>()
+    };
+    assert_eq!(marks(film), [true, false, false]);
+    assert!(film.plays(FILM) && film.plays_own_file());
+
+    // mpv gets it anew, though the original has the same address.
+    assert!(film.pick(OLIVE));
+    api.answer_film_requests([among(Some(OLIVE), plays(None, json!([])))]);
+    let olive = next(settled(&source, Doubt::Source(OLIVE.into())).await);
+    let sent = asked(&api);
+    assert_eq!(sent["pick"], OLIVE);
+    assert_eq!(sent["position"], 600.0);
+    assert_eq!(sent["still_playing"], true);
+    assert_eq!(olive.uri(), source.uri());
+    assert_eq!(olive.starts_at(), None, "the same place in the same cut");
+    let film = olive.film().unwrap();
+    assert_eq!(marks(film), [false, true, false]);
+    assert!(film.goes_on_as(source.film().unwrap()));
+    assert!(!film.has_file_of(source.film().unwrap()));
+    assert!(!film.plays_own_file());
+
+    // The other cut has places of its own.
+    assert!(film.pick(BOB));
+    let bob = among(Some(BOB), plays(Some("a"), json!([])));
+    api.answer_film_requests([with(bob, "starts_at", json!(12.5))]);
+    let bob = next(settled(&olive, Doubt::Source(BOB.into())).await);
+    assert_eq!(bob.starts_at(), Some(Duration::from_millis(12_500)));
+    assert_eq!(bob.uri().as_str(), stream("a"));
+
+    // One that stops takes another along, without anybody picking it.
+    api.show_film([Some(says(503, Some("internal")))]);
+    api.answer_film_requests([among(Some(FILM), plays(None, json!([])))]);
+    let back = next(settled(&bob, Doubt::Failed).await);
+    assert_eq!(asked(&api).get("pick"), None);
+    assert!(back.film().unwrap().plays_own_file());
+
+    // A single file is nothing to choose from.
+    let alone = opened(&api, plays(None, json!([]))).await.unwrap();
+    assert!(alone.film().unwrap().sources().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_that_comes_to_nothing_leaves_the_film_as_it_is() {
+    let api = api();
+    let first = among(Some(FILM), plays(None, json!([])));
+    let source = opened(&api, first.clone()).await.unwrap();
+    let film = source.film().unwrap();
+    let picks = async |file: &str, answer: Option<FilmReply>| {
+        assert!(film.pick(file));
+        api.answer_film_requests(answer);
+        settled(&source, Doubt::Source(file.into())).await
+    };
+    // Nobody answers. Or the server does, only not with that file.
+    assert_eq!(picks(OLIVE, None).await, Verdict::GiveUp(None));
+    let same = first.clone();
+    assert_eq!(picks(OLIVE, Some(same)).await, Verdict::GiveUp(None));
+    let sentence = "Nothing comes from Aunt Olive right now. Uncle Bob has \
+                    another cut (2 h 11 min).";
+    let refused = offers(BOB, sentence);
+    let verdict = picks(OLIVE, Some(refused)).await;
+    assert_eq!(verdict, Verdict::GiveUp(Some(sentence.into())));
+    assert_eq!(film.offer(), None, "the film goes on");
+    assert!(film.sources()[0].plays);
+    // Going back to what plays is a pick as well, and that one comes.
+    assert_eq!(picks(FILM, Some(first)).await, Verdict::Stands);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_that_does_not_play_can_come_from_somebody_else() {
+    let api = api();
+    let server = "https://offers.example/";
+    let sentence = "The file on this server is not there. Aunt Olive has it \
+                    in 4K HDR.";
+    let refused = opened_from(server, &api, offers(OLIVE, sentence)).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.message, sentence);
+    let offer = refused.offer.unwrap();
+    assert_eq!(offer.label(), "Play from Aunt Olive");
+    let own = Offer {
+        file: FILM.into(),
+        name: "This server".into(),
+    };
+    assert_eq!(own.label(), "Play from this server");
+
+    // The viewer agrees, and it opens where it was to begin.
+    api.answer_film_requests([among(Some(OLIVE), plays(None, json!([])))]);
+    let file = Uuid::parse_str(FILM).unwrap();
+    let service = Arc::new(api.clone());
+    let languages = FilmLanguages::default();
+    let pick = Some(offer.file.as_str());
+    let source = open(service, server, file, HERE, languages, pick, false);
+    let source = source.await.unwrap();
+    assert_eq!(asked(&api)["pick"], OLIVE);
+    assert_eq!(asked(&api)["position"], 600.0);
+
+    // Later nothing comes from there any more either.
+    api.show_film([Some(says(503, Some("internal")))]);
+    api.answer_film_requests([offers(BOB, sentence)]);
+    let verdict = settled(&source, Doubt::Failed).await;
+    assert_eq!(verdict, Verdict::GiveUp(Some(sentence.into())));
+    let offer = source.film().unwrap().offer().unwrap();
+    assert_eq!(offer.file, BOB);
+    assert_eq!(offer.name, "Uncle Bob");
+
+    // Sources alone are no offer.
+    let refused = among(None, refuses(sentence));
+    let refused = opened(&api, refused).await.unwrap_err();
+    assert_eq!(refused.offer, None);
 }
 
 #[tokio::test(start_paused = true)]

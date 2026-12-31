@@ -15,7 +15,7 @@ use crate::{
     film::OpenFilm,
     session::PlaybackSession,
 };
-use ferrex_client_core::playback::{FilmDetail, FilmScale};
+use ferrex_client_core::playback::{FilmDetail, FilmScale, FilmSource};
 use ferrex_core::player_prelude::{MediaFile, MediaID};
 use iced_core::ContentFit;
 use std::{
@@ -28,6 +28,8 @@ use std::sync::Arc;
 
 #[cfg(feature = "mpv-vulkan-composited")]
 use crate::vulkan_compositor::MpvVulkanCompositorBroker;
+
+pub use crate::film::{Offer, Refusal};
 
 // Seek bar interaction constants
 /// Visible height of the seek bar in pixels.
@@ -253,8 +255,20 @@ pub struct PlayerDomainState {
 
     pub show_subtitle_menu: bool,
 
-    /// The qualities of the film, over the time bar.
+    /// The sources and the qualities of the film, over the time bar.
     pub show_quality_scale: bool,
+    /// Other screens show the same at the same time, or a channel says what
+    /// comes when. The app shell knows. Another cut would put them out of step.
+    pub in_step: bool,
+    /// A watch party says what opens here next. The app knows that before
+    /// every message for the player.
+    pub in_party: bool,
+    /// What would play in place of a film that does not, and where the viewer
+    /// was in that, in seconds.
+    pub(crate) offer: Option<(Offer, f32)>,
+    /// The title that opens next from a source which the viewer has picked, the
+    /// file there, and where to begin.
+    pub(crate) pending_pick: Option<(MediaID, String, f32)>,
     pub show_film_details: bool,
     /// What the server makes of the film, and since when it plays so.
     pub(crate) film_note: Option<(String, Instant)>,
@@ -473,6 +487,10 @@ impl Default for PlayerDomainState {
             last_notice: None,
             show_subtitle_menu: false,
             show_quality_scale: false,
+            in_step: false,
+            in_party: false,
+            offer: None,
+            pending_pick: None,
             show_film_details: false,
             film_note: None,
             last_seek_time: None,
@@ -597,6 +615,7 @@ impl PlayerDomainState {
     pub fn begin_playback_attempt(&mut self) -> Option<u64> {
         self.story = Default::default();
         self.cues = Default::default();
+        self.offer = None;
         self.companion_start_unconfirmed = false;
         self.companion_eof_frame = None;
         self.invalidate_companion_execution();
@@ -684,6 +703,7 @@ impl PlayerDomainState {
         self.start_paused = false;
         self.pending_resume_position = None;
         self.pending_track_intent = None;
+        self.pending_pick = None;
         self.last_valid_position = 0.0;
         self.last_valid_duration = 0.0;
         self.buffered_percentage = 0.0; // Start with no buffer
@@ -864,7 +884,7 @@ impl PlayerDomainState {
         self.film()?.original_session()
     }
 
-    fn film(&self) -> Option<&OpenFilm> {
+    pub(crate) fn film(&self) -> Option<&OpenFilm> {
         self.current_source.as_ref()?.film()
     }
 
@@ -873,9 +893,55 @@ impl PlayerDomainState {
         self.film()?.scale()
     }
 
-    /// The same while the viewer looks at it.
-    pub(crate) fn open_quality_scale(&self) -> Option<FilmScale> {
-        self.quality_scale().filter(|_| self.show_quality_scale)
+    /// Everything that can play the title, if there is a choice.
+    pub fn sources(&self) -> Vec<FilmSource> {
+        let film = self.film().filter(|_| !self.in_step);
+        film.map(OpenFilm::sources).unwrap_or_default()
+    }
+
+    /// Has the film on the screen know whether others watch along, or can. All
+    /// of them have to see the same cut.
+    pub fn watch_together(&mut self, together: bool) {
+        let film = self.film();
+        if film.is_some_and(|film| film.watch_together(together))
+            && let Some(video) = &mut self.video_opt
+            && let Err(error) = video.watch_together()
+        {
+            log::warn!("Could not ask for the cut that others see: {error}");
+        }
+    }
+
+    /// What there is to choose from about the film, if anything.
+    pub fn film_choice(&self) -> Option<&'static str> {
+        match (self.sources().is_empty(), self.quality_scale()) {
+            (true, None) => None,
+            (true, Some(_)) => Some("Quality"),
+            (false, None) => Some("Source"),
+            (false, Some(_)) => Some("Quality and source"),
+        }
+    }
+
+    /// Whether the viewer looks at that.
+    pub(crate) fn chooses_film(&self) -> bool {
+        self.show_quality_scale && self.film_choice().is_some()
+    }
+
+    /// What would play in place of a film that does not, if they agree.
+    pub fn offer(&self) -> Option<&Offer> {
+        let offer = self.offer.as_ref().filter(|_| !self.in_step)?;
+        Some(&offer.0)
+    }
+
+    /// Whether the title plays from the file that it goes by. What is known
+    /// about the times in that one says nothing about another.
+    pub fn plays_own_file(&self) -> bool {
+        self.film().is_none_or(OpenFilm::plays_own_file)
+    }
+
+    /// Whether what plays is known to be HDR. The library only knows that
+    /// about the title's own file.
+    pub(crate) fn is_hdr(&self) -> bool {
+        self.is_hdr_content && self.plays_own_file()
     }
 
     /// All there is to know about how the film plays.

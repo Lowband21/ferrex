@@ -239,6 +239,7 @@ pub(super) fn intercept(
         | M::ToggleSubtitleMenu
         | M::ToggleFilmDetails
         | M::QualitySelected(_)
+        | M::SourceSelected(_)
         | M::OpenOutputPicker
         | M::ToggleQueue
         | M::NextEpisode

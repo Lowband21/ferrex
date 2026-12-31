@@ -537,6 +537,7 @@ fn episode_marker(state: &State) -> Option<(&'static str, u64, u64)> {
     let ticket = crate::domains::player::update::episode_sequence(state)?;
     if ticket.markers.is_empty()
         || ticket.markers.len() > 64
+        || !state.domains.player.state.plays_own_file()
         || crate::domains::ui::playback_ui::ordinary::cues::owns_episode_markers(
             state,
         )

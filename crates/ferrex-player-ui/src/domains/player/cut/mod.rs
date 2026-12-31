@@ -228,12 +228,10 @@ fn in_marker(state: &State, position: Duration) -> bool {
         return true;
     }
     let at = position.as_millis() as u64;
-    state
-        .domains
-        .player
-        .state
-        .current_source
+    let p = &state.domains.player.state;
+    p.current_source
         .as_ref()
+        .filter(|_| p.plays_own_file())
         .and_then(|s| s.episode_sequence())
         .is_some_and(|order| {
             order.markers.iter().take(64).any(|m| {

@@ -7,7 +7,8 @@ use crate::{
     companion_receiver::{NativeAction, ReceiverRejection},
     contract::{DurationDelta, FilmQuality},
     film::tests::{
-        draws, opened, opened_from, plays, refuses, says, size, weighs,
+        BOB, FILM, OLIVE, among, draws, offers, opened, opened_from, plays,
+        refuses, says, size, weighs, with,
     },
 };
 use ferrex_core::api::types::playback_defaults::{
@@ -201,6 +202,11 @@ fn choose(adapter: &mut MpvPlaybackAdapter, language: &str) {
     let id = track.unwrap().id.clone();
     // Whatever mpv would have to do fails here.
     let _ = adapter.apply_command(PlaybackCommand::SelectSubtitle(Some(id)));
+}
+
+fn pick(adapter: &mut MpvPlaybackAdapter, file: &str) {
+    let command = PlaybackCommand::PickSource(file.into());
+    adapter.apply_command(command).unwrap();
 }
 
 fn asked(api: &TestApiService) -> Value {
@@ -613,6 +619,152 @@ async fn a_chosen_quality_comes_or_the_viewer_hears_that_it_does_not() {
     api.answer_film_requests([plays(Some("e"), json!([]))]);
     until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
     assert_eq!(asked(&api)["quality"], "1080p");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picked_source_takes_over_where_its_cut_begins() {
+    let api = api();
+    let first = among(Some(FILM), plays(None, subtitles()));
+    let mut adapter = playing(&api, first).await;
+    // Both have a number here that is another track elsewhere.
+    let spanish = adapter.snapshot.tracks.audio[1].id.clone();
+    adapter.automatic_tracks.manual_audio(spanish);
+    choose(&mut adapter, "en");
+    let before = adapter.snapshot.clone();
+
+    // The film goes on until the other one is there.
+    api.answer_film_requests([among(Some(OLIVE), plays(Some("a"), json!([])))]);
+    pick(&mut adapter, OLIVE);
+    assert_eq!(adapter.snapshot.state, before.state);
+    assert!(!film(&adapter).interrupted);
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    assert_eq!(adapter.snapshot.state, before.state);
+    let sent = asked(&api);
+    assert_eq!(sent["pick"], OLIVE);
+    assert_eq!(sent["position"], 600.0);
+    assert_eq!((sent.get("audio"), sent.get("subtitle")), (None, None));
+
+    // Only the languages mean the same in both.
+    let source = goes_on(&mut adapter);
+    assert_eq!(film(&adapter).position, HERE);
+    let intent = source.track_intent().unwrap();
+    assert_eq!(intent.audio_language.as_deref(), Some("es"));
+    assert_eq!(intent.subtitle_language.as_deref(), Some("en"));
+    assert_eq!(adapter.automatic_tracks.chosen(), (None, None));
+    assert_eq!(film(&adapter).film.chosen(), (None, None));
+    assert_eq!(told(&adapter), None);
+
+    // The place in one cut means nothing in the other.
+    let bob = among(Some(BOB), plays(None, json!([])));
+    api.answer_film_requests([with(bob, "starts_at", json!(12.5))]);
+    pick(&mut adapter, BOB);
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    goes_on(&mut adapter);
+    let begins = Duration::from_millis(12_500);
+    assert_eq!(film(&adapter).position, begins);
+    assert!(film(&adapter).doubt.is_none());
+    assert_eq!(told(&adapter), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_viewer_hears_when_a_picked_source_does_not_come() {
+    let api = api();
+    let settled = |one: &MpvPlaybackAdapter| film(one).doubt.is_none();
+    let first = among(Some(FILM), plays(None, json!([])));
+    let mut adapter = playing(&api, first.clone()).await;
+    // It plays already.
+    pick(&mut adapter, FILM);
+    assert!(settled(&adapter));
+
+    pick(&mut adapter, OLIVE);
+    until(&mut adapter, settled).await;
+    assert_eq!(asked(&api)["pick"], OLIVE);
+    assert_eq!(told(&adapter).as_deref(), Some(NO_SOURCE));
+    let sentence = "Nothing comes from Aunt Olive right now.";
+    api.answer_film_requests([offers(BOB, sentence)]);
+    pick(&mut adapter, OLIVE);
+    until(&mut adapter, settled).await;
+    assert_eq!(told(&adapter).as_deref(), Some(sentence));
+    assert_eq!(adapter.snapshot.last_error, None);
+    assert!(!adapter.has_film_to_load());
+
+    // The last pick counts, and that is to stay with what plays.
+    let notice = adapter.snapshot.notice.clone();
+    pick(&mut adapter, OLIVE);
+    pick(&mut adapter, FILM);
+    api.answer_film_requests([first]);
+    until(&mut adapter, settled).await;
+    assert_eq!(asked(&api)["pick"], FILM);
+    assert_eq!(adapter.snapshot.notice, notice);
+    assert!(!adapter.has_film_to_load());
+
+    // An interrupted film asks anyway, and then for this one.
+    api.show_film([Some(says(503, Some("internal")))]);
+    api.answer_film_requests([among(Some(BOB), plays(None, json!([])))]);
+    adapter.handle_event(ends(MpvEndFileReason::Error));
+    pick(&mut adapter, BOB);
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    assert_eq!(asked(&api)["pick"], BOB);
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_begins_a_party_goes_on_with_the_cut_that_all_of_them_see() {
+    let api = api();
+    let party = |adapter: &mut MpvPlaybackAdapter| {
+        adapter.apply_command(PlaybackCommand::WatchTogether)
+    };
+    let source = opened(&api, among(Some(BOB), plays(None, subtitles())));
+    let source = source.await.unwrap();
+    let mut adapter = plays_from(source.clone());
+    let before = adapter.snapshot.state;
+    let open = source.film().unwrap();
+    assert!(open.watch_together(true));
+    assert!(!open.watch_together(true), "that is no news");
+    assert!(open.sources().is_empty(), "nobody picks for the others");
+
+    // What plays goes on, and the other one comes at the same place.
+    api.answer_film_requests([among(Some(FILM), plays(None, json!([])))]);
+    party(&mut adapter).unwrap();
+    assert_eq!(adapter.snapshot.state, before);
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    assert_eq!(asked(&api)["together"], true);
+    assert_eq!(asked(&api)["position"], 600.0);
+    goes_on(&mut adapter);
+    assert_eq!(film(&adapter).position, HERE);
+    assert!(film(&adapter).film.is_current() && open.plays_own_file());
+    assert_eq!(told(&adapter), None);
+    // Whoever leaves the party goes on with that.
+    assert!(!open.watch_together(false) && !open.watch_together(true));
+
+    // They hear it if there is no such file.
+    let first = among(Some(BOB), plays(None, json!([])));
+    let mut adapter = playing(&api, first).await;
+    assert!(film(&adapter).film.watch_together(true));
+    let sentence = "The file on this server is not there.";
+    api.answer_film_requests([refuses(sentence)]);
+    party(&mut adapter).unwrap();
+    until(&mut adapter, |one| film(one).doubt.is_none()).await;
+    assert_eq!(told(&adapter).as_deref(), Some(sentence));
+    assert_eq!(adapter.snapshot.last_error, None);
+    assert!(!adapter.has_film_to_load());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_that_breaks_off_can_leave_an_offer() {
+    let api = api();
+    let sentence = "Nothing comes from Aunt Olive right now. Uncle Bob has it \
+                    in 720p.";
+    let first = among(Some(OLIVE), plays(None, json!([])));
+    let source = opened(&api, first).await.unwrap();
+    let mut adapter = plays_from(source.clone());
+    api.show_film([Some(says(503, Some("internal")))]);
+    api.answer_film_requests([offers(BOB, sentence)]);
+    adapter.handle_event(ends(MpvEndFileReason::Error));
+    until(&mut adapter, |one| one.snapshot.last_error.is_some()).await;
+    let error = adapter.snapshot.last_error.clone().unwrap();
+    assert_eq!(error.message, sentence);
+    let offer = source.film().unwrap().offer().unwrap();
+    assert_eq!(offer.label(), "Play from Uncle Bob");
 }
 
 #[tokio::test(start_paused = true)]

@@ -9,6 +9,7 @@ pub mod subscriptions;
 use crate::contract::{
     ChapterId, EditionId, FilmQuality, PlaybackSource, TrackId,
 };
+use crate::state::Refusal;
 use ferrex_core::player_prelude::{MediaFile, MediaID};
 use iced_core::ContentFit;
 use std::fmt;
@@ -43,7 +44,7 @@ pub enum PlayerMessage {
     /// A network completion bound to the selection which started it.
     StreamSourceResolved {
         attempt: u64,
-        result: Result<PlaybackSource, String>,
+        result: Result<PlaybackSource, Refusal>,
     },
     /// Terminal delivery preserves engine identity across the UI task queue.
     PlaybackEnded {
@@ -137,7 +138,7 @@ pub enum PlayerMessage {
     // Internal: set a resolved, redacted source and trigger playback.
     SetStreamSource(PlaybackSource),
     // Internal: surface stream authorization failures before opening a renderer
-    StreamUrlResolutionFailed(String),
+    StreamUrlResolutionFailed(Refusal),
 
     // UI control
     ShowControls,
@@ -162,6 +163,10 @@ pub enum PlayerMessage {
     SetPlaybackSpeed(f64),
     SetContentFit(ContentFit),
     QualitySelected(FilmQuality),
+    /// The file to play the title from.
+    SourceSelected(String),
+    /// The viewer agrees to what would play in place of a film that does not.
+    PlayOffer,
 
     // Track selection
     AudioTrackSelected(TrackId),
@@ -337,6 +342,10 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::QualitySelected(quality) => {
                 write!(f, "QualitySelected({quality:?})")
             }
+            PlayerMessage::SourceSelected(file) => {
+                write!(f, "SourceSelected({file})")
+            }
+            PlayerMessage::PlayOffer => write!(f, "PlayOffer"),
 
             // Track selection
             PlayerMessage::AudioTrackSelected(track) => {

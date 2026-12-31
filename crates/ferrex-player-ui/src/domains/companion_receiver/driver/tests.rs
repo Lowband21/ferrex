@@ -353,6 +353,7 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
         driver.resolve_prepared_source(
             logical,
             Duration::ZERO,
+            false,
             driver.identity.run_id,
             driver.fence.epoch.load(Ordering::SeqCst),
             Instant::now() + Duration::from_secs(30),

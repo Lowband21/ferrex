@@ -237,6 +237,13 @@ impl PlaybackSource {
         self.film.as_ref()
     }
 
+    /// Where this begins, whatever place anybody had in mind: it is another
+    /// cut, where that place means nothing.
+    pub(crate) fn starts_at(&self) -> Option<Duration> {
+        let at = self.film()?.start().starts_at_ms?;
+        Some(Duration::from_millis(at))
+    }
+
     /// Isolate one bounded scene on the original clock. A child must never
     /// replan, select the parent's queue or publish the parent's session.
     pub fn scene_source(
@@ -629,6 +636,10 @@ pub enum PlaybackCommand {
     SelectSubtitle(Option<TrackId>),
     /// How much of a film the server is to send.
     ChooseQuality(FilmQuality),
+    /// The file that it is to play the title from.
+    PickSource(String),
+    /// Others watch along from now on, and see another cut of the film.
+    WatchTogether,
     /// Add a local sidecar subtitle to the current media generation.
     AddExternalSubtitle {
         source: PlaybackFilePath,

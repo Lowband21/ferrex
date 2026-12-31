@@ -39,7 +39,10 @@ pub(crate) fn known(state: &mut State, count: u32) -> Vec<Trailer> {
 
 /// A server that lets the account see the film on screen, and keeps `files`
 /// beside it.
-fn serve(state: &mut State, files: &[Trailer]) -> Arc<TestApiService> {
+pub(crate) fn serve(
+    state: &mut State,
+    files: &[Trailer],
+) -> Arc<TestApiService> {
     let media = shown(state).unwrap();
     let Ok(Media::Movie(film)) =
         state.domains.ui.state.repo_accessor.get(&media)

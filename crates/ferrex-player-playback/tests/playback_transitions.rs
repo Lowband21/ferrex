@@ -3,7 +3,7 @@
 use std::{cell::Cell, sync::Arc, time::Duration};
 
 use ferrex_core::player_prelude::{EpisodeID, LibraryId, MediaFile, MediaID};
-use ferrex_player_api::testing::TestApiService;
+use ferrex_player_api::{services::api::FilmReply, testing::TestApiService};
 use ferrex_player_playback::{
     channel_mode::{ChannelCommand, ChannelPlaybackTicket, PlaybackContext},
     contract::PlaybackSource,
@@ -262,6 +262,89 @@ async fn a_trailer_gets_a_ticket_for_its_own_file() {
     };
     assert!(source.uri().path().ends_with(&file.to_string()));
     assert!(f.state.current_media_id.is_none());
+}
+
+const REFUSAL: &str = "The file on this server is not there. Aunt Olive has it \
+                       in 720p.";
+
+/// Nothing plays unless the viewer agrees to this file.
+fn offers(file: Uuid) -> FilmReply {
+    let refusal = serde_json::json!({
+        "status": "error",
+        "error": REFUSAL,
+        "data": {"offer": file, "sources": [{
+            "file": file, "name": "Aunt Olive", "about": "720p · HEVC",
+            "plays": false,
+        }]},
+    });
+    FilmReply {
+        status: 422,
+        body: refusal.to_string().into_bytes(),
+        ..Default::default()
+    }
+}
+
+/// What the server was asked about films, in that order.
+fn film_requests(f: &Fixture) -> Vec<serde_json::Value> {
+    let requests = f.api.film_requests().into_iter();
+    let bodies = requests.filter_map(|request| request.body);
+    bodies
+        .map(|body| serde_json::from_slice(&body).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_offered_source_is_picked_with_the_next_request() {
+    let mut f = Fixture::new();
+    let offered = Uuid::new_v4();
+    f.api.answer_film_requests([offers(offered)]);
+    let result = resolved(f.start(media())).await;
+    // As if the viewer had wanted to go on after ten minutes.
+    f.state.pending_resume_position = Some(600.0);
+    assert!(outputs(f.update(result)).await.is_empty());
+    assert_eq!(f.ui.error.as_deref(), Some(REFUSAL));
+    let offer = f.state.offer().expect("somebody else has it");
+    assert_eq!(offer.label(), "Play from Aunt Olive");
+
+    let again = f.update(PlayerMessage::PlayOffer);
+    assert!(f.ui.error.is_none() && f.ui.loading.is_some());
+    assert!(f.state.offer().is_none());
+    assert!(matches!(
+        resolved(again).await,
+        PlayerMessage::StreamSourceResolved { result: Ok(_), .. }
+    ));
+    let asked = film_requests(&f);
+    assert_eq!(asked[0].get("pick"), None);
+    assert_eq!(asked[0]["position"], 0.0);
+    assert_eq!(asked[1]["pick"], offered.to_string());
+    assert_eq!(asked[1]["position"], 600.0);
+}
+
+#[tokio::test]
+async fn a_party_and_a_channel_ask_for_the_cut_that_all_of_them_see() {
+    for (in_party, on_channel) in [(false, false), (true, false), (false, true)]
+    {
+        let mut f = Fixture::new();
+        f.state.in_party = in_party;
+        f.api.answer_film_requests([offers(Uuid::new_v4())]);
+        let title = media();
+        let opens = if on_channel {
+            let ticket = ticket(title.media_id);
+            let media = title;
+            f.update(PlayerMessage::PlayChannelDirective { ticket, media })
+        } else {
+            f.start(title)
+        };
+        let result = resolved(opens).await;
+        drop(outputs(f.update(result)).await);
+        let together = in_party || on_channel;
+        let asked = film_requests(&f).remove(0);
+        assert_eq!(asked.get("together").is_some(), together);
+        assert_eq!(asked["position"], if on_channel { 123.0 } else { 0.0 });
+        assert_eq!(f.ui.error.as_deref(), Some(REFUSAL));
+        // The others would not see what Aunt Olive has.
+        assert_eq!(f.state.offer().is_none(), together);
+    }
 }
 
 #[tokio::test]

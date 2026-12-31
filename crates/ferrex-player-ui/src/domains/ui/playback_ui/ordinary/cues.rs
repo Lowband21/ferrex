@@ -794,6 +794,7 @@ pub(crate) fn intercept(
         | PlayerMessage::ChapterSelected(_)
         | PlayerMessage::EditionSelected(_)
         | PlayerMessage::QualitySelected(_)
+        | PlayerMessage::SourceSelected(_)
         | PlayerMessage::AudioTrackSelected(_)
         | PlayerMessage::CycleAudioTrack => {
             state.ordinary_playback.cues.guard.interrupt();

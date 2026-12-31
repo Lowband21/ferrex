@@ -484,7 +484,7 @@ impl PlayerDomainState {
         let room = size.height - note;
         if !couch
             && self.controls
-            && (self.open_quality_scale().is_some()
+            && (self.chooses_film()
                 || room < 288. * s
                 || (size.width < 446. * s && room < 380. * s))
         {

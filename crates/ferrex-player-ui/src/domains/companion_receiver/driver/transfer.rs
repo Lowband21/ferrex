@@ -247,6 +247,9 @@ impl Driver {
         if record.destination_readiness.is_some() {
             return self.reconcile_transfer(received.operation).await;
         }
+        let context = record.delivery.request.source.expected.context.as_ref();
+        let is_channel = context
+            .is_some_and(|context| context.kind() != ContextKind::Ordinary);
         let descriptor = self
             .session
             .connected_transfer_preflight(received.operation)
@@ -286,6 +289,7 @@ impl Driver {
                 descriptor.file_id,
                 Duration::ZERO,
                 None,
+                is_channel,
             )
             .await
             .map_err(|_| DriverError::Unavailable)?;
@@ -1414,6 +1418,7 @@ impl Driver {
         self.resolve_prepared_source(
             authorization.context.media_id(),
             Duration::from_millis(authorization.resume),
+            authorization.context.kind() != ContextKind::Ordinary,
             authorization.run,
             authorization.epoch,
             authorization.deadline,

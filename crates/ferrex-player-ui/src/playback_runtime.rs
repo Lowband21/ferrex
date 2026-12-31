@@ -696,6 +696,8 @@ fn changes_output(player: &PlayerMessage) -> bool {
             | PlayerMessage::Reload
             | PlayerMessage::SetStreamSource(_)
             | PlayerMessage::QualitySelected(_)
+            | PlayerMessage::SourceSelected(_)
+            | PlayerMessage::PlayOffer
             | PlayerMessage::EditionSelected(_)
     )
 }

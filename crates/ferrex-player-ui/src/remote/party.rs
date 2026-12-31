@@ -224,7 +224,7 @@ pub(crate) fn tuning_channel(state: &State) -> bool {
     state.remote.party.tuning.is_some()
 }
 
-fn owns_renderer(state: &State) -> bool {
+pub(crate) fn owns_renderer(state: &State) -> bool {
     let party = &state.remote.party;
     let p = &state.domains.player.state;
     party.bound.as_ref().is_some_and(|b| same_output(state, b))

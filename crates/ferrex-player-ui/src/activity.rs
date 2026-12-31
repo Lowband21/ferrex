@@ -43,6 +43,22 @@ pub fn activity(state: &State) -> Activity {
     }
 }
 
+/// Whether other screens keep step with this one, or a channel says what comes
+/// when. Then nobody here can change to another cut of the title by themselves.
+/// Others can join a channel at any time, so one watched alone counts as well.
+pub fn in_step(state: &State) -> bool {
+    !matches!(activity(state), Activity::Idle | Activity::Alone)
+        || remote::shared_output(state)
+}
+
+/// Whether what this screen has on belongs to others as well: to a watch party
+/// or to a channel. More devices of one account go by the same choice anyway.
+pub fn together(state: &State) -> bool {
+    let context = &state.domains.player.state.playback_context;
+    matches!(context, PlaybackContext::Channel(_))
+        || remote::party::owns_renderer(state)
+}
+
 /// Statements about this screen that cannot both be true. The journeys look for
 /// them after every message, so a fault shows where it begins.
 #[cfg(test)]
@@ -67,4 +83,63 @@ pub(crate) fn contradictions(state: &State) -> Vec<&'static str> {
         found.push("this screen watches with a party and follows a device");
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        common::messages::DomainMessage,
+        domains::player::{
+            story,
+            view::tests::{ALL, answer, opened},
+        },
+    };
+    use ferrex_player_playback::channel_mode::ChannelPlaybackTicket;
+    use ferrex_remote_core::{party::PartyMedia, wire::Text};
+
+    #[tokio::test]
+    async fn only_whoever_watches_alone_can_choose_the_source() {
+        let (mut state, ..) = story::tests::fixture().await;
+        let source = opened(&answer(1, &ALL)).await;
+        state.domains.player.state.set_playback_source(source);
+        let choice = |state: &mut State| {
+            drop(crate::update::update(state, DomainMessage::NoOp));
+            state.domains.player.state.film_choice()
+        };
+        assert_eq!(choice(&mut state), Some("Quality and source"));
+
+        // Nobody else is on this channel yet.
+        let player = &mut state.domains.player.state;
+        let media = player.current_media.clone().unwrap();
+        let ticket = ChannelPlaybackTicket {
+            directive_id: uuid::Uuid::new_v4(),
+            channel_id: uuid::Uuid::new_v4(),
+            session_id: uuid::Uuid::new_v4(),
+            occurrence_id: uuid::Uuid::new_v4(),
+            server_generation: 1,
+            lease_epoch: None,
+            media_id: media.media_id,
+            resume_position_ms: 0,
+        };
+        player.playback_context = PlaybackContext::Channel(ticket);
+        assert_eq!(choice(&mut state), Some("Quality"));
+        assert!(together(&state));
+        state.domains.player.state.playback_context = PlaybackContext::Ordinary;
+        assert_eq!(choice(&mut state), Some("Quality and source"));
+        assert!(!together(&state));
+
+        let media = PartyMedia {
+            item: *media.media_id.as_uuid(),
+            file: media.id,
+            episode: false,
+            title: Text::new("Movie").unwrap(),
+            duration_us: None,
+        };
+        let joins =
+            remote::party::load_tests::enter_party(&mut state, Some(media));
+        drop(joins);
+        assert_eq!(activity(&state), Activity::Party);
+        assert_eq!(choice(&mut state), Some("Quality"));
+    }
 }

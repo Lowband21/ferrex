@@ -660,7 +660,8 @@ pub fn series_queue_follower(state: &State) -> bool {
         .is_some_and(|s| s.role == Role::Follower && s.channel.is_none())
 }
 
-fn shared_output(state: &State) -> bool {
+/// Whether another device plays the same session.
+pub(crate) fn shared_output(state: &State) -> bool {
     state.remote.template.as_ref().is_some_and(|s| {
         s.role == Role::Follower
             || state.remote.roster.as_ref().is_some_and(|r| {

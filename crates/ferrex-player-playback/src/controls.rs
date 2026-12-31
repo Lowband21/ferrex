@@ -4,7 +4,8 @@
 //! affordances using the state owned by this crate.
 
 use super::film_panel::{
-    NOTE_HEIGHT, SCALE_HEIGHT, film_details, film_note, quality_scale,
+    NOTE_HEIGHT, SCALE_HEIGHT, SOURCE_HEADING, SOURCE_HEIGHT, SOURCE_WIDTH,
+    film_details, film_note, quality_scale, source_heading, source_list,
 };
 use super::theme;
 use super::track_selection::{
@@ -483,7 +484,7 @@ impl PlayerDomainState {
         let gap = 10. * scale;
         let end_width = 90. * scale;
         let fullscreen_width = 40. * scale;
-        let badge = if self.is_hdr_content { 56. * scale } else { 0. };
+        let badge = if self.is_hdr() { 56. * scale } else { 0. };
         let room = available - end_width - 2. * gap - badge;
         let right_width =
             (room - 80. * scale).clamp(fullscreen_width, end_width);
@@ -516,7 +517,7 @@ impl PlayerDomainState {
         let mut title_line = row![playback_title(title, title_width, scale)]
             .spacing(gap)
             .align_y(Alignment::Center);
-        if self.is_hdr_content {
+        if self.is_hdr() {
             title_line = title_line.push(
                 container(text("HDR").size(12. * scale).color([1., 0.8, 0.]))
                     .padding([2. * scale, 6. * scale])
@@ -567,12 +568,11 @@ impl PlayerDomainState {
         let title_inset =
             inset.min(((bounds.width - 126. * scale) / 2.).max(0.));
         let seek_gap = player_controls::SEEK_BAR_SPACING * scale;
-        let qualities = self.build_quality_scale(available, scale);
-        let qualities_height = qualities
-            .as_ref()
-            .map_or(0., |_| SCALE_HEIGHT * scale + seek_gap);
+        let (panel, panel_height) =
+            self.build_film_panel(available, scale).unzip();
+        let panel_height = panel_height.map_or(0., |height| height + seek_gap);
         let mut lower = column![]
-            .push(qualities)
+            .push(panel)
             .push(self.build_seek_bar(scale, controls));
         if !controls.can_seek(self) {
             let hint = if let Some(hint) = controls.hint() {
@@ -593,7 +593,7 @@ impl PlayerDomainState {
         // and its fade when the display scale puts the join between pixels.
         let (buttons, button_height) =
             self.build_control_buttons(available, scale, controls);
-        let mut transport_height = qualities_height
+        let mut transport_height = panel_height
             + button_height
             + inset
             + seek_gap
@@ -612,7 +612,7 @@ impl PlayerDomainState {
             320.
         } + note_height)
             * scale
-            + qualities_height;
+            + panel_height;
         if let Some(row) = &actions {
             let height = match row.as_widget().size().height {
                 Length::Fixed(height) => height,
@@ -672,16 +672,36 @@ impl PlayerDomainState {
         }
     }
 
-    fn build_quality_scale(
+    /// The sources above the qualities, and how high that is.
+    fn build_film_panel(
         &self,
         width: f32,
         scale: f32,
-    ) -> Option<Element<'_, PlayerMessage, Theme>> {
-        let film = self.open_quality_scale()?;
-        Some(playback_part(
-            quality_scale(&film, None, width, scale),
-            PlayerMessage::ToggleQualityScale,
-        ))
+    ) -> Option<(Element<'_, PlayerMessage, Theme>, f32)> {
+        if !self.chooses_film() {
+            return None;
+        }
+        let (mut panel, mut height) = (column![], 0.);
+        let sources = self.sources();
+        if !sources.is_empty() {
+            // More of them scroll, so that the film stays in sight.
+            let seen = sources.len().min(4) as f32;
+            let seen = (SOURCE_HEIGHT * seen * scale).ceil();
+            let list = scrollable(source_list(&sources, false, None, scale))
+                .style(theme::scrollable_dark)
+                .width(width.min(SOURCE_WIDTH * scale))
+                .height(seen);
+            panel = panel
+                .push(source_heading("Source".into(), scale))
+                .push(list);
+            height += SOURCE_HEADING * scale + seen;
+        }
+        if let Some(film) = self.quality_scale() {
+            height += SCALE_HEIGHT * scale;
+            panel = panel.push(quality_scale(&film, false, None, width, scale));
+        }
+        let panel = playback_part(panel, PlayerMessage::ToggleQualityScale);
+        Some((panel, height))
     }
 
     /// Let the native widget own hit testing and drag coordinates, so seeking
@@ -1114,7 +1134,7 @@ impl PlayerDomainState {
                 scale_slider(theme::slider_volume(theme, status), scale)
             });
         let shown = self.show_quality_scale;
-        let quality = self.quality_scale().map(|_| {
+        let quality = self.film_choice().map(|label| {
             hinted(
                 button(
                     container(icon_text(Icon::Gauge).size(20. * scale))
@@ -1129,7 +1149,7 @@ impl PlayerDomainState {
                     style
                 })
                 .padding(0),
-                "Quality",
+                label,
                 tooltip::Position::Top,
                 scale,
             )
@@ -1447,7 +1467,7 @@ impl PlayerDomainState {
                     Space::new().height(0.0).into()
                 },
                 // HDR information
-                if self.is_hdr_content {
+                if self.is_hdr() {
                     container(
                         column![
                             text("HDR Information")
@@ -1598,7 +1618,8 @@ impl PlayerDomainState {
         ]
         .spacing(2.0 * scale);
 
-        if let Some(media) = &self.current_media {
+        let own = self.current_media.as_ref();
+        if let Some(media) = own.filter(|_| self.plays_own_file()) {
             details = details.push(
                 text(format!("File: {}", media.filename))
                     .size(11.0 * scale)

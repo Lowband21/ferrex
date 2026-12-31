@@ -852,3 +852,39 @@ async fn pictures_captions_and_arrows_are_live_targets_at_player_sizes() {
         }
     }
 }
+
+/// What is known about the title's own file says nothing about another one.
+#[tokio::test]
+async fn an_opening_only_counts_in_the_file_it_was_found_in() {
+    use crate::domains::player::view::tests::{
+        ALL, answer, opened, read, renderer,
+    };
+    use ferrex_core::api::types::catalog::{EpisodeSequence, Marker};
+    let (mut state, _) = film().await;
+    let player = &mut state.domains.player.state;
+    let snapshot = player.test_snapshot.as_mut().unwrap();
+    snapshot.duration = Some(Duration::from_secs(100));
+    let position = snapshot.position;
+    let mut renderer = renderer();
+    for (plays, counts) in [(0, true), (1, false)] {
+        let opening = Marker {
+            kind: MarkerKind::Opening,
+            start_ms: 20_000,
+            end_ms: 40_000,
+        };
+        let ticket = EpisodeSequence {
+            markers: vec![opening],
+            ..Default::default()
+        };
+        let source = opened(&answer(plays, &ALL)).await;
+        let source = source.with_episode_sequence(Some(ticket));
+        state.domains.player.state.set_playback_source(source);
+        assert_eq!(in_marker(&state, position), counts);
+        let film = iced::widget::Space::new().into();
+        let screen = crate::domains::ui::catalog::overlay(&state, film);
+        let size = iced::Size::new(1280.0, 720.0);
+        let name = format!("opening-{plays}");
+        let words = read(&mut renderer, screen, size, &name);
+        assert_eq!(words.has("Skip opening"), counts);
+    }
+}

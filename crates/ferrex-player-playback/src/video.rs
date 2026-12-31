@@ -71,7 +71,11 @@ where
     state.is_loading_video = true;
 
     // Preserve any resume/duration hints before closing the current provider
-    let pending_resume_hint = state.pending_resume_position;
+    let starts_at = state.current_source.as_ref();
+    let starts_at = starts_at.and_then(PlaybackSource::starts_at);
+    let pending_resume_hint = starts_at
+        .map(|at| at.as_secs_f32())
+        .or(state.pending_resume_position);
     let duration_hint_before_close = state.last_valid_duration;
 
     // Close existing video if any (should not happen due to guard above)

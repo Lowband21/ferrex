@@ -785,6 +785,18 @@ impl PlaybackSession {
         self.apply_command(PlaybackCommand::ChooseQuality(quality))
     }
 
+    /// Has the title play from another of its sources. What plays goes on
+    /// until that one is there.
+    pub fn pick_source(&mut self, file: String) -> Result<(), PlaybackError> {
+        self.apply_command(PlaybackCommand::PickSource(file))
+    }
+
+    /// Has the title play in the cut that others see who watch along now. What
+    /// plays goes on until that one is there.
+    pub fn watch_together(&mut self) -> Result<(), PlaybackError> {
+        self.apply_command(PlaybackCommand::WatchTogether)
+    }
+
     /// Add a local sidecar subtitle to the current playback generation.
     /// `select=true` requests immediate selection; `false` leaves selection to
     /// the backend's automatic track policy.

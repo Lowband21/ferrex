@@ -642,6 +642,7 @@ impl Driver {
         self.resolve_prepared_source(
             authorization.context.media_id(),
             Duration::from_millis(authorization.resume),
+            authorization.context.kind() != ContextKind::Ordinary,
             authorization.run,
             authorization.epoch,
             authorization.deadline,

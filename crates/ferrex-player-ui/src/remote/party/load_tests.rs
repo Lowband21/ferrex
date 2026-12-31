@@ -222,7 +222,12 @@ pub(super) async fn admitted_replacement(identified: bool) -> Box<State> {
         "resolving the stream interrupted the host"
     );
     assert!(owns_renderer(&state));
+    assert!(crate::activity::together(&state));
     let p = &mut state.domains.player.state;
+    assert!(
+        p.in_party,
+        "the server has to know which cut the others see"
+    );
     assert_eq!(p.current_media.as_ref().unwrap().id, file);
     assert!(p.is_resolving_stream_url && p.start_paused);
     assert_eq!(p.pending_resume_position, Some(9.25));

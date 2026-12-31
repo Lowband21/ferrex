@@ -1,7 +1,10 @@
 //! How the server plays a film, for the viewer: a few words where it converts
-//! the film, all the details on request, and the qualities to choose from.
+//! the film, all the details on request, and the sources and the qualities to
+//! choose from.
 
-use ferrex_client_core::playback::{FilmDetail, FilmQuality, FilmScale};
+use ferrex_client_core::playback::{
+    FilmDetail, FilmQuality, FilmScale, FilmSource,
+};
 use iced::{
     Alignment, Border, Color, Element, Length, Theme,
     alignment::Horizontal,
@@ -18,6 +21,11 @@ use crate::{
 
 /// The height of [`quality_scale`] at a scale of one.
 pub const SCALE_HEIGHT: f32 = 74.0;
+/// The height of [`source_heading`] at a scale of one.
+pub const SOURCE_HEADING: f32 = 24.0;
+/// The height of an entry of [`source_list`] with two lines, and its width.
+pub const SOURCE_HEIGHT: f32 = 46.0;
+pub const SOURCE_WIDTH: f32 = 480.0;
 /// What a line with [`film_note`] adds to the title over it.
 pub(crate) const NOTE_HEIGHT: f32 = 20.0;
 /// What it leaves for Auto in front of the line.
@@ -25,11 +33,80 @@ const AUTO: f32 = 72.0;
 /// Where the line is from the top.
 const LINE: f32 = SCALE_HEIGHT / 2.0;
 
+/// The word over [`source_list`].
+pub fn source_heading(
+    words: String,
+    scale: f32,
+) -> Element<'static, PlayerMessage> {
+    let words = text(words).size(12.0 * scale).color(theme::quiet());
+    container(words).height(SOURCE_HEADING * scale).into()
+}
+
+/// What can play the title, one below the other. A second line says how each
+/// differs from the others, or why it cannot play now. `focus` is the file that
+/// a remote control is on.
+pub fn source_list(
+    sources: &[FilmSource],
+    couch: bool,
+    focus: Option<&str>,
+    scale: f32,
+) -> Element<'static, PlayerMessage> {
+    let entries = sources.iter().map(|one| {
+        let plays = one.plays;
+        let sign = icon_text_with_size(Icon::Check, 14.0 * scale);
+        let sign = container(plays.then_some(sign)).width(14.0 * scale);
+        let about = source_line(one);
+        let about = (!about.is_empty())
+            .then(|| text(about).size(12.0 * scale).color(theme::quiet()));
+        let words = column![text(one.name.clone()).size(14.0 * scale)]
+            .push(about)
+            .spacing(2.0 * scale);
+        // Large words take more than one line in a small window.
+        let least = Space::new().height(SOURCE_HEIGHT * scale);
+        let entry = row![least, sign, words]
+            .spacing(8.0 * scale)
+            .align_y(Alignment::Center);
+        let focused = focus == Some(one.file.as_str());
+        button(entry)
+            .on_press(PlayerMessage::SourceSelected(one.file.clone()))
+            .padding(0)
+            .width(Length::Fill)
+            .style(move |theme, status| {
+                let mut style = theme::button_menu_item(theme, status);
+                if plays {
+                    style.text_color = theme::accent();
+                }
+                if plays && couch {
+                    style.background = Some(theme::current().into());
+                }
+                if focused {
+                    style.border.color = theme::accent();
+                    style.border.width = 2.0 * scale;
+                }
+                style
+            })
+            .into()
+    });
+    column(entries).into()
+}
+
+/// `Director's cut, 1 h 56 min · 4K HDR · HEVC · 62 Mb/s`, unless there is a
+/// reason why it cannot play now.
+fn source_line(source: &FilmSource) -> String {
+    if let Some(trouble) = &source.trouble {
+        return trouble.clone();
+    }
+    let parts = [source.cut.as_deref(), Some(source.about.as_str())];
+    let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join(" · ")
+}
+
 /// The qualities of a film along a line, few bits a second at the left. The
 /// accent goes as far as the connection does. `focus` is where a remote
-/// control is.
+/// control is, if there is one.
 pub fn quality_scale(
     film: &FilmScale,
+    couch: bool,
     focus: Option<FilmQuality>,
     width: f32,
     scale: f32,
@@ -91,7 +168,7 @@ pub fn quality_scale(
         Color::WHITE
     };
     let mut label = container(name("Auto".into())).center_y(Length::Fill);
-    if focus.is_some() {
+    if couch {
         // The frame of the focus stays clear of the word.
         label = label.center_x(Length::Fill);
     }
