@@ -10,6 +10,7 @@ pub mod libraries;
 pub mod log;
 pub mod machine;
 pub mod media_root;
+pub mod origins;
 pub mod people;
 pub mod playback;
 pub mod playback_markers;

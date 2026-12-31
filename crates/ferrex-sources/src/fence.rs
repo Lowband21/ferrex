@@ -30,21 +30,28 @@ pub struct Fence {
 impl Fence {
     /// Looks up where `base` is.
     pub async fn around(base: &Url) -> Self {
-        let host = base.host_str().unwrap_or_default().to_owned();
-        let port = base.port_or_known_default();
-        let found = match base.host() {
-            Some(Host::Ipv4(address)) => vec![IpAddr::V4(address)],
-            Some(Host::Ipv6(address)) => vec![IpAddr::V6(address)],
-            Some(Host::Domain(name)) => {
-                let found = tokio::net::lookup_host((name, port.unwrap_or(0)));
-                let found = found.await.map(|all| all.map(|one| one.ip()));
-                found.map(Iterator::collect).unwrap_or_default()
-            }
-            None => Vec::new(),
-        };
-        let home =
-            !found.is_empty() && found.iter().all(|one| !is_public(*one));
-        Self { host, port, home }
+        let found = look_up(base).await;
+        Self::at(base, !found.is_empty() && is_private(&found))
+    }
+
+    /// The same for an origin that somebody connected earlier. Its name can
+    /// lead elsewhere by now, but one that was outside does not lead home.
+    pub async fn kept(base: &Url, home: bool) -> Self {
+        // Nobody may be able to look it up at the moment.
+        Self::at(base, home && is_private(&look_up(base).await))
+    }
+
+    fn at(base: &Url, home: bool) -> Self {
+        Self {
+            host: base.host_str().unwrap_or_default().to_owned(),
+            port: base.port_or_known_default(),
+            home,
+        }
+    }
+
+    /// Whether the origin is in the same house as this server.
+    pub fn is_home(&self) -> bool {
+        self.home
     }
 
     fn is_origin(&self, host: &str) -> bool {
@@ -97,7 +104,9 @@ impl Resolve for Fence {
         let fence = self.clone();
         Box::pin(async move {
             let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let own = fence.is_origin(name.as_str());
+            // One at home can have any address there, also that of this
+            // machine. One outside could point its name at home at any time.
+            let own = fence.home && fence.is_origin(name.as_str());
             let found = found.filter(|one| own || fence.allows(one.ip()));
             let found: Vec<SocketAddr> = found.collect();
             if found.is_empty() {
@@ -106,6 +115,24 @@ impl Resolve for Fence {
             Ok(Box::new(found.into_iter()) as Addrs)
         })
     }
+}
+
+async fn look_up(base: &Url) -> Vec<IpAddr> {
+    match base.host() {
+        Some(Host::Ipv4(address)) => vec![IpAddr::V4(address)],
+        Some(Host::Ipv6(address)) => vec![IpAddr::V6(address)],
+        Some(Host::Domain(name)) => {
+            let port = base.port_or_known_default().unwrap_or(0);
+            let found = tokio::net::lookup_host((name, port)).await;
+            let found = found.map(|all| all.map(|one| one.ip()));
+            found.map(Iterator::collect).unwrap_or_default()
+        }
+        None => Vec::new(),
+    }
+}
+
+fn is_private(found: &[IpAddr]) -> bool {
+    found.iter().all(|one| !is_public(*one))
 }
 
 /// For [`reqwest::ClientBuilder::dns_resolver`].
@@ -190,6 +217,21 @@ mod tests {
 
     fn allowed(fence: &Fence, url: &str) -> bool {
         fence.allows_url(&Url::parse(url).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_name_from_outside_does_not_lead_home_later() {
+        // The name of a provider can lead to this machine from one day on.
+        let base = Url::parse("http://localhost:9191/").unwrap();
+        for (home, found) in [(true, true), (false, false)] {
+            let fence = Fence::kept(&base, home).await;
+            assert_eq!(fence.is_home(), home);
+            let name = "localhost".parse().unwrap();
+            assert_eq!(fence.resolve(name).await.is_ok(), found);
+        }
+        assert!(Fence::around(&base).await.is_home());
+        let outside = Url::parse("http://93.184.216.34/").unwrap();
+        assert!(!Fence::kept(&outside, true).await.is_home());
     }
 
     #[tokio::test]

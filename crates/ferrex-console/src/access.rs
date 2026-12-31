@@ -11,7 +11,7 @@ use crate::{
     day,
     desk::{Desk, Message, Subject},
     health::{self, Remedy},
-    jobs, libraries, log, machine,
+    jobs, libraries, log, machine, origins,
     page::{MENU, Page, Tab, Tile},
     people::{self, Draft, Edit},
     question::Question,
@@ -244,6 +244,39 @@ const TABLE: &[Row] = &[
         &[connections::KEY, connections::TARGET, connections::PROGRAM],
         &[],
     ),
+    // A login for somebody else's system is worth as much as one for this
+    // server, and what is taken from there is what everybody sees.
+    (
+        Get,
+        &[
+            origins::ORIGINS,
+            origins::SECTIONS,
+            origins::OFFERS,
+            origins::RULES,
+        ],
+        &[],
+    ),
+    (
+        Post,
+        &[
+            origins::ORIGINS,
+            origins::TRY,
+            origins::REFRESH,
+            origins::PREVIEW,
+        ],
+        &[],
+    ),
+    (
+        Put,
+        &[
+            origins::ORIGIN,
+            origins::SWITCH,
+            origins::OFFER,
+            origins::RULES,
+        ],
+        &[],
+    ),
+    (Delete, &[origins::ORIGIN, origins::REFRESH], &[]),
     (Post, &[admin::sessions::REGISTER], &[]),
     (Delete, &[admin::sessions::REMOVE], &[]),
 ];

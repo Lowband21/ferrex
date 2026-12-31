@@ -17,7 +17,7 @@ use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
 use crate::infra::{
     backup::Backups, connections::Connections, folders::Folders, keep::Keeper,
-    machine::Machine, needs::Needs, regular::Regular,
+    machine::Machine, needs::Needs, origins::Origins, regular::Regular,
 };
 use ferrex_core::application::{
     intelligence_runtime::IntelligenceRunManager, unit_of_work::AppUnitOfWork,
@@ -59,6 +59,7 @@ pub struct AppState {
     metadata_provider: Arc<TmdbApiProvider>,
     settings: Arc<Store>,
     connections: Connections,
+    origins: Origins,
     needs: Needs,
     folders: Folders,
     machine: Machine,
@@ -119,6 +120,7 @@ impl AppState {
         let tools = Tools::new(&ffmpeg.ffmpeg_path, &ffmpeg.ffprobe_path)
             .with_cache(cache.join("drivers"));
         let inspector = Arc::new(Inspector::new(tools.clone(), pool.clone()));
+        let origins = Origins::open(pool.clone(), settings.home());
         let playbacks = Arc::new(Playbacks::new(
             Arc::clone(&inspector),
             Routes::new(tools),
@@ -138,6 +140,7 @@ impl AppState {
             oidc: crate::handlers::users::auth::oidc::OpenId::from_environment(),
             metadata_provider,
             connections: Connections::open(settings.home()),
+            origins,
             backups: Backups::open(settings.home()),
             settings,
             needs: Needs::default(),
@@ -249,6 +252,11 @@ impl AppState {
     /// Other programs that work with this server.
     pub fn connections(&self) -> &Connections {
         &self.connections
+    }
+
+    /// Providers and friends' servers that titles can play from.
+    pub fn origins(&self) -> &Origins {
+        &self.origins
     }
 
     pub fn context(&self) -> &AppContext {

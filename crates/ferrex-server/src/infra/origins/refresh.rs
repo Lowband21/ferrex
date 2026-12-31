@@ -1,0 +1,260 @@
+//! Looks through the catalogues of origins, once a day and when somebody asks.
+//!
+//! This only changes what administrators see of a catalogue. A look that does
+//! not get to its end withdraws nothing.
+
+use super::{GetError, Origins, lock};
+use crate::infra::app_state::AppState;
+use chrono::{DateTime, TimeDelta, Utc};
+use ferrex_core::{
+    database::repositories::origins::{
+        self,
+        offers::{self, Withdrawn},
+        refreshes::{self, Counts, Ended},
+    },
+    error::MediaError,
+};
+use ferrex_sources::{
+    SourceError,
+    offer::{Section, SectionOf},
+    xtream::EVERYTHING,
+};
+use futures_util::StreamExt;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+/// Between two looks whether something is to do.
+const LOOK: Duration = Duration::from_secs(5 * 60);
+/// The server itself comes first.
+const START: Duration = Duration::from_secs(60);
+/// Between two looks through a catalogue.
+const FRESH: TimeDelta = TimeDelta::hours(24);
+/// The same after one that failed.
+const AGAIN: TimeDelta = TimeDelta::hours(1);
+/// Longest look. A hundred thousand titles take a few minutes at most.
+const LONGEST: Duration = Duration::from_secs(60 * 60);
+/// More titles of one kind than anybody has put together. An origin that lists
+/// more means harm.
+const MOST: usize = 500_000;
+
+/// A look that goes on.
+#[derive(Debug, Clone)]
+pub struct Running {
+    pub began_at: DateTime<Utc>,
+    counts: Arc<Mutex<Counts>>,
+    stop: CancellationToken,
+}
+
+impl Running {
+    /// What it has seen so far.
+    pub fn counts(&self) -> Counts {
+        *lock(&self.counts)
+    }
+}
+
+/// Why a look did not get to its end.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error(transparent)]
+    Get(#[from] GetError),
+    #[error(transparent)]
+    Source(#[from] SourceError),
+    #[error(transparent)]
+    Store(#[from] MediaError),
+}
+
+impl Origins {
+    /// The look through a catalogue that goes on.
+    pub fn refreshing(&self, id: Uuid) -> Option<Running> {
+        lock(&self.0.refreshing).get(&id).cloned()
+    }
+
+    /// Ends one. What it has seen stays.
+    pub fn stop_refresh(&self, id: Uuid) -> bool {
+        let running = self.refreshing(id);
+        running.inspect(|one| one.stop.cancel()).is_some()
+    }
+
+    /// Looks through a catalogue in the background. `false` if somebody else
+    /// does already.
+    pub fn refresh(&self, id: Uuid, stop: &CancellationToken) -> bool {
+        let running = Running {
+            began_at: Utc::now(),
+            counts: Arc::default(),
+            stop: stop.child_token(),
+        };
+        let mut all = lock(&self.0.refreshing);
+        if all.contains_key(&id) {
+            return false;
+        }
+        all.insert(id, running.clone());
+        drop(all);
+        let origins = self.clone();
+        tokio::spawn(async move {
+            // Even a panic must not leave it running for ever.
+            let _done = Done(origins.clone(), id);
+            if let Err(error) = look_through(&origins, id, &running).await {
+                warn!(origin = %id, %error, "a catalogue was not read");
+            }
+        });
+        true
+    }
+}
+
+struct Done(Origins, Uuid);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        lock(&self.0.0.refreshing).remove(&self.1);
+        self.0.changed();
+    }
+}
+
+async fn look_through(
+    origins: &Origins,
+    id: Uuid,
+    running: &Running,
+) -> Result<(), MediaError> {
+    let pool = origins.pool();
+    let refresh = refreshes::begin(pool, id).await?;
+    let seen = tokio::select! {
+        biased;
+        () = running.stop.cancelled() => Ok(false),
+        seen = timeout(LONGEST, look(origins, id, &running.counts)) => {
+            let slow = |_| Err(SourceError::Unreachable.into());
+            seen.unwrap_or_else(slow).map(|()| true)
+        }
+    };
+    let counts = running.counts();
+    let unknown = SourceError::Unexpected;
+    let result = match &seen {
+        Ok(to_the_end) => Ok(*to_the_end),
+        Err(Failure::Source(error) | Failure::Get(GetError::Source(error))) => {
+            origins.note(id, Err(error)).await?;
+            Err(error)
+        }
+        Err(Failure::Get(GetError::NoLogin)) => {
+            origins.note(id, Err(&SourceError::SignIn)).await?;
+            Err(&SourceError::SignIn)
+        }
+        Err(error) => {
+            warn!(origin = %id, %error, "cannot look through a catalogue");
+            Err(&unknown)
+        }
+    };
+    refreshes::end(pool, refresh, result, counts).await?;
+    info!(origin = %id, ?counts, complete = matches!(result, Ok(true)),
+        "looked through a catalogue");
+    Ok(())
+}
+
+async fn look(
+    origins: &Origins,
+    id: Uuid,
+    counts: &Mutex<Counts>,
+) -> Result<(), Failure> {
+    let pool = origins.pool();
+    let connection = origins.get(id).await?;
+    let provider = connection.provider();
+    let account = provider.account().await?;
+    origins.note(id, Ok(&account)).await?;
+    let sections = provider.sections().await?;
+    offers::keep_sections(pool, id, &sections).await?;
+    let sure = refreshes::is_believable(pool, id).await?;
+    for of in [SectionOf::Films, SectionOf::Series] {
+        // Without a section of its kind there is nothing of it.
+        if !sections.iter().any(|one| one.of == of) {
+            continue;
+        }
+        let everything = Section {
+            key: EVERYTHING.into(),
+            of,
+            name: String::new(),
+        };
+        let mut present = HashSet::new();
+        let mut seen = 0;
+        let mut list = provider.list(&everything);
+        while let Some(batch) = list.next().await {
+            let batch = batch?;
+            let kept = offers::keep(pool, id, of.into(), &batch.offers).await?;
+            let listed = batch.offers.len();
+            seen += listed + batch.unreadable;
+            if seen > MOST {
+                return Err(SourceError::Unexpected.into());
+            }
+            let keys = batch.offers.into_iter().map(|offer| offer.key);
+            present.extend(keys.filter(|key| key.len() <= offers::KEY));
+            let mut counts = lock(counts);
+            counts.listed += number(listed);
+            counts.unreadable += number(batch.unreadable);
+            counts.added += number(kept.added);
+        }
+        let gone = offers::withdraw(pool, id, of.into(), &present, sure);
+        let gone = gone.await?;
+        let mut counts = lock(counts);
+        match gone {
+            Withdrawn::Gone(gone) => counts.withdrawn += number(gone),
+            Withdrawn::HeldBack(held) => counts.held_back += number(held),
+        }
+    }
+    Ok(())
+}
+
+fn number(count: usize) -> i32 {
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
+
+/// Looks after all origins until the server stops.
+pub async fn watch(state: AppState, stop: CancellationToken) {
+    let origins = state.origins().clone();
+    let mut pause = START;
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = sleep(pause) => {}
+            () = origins.0.changed.notified() => {}
+        }
+        pause = LOOK;
+        if let Err(error) = look_after(&origins, &stop).await {
+            warn!(%error, "cannot look after the sources");
+        }
+    }
+}
+
+async fn look_after(
+    origins: &Origins,
+    stop: &CancellationToken,
+) -> Result<(), MediaError> {
+    let pool = origins.pool();
+    for id in origins::left_behind(pool).await? {
+        origins.stop_refresh(id);
+        origins.forget(id);
+        let titles = origins::clear(pool, id).await?;
+        info!(origin = %id, titles, "took out what a source had");
+    }
+    for origin in origins::all(pool).await? {
+        if origin.enabled && is_due(pool, origin.id).await? {
+            origins.refresh(origin.id, stop);
+        }
+    }
+    Ok(())
+}
+
+async fn is_due(pool: &sqlx::PgPool, id: Uuid) -> Result<bool, MediaError> {
+    let last = refreshes::newest(pool, id, 1).await?.pop();
+    let Some(last) = last else { return Ok(true) };
+    let pause = match (last.ended_at, &last.result) {
+        // The server stopped in the middle, perhaps because of what it read.
+        (None, _) => AGAIN,
+        (_, Some(Ended::Failed(_))) => AGAIN,
+        _ => FRESH,
+    };
+    Ok(last.began_at + pause <= Utc::now())
+}

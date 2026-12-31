@@ -26,8 +26,9 @@ use url::Url;
 const CONNECT: Duration = Duration::from_secs(5);
 /// Longest wait for the next bytes of an answer.
 const SILENCE: Duration = Duration::from_secs(30);
-/// Longest wait for a small answer.
+/// Longest wait for a small answer, and for all of one that comes slowly.
 const ANSWER: Duration = Duration::from_secs(20);
+const WHOLE: Duration = Duration::from_secs(60);
 /// Longest wait for the first bytes of a list. Some servers gather all of it
 /// before they send any.
 const LIST: Duration = Duration::from_secs(120);
@@ -39,7 +40,7 @@ const PACE: Duration = Duration::from_millis(250);
 /// Longest answer about one title.
 const ONE: usize = 16 * 1024 * 1024;
 /// Longest list.
-const ALL: u64 = 2 * 1024 * 1024 * 1024;
+const ALL: u64 = 512 * 1024 * 1024;
 /// Entries of a list that are handed on together.
 const BATCH: usize = 500;
 
@@ -48,6 +49,7 @@ const BATCH: usize = 500;
 pub struct Panel {
     login: Login,
     http: Client,
+    home: bool,
     last: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -72,6 +74,23 @@ impl Panel {
     /// Gets ready to ask. Nothing goes to the provider yet.
     pub async fn new(login: Login) -> Result<Self, SourceError> {
         let fence = Fence::around(login.address()).await;
+        Self::within(login, fence)
+    }
+
+    /// The same for an account that somebody connected earlier, at `home` or
+    /// outside.
+    pub async fn kept(login: Login, home: bool) -> Result<Self, SourceError> {
+        let fence = Fence::kept(login.address(), home).await;
+        Self::within(login, fence)
+    }
+
+    /// Whether the panel is in the same house as this server.
+    pub fn is_home(&self) -> bool {
+        self.home
+    }
+
+    fn within(login: Login, fence: Fence) -> Result<Self, SourceError> {
+        let home = fence.is_home();
         let http = Client::builder()
             .no_proxy()
             // It would hand the login to whoever a film comes from.
@@ -85,6 +104,7 @@ impl Panel {
         Ok(Self {
             login,
             http,
+            home,
             last: Arc::default(),
         })
     }
@@ -97,9 +117,17 @@ impl Panel {
     /// Signs in, and says what the account may do.
     pub async fn account(&self) -> Result<Account, SourceError> {
         let url = self.login.question(None, &[]);
-        let response = self.get(url, ANSWER).await?;
-        let answer: wire::SignIn = read(response).await?;
+        let answer: wire::SignIn = self.ask(url).await?;
         answer.account()
+    }
+
+    async fn ask<Answer: DeserializeOwned>(
+        &self,
+        url: Url,
+    ) -> Result<Answer, SourceError> {
+        let answer = async { read(self.get(url, ANSWER).await?).await };
+        let answer = timeout(WHOLE, answer).await;
+        answer.map_err(|_| SourceError::Unreachable)?
     }
 
     /// Asks about one title. Requests of this kind wait for each other.
@@ -115,7 +143,7 @@ impl Panel {
             tokio::time::sleep(rest).await;
         }
         let url = self.login.question(Some(action), more);
-        let answer = async { read(self.get(url, ANSWER).await?).await }.await;
+        let answer = self.ask(url).await;
         *last = Some(Instant::now());
         answer
     }

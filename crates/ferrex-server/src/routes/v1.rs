@@ -5,7 +5,7 @@ use axum::{
 
 use ferrex_console::{
     backup, browser, connections, day, health, jobs, libraries, log, machine,
-    people, review, viewing,
+    origins, people, review, viewing,
 };
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
@@ -35,9 +35,10 @@ use crate::{
             backup as admin_backup, connections as admin_connections,
             dev_handlers, health as admin_health, jobs as admin_jobs,
             libraries as admin_libraries, log as admin_log,
-            machine as admin_machine, media_root, people as admin_people,
-            playback_markers as admin_markers, review as admin_review,
-            settings as admin_settings, viewing as admin_viewing,
+            machine as admin_machine, media_root, origins as admin_origins,
+            people as admin_people, playback_markers as admin_markers,
+            review as admin_review, settings as admin_settings,
+            viewing as admin_viewing,
         },
         handle_websocket::websocket_handler,
         intelligence as intelligence_handlers,
@@ -978,6 +979,28 @@ pub(crate) fn admin_routes() -> Router<AppState> {
             connections::TRY_PROGRAM,
             post(admin_connections::try_program),
         )
+        .route(
+            origins::ORIGINS,
+            get(admin_origins::read).post(admin_origins::connect),
+        )
+        .route(origins::TRY, post(admin_origins::try_out))
+        .route(
+            origins::ORIGIN,
+            put(admin_origins::change).delete(admin_origins::disconnect),
+        )
+        .route(origins::SWITCH, put(admin_origins::switch))
+        .route(
+            origins::REFRESH,
+            post(admin_origins::refresh).delete(admin_origins::stop_refresh),
+        )
+        .route(origins::SECTIONS, get(admin_origins::sections))
+        .route(origins::OFFERS, get(admin_origins::page))
+        .route(origins::OFFER, put(admin_origins::decide))
+        .route(
+            origins::RULES,
+            get(admin_origins::read_rules).put(admin_origins::put_rules),
+        )
+        .route(origins::PREVIEW, post(admin_origins::preview))
         .route(wire::CHECK, post(admin_settings::check))
         .route(wire::HISTORY, get(admin_settings::history))
         .route(wire::UNDO, post(admin_settings::undo))

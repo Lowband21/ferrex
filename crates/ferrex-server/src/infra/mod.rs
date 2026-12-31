@@ -52,6 +52,7 @@ pub mod middleware;
 pub mod needs;
 /// Durable scan-orchestrator server wiring.
 pub mod orchestration;
+pub mod origins;
 pub mod playback;
 /// PostgreSQL connection/session tuning helpers.
 pub mod postgres_tuning;
