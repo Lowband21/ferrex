@@ -209,9 +209,11 @@ a missing start without changing your watch history.
   They can include spoilers from parts you skipped. Gaps in the current
   episode stay protected. Choose **Use only what I watched here** to
   switch back, or leave the video.
-- **I’ve seen the movie up to here…** lets you confirm the displayed
-  time for one recap. That recap can use any scene from the beginning
-  up to this point, including gaps. The confirmation ends with the recap.
+- **Movie reminder…** asks whether you’ve seen the movie through the
+  time shown. Choose **Yes, play reminder** only if you have. Story can
+  use any earlier scene for this request, even one you skipped. It
+  looks for a recent exchange and related lines. You may get just one
+  short clip. Confirming the time leaves your watch history unchanged.
 
 These choices stay out of saved edits and watch parties.
 

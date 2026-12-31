@@ -66,7 +66,7 @@ struct StoryOptions: View {
             Button("Include earlier episodes…") { story.ask(.earlier) }
                 .accessibilityIdentifier("story-include-earlier")
         } else if story.offerMovie {
-            Button("Recap the movie so far…") { story.ask(.movie) }
+            Button("Movie reminder…") { story.ask(.movie) }
                 .accessibilityIdentifier("story-movie-so-far")
         }
     }

@@ -61,8 +61,8 @@ struct StoryPauseCard: Identifiable, CustomDebugStringConvertible {
                         label: "Recap earlier episodes…", choice: .earlier)
         }
         if context.can_recap_movie == true {
-            return Self(heading: "Catch me up", message: "Choose what to include for this visit.",
-                        label: "Recap from the start…", choice: .movie)
+            return Self(heading: "Catch me up", message: "Already seen the opening?",
+                        label: "Movie reminder…", choice: .movie)
         }
         return nil
     }
@@ -81,7 +81,7 @@ struct StoryConfirmation: Identifiable, CustomDebugStringConvertible {
     var title: String {
         switch kind {
         case .earlier: "Seen the earlier episodes?"
-        case .movie: "Seen this movie up to here?"
+        case .movie: "Seen through \(StoryMoment.timestamp(position))?"
         }
     }
 
@@ -90,11 +90,11 @@ struct StoryConfirmation: Identifiable, CustomDebugStringConvertible {
         case .earlier:
             "For this visit, Story can use up to six earlier regular episodes. It still skips gaps in this episode. Your watch history won’t change."
         case .movie:
-            "For one recap, Story can use the movie from the start through \(StoryMoment.timestamp(position)), including parts you skipped. Your watch history won’t change."
+            "Story may play just one short clip. For this reminder, it can use any earlier scene, even one you skipped. Your watch history won’t change."
         }
     }
     var action: String {
-        if kind == .movie { return "Recap through \(StoryMoment.timestamp(position))" }
+        if kind == .movie { return "Yes, play reminder" }
         return recap ? "Include and play recap" : "Include earlier episodes"
     }
 }

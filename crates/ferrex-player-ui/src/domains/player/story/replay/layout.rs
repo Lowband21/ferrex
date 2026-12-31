@@ -816,19 +816,26 @@ async fn story_layout_in_desktop_and_couch_players() {
         "pause-movie",
         false,
         1.,
-        &["Catch me up", "Recap from the start…"],
+        &[
+            "Catch me up",
+            "Already seen the opening?",
+            "Movie reminder…",
+        ],
     );
     let panel = &mut state.domains.player.state.story;
     panel.open = true;
     panel.pause.confirm_movie = panel.pause.movie_position;
     panel.pause.recap_after_confirm = true;
+    let confirm =
+        ["Seen through 20:49?", "Back to video", "Yes, play reminder"];
+    screen(&state, &mut renderer, "confirm-movie", false, 1., &confirm);
     screen(
         &state,
         &mut renderer,
-        "confirm-movie",
-        false,
+        "confirm-movie-couch",
+        true,
         1.,
-        &["The movie so far", "Back to video"],
+        &confirm,
     );
     let panel = &mut state.domains.player.state.story;
     panel.open = false;

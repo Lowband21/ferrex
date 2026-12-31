@@ -89,18 +89,25 @@ internal fun StoryActions(story: StorySession, tv: Boolean) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val episodes = confirmation == StoryConfirmation.Earlier
-            Text(if (episodes) "Include earlier episodes?" else "Recap the movie so far?",
+            Text(if (episodes) "Include earlier episodes?" else "Seen through ${storyTime(story.pausedAt).padStart(5, '0')}?",
                 style = MaterialTheme.typography.headlineSmall)
-            Text(if (episodes) "Story can use up to six previous episodes this visit, including scenes you watched elsewhere."
-                else "Story can use scenes from the start through ${storyTime(story.pausedAt)} for this recap only.")
-            Text("This can reveal scenes you missed. Your watch history won’t change.")
+            if (episodes) {
+                Text("Story can use up to six previous episodes this visit, including scenes you watched elsewhere.")
+                Text("This can reveal scenes you missed. Your watch history won’t change.")
+            } else {
+                Text("Story may play just one short clip. For this reminder, it can use any earlier scene, even one you skipped. Your watch history won’t change.")
+            }
             Button(story::back, initial) {
-                Text(if (story.recapAfterConfirm) "Back to video" else "Use only what I watched here")
+                Text(when {
+                    story.recapAfterConfirm -> "Back to video"
+                    episodes -> "Use only what I watched here"
+                    else -> "Back to Story"
+                })
             }
             OutlinedButton({ story.confirmExtra(token) }, Modifier.fillMaxWidth().storyFocus(tv)
                 .testTag("story:confirm-extra")) {
                 Text(when {
-                    !episodes -> "Recap through ${storyTime(story.pausedAt)}"
+                    !episodes -> "Yes, play reminder"
                     story.recapAfterConfirm -> "Include and catch me up"
                     else -> "Include earlier episodes"
                 })
@@ -151,7 +158,7 @@ internal fun StoryActions(story: StorySession, tv: Boolean) {
                 }
                 if (context?.canRecapMovie == true) {
                     OutlinedButton({ story.act(token, StoryShortcut.Movie) }, row.testTag("story:movie"),
-                        enabled = !story.busy) { Text("I’ve seen the movie so far…") }
+                        enabled = !story.busy) { Text("Movie reminder…") }
                 }
             }
             if (context?.phrase != null) {

@@ -200,7 +200,7 @@ impl Pause {
             }
             if c.recap == Some(StoryMiss::NoCoverage) {
                 return if self.offer_movie() {
-                    "Already seen the start? Confirm it for a one-time recap, or play a few seconds here."
+                    "Already seen the opening? Try Movie reminder, or play a few seconds here."
                 } else if c.can_include_earlier {
                     "Already know this series? Include earlier episodes, or watch a few seconds here."
                 } else {

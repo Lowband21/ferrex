@@ -41,8 +41,8 @@ fn header<'a>(
     scale: f32,
     pinned: bool,
 ) -> Element<'a, PlayerMessage> {
-    let mut line =
-        row![text(title).size(24.0 * scale)].align_y(Alignment::Center);
+    let title = controls.movie_question().map_or_else(|| text(title), text);
+    let mut line = row![title.size(24.0 * scale)].align_y(Alignment::Center);
     if pinned {
         let close = if controls.busy {
             "Cancel"
@@ -159,8 +159,6 @@ impl PlayerDomainState {
                     "My story edits"
                 } else if story.pause.confirm_earlier {
                     "Earlier episodes"
-                } else if story.pause.confirm_movie.is_some() {
-                    "The movie so far"
                 } else {
                     "Story"
                 }
@@ -393,16 +391,18 @@ fn suggestion(story: &Controls) -> Option<Card> {
                 )),
             }
         }
-        Earlier | Movie => Card {
+        Earlier => Card {
             heading: "Catch me up".into(),
             message: "Choose what to include for this visit.".into(),
             action,
-            label: if action == Earlier {
-                "Recap earlier episodes…"
-            } else {
-                "Recap from the start…"
-            }
-            .into(),
+            label: "Recap earlier episodes…".into(),
+            secondary: None,
+        },
+        Movie => Card {
+            heading: "Catch me up".into(),
+            message: "Already seen the opening?".into(),
+            action,
+            label: "Movie reminder…".into(),
             secondary: None,
         },
         _ => return None,

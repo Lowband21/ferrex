@@ -481,19 +481,20 @@ impl Controls {
         })
     }
 
+    pub fn movie_question(&self) -> Option<String> {
+        self.pause.confirm_movie.map(|ms| {
+            format!(
+                "Seen through {}?",
+                ferrex_presentation::detail_page::clock_label(ms)
+            )
+        })
+    }
+
     pub fn label(&self, action: &Action, fallback: &str) -> String {
         if *action == Action::Restore
             && let Some(label) = self.restore.as_ref()
         {
             return label.clone();
-        }
-        if *action == Action::ConfirmMovie
-            && let Some(ms) = self.pause.confirm_movie
-        {
-            return format!(
-                "Recap through {}",
-                ferrex_presentation::detail_page::clock_label(ms)
-            );
         }
         if *action == Action::Recent
             && let Some(info) = &self.pause.context
@@ -521,7 +522,7 @@ impl Controls {
         } else if self.confirm_erase && self.can_manage {
             "Turn off Story and delete played ranges, saved Story edits and edit progress for this account on all devices? Ordinary watch history stays intact."
         } else if self.pause.confirm_movie.is_some() {
-            "Seen the movie up to here? This recap can include anything before this point, even scenes you skipped. It won’t change your history."
+            "Story may play just one short clip. For this reminder, it can use any earlier scene, even one you skipped. Your watch history won’t change."
         } else if self.pause.confirm_earlier {
             "Seen every earlier episode? Story may show spoilers from up to six previous episodes, including parts you skipped. Only for this visit. Your watch history stays the same."
         } else if !self.threads.is_empty() {
@@ -632,10 +633,10 @@ impl Controls {
                         if self.pause.recap_after_confirm {
                             "Back to video"
                         } else {
-                            "Keep my place"
+                            "Back to Story"
                         },
                     ),
-                    (Action::ConfirmMovie, "Recap from the start"),
+                    (Action::ConfirmMovie, "Yes, play reminder"),
                 ];
             }
             if self.pause.confirm_earlier && self.can_manage {
@@ -700,10 +701,7 @@ impl Controls {
                     actions.push((Action::RetryContext, "Check again"));
                 }
                 if self.can_manage && self.pause.offer_movie() {
-                    actions.push((
-                        Action::Movie,
-                        "I’ve seen the movie up to here…",
-                    ));
+                    actions.push((Action::Movie, "Movie reminder…"));
                 }
                 if self.can_manage && self.pause.offer_earlier() {
                     actions.push((

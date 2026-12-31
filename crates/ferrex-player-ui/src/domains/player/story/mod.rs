@@ -703,7 +703,7 @@ impl Visit {
                 p.story.status = Some(if self.room.is_some() {
                     "Waiting for the other screens to choose the same replay…"
                 } else if p.story.pause.confirm_movie.is_some() {
-                    "Making a one-time recap of the movie so far…"
+                    "Preparing your movie reminder…"
                 } else if recent {
                     "Preparing the last few seconds…"
                 } else if browse {

@@ -150,7 +150,7 @@ struct StoryContext: Decodable, CustomDebugStringConvertible {
         if authored || earlier != nil { return "An earlier scene connects to this moment. Tap Show me why to revisit it." }
         if recap == "no_coverage" {
             if can_include_earlier { return "Know this series? You can include earlier episodes for this visit." }
-            if can_recap_movie == true { return "Seen the start of this movie? You can confirm it for a one-time recap." }
+            if can_recap_movie == true { return "Already seen the opening? Try Movie reminder, or play a few seconds here." }
             return Self.watch
         }
         if line == nil, let subtitles { return subtitles }

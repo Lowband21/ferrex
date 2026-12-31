@@ -673,8 +673,9 @@ final class StoryPauseTests: XCTestCase {
         try await playerEventually { story.offerMovie }
         XCTAssertEqual(story.confirmation?.kind, .movie)
         XCTAssertEqual(story.confirmation?.recap, true)
-        XCTAssertEqual(story.confirmation?.action, "Recap through 00:54")
-        XCTAssertTrue(story.confirmation?.explanation.contains("00:54") == true)
+        XCTAssertEqual(story.confirmation?.title, "Seen through 00:54?")
+        XCTAssertEqual(story.confirmation?.action, "Yes, play reminder")
+        XCTAssertTrue(story.confirmation?.explanation.contains("skipped") == true)
         XCTAssertEqual(StoryMoment.timestamp(3_661_999), "1:01:01")
         XCTAssertTrue(server.previews.isEmpty)
         story.preview(.movieSoFar)

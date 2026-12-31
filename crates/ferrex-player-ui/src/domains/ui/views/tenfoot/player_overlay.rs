@@ -1668,25 +1668,28 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     } else {
         format!("{}–{} of {}", start + 1, end, snapshot.choices.len())
     };
-    let mut body = column![
-        text(match menu {
-            PlayerMenu::Subtitles => "Subtitles",
-            PlayerMenu::Audio => "Audio tracks",
-            PlayerMenu::Quality => "Quality",
-            PlayerMenu::Details => "About this playback",
-            PlayerMenu::Story if player.story.exchange =>
-                "Replay exchange · CC",
-            PlayerMenu::Story => "Story",
-            PlayerMenu::Queue if finishing => "Skip the last title?",
-            PlayerMenu::Queue if channel_lineup(player) => player
+    let title = match menu {
+        PlayerMenu::Subtitles => text("Subtitles"),
+        PlayerMenu::Audio => text("Audio tracks"),
+        PlayerMenu::Quality => text("Quality"),
+        PlayerMenu::Details => text("About this playback"),
+        PlayerMenu::Story if player.story.exchange => {
+            text("Replay exchange · CC")
+        }
+        PlayerMenu::Story => player
+            .story
+            .movie_question()
+            .map_or_else(|| text("Story"), text),
+        PlayerMenu::Queue if finishing => text("Skip the last title?"),
+        PlayerMenu::Queue if channel_lineup(player) => text(
+            player
                 .queue
                 .as_ref()
                 .map_or("Channel lineup", |queue| queue.facts.title.as_str()),
-            PlayerMenu::Queue => "Play queue",
-        })
-        .size(30.0 * scale),
-    ]
-    .spacing(8.0 * scale);
+        ),
+        PlayerMenu::Queue => text("Play queue"),
+    };
+    let mut body = column![title.size(30.0 * scale)].spacing(8.0 * scale);
     body = if menu == PlayerMenu::Details {
         body.push(film_details(player.film_details(), 1.6 * scale))
     } else if menu == PlayerMenu::Story {

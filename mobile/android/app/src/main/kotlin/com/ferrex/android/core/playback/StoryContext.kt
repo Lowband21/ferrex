@@ -124,7 +124,7 @@ internal class StoryContext(
 
     private val needHistory get() = when {
         canIncludeEarlier && !includesEarlier -> "Include earlier episodes you’ve seen, or watch a few seconds with Story on."
-        canRecapMovie -> "Seen the start? Confirm it for a one-time recap or watch a few seconds here."
+        canRecapMovie -> "Already seen the opening? Try Movie reminder, or play a few seconds here."
         else -> "Watch a few seconds with Story on. Skipping ahead doesn’t count."
     }
 

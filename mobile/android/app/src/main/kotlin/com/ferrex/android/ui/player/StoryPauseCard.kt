@@ -42,13 +42,14 @@ internal fun StoryPauseCard(story: StorySession, tv: Boolean, modifier: Modifier
         StoryShortcut.Explore -> "How Story works"
         StoryShortcut.Callback -> if (context?.authored == true) "Replay linked scene" else "Replay earlier line"
         StoryShortcut.Earlier -> "Recap earlier episodes…"
-        StoryShortcut.Movie -> "Recap from the start…"
+        StoryShortcut.Movie -> "Movie reminder…"
         else -> return
     }
     val detail = when {
         !story.enabled -> "Replay recent lines or revisit earlier scenes."
         context?.authored == true -> "A saved link starts here."
-        action == StoryShortcut.Earlier || action == StoryShortcut.Movie -> "Choose what to include for this visit."
+        action == StoryShortcut.Earlier -> "Choose what to include for this visit."
+        action == StoryShortcut.Movie -> "Already seen the opening?"
         else -> null
     }
     val phrase = token.visiblePhrase
