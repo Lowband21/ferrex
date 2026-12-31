@@ -184,6 +184,9 @@ pub struct PlaybackSource {
     uri: Url,
     title: Option<String>,
     audio_only: bool,
+    /// Only the built-in, pre-login audio diagnostic can set this.
+    #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+    pub(crate) silent_probe: bool,
     pub(crate) broadcast: bool,
     pub(crate) aac_clock: Option<super::AacClock>,
     pub(crate) video_interval: Option<(u64, u64)>,
@@ -216,6 +219,8 @@ impl PlaybackSource {
             dialogue: None,
             title: None,
             audio_only: false,
+            #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+            silent_probe: false,
             broadcast: false,
             aac_clock: None,
             video_interval: None,

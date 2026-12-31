@@ -6,7 +6,7 @@ use ferrex_presentation::connection_lifecycle::{
     ConnectionFailure, ConnectionState,
 };
 
-async fn remembered(endpoint: &str) -> State {
+async fn remembered(endpoint: &str, ordinary: bool) -> State {
     use crate::domains::auth::types::{AuthenticationFlow, AuthenticationMode};
     let mut state = State::new(endpoint.to_owned());
     let auth = state.domains.auth.state.auth_service.clone();
@@ -36,7 +36,9 @@ async fn remembered(endpoint: &str) -> State {
     state.domains.ui.state.view = ViewState::Library;
     state.window_size = iced::Size::new(1360., 950.);
     drive(&mut state, Task::none()).await;
-    load_ordinary(&mut state).await;
+    if ordinary {
+        load_ordinary(&mut state).await;
+    }
     state
 }
 
@@ -157,7 +159,7 @@ async fn catalog_profile_downloads_on_desktop() {
     std::io::stdin().read_line(&mut line).unwrap();
     let endpoint = line.trim();
     assert!(endpoint.starts_with("http://127.0.0.1:"));
-    let mut state = remembered(endpoint).await;
+    let mut state = remembered(endpoint, true).await;
     let film = pin(&mut state, "Films").await;
     let episode = pin(&mut state, "Shows").await;
     let lost = fixture::reverify(&mut state, Err(ConnectionFailure::Network));
@@ -181,5 +183,190 @@ async fn catalog_profile_downloads_on_desktop() {
     saved(&mut state, &episode).await;
     fixture::unbind(&mut state);
     drive(&mut state, Task::none()).await;
+    assert!(!state.catalog.downloads.present());
+}
+
+/// Exercise the issued permits, real remembered login, index and player
+/// together. No token or URL is retained after the temporary client exits.
+pub(super) async fn saved_album(endpoint: &str, library: LibraryId) {
+    let mut state = remembered(endpoint, false).await;
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(library)).into(),
+    )
+    .await;
+    assert_eq!(surface(&state).controls.offline_days, 7);
+    music_card(&mut state, library, "albums", "music.release").await;
+    detail_action(&mut state, "download", "Download album").await;
+    assert!(state.catalog.downloads.shown && state.catalog.downloads.present());
+    state.catalog.downloads.checked_group();
+    state.windows.set(
+        crate::domains::ui::windows::WindowKind::Main,
+        iced::window::Id::unique(),
+    );
+    let before = state.catalog.downloads.ready_copy();
+    click(&mut state, "saved-tab-Files").await;
+    click(&mut state, "saved-renew-0").await;
+    let after = state.catalog.downloads.ready_copy();
+    assert_eq!(before.0, after.0);
+    assert!(after.1 >= before.1);
+    click(&mut state, "saved-tab-Albums").await;
+    state.catalog.downloads.checked_group();
+    let lost = fixture::reverify(&mut state, Err(ConnectionFailure::Network));
+    drive(&mut state, lost).await;
+    if !matches!(
+        state.connection.state(),
+        Some(ConnectionState::Unavailable { .. })
+    ) {
+        let elapsed = fixture::lapse(&mut state, 1_000);
+        drive(&mut state, elapsed).await;
+    }
+    assert!(matches!(
+        state.connection.state(),
+        Some(ConnectionState::Unavailable { .. })
+    ));
+    if !state.catalog.downloads.shown {
+        let task = downloads::toggle(&mut state);
+        drive(&mut state, task).await;
+    }
+    // Offline surfaces are private to the registered main window.
+    state.windows.set(
+        crate::domains::ui::windows::WindowKind::Main,
+        iced::window::Id::unique(),
+    );
+    let mut capture =
+        if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            use iced::advanced::renderer::Headless;
+            state.windows.focused = state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main);
+            let renderer = <iced::Renderer as Headless>::new(
+                iced::Font::with_name("Inter"),
+                iced::Pixels(16.),
+                None,
+            )
+            .await
+            .unwrap();
+            Some((renderer, std::path::PathBuf::from(dir)))
+        } else {
+            None
+        };
+
+    state.catalog.downloads.checked_group();
+    click(&mut state, "saved-tab-Files").await;
+    click(&mut state, "saved-tab-Albums").await;
+    if let Some((renderer, dir)) = &mut capture {
+        desktop_tests::draw(
+            renderer,
+            &mut state,
+            &dir.join("saved-albums.jpg"),
+        );
+    }
+    click(&mut state, "saved-order-0").await;
+    let _ = state.catalog.downloads.checked_album();
+    let wide = state.window_size;
+    state.window_size = iced::Size::new(610., 720.);
+    if let Some((renderer, dir)) = &mut capture {
+        desktop_tests::draw(renderer, &mut state, &dir.join("saved-files.jpg"));
+    }
+    click(&mut state, "saved-remove-0").await;
+    click(&mut state, "saved-cancel-remove").await;
+    click(&mut state, "saved-remove-group").await;
+    click(&mut state, "saved-cancel-remove").await;
+    let _ = state.catalog.downloads.checked_album();
+    state.window_size = wide;
+    click(&mut state, "saved-play-0").await;
+    let start = std::time::Instant::now();
+    loop {
+        control(&mut state, PlayerMessage::PlaybackEventsReady).await;
+        if let Some(s) = state.domains.player.state.playback_snapshot()
+            && s.state == PlaybackState::Playing
+            && s.position >= std::time::Duration::from_millis(850)
+        {
+            assert!(s.target.is_audio_only() && s.video.is_none());
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "saved song did not play"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+    }
+    let attempt = state.domains.player.state.playback_attempt;
+    let generation = state.domains.player.state.playback_generation;
+    control(&mut state, PlayerMessage::Pause).await;
+    let mut capture =
+        if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            use iced::advanced::renderer::Headless;
+            state.windows.focused = state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main);
+            let renderer = <iced::Renderer as Headless>::new(
+                iced::Font::with_name("Inter"),
+                iced::Pixels(16.),
+                None,
+            )
+            .await
+            .unwrap();
+            Some((renderer, std::path::PathBuf::from(dir)))
+        } else {
+            None
+        };
+    for key in [
+        "music-artwork",
+        "music-settings",
+        "music-close-settings",
+        "music-queue",
+        "music-lyrics",
+    ] {
+        click(&mut state, key).await;
+        state.catalog.downloads.checked_panel(key);
+        if let Some((renderer, dir)) = &mut capture
+            && matches!(key, "music-settings" | "music-queue" | "music-lyrics")
+        {
+            desktop_tests::draw(
+                renderer,
+                &mut state,
+                &dir.join(format!("saved-{key}.jpg")),
+            );
+        }
+        assert_eq!(state.domains.player.state.playback_attempt, attempt);
+        assert_eq!(state.domains.player.state.playback_generation, generation);
+    }
+    assert!(state.catalog.downloads.timed_lyrics());
+    click(&mut state, "saved-next").await;
+    let change = std::time::Instant::now();
+    loop {
+        control(&mut state, PlayerMessage::PlaybackEventsReady).await;
+        if state.catalog.downloads.checked_song() == Some("Quiet")
+            && state
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .is_some_and(|p| {
+                    p.target.is_audio_only()
+                        && p.is_playing()
+                        && p.position >= std::time::Duration::from_millis(250)
+                })
+        {
+            break;
+        }
+        assert!(
+            change.elapsed() < std::time::Duration::from_secs(10),
+            "saved order did not advance"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+    }
+    assert!(matches!(
+        state.connection.state(),
+        Some(ConnectionState::Unavailable { .. })
+    ));
+    eprintln!(
+        "Offline order advanced with local sound, controls and timed lyrics"
+    );
+    fixture::unbind(&mut state);
+    drive(&mut state, Task::none()).await;
+    assert!(state.catalog.downloads.reader.is_none());
     assert!(!state.catalog.downloads.present());
 }

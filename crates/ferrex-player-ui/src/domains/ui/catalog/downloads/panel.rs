@@ -30,6 +30,20 @@ pub(crate) fn outage_button(
     {
         return None;
     }
+    if !state.interface_mode.is_tenfoot() {
+        let k = &state.domains.ui.state.size_provider.kit();
+        return Some(
+            container(
+                ferrex_player_kit::action(k, "Open downloads")
+                    .icon(ferrex_player_kit::Icon::Download)
+                    .on_press(event(d.stamp, Event::Toggle)),
+            )
+            .padding(k.px(22.))
+            .align_x(iced::Alignment::End)
+            .width(Length::Fill)
+            .into(),
+        );
+    }
     Some(
         container(
             button("Open downloads").on_press(event(d.stamp, Event::Toggle)),
@@ -45,6 +59,9 @@ pub(crate) fn panel(state: &State) -> Option<Element<'_, DomainMessage>> {
     let d = &state.catalog.downloads;
     if !d.shown || !d.matches(state) {
         return None;
+    }
+    if !state.interface_mode.is_tenfoot() {
+        return Some(shelf::view(state));
     }
     let send = |action| event(d.stamp, action);
     let mut content = column![
@@ -112,7 +129,12 @@ pub(crate) fn panel(state: &State) -> Option<Element<'_, DomainMessage>> {
                     })
                     .size(20)
                     .width(Length::Fill),
-                    button("Remove list only").on_press_maybe(
+                    button(if list.album {
+                        "Remove album grouping"
+                    } else {
+                        "Remove list only"
+                    })
+                    .on_press_maybe(
                         available.then(|| send(Event::Forget(list.id.clone())))
                     )
                 ]
@@ -122,8 +144,14 @@ pub(crate) fn panel(state: &State) -> Option<Element<'_, DomainMessage>> {
     } else {
         for list in &d.lists {
             entries = entries.push(
-                button(text(format!("{} · {} tracks", list.name, list.count)))
-                    .on_press(send(Event::List(Some(list.id.clone())))),
+                button(text(format!(
+                    "{}{} · {} {}",
+                    if list.album { "Album · " } else { "" },
+                    list.name,
+                    list.count,
+                    if list.count == 1 { "track" } else { "tracks" }
+                )))
+                .on_press(send(Event::List(Some(list.id.clone())))),
             );
         }
     }
@@ -214,6 +242,13 @@ pub(crate) fn overlay<'a>(
     let copy = &reader.input.item;
     if copy.playback.video || !reader.input.valid() {
         return base;
+    }
+    if !state.interface_mode.is_tenfoot() {
+        return if let Some(player) = listening::view(state) {
+            Stack::new().push(base).push(player).into()
+        } else {
+            base
+        };
     }
     let mut lines = column![
         text(&copy.title.title).size(24),

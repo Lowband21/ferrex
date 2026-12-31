@@ -115,6 +115,13 @@ impl Network {
         job: &Transfer,
     ) -> Option<()> {
         self.reconcile(store).await?;
+        let album = match &selection {
+            Selection::Title(title, true) => {
+                Some((title.target.clone(), title.title.clone()))
+            }
+            _ => None,
+        };
+        let mut album_revision = None;
         let (first, list) = match selection {
             Selection::Title(title, false) => {
                 return self
@@ -149,7 +156,29 @@ impl Network {
             let result = self.connection.exchange(&call).await.ok()?;
             let tracks = match result.data {
                 CatalogData::Children(children) if list.is_none() => {
-                    children.page?.titles
+                    let (release, _) = album.as_ref()?;
+                    if children.parent != *release
+                        || children.scheme != "album"
+                        || album_revision
+                            .replace(children.revision)
+                            .is_some_and(|v| v != children.revision)
+                    {
+                        return None;
+                    }
+                    let titles = children.page?.titles;
+                    if titles.len() != children.entries.len()
+                        || titles.iter().zip(&children.entries).any(
+                            |(item, placement)| {
+                                item.target != placement.child
+                                    || item.target.library != release.library
+                                    || !item.available
+                                    || item.gap_from.is_some()
+                            },
+                        )
+                    {
+                        return None;
+                    }
+                    titles
                 }
                 CatalogData::Playlists(page) if list.is_some() => {
                     page.entries.into_iter().map(|r| r.title).collect()
@@ -181,6 +210,11 @@ impl Network {
             access(store, move |s| {
                 let record = list.access.is_none_or(|a| a.record_listens);
                 s.save_order(list.library, list.id, list.name, keys, record)
+            })
+            .await?;
+        } else if let Some((release, name)) = album {
+            access(store, move |s| {
+                s.save_album(release.library, release.item, name, keys)
             })
             .await?;
         }

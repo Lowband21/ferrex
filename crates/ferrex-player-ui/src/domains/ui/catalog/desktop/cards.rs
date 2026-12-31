@@ -156,9 +156,10 @@ pub(super) fn render<'a>(
         backdrop: None,
     };
     let square = s.music();
-    let cover = s.art_view(
+    let cover = s.album_view(
         title,
         Size::new(if square { 114. } else { 76. } * scale, 114. * scale),
+        info.and_then(|card| card.album.as_deref()),
     );
     let scene = s.still(title, info).or(art).cloned();
     let art = surface::ScopedArt {
@@ -357,7 +358,11 @@ fn song<'a>(
             .unwrap_or_default(),
     ];
     let track = row![
-        s.art_view(title, Size::new(46. * scale, 46. * scale)),
+        s.album_view(
+            title,
+            Size::new(46. * scale, 46. * scale),
+            info.and_then(|card| card.album.as_deref())
+        ),
         columns(geo.card_width, scale, fields, None)
     ]
     .align_y(Alignment::Center)

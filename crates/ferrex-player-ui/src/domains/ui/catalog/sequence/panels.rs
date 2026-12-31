@@ -12,12 +12,35 @@ pub(in super::super) fn preferred(state: &State) -> Option<ListeningPanel> {
     if state.interface_mode.is_tenfoot() {
         return None;
     }
-    let prefs = &library_surface::retained(state).preferences.listening;
     Some(
         profile(state)
-            .and_then(|id| prefs.get(&id).copied())
+            .map(|key| for_profile(state, &key))
             .unwrap_or_default(),
     )
+}
+
+pub(in super::super) fn for_profile(
+    state: &State,
+    key: &str,
+) -> ListeningPanel {
+    library_surface::retained(state)
+        .preferences
+        .listening
+        .get(key)
+        .copied()
+        .unwrap_or_default()
+}
+
+pub(in super::super) fn remember(
+    state: &mut State,
+    key: String,
+    choice: ListeningPanel,
+) -> Task<DomainMessage> {
+    let prefs = &mut library_surface::retained_mut(state).preferences.listening;
+    if prefs.insert(key, choice) == Some(choice) {
+        return Task::none();
+    }
+    library_surface::save_preferences(state)
 }
 
 fn usable(
@@ -41,7 +64,7 @@ pub(in super::super) fn present(s: &mut Surface, panel: ListeningPanel) {
         return;
     };
     let p = &mut s.sequence;
-    let choice = usable(panel, notes.lyrics.is_some(), p.spectrum);
+    let choice = usable(panel, notes.lyrics.is_some(), true);
     p.show_lyrics = choice == ListeningPanel::Lyrics;
     p.visualizing = choice == ListeningPanel::Visualizer;
     p.expanded = choice == ListeningPanel::UpNext
@@ -67,9 +90,7 @@ pub(super) fn choose(
     };
     if detail.summary.kind != "music.recording"
         || detail.media.as_ref().is_none_or(|n| {
-            n.video
-                || choice
-                    != usable(choice, n.lyrics.is_some(), s.sequence.spectrum)
+            n.video || choice != usable(choice, n.lyrics.is_some(), true)
         })
     {
         return none();
@@ -85,14 +106,7 @@ pub(super) fn choose(
     let Some(key) = profile(state) else {
         return done(reveal);
     };
-    let prefs = &mut library_surface::retained_mut(state).preferences.listening;
-    if prefs.insert(key, choice) == Some(choice) {
-        return done(reveal);
-    }
-    done(Task::batch([
-        reveal,
-        library_surface::save_preferences(state),
-    ]))
+    done(Task::batch([reveal, remember(state, key, choice)]))
 }
 
 #[cfg(test)]

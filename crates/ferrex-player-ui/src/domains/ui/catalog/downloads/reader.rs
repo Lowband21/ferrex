@@ -3,6 +3,7 @@
 use super::transfer::access;
 use super::*;
 use crate::domains::player::{messages::PlayerMessage, update::update_player};
+use crate::domains::ui::playback_ui::background;
 use ferrex_connect::local_resource::LocalResource;
 use ferrex_player_playback::contract::{
     AacClock, PlaybackSource, PlaybackState,
@@ -13,6 +14,7 @@ pub struct Prepared {
     store: Arc<SavedLibrary>,
     step: offline::CatalogLocalStep,
     pub(super) key: String,
+    pub(super) upcoming: listening::Labels,
     pub(super) item: CatalogDownload,
     pub(super) cover: Option<iced::widget::image::Handle>,
     local: LocalResource,
@@ -32,37 +34,47 @@ impl Prepared {
 pub(super) async fn prepare(
     store: Arc<SavedLibrary>,
     step: offline::CatalogLocalStep,
+    window: Vec<offline::CatalogLocalStep>,
 ) -> Option<Arc<Prepared>> {
     let key = step.key.clone();
     let request = step.clone();
     let id = key.clone();
-    let (item, clock, rights, picture, subtitles) = access(&store, move |s| {
-        let item = s.open_step(&request)?;
-        let converted = if item.playback.audio_kbps.is_some()
-            && item.byte_len >= AacClock::PREFIX as u64
-        {
-            let head = s.read(&id, &item.permit, 0, AacClock::PREFIX as u32)?;
-            AacClock::converted(&head)
-        } else {
-            None
-        };
-        let clock = playback::aac_clock(
-            &item.playback,
-            item.media_type == "audio/mp4",
-            item.media.as_ref(),
-            converted,
-        );
-        let tracks = s.subtitles(&id, &item.permit)?;
-        let clip = item.playback.clip_start_ms.zip(item.playback.duration_ms);
-        Ok((
-            item,
-            clock,
-            s.playback_rights(),
-            s.cover(&id).ok().flatten(),
-            playback::SubtitleFiles::prepare(tracks, clip),
-        ))
-    })
-    .await?;
+    let (item, clock, rights, picture, subtitles, upcoming) =
+        access(&store, move |s| {
+            let item = s.open_step(&request)?;
+            let converted = if item.playback.audio_kbps.is_some()
+                && item.byte_len >= AacClock::PREFIX as u64
+            {
+                let head =
+                    s.read(&id, &item.permit, 0, AacClock::PREFIX as u32)?;
+                AacClock::converted(&head)
+            } else {
+                None
+            };
+            let clock = playback::aac_clock(
+                &item.playback,
+                item.media_type == "audio/mp4",
+                item.media.as_ref(),
+                converted,
+            );
+            let upcoming = if item.playback.video {
+                Vec::new()
+            } else {
+                listening::labels(s, &window)
+            };
+            let tracks = s.subtitles(&id, &item.permit)?;
+            let clip =
+                item.playback.clip_start_ms.zip(item.playback.duration_ms);
+            Ok((
+                item,
+                clock,
+                s.playback_rights(),
+                s.cover(&id).ok().flatten(),
+                playback::SubtitleFiles::prepare(tracks, clip),
+                upcoming,
+            ))
+        })
+        .await?;
     let cover = picture.map(iced::widget::image::Handle::from_bytes);
     let read = store.clone();
     let pin = item.permit.clone();
@@ -87,6 +99,7 @@ pub(super) async fn prepare(
     .ok()?;
     Some(Arc::new(Prepared {
         step,
+        upcoming,
         store,
         key,
         item,
@@ -102,6 +115,7 @@ pub(crate) struct Reader {
     pub(super) input: Arc<Prepared>,
     pub(super) attempt: u64,
     pub(super) lyrics: lyrics::Reader,
+    pub(super) page: listening::Page,
     clock: Instant,
     journal: CatalogProgress,
     completed: bool,
@@ -146,12 +160,37 @@ pub(super) fn start(
             .cloned(),
         )
         .with_title(copy.title.title.clone());
+    let Some(order) = state
+        .catalog
+        .downloads
+        .order
+        .as_ref()
+        .filter(|q| q.current() == input.step)
+    else {
+        return none();
+    };
+    let reduced = order.reduced;
+    let source = if playback.video {
+        source
+    } else {
+        let format = if playback.audio_kbps.is_some() {
+            Some((2, 48_000))
+        } else {
+            copy.media
+                .as_ref()
+                .and_then(|m| m.channels.zip(m.sample_rate))
+        };
+        source
+            .with_listening(order.gain, None)
+            .with_music_format(format)
+    };
+    let page = listening::Page::for_item(state, copy);
     let player = &mut state.domains.player.state;
     player.reset();
     player.queue = None;
     player.queue_items.clear();
     player.untitled = Some(Untitled::Catalog);
-    player.backend_request = playback::backend_request();
+    player.backend_request = playback::source_backend(!playback.video);
     player.pending_resume_position =
         playback.resume_ms.map(|ms| ms as f32 / 1000.);
     player.last_valid_duration =
@@ -165,6 +204,7 @@ pub(super) fn start(
     state.catalog.downloads.reader = Some(Reader {
         input,
         attempt: player.playback_attempt,
+        page,
         lyrics: Default::default(),
         clock: started,
         journal,
@@ -182,7 +222,12 @@ pub(super) fn start(
     crate::domains::ui::playback_ui::origin::capture(state);
     let mut result =
         update_player(state, PlayerMessage::SetStreamSource(source));
-    result.task = Task::batch([disconnect, result.task]);
+    let reduce = if reduced {
+        background::back(state, false).unwrap_or_default()
+    } else {
+        Task::none()
+    };
+    result.task = Task::batch([disconnect, result.task, reduce]);
     result
 }
 
@@ -209,6 +254,7 @@ pub(super) fn observe(state: &mut State, message: &PlayerMessage) {
 }
 
 pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
+    state.catalog.downloads.order = None;
     if state.catalog.downloads.reader.take().is_some() && plays(state) {
         let player = &mut state.domains.player.state;
         player.stop_native_playback();
@@ -222,6 +268,7 @@ pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
 pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
     let owns = plays(state);
     let party = crate::remote::party::active(state);
+    let reduced = background::active(state);
     let device = &mut state.catalog.downloads;
     let Some(reader) = device.reader.as_mut() else {
         return Task::none();
@@ -239,6 +286,14 @@ pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
     let paused = player
         .playback_snapshot()
         .is_some_and(|s| s.state == PlaybackState::Paused);
+    if !reader.finished
+        && let Some(order) = device.order.as_mut()
+    {
+        order.reduced = reduced;
+        if order.due(Instant::now()) && !paused {
+            return update_player(state, PlayerMessage::Pause).task;
+        }
+    }
     let flush = paused && !reader.paused;
     reader.paused = paused;
     if reader.writing.is_some()
@@ -252,8 +307,7 @@ pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
     reader.last = Instant::now();
     let Some(sample) = reader.journal.local_sample() else {
         if reader.finished {
-            device.reader = None;
-            device.shown = true;
+            return settled(state);
         }
         return Task::none();
     };
@@ -311,18 +365,19 @@ pub(super) fn written(
     if !settle {
         return Task::none();
     }
-    let completed = reader.completed;
-    device.reader = None;
-    device.shown = true;
+    settled(state)
+}
+
+fn settled(state: &mut State) -> Task<DomainMessage> {
+    let device = &mut state.catalog.downloads;
+    let completed = device.reader.take().is_some_and(|r| r.completed);
     device.synced = None;
-    let more = if completed {
-        device.next.pop_front()
-    } else {
-        None
-    };
-    if let Some(key) = more {
-        return open(state, key);
+    if let Some(step) = device.order.as_mut().and_then(|q| q.advance(completed))
+    {
+        return open(state, step);
     }
+    device.order = None;
+    device.shown = true;
     refresh(state)
 }
 

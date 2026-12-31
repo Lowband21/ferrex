@@ -122,6 +122,9 @@ pub(crate) fn back(
     if !can_reduce(state) {
         return None;
     }
+    if !home && catalog::collapse_visualizer(state) {
+        return Some(Task::none());
+    }
     let p = &state.domains.player.state;
     let close = if p.show_subtitle_menu {
         Some(PlayerMessage::ToggleSubtitleMenu)
@@ -223,6 +226,13 @@ pub(crate) fn compose<'a>(state: &'a State, base: View<'a>) -> View<'a> {
     }
     let p = &state.domains.player.state;
     let attempt = p.playback_attempt;
+    if let Some(audio) =
+        catalog::downloads::listening_bar(state, send(attempt, Action::Restore))
+    {
+        return column![container(base).height(Length::Fill), audio]
+            .height(Length::Fill)
+            .into();
+    }
     let k = state.domains.ui.state.size_provider.kit();
     let width = state.window_size.width / k.scale();
     let broadcast = broadcast::active(state);

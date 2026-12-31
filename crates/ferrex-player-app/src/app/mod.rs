@@ -85,6 +85,28 @@ const APPLICATION_ID: &str = "io.github.lowband21.FerrexPlayer";
 
 /// Run the installed Ferrex player binary using environment-derived settings.
 pub fn run() -> crate::Result {
+    #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--probe-audio"))
+    {
+        // The ordinary diagnostic must never open a real audio sink.
+        let speakers = std::env::args_os()
+            .skip(2)
+            .eq([std::ffi::OsStr::new("--speakers")]);
+        if !speakers && std::env::args_os().nth(2).is_some() {
+            return Err(iced::Error::WindowCreationFailed(Box::new(
+                std::io::Error::other(
+                    "Use --probe-audio alone or with --speakers to play two quiet tones",
+                ),
+            )));
+        }
+        return ferrex_player_ui::playback_runtime::probe_audio(speakers)
+            .map_err(|reason| {
+                iced::Error::WindowCreationFailed(Box::new(
+                    std::io::Error::other(reason),
+                ))
+            });
+    }
     init_runtime_hooks();
     let mut config = AppConfig::from_environment();
     config.design_preview = crate::design_preview::DesignPreviewConfig::parse(

@@ -92,6 +92,9 @@ pub struct ViewPreferences {
     pub collections: ViewMode,
     pub channels: ViewMode,
     pub listening: HashMap<String, ListeningPanel>,
+    #[serde(default)]
+    pub(crate) visualizers:
+        HashMap<String, crate::domains::ui::catalog::audioviz::Preferences>,
 }
 impl Default for ViewPreferences {
     fn default() -> Self {
@@ -101,6 +104,7 @@ impl Default for ViewPreferences {
             collections: ViewMode::Posters,
             channels: ViewMode::Wide,
             listening: HashMap::new(),
+            visualizers: HashMap::new(),
         }
     }
 }

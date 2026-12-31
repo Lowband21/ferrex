@@ -7,13 +7,11 @@ sidebar:
 
 Open **Browse** and choose your library. Use the menu beside its name to switch sections. If a library is missing, check the server and account first. Music and Anime are optional [server features](/operator/music-and-anime/). Your account needs access to each library.
 
-On Home, choose **Resume listening** or **Continue anime** to return to an unfinished track or video. **Resume** uses your saved position. **Up next in anime** follows your viewing order.
-
-Home shows new albums and anime with your other recent additions. Albums keep their tracks together. Look for loose tracks in **Songs outside albums** and performances in **Recently added music videos**. Play from a card or open it for details.
+Open a Music library to find your recent albums, unfinished listening and library sections. To add an album row to your own Home, choose **Home rows…** in the Music library menu. Choose **Recently added albums** for new arrivals or **Recently released albums** for release dates. Check the neighboring rows, choose a position and select **Add to Home**. Each row uses a private collection that updates with the library. Open the same menu to change the position or remove the row.
 
 ## Find a track or an album
 
-Choose **Albums** for square covers, **Artists** to explore a discography or **Songs** to scan tracks by title, artist, album and duration. Music videos have their own **Videos** section in the same library. **Wide** gives each result more room for details.
+Choose **Albums** for square covers, **Artists** to explore a discography or **Songs** to scan tracks by title, artist, album and duration. Music videos have their own **Videos** section in the same library. Music uses **Covers** for artwork and **List** for songs.
 
 In a long list, sort by title and use the right edge to jump to a letter. Use **Filters** to narrow the list. You can return to the same part of the list after opening a title.
 
@@ -23,7 +21,23 @@ A track’s own page can show nearby songs under **On this album**. Select a nam
 
 Choose **Shuffle album** (under **More** on smaller windows) to start with a random track from any disc. On an artist page, choose **Shuffle songs** or open **Music videos** and choose **Shuffle videos**. The play button beside a track starts at the beginning of that track. On a partly played track’s own page, use **Resume** to continue from your bookmark. To keep the whole album for later, choose **More → Add album to playlist…**. Read about [sharing a playlist and listening together](/start/music-playlists/).
 
-While a song plays, open **Now playing** to see the queue. When an arrow appears next to an album or artist, select the name to open that page while playback continues. When a timed lyric file is available, the current line follows playback. Choose **Hide lyrics** for the cover alone and **Lyrics** to return. Select a line to jump to it. Use **Lyrics earlier** or **Lyrics later** if the words are out of step. Choose **Spectrum** for the visualizer when the current playback path supports it.
+## Listen while browsing
+
+**Play album** leaves you on the album with a playback bar at the bottom. Open **Now playing** to see **Artwork** and **Up Next**. You can return to browsing while playback continues. Ferrex remembers your last available panel. Select a linked artist or album to open its page.
+
+When a timed lyric file is available, **Lyrics** follows the current line. Select a line to jump to it. After browsing other lines, choose **Follow along** to return to the current one. Use **Lyrics earlier** or **Lyrics later** if the words are out of step. Open **Playback settings** without leaving the song.
+
+Choose **Visualizer** for **Bar**, **Circle Split**, **String**, **Wave** or **Polygon**. Use **Fullscreen** to expand the view. If an output cannot provide audio to the visualizer, playback continues. Choose **Artwork** to return to the cover.
+
+On Linux desktop, system media controls follow local playback. Use [Devices](/start/devices/) to control another screen.
+
+## Listen offline on desktop
+
+With download access and automatic sign-in enabled, open an album and choose **Download album**. For one recording or an eligible video, choose **Download**. Set the storage limit in **Downloads**. The space reserved there includes unfinished transfers.
+
+Open **Downloads** in the library or **Open downloads** when disconnected. Choose a saved album or playlist to play in its downloaded order. **Files** shows individual copies. After reconnecting, choose **Continue** on unfinished items or **Renew** to extend access. The date beside each completed file shows when access ends.
+
+Removing a downloaded list or album grouping keeps its files. Removing a file takes that copy out of every downloaded list that uses it. Signing out removes the downloads for that account on this device. The server keeps the originals.
 
 ## Make a smart playlist
 

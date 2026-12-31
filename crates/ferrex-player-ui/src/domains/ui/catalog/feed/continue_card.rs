@@ -124,8 +124,13 @@ pub(super) fn render<'a>(
     let square = title.kind.starts_with("music.");
     let size = Size::new(if square { 114. } else { 76. } * scale, 114. * scale);
     let art = title.cover_path.as_ref().and_then(|p| feed.covers.get(p));
-    let cover =
-        view::scoped_cover(title, size, art, feed.pictures.pending(title));
+    let cover = view::scoped_cover(
+        title,
+        size,
+        art,
+        feed.pictures.pending(title),
+        None,
+    );
     let scene = info
         .and_then(|card| CatalogImage::episode_still(title, card))
         .and_then(|image| feed.covers.get(&image.path))

@@ -1593,7 +1593,7 @@ async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-#[ignore = "needs FERREX_CATALOG_TRIAL and libmpv with FFmpeg audio filters"]
+#[ignore = "needs FERREX_CATALOG_TRIAL and the Ferrex libmpv stereo tap"]
 async fn catalog_spectrum_desktop(pool: PgPool) -> Result<()> {
     everyday_desktop(pool, true).await
 }
@@ -1634,7 +1634,9 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:duration=8",
+            if spectrum {
+                "aevalsrc=0.11*sin(2*PI*260*t)|0.11*sin(2*PI*1400*t):s=44100:d=8"
+            } else { "sine=frequency=440:duration=8" },
             "-metadata",
             "artist=Signal",
             "-metadata",
@@ -1656,7 +1658,11 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
             "-f",
             "lavfi",
             "-i",
-            "anullsrc=r=44100:cl=mono",
+            if spectrum {
+                "anullsrc=r=44100:cl=stereo"
+            } else {
+                "anullsrc=r=44100:cl=mono"
+            },
             "-t",
             "30",
             "-metadata",
@@ -1753,7 +1759,14 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
         "<episodedetails><title>Tide</title></episodedetails>",
     )?;
 
-    let console = with_presets(&pool, &media, Some(&music), true).await?;
+    let console = presets_with_downloads(
+        &pool,
+        &media,
+        Some(&music),
+        true,
+        if spectrum { 7 } else { 0 },
+    )
+    .await?;
     assert!(!console.state.config().media.catalog_rehearsal);
     let scanner = CatalogScanner::new(
         PostgresCatalogRepository::new(pool.clone()).with_features(

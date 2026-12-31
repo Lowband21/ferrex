@@ -24,6 +24,8 @@ pub fn subscription_with_controller(
     let finding =
         crate::domains::ui::playback_ui::ordinary::finder::active(state);
     let subscriptions = vec![
+        #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+        crate::media_keys::subscription(state),
         crate::domains::ui::playback_ui::ordinary::finder::subscription(state),
         crate::domains::ui::catalog::subscription(state),
         crate::domains::player::cut::subscription(state),

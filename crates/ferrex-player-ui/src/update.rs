@@ -103,6 +103,13 @@ pub fn update(
         }
         message = *inner;
     }
+    #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+    if let DomainMessage::MediaControl(request) = message {
+        let Some(accepted) = crate::media_keys::admit(state, request) else {
+            return Task::none();
+        };
+        message = accepted;
+    }
     // A late acknowledgment is as unsafe as the original unkeyed write.
     // The compatibility adapter validates its own delivery before dispatch.
     if let DomainMessage::Media(
@@ -205,6 +212,10 @@ pub fn update(
         DomainMessage::CompanionBoundary(message) => DomainUpdateResult::task(
             crate::companion_receiver_root::normal::update(state, message),
         ),
+        #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+        DomainMessage::MediaControl(_) => {
+            DomainUpdateResult::task(Task::none())
+        }
         DomainMessage::CompanionReceiverTick => DomainUpdateResult::task(
             crate::companion_receiver_root::tick(state),
         ),

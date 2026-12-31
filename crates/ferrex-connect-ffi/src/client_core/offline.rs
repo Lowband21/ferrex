@@ -25,6 +25,7 @@ pub struct CatalogSavedSubtitle {
 
 #[uniffi::remote(Record)]
 pub struct CatalogLocalList {
+    pub album: bool,
     pub record_listens: bool,
     pub id: String,
     pub name: String,

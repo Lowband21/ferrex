@@ -161,6 +161,44 @@ pub(crate) fn initials(title: &str) -> String {
         .collect()
 }
 
+fn cover_letters(label: String, size: f32) -> iced::widget::Text<'static> {
+    iced::widget::text(label)
+        .shaping(iced::widget::text::Shaping::Advanced)
+        .font(ferrex_player_kit::Kit::font(iced::font::Weight::Semibold))
+        .size(size)
+}
+
+/// Audio detail, playback and downloads share the library tile's fallback.
+/// This is a passive cover. It has neither an image request nor poster actions.
+pub(crate) fn album_tile(
+    name: &str,
+    size: iced::Size,
+    corner: f32,
+) -> Element<'static, UiMessage> {
+    use iced::widget::{Stack, container, image};
+    let side = size.width.min(size.height);
+    let tile = image(missing_cover())
+        .content_fit(iced::ContentFit::Fill)
+        .expand(true)
+        .width(size.width)
+        .height(size.height)
+        .border_radius(corner);
+    let mut layers = Stack::new().push(tile);
+    if side >= 24. {
+        let letters = initials(name);
+        let scale = if letters.chars().count() > 2 {
+            0.16
+        } else {
+            0.22
+        };
+        let label = cover_letters(letters, (side * scale).clamp(12., 128.))
+            .color(mix(word::soft(), word::text(), 0.6).scale_alpha(0.82));
+        layers = layers
+            .push(container(label).center_x(size.width).center_y(size.height));
+    }
+    layers.into()
+}
+
 impl ImageFor {
     /// Keep the poster as the base layer so its bounds, progress, gestures
     /// and menu hit targets survive when the catalogue has no image ID.
@@ -212,12 +250,7 @@ impl ImageFor {
             .placeholder_text
             .filter(|label| !label.trim().is_empty())
         {
-            Some(label) => iced::widget::text(label)
-                .shaping(iced::widget::text::Shaping::Advanced)
-                .font(ferrex_player_kit::Kit::font(
-                    iced::font::Weight::Semibold,
-                ))
-                .size(size),
+            Some(label) => cover_letters(label, size),
             None => crate::common::ui_utils::icon_text_with_size(icon, size),
         }
         .color(mix(word::soft(), word::text(), 0.6).scale_alpha(0.82));

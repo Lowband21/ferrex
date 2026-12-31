@@ -302,7 +302,11 @@ fn line(
             .into()
     } else {
         let side = kit.px(40.0);
-        s.art_view(title, Size::new(side, side))
+        s.album_view(
+            title,
+            Size::new(side, side),
+            card.and_then(|info| info.album.as_deref()),
+        )
     };
     let on_top = |names: &[String]| names.join(", ");
     let artists = detail.media.as_ref().map_or_else(String::new, |notes| {

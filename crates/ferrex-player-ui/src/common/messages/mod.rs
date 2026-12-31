@@ -84,6 +84,8 @@ pub enum DomainMessage {
     },
     CompanionReceiver(crate::domains::companion_receiver::shell::Message),
     CompanionReceiverTick,
+    #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+    MediaControl(crate::media_keys::Request),
     Remote(crate::remote::Message),
     LiveTarget(crate::live_target::Message),
     CompanionBoundary(crate::companion_receiver_root::normal::Message),
@@ -248,6 +250,8 @@ impl DomainMessage {
             Self::Connection(_) => "Connection",
             Self::EndpointScoped { message, .. } => message.name(),
             Self::CompanionReceiver(_) => "CompanionReceiver",
+            #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+            Self::MediaControl(_) => "MediaControl",
             Self::CompanionReceiverTick => "CompanionReceiverTick",
             Self::Remote(_) => "Remote",
             Self::LiveTarget(_) => "LiveTarget",
@@ -290,6 +294,8 @@ impl std::fmt::Debug for DomainMessage {
             Self::CompanionReceiver(message) => {
                 f.debug_tuple("CompanionReceiver").field(message).finish()
             }
+            #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+            Self::MediaControl(_) => f.write_str("MediaControl"),
             Self::CompanionReceiverTick => f.write_str("CompanionReceiverTick"),
             Self::Remote(_) => f.write_str("Remote"),
             Self::LiveTarget(_) => f.write_str("LiveTarget"),

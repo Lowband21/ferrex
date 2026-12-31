@@ -1,6 +1,7 @@
 //! A running order contains display hints only. The selected row always
 //! passes through the ordinary detail, open, lease and position workflow.
 mod desktop;
+pub(super) mod listening;
 pub(super) mod panels;
 use crate::domains::ui::views::library_surface::ListeningPanel;
 mod spectrum;
@@ -30,6 +31,7 @@ pub enum Transport {
     Settings,
     Leveling,
     Listening(ListeningPanel),
+    Visualizer(audioviz::live::Change),
     Minimize,
     Explore(CatalogTarget),
     Expand,
@@ -62,8 +64,9 @@ pub(super) struct Program {
     pub(super) expanded: bool,
     timer: bool,
     pub(super) settings: bool,
-    alternatives: bool,
+    pub(super) alternatives: bool,
     pub(super) spectrum: bool,
+    pub(super) legacy_meter: bool,
     pub(super) visualizing: bool,
     pub(super) show_lyrics: bool,
     pub(super) gain: ferrex_player_playback::contract::MusicGain,
@@ -699,6 +702,9 @@ fn apply_transport(
             return none();
         }
         Transport::Listening(panel) => return panels::choose(state, panel),
+        Transport::Visualizer(change) => {
+            return done(audioviz::live::change(state, change));
+        }
         Transport::Panel => {
             program.alternatives = false;
             program.expanded = !program.expanded;
@@ -875,9 +881,7 @@ pub(super) fn skip_episode_marker(
     update_player(state, PlayerMessage::SeekTo(Duration::from_millis(end)))
 }
 
-/// Redraw only while the relevant surface is on screen. Audio sampling
-/// continues inside mpv when a meter is hidden so the filter never has to
-/// be reattached in the middle of a song.
+/// Timed lyrics and stereo analysis only request frames while visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Display {
     Spectrum,
@@ -896,6 +900,11 @@ pub(super) fn display(state: &State) -> Option<Display> {
         return None;
     }
     if state.catalog.downloads.reader.is_some() {
+        if !state.interface_mode.is_tenfoot()
+            && audioviz::live::wants_frame(state)
+        {
+            return Some(Display::Spectrum);
+        }
         return state
             .catalog
             .downloads
@@ -915,7 +924,9 @@ pub(super) fn display(state: &State) -> Option<Display> {
         return None;
     }
     let notes = detail.media.as_ref()?;
-    if !notes.video && p.spectrum && !p.show_lyrics {
+    if !notes.video && p.visualizing && !state.interface_mode.is_tenfoot() {
+        audioviz::live::wants_frame(state).then_some(Display::Spectrum)
+    } else if !notes.video && p.spectrum && p.legacy_meter && !p.show_lyrics {
         player
             .video_opt
             .as_ref()?

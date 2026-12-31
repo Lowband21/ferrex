@@ -486,7 +486,7 @@ fn pictures(titles: &[CatalogTitle]) -> HashMap<String, image::Handle> {
         .collect()
 }
 
-fn draw(
+pub(super) fn draw(
     renderer: &mut iced::Renderer,
     state: &mut State,
     path: &std::path::Path,

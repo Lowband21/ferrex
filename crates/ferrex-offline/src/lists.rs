@@ -11,6 +11,10 @@ pub(super) struct Collection {
     // Older indexes contain only lists made with ordinary library history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     independent: Option<LocalPlace>,
+    // A downloaded album keeps the release order separately from any
+    // user playlist containing the same files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    album: bool,
     pub(super) library: String,
     name: String,
     pub(super) keys: Vec<String>,
@@ -65,9 +69,11 @@ pub struct CatalogLocalStep {
     pub independent: Option<String>,
 }
 
-/// A saved playlist as it was when downloaded.
+/// A saved album, collection or playlist in its downloaded order.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CatalogLocalList {
+    /// This is the release order rather than an edited listening order.
+    pub album: bool,
     /// Whether this snapshot contributes to library history.
     pub record_listens: bool,
     /// Local list handle scoped to this store.
@@ -171,6 +177,29 @@ impl Shelf {
         keys: Vec<String>,
         record_listens: bool,
     ) -> Result<()> {
+        self.write_order(library, id, name, keys, record_listens, false)
+    }
+    /// Publish the album only after all tracks are pinned. Use a distinct
+    /// key space so an album cannot replace an independent playlist.
+    pub fn save_album(
+        &mut self,
+        library: String,
+        id: String,
+        name: String,
+        keys: Vec<String>,
+    ) -> Result<()> {
+        self.write_order(library, id, name, keys, true, true)
+    }
+
+    fn write_order(
+        &mut self,
+        library: String,
+        id: String,
+        name: String,
+        keys: Vec<String>,
+        record_listens: bool,
+        album: bool,
+    ) -> Result<()> {
         if !uuid(&id)
             || !uuid(&library)
             || keys.is_empty()
@@ -182,7 +211,8 @@ impl Shelf {
         if *days == 0 || !enabled.contains(&library) {
             return Err(Error::Denied);
         }
-        let key = digest(&["list", &library, &id]);
+        let key =
+            digest(&[if album { "album" } else { "list" }, &library, &id]);
         if self.index.lists.len() >= MAX_LISTS
             && !self.index.lists.contains_key(&key)
         {
@@ -225,6 +255,7 @@ impl Shelf {
         let before = self.index.lists.insert(
             key.clone(),
             Collection {
+                album,
                 independent,
                 library,
                 name,
@@ -304,6 +335,7 @@ impl Shelf {
             .iter()
             .map(|(id, l)| CatalogLocalList {
                 id: id.clone(),
+                album: l.album,
                 name: l.name.clone(),
                 count: l.keys.len() as u32,
                 record_listens: l.independent.is_none(),
@@ -402,6 +434,43 @@ impl Shelf {
 }
 
 impl Shelf {
+    fn step_place(
+        &self,
+        step: &CatalogLocalStep,
+    ) -> Result<Option<&LocalPlace>> {
+        let Some(version) = &step.independent else {
+            return Ok(None);
+        };
+        let list = self
+            .index
+            .lists
+            .values()
+            .find(|l| {
+                l.independent
+                    .as_ref()
+                    .is_some_and(|m| &m.version == version)
+            })
+            .ok_or(Error::Denied)?;
+        if list.keys.get(step.slot as usize) != Some(&step.key) {
+            return Err(Error::Denied);
+        }
+        Ok(list.independent.as_ref())
+    }
+
+    /// Caption and expiry for the exact playable occurrence. The list can
+    /// contain repeated recordings and gaps between available downloads.
+    /// Neither reading a caption nor moving through pages opens a decoder.
+    pub fn step_label(&self, step: &CatalogLocalStep) -> Result<(String, i64)> {
+        self.step_place(step)?;
+        let pin = self.pin(&step.key)?;
+        if self.disk.received(&step.key, pin.summary.byte_len)?
+            != pin.summary.byte_len
+        {
+            return Err(Error::Incomplete);
+        }
+        Ok((pin.summary.title.title.clone(), pin.summary.expires_ms))
+    }
+
     /// Only the playlist stores this position. A direct open of the same
     /// encrypted copy still sees the listener's personal resume point.
     pub fn open_step(
@@ -409,24 +478,9 @@ impl Shelf {
         step: &CatalogLocalStep,
     ) -> Result<CatalogDownload> {
         let mut item = self.open_item(&step.key)?;
-        if let Some(version) = &step.independent {
-            let list = self
-                .index
-                .lists
-                .values()
-                .find(|l| {
-                    l.independent
-                        .as_ref()
-                        .is_some_and(|m| &m.version == version)
-                })
-                .ok_or(Error::Denied)?;
-            if list.keys.get(step.slot as usize) != Some(&step.key) {
-                return Err(Error::Denied);
-            }
-            item.playback.resume_ms = list
-                .independent
-                .as_ref()
-                .and_then(|m| m.resume(step.slot, item.playback.duration_ms));
+        if let Some(place) = self.step_place(step)? {
+            item.playback.resume_ms =
+                place.resume(step.slot, item.playback.duration_ms);
         }
         Ok(item)
     }

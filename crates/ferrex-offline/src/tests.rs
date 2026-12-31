@@ -516,6 +516,10 @@ fn playlist_independent_resume_is_local_to_one_repeat_and_never_syncs() {
     assert!(!page.lists[0].record_listens);
     let list = &page.lists[0].id;
     let slots = s.order(Some(list), 1, &key).unwrap().steps;
+    assert_eq!(s.step_label(&slots[1]).unwrap().0, page.rows[0].title.title);
+    let mut stale = slots[1].clone();
+    stale.slot = 99;
+    assert!(s.step_label(&stale).is_err());
     assert_eq!(s.open_step(&slots[1]).unwrap().playback.resume_ms, None);
     s.checkpoint_step(&slots[1], &id(5), 25700, 24500, false, true)
         .unwrap();
@@ -534,6 +538,7 @@ fn playlist_independent_resume_is_local_to_one_repeat_and_never_syncs() {
     assert!(s.pending().unwrap().is_none());
     pin(&mut s);
     assert!(s.open_step(&slots[1]).is_err());
+    assert!(s.step_label(&slots[1]).is_err());
     s.checkpoint_step(&slots[1], &id(5), 0, 90000, true, true)
         .unwrap();
     let renewed = s.order(Some(list), 1, &key).unwrap().steps;
@@ -552,4 +557,55 @@ fn playlist_independent_resume_is_local_to_one_repeat_and_never_syncs() {
     s.checkpoint_step(&personal, &id(5), 0, 90000, true, true)
         .unwrap();
     assert!(s.pending().unwrap().is_some());
+}
+
+#[test]
+fn downloaded_album_preserves_the_release_order_across_reopen_and_playlist_edits()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut s = start(dir.path(), &secret);
+    let first = s.begin(copy(32), None).unwrap().key;
+    s.append(&first, &id(5), 0, &[0; 32]).unwrap();
+    let mut another = copy(32);
+    another.title.target.item = id(24);
+    another.permit = id(33);
+    let second = s.begin(another, None).unwrap().key;
+    let release = vec![second.clone(), first.clone()];
+    s.save_order(
+        id(3),
+        id(9),
+        "Evening".into(),
+        vec![first.clone(); 2],
+        false,
+    )
+    .unwrap();
+    assert!(matches!(
+        s.save_album(id(3), id(9), "Evening".into(), release.clone()),
+        Err(Error::Incomplete)
+    ));
+    assert_eq!(s.page(None, 0, 50).unwrap().lists.len(), 1);
+    s.append(&second, &id(33), 0, &[0; 32]).unwrap();
+    for _ in 0..2 {
+        s.save_album(id(3), id(9), "Evening".into(), release.clone())
+            .unwrap();
+    }
+    drop(s);
+    let mut s = start(dir.path(), &secret);
+    let page = s.page(None, 0, 50).unwrap();
+    assert_eq!((page.lists.len(), page.rows.len()), (2, 2));
+    let album = page.lists.iter().find(|v| v.album).unwrap();
+    let edited = page.lists.iter().find(|v| !v.album).unwrap();
+    assert!(
+        album.record_listens && !edited.record_listens && edited.id != album.id
+    );
+    s.remove_list(&edited.id).unwrap();
+    let steps = s.order(Some(&album.id), 0, &second).unwrap().steps;
+    assert!(steps.iter().all(|s| s.independent.is_none()));
+    assert_eq!(
+        steps.into_iter().map(|s| s.key).collect::<Vec<_>>(),
+        release
+    );
+    s.remove_list(&album.id).unwrap();
+    assert_eq!(s.page(None, 0, 50).unwrap().rows.len(), 2);
 }

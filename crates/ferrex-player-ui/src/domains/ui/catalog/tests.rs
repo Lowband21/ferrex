@@ -174,7 +174,13 @@ fn press(state: &State, label: &str) -> UiMessage {
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         state.window_size,
-        crate::view::view(state, iced::window::Id::unique()),
+        crate::view::view(
+            state,
+            state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                .unwrap_or_else(iced::window::Id::unique),
+        ),
     );
     let found = if label.starts_with("poster-details-catalog-") {
         // One keyboard stop includes both the artwork and its caption.
@@ -211,8 +217,17 @@ fn press(state: &State, label: &str) -> UiMessage {
             ))
         )
     });
+    let saved_control = state.catalog.downloads.reader.is_some()
+        && (label.starts_with("music-") || label == "saved-next");
     ui.into_messages()
         .find_map(|message| match message {
+            DomainMessage::Ui(
+                input @ UiMessage::Catalog(Message::Device(
+                    _,
+                    downloads::Event::Listen(..),
+                )),
+            ) => Some(input),
+            _ if saved_control => None,
             DomainMessage::Ui(UiMessage::Library(
                 LibraryUiMessage::BrowseControls(
                     browse_controls::Message::Measured(_),
@@ -245,7 +260,13 @@ async fn detail_action(state: &mut State, id: &str, label: &str) {
     let beside_play = iced_test::Simulator::with_size(
         iced::Settings::default(),
         state.window_size,
-        crate::view::view(state, iced::window::Id::unique()),
+        crate::view::view(
+            state,
+            state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                .unwrap_or_else(iced::window::Id::unique),
+        ),
     )
     .find(iced_test::selector::id(control.clone()))
     .is_ok();
@@ -454,31 +475,14 @@ async fn advance(state: &mut State, video: bool, until_ms: u64) {
             && snapshot.position.as_millis() >= u128::from(until_ms)
         {
             assert_eq!(snapshot.video.is_some(), video);
-            if !video && output(state).sequence.spectrum {
-                let levels = state
-                    .domains
-                    .player
-                    .state
-                    .video_opt
-                    .as_ref()
-                    .unwrap()
-                    .spectrum()
-                    .expect("audio-only spectrum");
-                assert_eq!(levels.len(), 24);
-                assert!(levels.iter().all(|n| (0.0..=1.0).contains(n)));
-                if output(state).detail.as_ref().unwrap().summary.title
-                    != "Quiet"
-                {
-                    let (peak, value) = levels
-                        .iter()
-                        .enumerate()
-                        .max_by(|a, b| a.1.total_cmp(b.1))
-                        .unwrap();
+            if !video && output(state).sequence.visualizing && !minimized(state)
+            {
+                if let Some((_, left, right)) = audioviz::live::sample(state) {
                     assert!(
-                        (8..=10).contains(&peak) && *value > 0.5,
-                        "missing 440 Hz tone: {levels:?}"
+                        left.iter()
+                            .chain(&right)
+                            .all(|n| n.is_finite() && (0.0..=1.0).contains(n))
                     );
-                    eprintln!("Calibration energy on band {peak}");
                 }
             }
             assert!(!snapshot.tracks.audio.is_empty());
@@ -1243,6 +1247,131 @@ async fn music_library_return(state: &mut State, library: LibraryId) {
     assert_eq!(children.entries[0].child.item, track.item.0.to_string());
 }
 
+/// Capture the exact decoded signal in the native shell with a stationary
+/// playback clock, including the compact controls. The generated stereo
+/// levels are kept in the renderer only until this panel closes.
+async fn capture_visualizer(state: &mut State) {
+    use crate::domains::ui::windows::WindowKind;
+    use iced::advanced::renderer::Headless;
+    let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let attempt = state.domains.player.state.playback_attempt;
+    let generation = state.domains.player.state.playback_generation;
+    let size = state.window_size;
+    control(state, PlayerMessage::Pause).await;
+    let start = Instant::now();
+    loop {
+        control(state, PlayerMessage::PlaybackEventsReady).await;
+        if state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .is_some_and(|s| s.state == PlaybackState::Paused)
+        {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(4));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(sequence::display(state).is_none());
+    assert!(audioviz::live::sample(state).is_some());
+    crate::infra::theme::typeface::bring();
+    {
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap();
+        fonts.load_font(lucide_icons::lucide_font_bytes().into());
+        fonts.load_font(iced_aw::ICED_AW_FONT_BYTES.into());
+    }
+    if state.windows.get(WindowKind::Main).is_none() {
+        state
+            .windows
+            .set(WindowKind::Main, iced::window::Id::unique());
+    }
+    state.windows.focused = state.windows.get(WindowKind::Main);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    for (file, width, height, effect) in [
+        (
+            "listening-circle.jpg",
+            1440.,
+            900.,
+            audioviz::Effect::CircleSplit,
+        ),
+        ("listening-bar.jpg", 810., 670., audioviz::Effect::Bar),
+        ("listening-compact.jpg", 580., 720., audioviz::Effect::Wave),
+    ] {
+        click(state, &format!("visualizer-style-{}", effect as u32)).await;
+        state.window_size = iced::Size::new(width, height);
+        desktop_tests::draw(&mut renderer, state, &dir.join(file));
+        state.window_size = size;
+    }
+    click(state, "visualizer-expand").await;
+    assert!(audioviz::live::immersive(state));
+    state.window_size = iced::Size::new(1440., 900.);
+    desktop_tests::draw(
+        &mut renderer,
+        state,
+        &dir.join("listening-immersive.jpg"),
+    );
+    click(state, "visualizer-next-style").await;
+    assert_eq!(
+        audioviz::live::options(state).effect,
+        audioviz::Effect::Polygon
+    );
+    click(state, "visualizer-shrink").await;
+    assert!(!audioviz::live::immersive(state));
+    assert!(audioviz::live::sample(state).is_some());
+    state.window_size = size;
+    // A device rejecting an effect retires only the visible analysis.
+    // The audio driver, song, transport and paused frame remain valid.
+    audioviz::live::reject_frame(state);
+    send(state, Message::ListeningFrame).await;
+    let panel = &output(state).sequence;
+    assert!(!panel.visualizing && !panel.show_lyrics && !panel.expanded);
+    assert!(audioviz::live::sample(state).is_none());
+    assert!(
+        state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .is_some_and(|p| p.state == PlaybackState::Paused)
+    );
+    assert_eq!(state.domains.player.state.playback_attempt, attempt);
+    desktop_tests::draw(
+        &mut renderer,
+        state,
+        &dir.join("listening-fallback.jpg"),
+    );
+    click(state, "music-visualizer").await;
+    assert!(output(state).sequence.visualizing);
+    drop(renderer);
+    control(state, PlayerMessage::PlayPause).await;
+    let start = Instant::now();
+    while !state
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .is_some_and(|s| s.state == PlaybackState::Playing)
+    {
+        assert!(start.elapsed() < Duration::from_secs(4));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        control(state, PlayerMessage::PlaybackEventsReady).await;
+    }
+    assert_eq!(state.domains.player.state.playback_attempt, attempt);
+    assert_eq!(state.domains.player.state.playback_generation, generation);
+}
+
 async fn everyday_desktop(spectrum: bool) {
     let mut input = String::new();
     std::io::stdin().read_line(&mut input).unwrap();
@@ -1365,11 +1494,6 @@ async fn everyday_desktop(spectrum: bool) {
         assert_eq!(detail.summary.title, title);
         if !is_video {
             assert!(detail.media.as_ref().unwrap().lyrics.is_some());
-            if spectrum {
-                click(&mut state, "detail-menu-more").await;
-                click(&mut state, "Spectrum off").await;
-                assert!(surface(&state).sequence.spectrum);
-            }
         }
         click(&mut state, "detail-action-play").await;
         advance(&mut state, is_video, 3300).await;
@@ -1392,6 +1516,22 @@ async fn everyday_desktop(spectrum: bool) {
             let generation = state.domains.player.state.playback_generation;
             let attempt = state.domains.player.state.playback_attempt;
             let original = state.catalog.pending.as_ref().unwrap().id;
+            let session = &state.domains.player.state;
+            assert!(
+                session.playback_snapshot().unwrap().target.is_audio_only(),
+                "a song must use the audio target"
+            );
+            if spectrum {
+                assert_eq!(
+                    session
+                        .video_opt
+                        .as_ref()
+                        .unwrap()
+                        .stereo_analysis_supported(),
+                    Some(true),
+                    "the linked libmpv must expose the stereo tap"
+                );
+            }
             assert!(
                 minimized(&state),
                 "a song should stay on the current page"
@@ -1468,11 +1608,88 @@ async fn everyday_desktop(spectrum: bool) {
                     );
                 }
             } else {
+                use crate::domains::ui::views::library_surface::ListeningPanel;
+                // Switch at the current clock without a renderer, restart
+                // or an analysis filter installed at open time.
+                let wait = Instant::now();
+                loop {
+                    control(&mut state, PlayerMessage::PlaybackEventsReady)
+                        .await;
+                    send(&mut state, Message::ListeningFrame).await;
+                    if let Some((at, left, right)) =
+                        audioviz::live::sample(&state)
+                    {
+                        let peak = |bands: &[f32; 64]| {
+                            bands.iter().copied().fold(0f32, f32::max)
+                        };
+                        assert!(
+                            left.iter()
+                                .chain(&right)
+                                .all(|n| n.is_finite()
+                                    && (0.0..=1.0).contains(n))
+                        );
+                        if peak(&left) > 0.02 && peak(&right) > 0.02 {
+                            let strongest = |bands: &[f32; 64]| {
+                                bands
+                                    .iter()
+                                    .enumerate()
+                                    .max_by(|a, b| a.1.total_cmp(b.1))
+                                    .unwrap()
+                                    .0
+                            };
+                            assert!(
+                                strongest(&left) < strongest(&right),
+                                "the 260 Hz and 1400 Hz signals must stay on their own channels"
+                            );
+                            let clock = state
+                                .domains
+                                .player
+                                .state
+                                .playback_snapshot()
+                                .unwrap()
+                                .position;
+                            assert!(
+                                at.abs_diff(clock) < Duration::from_secs(1)
+                            );
+                            eprintln!(
+                                "The current audio supplied both 64-band spectra at {at:?}"
+                            );
+                            break;
+                        }
+                    }
+                    assert!(
+                        wait.elapsed() < Duration::from_secs(4),
+                        "no calibrated stereo frame"
+                    );
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+                capture_visualizer(&mut state).await;
+                for effect in audioviz::Effect::ALL {
+                    click(
+                        &mut state,
+                        &format!("visualizer-style-{}", effect as u32),
+                    )
+                    .await;
+                    assert_eq!(audioviz::live::options(&state).effect, effect);
+                    assert_eq!(
+                        state.domains.player.state.playback_attempt,
+                        attempt
+                    );
+                    assert_eq!(
+                        state.domains.player.state.playback_generation,
+                        generation
+                    );
+                }
                 for visible in [false, true] {
                     let visit = output(&state).token();
+                    let panel = if visible {
+                        ListeningPanel::Visualizer
+                    } else {
+                        ListeningPanel::Lyrics
+                    };
                     send(
                         &mut state,
-                        Message::Transport(visit, Transport::ShowLyrics),
+                        Message::Transport(visit, Transport::Listening(panel)),
                     )
                     .await;
                     assert_eq!(
@@ -1535,7 +1752,7 @@ async fn everyday_desktop(spectrum: bool) {
             );
             assert_eq!(state.domains.player.state.playback_attempt, attempt);
             assert_ne!(state.catalog.pending.as_ref().unwrap().id, original);
-            assert_eq!(output(&state).sequence.spectrum, spectrum);
+            assert_eq!(output(&state).sequence.visualizing, spectrum);
             advance(&mut state, false, 1000).await;
             eprintln!(
                 "Two authorized recordings reached one continuous player, spectrum={spectrum}"
@@ -1576,7 +1793,7 @@ async fn everyday_desktop(spectrum: bool) {
                 assert_eq!(slot.title.target, detail.summary.target);
                 assert_eq!(s.sequence.lyrics.sheet, 1);
                 assert_eq!(s.sequence.adjustment, 100);
-                assert_eq!(s.sequence.spectrum, spectrum);
+                assert_eq!(s.sequence.visualizing, spectrum);
                 if picture {
                     assert_eq!(s.sequence.show_lyrics, !spectrum);
                 }
@@ -1766,6 +1983,9 @@ async fn everyday_desktop(spectrum: bool) {
         assert_eq!(active.playback.resume_ms, Some(at));
         advance(&mut state, false, at + 500).await;
         stop(&mut state).await;
+    } else {
+        drop(state);
+        profiles::saved_album(endpoint, audio).await;
     }
 }
 

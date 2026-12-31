@@ -45,7 +45,11 @@ pub(super) fn view<'a>(
     if let Some(d) = &s.detail {
         body = body.push(
             entry(k, d.summary.title.as_str())
-                .lead(s.art_view(&d.summary, Size::new(k.px(58.), k.px(58.))))
+                .lead(s.album_view(
+                    &d.summary,
+                    Size::new(k.px(58.), k.px(58.)),
+                    d.album.as_deref(),
+                ))
                 .height(76.)
                 .detail("Selected in your library", Ink::Soft),
         );

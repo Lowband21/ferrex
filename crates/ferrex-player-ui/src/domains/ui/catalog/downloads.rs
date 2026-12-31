@@ -6,7 +6,13 @@ use ferrex_presentation::connection_lifecycle::{ConnectionState, OutageCause};
 use offline::CatalogDownloadEntry as Entry;
 use transfer::{Network, Transfer, access};
 
+mod listening;
+#[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+pub(super) use listening::{local_media_keys, local_step};
 mod panel;
+mod shelf;
+pub(crate) use listening::strip as listening_bar;
+pub(super) use listening::{analysis_id, profile, unsupported};
 mod reader;
 mod transfer;
 
@@ -29,12 +35,13 @@ pub(super) struct Device {
     page: u32,
     more: bool,
     rows: Vec<Entry>,
+    shelf: shelf::Shelf,
     reserved_bytes: u64,
     limit_gib: u16,
     limits_gib: Vec<u16>,
     lists: Vec<offline::CatalogLocalList>,
     list: Option<String>,
-    next: std::collections::VecDeque<offline::CatalogLocalStep>,
+    order: Option<listening::Order>,
     notice: Option<&'static str>,
     saving: Option<Arc<Transfer>>,
     pub(super) reader: Option<reader::Reader>,
@@ -52,6 +59,9 @@ impl Drop for Device {
 
 #[derive(Clone)]
 pub enum Event {
+    Listen(Uuid, listening::Control),
+    Shelf(shelf::Control),
+    QueueLabels(Uuid, Uuid, Arc<Vec<Option<(String, i64)>>>),
     Lyrics(u64, u32, LyricAction),
     Toggle,
     Page(u32),
@@ -73,6 +83,12 @@ pub enum Event {
     Removed(bool),
     Ready(Option<Arc<reader::Prepared>>),
     Written(Uuid, bool, bool),
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DownloadEvent")
+    }
 }
 
 fn event(stamp: Uuid, event: Event) -> DomainMessage {
@@ -126,6 +142,7 @@ impl Device {
             let copy = &r.input.item;
             !copy.playback.video
                 && r.input.valid()
+                && r.page.timed()
                 && copy.media.as_ref().is_some_and(|m| r.lyrics.timed(m))
         })
     }
@@ -207,6 +224,7 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     let (stamp, page) = (d.stamp, d.page);
+    d.shelf.close();
     d.busy = true;
     let selected = d.list.clone();
     Task::perform(
@@ -311,7 +329,8 @@ fn open(
     }
     d.busy = true;
     let stamp = d.stamp;
-    Task::perform(reader::prepare(store, key), move |ready| {
+    let window = d.order.as_ref().map_or_else(Vec::new, |o| o.window(0));
+    Task::perform(reader::prepare(store, key, window), move |ready| {
         event(stamp, Event::Ready(ready))
     })
 }
@@ -319,6 +338,9 @@ fn open(
 pub(super) fn toggle(state: &mut State) -> Task<DomainMessage> {
     let d = &mut state.catalog.downloads;
     d.shown = !d.shown;
+    if !d.shown {
+        d.shelf.close();
+    }
     if d.shown && !d.busy {
         refresh(state)
     } else {
@@ -338,6 +360,14 @@ pub(super) fn handle(
     }
     let d = &mut state.catalog.downloads;
     match action {
+        Event::Listen(id, command) => {
+            return listening::apply(state, id, command);
+        }
+        Event::QueueLabels(id, token, labels) => {
+            if let Some(r) = d.reader.as_mut().filter(|r| r.input.valid()) {
+                r.page.install(id, token, labels);
+            }
+        }
         Event::Lyrics(attempt, sheet, action) => {
             use crate::domains::player::{
                 messages::PlayerMessage, update::update_player,
@@ -354,7 +384,7 @@ pub(super) fn handle(
             let Some(notes) = reader.input.item.media.as_ref() else {
                 return none();
             };
-            let offset = notes.viewer.as_ref().map_or(0, |v| v.lyric_offset_ms);
+            let offset = reader.page.offset;
             if let Some(at) = reader.lyrics.act(notes, sheet, action, offset) {
                 return update_player(
                     state,
@@ -379,6 +409,7 @@ pub(super) fn handle(
             }
         }
         Event::Toggle => return done(toggle(state)),
+        Event::Shelf(command) => return shelf::handle(state, command),
         Event::Limit(gib)
             if !d.busy
                 && d.saving.is_none()
@@ -446,6 +477,9 @@ pub(super) fn handle(
                     d.page = 0;
                     return done(refresh(state));
                 }
+                if !state.interface_mode.is_tenfoot() {
+                    return done(shelf::pictures(d));
+                }
             } else {
                 d.notice = Some("Cannot read this device’s downloads.");
             }
@@ -474,16 +508,10 @@ pub(super) fn handle(
         }
         Event::Ordered(order) => {
             d.busy = false;
-            if let Some(list) = order {
-                d.next = list
-                    .steps
-                    .iter()
-                    .skip(list.index as usize)
-                    .cloned()
-                    .collect();
-                if let Some(key) = d.next.pop_front() {
-                    return done(open(state, key));
-                }
+            d.order = order.and_then(listening::Order::new);
+            if let Some(order) = &d.order {
+                let key = order.current();
+                return done(open(state, key));
             }
             d.notice =
                 Some("Selection changed. Check the download and try again.");
@@ -494,6 +522,8 @@ pub(super) fn handle(
             if let Some(input) = result {
                 return reader::start(state, input);
             }
+            d.shown = true;
+            d.order = None;
             d.notice =
                 Some("Download unavailable. Renew the copy when online.");
         }
@@ -557,6 +587,56 @@ pub(super) fn handle(
 
 #[cfg(all(test, feature = "mpv", target_os = "linux"))]
 impl Device {
+    pub(super) fn checked_group(&self) {
+        assert!(
+            self.shown && self.list.is_none() && !self.busy,
+            "downloads state {:?}",
+            self.notice
+        );
+        let list = self.lists.iter().find(|l| l.album).unwrap_or_else(|| {
+            panic!(
+                "album missing, saved rows {}, notice {:?}",
+                self.rows.len(),
+                self.notice
+            )
+        });
+        assert_eq!(list.name, "Examples");
+        assert_eq!(list.count, 2);
+    }
+    pub(super) fn ready_copy(&self) -> (String, i64) {
+        assert!(!self.busy && self.saving.is_none());
+        assert_eq!(self.notice, Some("Saved on this device."));
+        let first = self.rows.first().expect("downloaded recordings");
+        assert!(first.byte_len > 0 && first.byte_len == first.received);
+        (first.key.clone(), first.expires_ms)
+    }
+    pub(super) fn checked_album(&self) -> Message {
+        let list = self.lists.iter().find(|l| l.album).expect("saved album");
+        assert_eq!(self.list.as_ref(), Some(&list.id));
+        assert!(
+            self.rows.iter().all(|r| !r.video
+                && r.byte_len == r.received
+                && r.received > 0)
+        );
+        assert_eq!(
+            self.rows
+                .iter()
+                .map(|r| r.title.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Calibration", "Quiet"]
+        );
+        Message::Device(self.stamp, Event::Open(0, self.rows[0].key.clone()))
+    }
+    pub(super) fn checked_panel(&self, key: &str) {
+        self.reader
+            .as_ref()
+            .expect("saved recording")
+            .page
+            .assert_control(key);
+    }
+    pub(super) fn checked_song(&self) -> Option<&str> {
+        Some(self.reader.as_ref()?.input.item.title.title.as_str())
+    }
     pub(super) fn checked_row(&self, target: &CatalogTarget) -> Message {
         let (at, row) = self
             .rows

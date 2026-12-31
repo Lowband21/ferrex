@@ -61,11 +61,20 @@ impl Surface {
         title: &CatalogTitle,
         size: Size,
     ) -> Element<'static, UiMessage> {
+        self.album_view(title, size, None)
+    }
+
+    pub(super) fn album_view(
+        &self,
+        title: &CatalogTitle,
+        size: Size,
+        album: Option<&str>,
+    ) -> Element<'static, UiMessage> {
         let handle = title
             .cover_path
             .as_ref()
             .and_then(|path| self.covers.get(path));
-        scoped_cover(title, size, handle, self.pictures.pending(title))
+        scoped_cover(title, size, handle, self.pictures.pending(title), album)
     }
 }
 
@@ -74,6 +83,7 @@ pub(super) fn scoped_cover(
     size: Size,
     handle: Option<&iced::widget::image::Handle>,
     pending: bool,
+    album: Option<&str>,
 ) -> Element<'static, UiMessage> {
     let corner = picture::corner(size);
     if let Some(handle) = handle {
@@ -93,12 +103,15 @@ pub(super) fn scoped_cover(
             .height(size.height)
             .style(cover(corner))
             .into()
+    } else if title.kind.starts_with("music.") && title.kind != "music.folder" {
+        let name = album
+            .filter(|a| title.kind == "music.recording" && !a.trim().is_empty())
+            .unwrap_or(&title.title);
+        crate::domains::ui::widgets::image_for::album_tile(name, size, corner)
     } else {
         container(crate::common::ui_utils::icon_text_with_size(
             if title.kind == "music.folder" {
                 Icon::Folder
-            } else if title.kind.starts_with("music.") {
-                Icon::Music
             } else {
                 Icon::Video
             },
@@ -729,12 +742,18 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     s.sequence.gain.label(),
                     Action::Gain,
                 ));
-                let label = if s.sequence.spectrum {
-                    "Spectrum on"
-                } else {
-                    "Spectrum off"
-                };
-                buttons.push(Control::new("spectrum", label, Action::Spectrum));
+                if state.interface_mode.is_tenfoot() {
+                    let label = if s.sequence.spectrum {
+                        "Spectrum on"
+                    } else {
+                        "Spectrum off"
+                    };
+                    buttons.push(Control::new(
+                        "spectrum",
+                        label,
+                        Action::Spectrum,
+                    ));
+                }
             }
             if s.selected_room().is_some() {
                 buttons.push(Control::new(
@@ -1417,7 +1436,7 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
                     1.15
                 },
         );
-        let art = s.art_view(title, place);
+        let art = s.album_view(title, place, detail.album.as_deref());
         let section: Element<UiMessage> = if width < 720. * scale {
             column![art, facts].spacing(16. * scale).into()
         } else {

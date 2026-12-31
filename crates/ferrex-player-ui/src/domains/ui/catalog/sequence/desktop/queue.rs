@@ -158,7 +158,17 @@ impl Player<'_> {
                 .filter(|t| t.target == slot.title.target)
                 .cloned()
                 .unwrap_or(slot.title);
-            let art = self.art(&t, k.px(38.));
+            let album = self
+                .s
+                .detail
+                .as_ref()
+                .filter(|detail| detail.summary.target == t.target)
+                .and_then(|detail| detail.album.as_deref());
+            let side = k.px(38.);
+            let art = self
+                .s
+                .album_view(&t, Size::new(side, side), album)
+                .map(DomainMessage::Ui);
             let mut track = entry(k, t.title)
                 .lead(art)
                 .selected(current)

@@ -364,6 +364,11 @@ impl PlaybackSession {
         self.backend.spectrum()
     }
 
+    #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+    pub(crate) fn probe_driver(&self) -> Option<&'static str> {
+        self.backend.probe_driver()
+    }
+
     pub fn snapshot(&self) -> &PlaybackSnapshot {
         self.story_parent.as_ref().map_or_else(
             || self.backend.snapshot(),

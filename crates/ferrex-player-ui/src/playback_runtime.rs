@@ -17,6 +17,41 @@ use iced::Task;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+/// Run two generated inputs through the same protected loopback resource
+/// as normal playback. No account, file or remote connection is involved.
+#[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+pub fn probe_audio(speakers: bool) -> Result<(), &'static str> {
+    use ferrex_connect::local_resource::LocalResource;
+    use ferrex_player_playback::{audio_probe, contract::PlaybackSource};
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .map_err(|_| "Cannot start the audio resource runtime")?;
+    audio_probe::run(speakers, |data| {
+        let local = runtime
+            .block_on(LocalResource::start(
+                data.len() as u64,
+                "audio/wav",
+                move |start, end| {
+                    let bytes = data
+                        .get(start as usize..=end as usize)
+                        .map(<[u8]>::to_vec);
+                    async move {
+                        bytes.ok_or_else(|| {
+                            std::io::ErrorKind::InvalidInput.into()
+                        })
+                    }
+                },
+            ))
+            .map_err(|_| "Cannot serve the audio calibration on loopback")?;
+        let source = PlaybackSource::new(local.url().clone())
+            .with_header("Authorization", local.authorization())
+            .with_audio_only(true);
+        Ok((local, source))
+    })
+}
+
 #[derive(Debug)]
 pub struct Runtime {
     pub(crate) operations: Option<Coordinator>,

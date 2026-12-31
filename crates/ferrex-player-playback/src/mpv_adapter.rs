@@ -472,6 +472,21 @@ fn without_picture(
 }
 
 impl MpvPlaybackAdapter {
+    #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+    pub(crate) fn probe_driver(&self) -> Option<&'static str> {
+        // Never print a device name, path or address.
+        match self.audio_driver.as_deref()? {
+            "null" => Some("null"),
+            "pipewire" => Some("pipewire"),
+            "pulse" => Some("pulse"),
+            "alsa" => Some("alsa"),
+            "jack" => Some("jack"),
+            "sndio" => Some("sndio"),
+            "oss" => Some("oss"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn track_intent(
         &self,
     ) -> Option<crate::contract::TrackPreferenceIntent> {
@@ -617,6 +632,12 @@ impl MpvPlaybackAdapter {
                 .with_option("idle", "yes")
                 .with_option("keep-open", "no")
                 .with_option("save-position-on-quit", "no");
+            // Use the packaged sound-only target. Silence the generated
+            // diagnostic signal without changing the selected decoder.
+            #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+            if source.is_some_and(|s| s.silent_probe) {
+                return config.with_option("ao", "null");
+            }
             // The opt-in end-to-end client trial uses a real decoder but has
             // neither a display server nor an audio device in its build slot.
             #[cfg(feature = "test-support")]

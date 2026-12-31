@@ -2,6 +2,7 @@
 //! Title, artwork and player state stay
 //! with the selected library's current grant.
 mod artwork;
+pub(crate) mod audioviz;
 pub(crate) mod collection_covers;
 mod cover_editor;
 #[cfg(test)]
@@ -10,6 +11,8 @@ mod dock;
 pub(crate) mod downloads;
 mod feed;
 mod following;
+#[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+pub(crate) mod media_keys;
 pub(crate) mod member;
 pub(crate) mod search;
 pub(crate) use dock::{
@@ -72,6 +75,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
 pub(crate) struct Controller {
+    analysis: audioviz::live::Analysis,
     downloads: downloads::Device,
     surface: Option<Surface>,
     pending: Option<playback::Session>,
@@ -81,7 +85,7 @@ pub(crate) struct Controller {
     after_listening: Option<(Visit, Uuid, Instant, ListInput)>,
     docked: bool,
     feed: feed::Feed,
-    collection_covers:collection_covers::Covers,
+    collection_covers: collection_covers::Covers,
     // Keep the login's existing rows and image handles during Search.
     home: Option<Box<feed::Feed>>,
     find: search::Selection,
@@ -1679,6 +1683,7 @@ pub(crate) fn handles_back(state: &State) -> bool {
 }
 
 pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
+    audioviz::live::sync(state, false);
     Task::batch([
         downloads::synchronize(state),
         synchronize_online(state),
@@ -1940,6 +1945,10 @@ fn failure(state: &mut State, error: HistoryError) -> DomainUpdateResult {
     done(people.unwrap_or_default())
 }
 
+pub(crate) fn collapse_visualizer(state: &mut State) -> bool {
+    audioviz::live::collapse(state)
+}
+
 pub(crate) fn back(state: &mut State) -> DomainUpdateResult {
     let Some(s) = state.catalog.surface.as_ref() else {
         return none();
@@ -1957,7 +1966,11 @@ pub(crate) fn update(
         {
             player.request_position_sample();
             if display == sequence::Display::Spectrum {
-                player.request_spectrum();
+                if state.interface_mode.is_tenfoot() {
+                    player.request_spectrum();
+                } else {
+                    audioviz::live::sync(state, true);
+                }
             }
         }
         return none();
@@ -1988,11 +2001,17 @@ pub(crate) fn update(
     if let Message::Saved(id, operation, ack) = message {
         return done(playback::saved(state, id, operation, ack));
     }
-    if state.catalog.surface.as_ref().is_some_and(|s| !s.current(state)) {
+    if state
+        .catalog
+        .surface
+        .as_ref()
+        .is_some_and(|s| !s.current(state))
+    {
         return done(playback::revoke(state));
     }
     if let Message::Cover(visit, path, result) = &message
-        && let Some(result) = collection_covers::received(state, *visit, path, result)
+        && let Some(result) =
+            collection_covers::received(state, *visit, path, result)
     {
         return result;
     }

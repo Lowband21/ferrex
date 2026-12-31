@@ -88,6 +88,8 @@ pub struct State {
     pub(crate) live_target: crate::live_target::Dormant,
     pub playback_runtime: crate::playback_runtime::Runtime,
     pub(crate) catalog: crate::domains::ui::catalog::Controller,
+    #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+    pub(crate) media_keys: crate::media_keys::Bridge,
     pub(crate) background_player: crate::domains::ui::playback_ui::background::Controller,
     pub(crate) cut: crate::domains::player::cut::Controller,
     pub(crate) story: crate::domains::player::story::Controller,
@@ -479,6 +481,8 @@ impl State {
             interface_mode,
             design_preview: None,
             catalog: Default::default(),
+            #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+            media_keys: Default::default(),
             background_player: Default::default(),
             cut: Default::default(),
             story: Default::default(),

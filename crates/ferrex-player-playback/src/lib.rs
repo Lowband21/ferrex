@@ -53,6 +53,8 @@ pub mod track_selection;
 pub mod update;
 /// Video backend wiring and stream URL handling.
 pub mod video;
+#[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+pub mod audio_probe;
 /// Playback overlay views.
 #[cfg(feature = "ui")]
 pub mod view;

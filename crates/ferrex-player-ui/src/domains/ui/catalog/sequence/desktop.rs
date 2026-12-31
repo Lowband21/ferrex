@@ -4,7 +4,7 @@ use super::*;
 use crate::remote::party;
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, entry, keyed, label, panel, prose, rule,
-    scroll, slider, tone,
+    scroll, tone,
 };
 use ferrex_player_playback::view::format_time;
 use iced::widget::column;
@@ -38,30 +38,18 @@ impl<'a> Player<'a> {
         msg(Message::Transport(self.s.token(), control))
     }
 
-    fn art(&self, title: &CatalogTitle, side: f32) -> View<'static> {
+    fn art(&self, detail: &CatalogDetail, side: f32) -> View<'static> {
         self.s
-            .art_view(title, Size::new(side, side))
+            .album_view(
+                &detail.summary,
+                Size::new(side, side),
+                detail.album.as_deref(),
+            )
             .map(DomainMessage::Ui)
     }
 
     fn volume(&self, wide: bool) -> View<'static> {
-        let k = &self.k;
-        let p = &self.state.domains.player.state;
-        let mute = action(k, if p.is_muted { "Unmute" } else { "Mute" })
-            .quiet()
-            .only_icon(if p.is_muted {
-                Icon::VolumeX
-            } else {
-                Icon::Volume2
-            })
-            .on_press(DomainMessage::Player(PlayerMessage::ToggleMute));
-        let volume = slider(k, 0.0..=1.0, p.volume as f32, |v| {
-            DomainMessage::Player(PlayerMessage::SetVolume(f64::from(v)))
-        })
-        .step(0.01)
-        .width(k.px(if wide { 104. } else { 66. }))
-        .id("music-volume");
-        row![mute, volume].align_y(Alignment::Center).into()
+        listening::volume(self.state, &self.k, wide)
     }
 
     fn steps(&self, cursor: &CatalogWindow, compact: bool) -> View<'static> {
@@ -150,35 +138,6 @@ impl<'a> Player<'a> {
             .on_press(self.send(Transport::Stop))
             .into()
     }
-
-    fn timeline(&self) -> View<'static> {
-        let k = &self.k;
-        let p = &self.state.domains.player.state;
-        let duration = p.source_duration.unwrap_or(p.last_valid_duration);
-        let ready = duration.is_finite() && duration > 0.;
-        let duration = if ready { duration } else { 1. };
-        let at = p.last_valid_position.clamp(0., duration);
-        let bar = slider(k, 0.0..=duration as f32, at as f32, |v| {
-            DomainMessage::Player(PlayerMessage::Seek(f64::from(v)))
-        })
-        .step(0.1)
-        .on_release(DomainMessage::Player(PlayerMessage::SeekRelease))
-        .disabled(!ready || !party::transport(self.state).can_seek(p))
-        .id("music-seek");
-        let time = |t| label(k, t).mono().size(Type::Small).ink(Ink::Soft);
-        row![
-            time(format_time(at)),
-            bar,
-            time(if ready {
-                format_time(duration)
-            } else {
-                "--:--".into()
-            })
-        ]
-        .spacing(k.px(12.))
-        .align_y(Alignment::Center)
-        .into()
-    }
 }
 
 fn artist(title: &CatalogTitle, notes: Option<&CatalogNotes>) -> String {
@@ -205,7 +164,7 @@ pub(in super::super) fn strip<'a>(
         .id("music-expand")
         .on_press(player.send(Transport::Expand));
     if width >= 420. {
-        track = track.lead(player.art(&d.summary, k.px(46.)));
+        track = track.lead(player.art(d, k.px(46.)));
     }
     let duration = p.source_duration.unwrap_or(p.last_valid_duration);
     if duration.is_finite() && duration > 0. {
@@ -334,7 +293,6 @@ impl<'a> Player<'a> {
         let k = &self.k;
         let p = &self.s.sequence;
         let width = size.width / k.scale();
-        let height = size.height / k.scale();
         let compact = width < 620.;
         let cursor = p.lineup.window(0, 0);
         let cue = cue_clock(self.state)
@@ -344,7 +302,10 @@ impl<'a> Player<'a> {
         if n.video {
             return self.native(size, n, &cue, tabs);
         }
-        let header = self.header(compact);
+        if audioviz::live::immersive(self.state) {
+            return self.immersive(width, compact, d, n, &cursor);
+        }
+        let header = self.header(compact, &cursor);
         let title = &d.summary;
         let quality = self.s.audio_kbps.map_or_else(
             || n.quality.clone(),
@@ -371,69 +332,19 @@ impl<'a> Player<'a> {
             || (p.show_lyrics && n.lyrics.is_some())
             || (p.visualizing && !p.show_lyrics)
             || cue.skip.is_some();
-        let side = if compact || height < 460. {
-            k.px(76.)
-        } else {
-            k.px((width * if pane { 0.33 } else { 0.55 })
-                .min(height - 326.)
-                .clamp(104., 420.))
-        };
-        let art = self.art(title, side);
-        let main: View<'a> = if compact || height < 460. {
-            column![
-                row![art, info]
-                    .align_y(Alignment::Center)
-                    .spacing(k.px(16.)),
-                tabs
-            ]
-            .push(pane.then(|| self.pane(n, &cue, size)))
-            .spacing(k.px(16.))
-            .into()
-        } else if pane {
-            row![
-                column![art, info].width(side).spacing(k.px(16.)),
-                column![tabs, self.pane(n, &cue, size)]
-                    .width(Length::Fill)
-                    .spacing(k.px(16.))
-            ]
-            .spacing(k.px(36.))
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            column![art, container(info).width(side), tabs]
-                .spacing(k.px(12.))
-                .align_x(Alignment::Center)
-                .into()
-        };
-        let center = container(main)
-            .max_width(k.px(1160.))
-            .padding(k.pad(14., 16.));
-        let body = scroll(k, container(center).center_x(Length::Fill))
-            .height(Length::Shrink);
-        let footer = self.footer(width, compact, &cursor);
-        let page = column![
-            header,
-            rule(tone::seam()),
-            container(body).center(Length::Fill),
-            container(footer).max_width(k.px(900.))
-        ]
-        .align_x(Alignment::Center)
-        .spacing(k.px(10.));
         let cover = title
             .cover_path
             .as_ref()
             .and_then(|path| self.s.covers.get(path));
-        let background = artwork::wash(cover);
-        opaque(
-            container(page)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| {
-                    container::Style::default().background(background)
-                })
-                .padding(k.pad(14., if compact { 12. } else { 28. })),
-        )
-        .into()
+        listening::Frame {
+            header,
+            info: info.into(),
+            tabs,
+            pane: pane.then(|| self.pane(n, &cue, size)),
+            footer: self.footer(width, compact, &cursor),
+            background: artwork::wash(cover),
+        }
+        .page(k, size, |side| self.art(d, side))
     }
 
     fn native(
@@ -503,7 +414,62 @@ impl<'a> Player<'a> {
             .into()
     }
 
-    fn header(&self, compact: bool) -> View<'static> {
+    fn immersive(
+        &self,
+        width: f32,
+        compact: bool,
+        d: &'a CatalogDetail,
+        n: &'a CatalogNotes,
+        cursor: &CatalogWindow,
+    ) -> View<'a> {
+        let k = &self.k;
+        listening::Large {
+            name: &d.summary.title,
+            byline: artist(&d.summary, Some(n)),
+            art: self.art(d, k.px(46.)),
+            stop: self.stop(),
+            footer: self.footer(width, compact, cursor),
+        }
+        .page(self.state, k, compact, |change| {
+            self.send(Transport::Visualizer(change))
+        })
+    }
+
+    // Device handoff is an output action, separate from the panels
+    // that change the content below. Keep the panel row stable when
+    // the order becomes ready to share.
+    fn output_action(
+        &self,
+        cursor: &CatalogWindow,
+        compact: bool,
+    ) -> Option<View<'static>> {
+        if party::active(self.state)
+            || self.s.playlist_output
+            || cursor.total == 0
+        {
+            return None;
+        }
+        let k = &self.k;
+        if !self.s.controls.resume_queue {
+            return None;
+        }
+        let destination = playback::device_order(self.state)
+            .map(|_| self.send(Transport::Devices));
+        let devices = action(k, "Play on my devices")
+            .quiet()
+            .id("music-play-devices")
+            .on_press_maybe(destination);
+        Some(
+            if compact {
+                devices.only_icon(Icon::MonitorSpeaker)
+            } else {
+                devices.icon(Icon::MonitorSpeaker)
+            }
+            .into(),
+        )
+    }
+
+    fn header(&self, compact: bool, cursor: &CatalogWindow) -> View<'static> {
         let k = &self.k;
         let player = &self.state.domains.player.state;
         let mut header = row![
@@ -514,6 +480,7 @@ impl<'a> Player<'a> {
                 .disabled(!self.s.playlist_output && party::active(self.state))
                 .on_press(self.send(Transport::Minimize)),
             label(k, "Now playing").strong().size(Type::Heading).fill(),
+            self.output_action(cursor, true),
             action(k, "Playback settings")
                 .quiet()
                 .on(self.s.sequence.settings)
@@ -549,51 +516,20 @@ impl<'a> Player<'a> {
     fn footer(
         &self,
         width: f32,
-        compact: bool,
+        _compact: bool,
         cursor: &CatalogWindow,
     ) -> View<'a> {
-        let k = &self.k;
-        let player = &self.state.domains.player.state;
-        let mut footer = column![].spacing(k.px(8.));
-        if let Some(hint) = party::transport(self.state)
+        let hint = party::transport(self.state)
             .hint()
-            .or(self.s.notice.as_deref())
-        {
-            footer = footer.push(prose(k, hint, Type::Small, Ink::Attention));
-        }
-        if let Some(status) =
-            ferrex_player_playback::view::playback_surface_status(player)
-        {
-            use ferrex_player_playback::view::PlaybackSurfaceStatus;
-            let word = match status {
-                PlaybackSurfaceStatus::Loading => "Loading track…",
-                _ => status.title(),
-            };
-            footer = footer.push(prose(k, word, Type::Small, Ink::Soft));
-        }
-        let output = action(k, "Devices")
-            .quiet()
-            .only_icon(Icon::Cast)
-            .on_press(DomainMessage::Player(PlayerMessage::OpenOutputPicker));
-        let tools = row![self.volume(width >= 800.), output]
-            .spacing(k.px(8.))
-            .align_y(Alignment::Center);
-        let steps = self.steps(cursor, false);
-        let transport: View<'a> = if compact {
-            column![steps, tools].align_x(Alignment::Center).into()
-        } else {
-            row![
-                Space::new().width(Length::Fill),
-                steps,
-                container(tools).align_right(Length::Fill)
-            ]
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let footer = footer
-            .push(self.timeline())
-            .push(container(transport).center_x(Length::Fill));
-        footer.into()
+            .or(self.s.notice.as_deref());
+        listening::footer(
+            self.state,
+            &self.k,
+            width,
+            self.steps(cursor, false),
+            hint,
+            true,
+        )
     }
 
     fn tabs(
@@ -684,17 +620,10 @@ impl<'a> Player<'a> {
                     Transport::Listening(ListeningPanel::UpNext)
                 })),
             );
-            if !party::active(self.state) && self.s.controls.resume_queue {
-                let devices =
-                    action(k, "Play on my devices").quiet().on_press_maybe(
-                        playback::device_order(self.state)
-                            .map(|_| self.send(Transport::Devices)),
-                    );
-                tabs = tabs.push(if compact {
-                    devices.only_icon(Icon::MonitorSpeaker)
-                } else {
-                    devices.icon(Icon::MonitorSpeaker)
-                });
+            if n.video
+                && let Some(devices) = self.output_action(cursor, compact)
+            {
+                tabs = tabs.push(devices);
             }
         }
         if n.lyrics.is_some() {
@@ -721,7 +650,7 @@ impl<'a> Player<'a> {
                 })),
             );
         }
-        if !n.video && p.spectrum {
+        if !n.video {
             tabs = tabs.push(
                 action(k, "Visualizer")
                     .icon(Icon::AudioLines)
@@ -806,23 +735,12 @@ impl<'a> Player<'a> {
             );
         }
         if !n.video && p.visualizing && !p.show_lyrics {
-            match self
-                .state
-                .domains
-                .player
-                .state
-                .video_opt
-                .as_ref()
-                .and_then(|v| v.spectrum())
-            {
-                Some(levels) if !levels.is_empty() => {
-                    content = content.push(spectrum::view(levels, size.height))
-                }
-                _ => {
-                    content = content
-                        .push(label(k, "Waiting for spectrum…").ink(Ink::Soft))
-                }
-            }
+            content = content.push(listening::visuals(
+                self.state,
+                k,
+                size,
+                |control| self.send(Transport::Visualizer(control)),
+            ));
         } else if p.show_lyrics
             && let Some(lyrics) = p.lyrics.desktop(k, n, cue, |a| {
                 self.send(Transport::Lyrics(p.lyrics.sheet, a))

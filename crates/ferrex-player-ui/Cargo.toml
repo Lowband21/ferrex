@@ -206,13 +206,15 @@ udev = { version = "=0.9.3", default-features = false, optional = true }
 # The network monitor portal (D6 NetworkAvailable). rfd already builds it, on
 # the async-std runtime its default features choose.
 ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"], optional = true }
+# Share the async-io stack already in the desktop portal.
+zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
 
 [features]
 # Opt-in private diagnostics; never enabled by the normal player package.
 discovery-diagnostics = ["ferrex-player-api/discovery-diagnostics"]
 default = ["desktop-integration"]
 # Embedded Linux has neither the desktop portals nor a udev socket.
-desktop-integration = ["dep:rfd", "dep:evdev", "dep:udev", "dep:ashpd"]
+desktop-integration = ["dep:rfd", "dep:evdev", "dep:udev", "dep:ashpd", "dep:zbus"]
 mpv = ["ferrex-player-playback/mpv","ferrex-player-console/mpv"]
 mpv-vulkan-composited = [
     "mpv",

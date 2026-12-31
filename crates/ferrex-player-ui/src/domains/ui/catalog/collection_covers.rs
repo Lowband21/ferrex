@@ -202,5 +202,9 @@ pub(crate) fn tile(
         Size::new(side, side),
         art,
         scoped && covers.pictures.pending(&title),
+        entry
+            .music
+            .as_ref()
+            .and_then(|music| music.album.as_deref()),
     ))
 }

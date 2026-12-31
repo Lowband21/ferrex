@@ -30,6 +30,17 @@ pub(in crate::domains::ui) fn backend_request() -> BackendRequest {
     BackendRequest::Auto
 }
 
+// The desktop trials reserve the window probe for pictures. Their null
+// audio sink is configured independently by the mpv adapter. Using that
+// probe for songs bypasses the Linux sound-only target and its audio tap.
+pub(super) fn source_backend(audio_only: bool) -> BackendRequest {
+    if cfg!(target_os = "linux") && audio_only {
+        BackendRequest::Auto
+    } else {
+        backend_request()
+    }
+}
+
 pub(in crate::domains::ui) fn supported(state: &State) -> bool {
     ferrex_player_playback::video::embedded_playback_ready(
         &state.domains.player.state,
@@ -71,7 +82,7 @@ pub(super) fn source_ready(state: &State, audio: bool) -> bool {
 fn availability(state: &State, audio: bool) -> Result<(), String> {
     ferrex_player_playback::video::source_playback_availability(
         &state.domains.player.state,
-        backend_request(),
+        source_backend(audio),
         audio,
     )
     .map_err(|error| error.message)
@@ -250,6 +261,7 @@ pub(super) struct Session {
     checking: Option<Instant>,
     paused: bool,
     uncertain: bool,
+    retry_notice: bool,
     completed: bool,
     armed: Option<continuous::Armed>,
     previous: Option<Box<Session>>,
@@ -284,6 +296,7 @@ impl Session {
             checking: None,
             paused: false,
             uncertain: false,
+            retry_notice: false,
             completed: false,
             armed: None,
             previous: None,
@@ -348,7 +361,7 @@ pub(super) fn start(
 }
 
 fn spectrum(surface: &Surface) -> Option<[u8; 3]> {
-    surface.sequence.spectrum.then(|| {
+    (surface.sequence.legacy_meter && surface.sequence.spectrum).then(|| {
         let [red, green, blue, _] =
             crate::domains::ui::theme::design_accent().into_rgba8();
         [red, green, blue]
@@ -412,6 +425,7 @@ fn start_output(
         );
         return none();
     }
+    surface.sequence.legacy_meter = panel.is_none();
     surface.sequence.lyrics = Default::default();
     // Audio starts with its words unless the visualizer is selected. A
     // saved choice follows a switch between this recording and its video.
@@ -516,7 +530,7 @@ fn start_output(
         player.last_valid_position = resume.unwrap_or_default() as f64 / 1000.;
     }
     player.start_paused = party_position.is_some();
-    player.backend_request = backend_request();
+    player.backend_request = source_backend(!playback.video);
     player.pending_resume_position = resume.map(|ms| ms as f32 / 1000.);
     player.last_valid_duration =
         playback.duration_ms.unwrap_or_default() as f64 / 1000.;
@@ -907,6 +921,16 @@ pub(super) fn saved(
                 && p.writer.acknowledge(&operation, ack.revision) =>
         {
             p.uncertain = false;
+            // A routine acknowledgement can arrive over the next track.
+            // Confirm only a save the listener explicitly retried.
+            if std::mem::take(&mut p.retry_notice) {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .toast_manager
+                    .success("Progress saved.");
+            }
             if previous && !p.writer.unsettled() {
                 owner.previous = None;
                 if owner.active.is_none() && owner.settled() {
@@ -918,12 +942,6 @@ pub(super) fn saved(
             if p.active.is_none() && p.settled() {
                 state.catalog.pending = None;
                 feed::invalidate(&mut state.catalog);
-                state
-                    .domains
-                    .ui
-                    .state
-                    .toast_manager
-                    .success("Progress saved.");
             } else if p.active.is_none() || p.paused {
                 let writing = p.write(true);
                 if p.settled() {
@@ -970,6 +988,7 @@ pub(super) fn retry(state: &mut State) -> Task<DomainMessage> {
     }) && let Some(checkpoint) = p.writer.retry()
     {
         p.uncertain = false;
+        p.retry_notice = true;
         return p.dispatch(checkpoint);
     }
     Task::none()

@@ -21,6 +21,8 @@ pub mod endpoint;
 /// UI infrastructure such as shader widgets, testing helpers, and services.
 pub mod infra;
 pub mod live_target;
+#[cfg(all(feature = "desktop-integration", target_os = "linux"))]
+mod media_keys;
 /// Transport-independent native input and operation owner.
 pub mod playback_runtime;
 /// Central UI state facade used by views and reducers.
