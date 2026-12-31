@@ -139,7 +139,9 @@ impl PostgresCatalogRepository {
             .ok_or_else(conflict)?;
         // Reopen the metadata with the bounded probe result saved earlier
         // in this walk. resolve checks the file stamp before returning.
-        let fresh = staged.facts.clone().ok_or_else(conflict)?;
+        let mut fresh = staged.facts.clone().ok_or_else(conflict)?;
+        // Staged arrivals have no published slot to retain yet.
+        fresh.notes.embedded_cover = None;
         let result = candidate.resolve(tools, Some(fresh)).await?;
         let candidate = &result.candidate;
         let facts = result.streams.as_ref().ok_or_else(conflict)?;

@@ -55,7 +55,13 @@ pub(super) async fn read(
         }
         let text =
             id.starts_with(b"T") || matches!(id, b"USLT" | b"SYLT" | b"UFID");
-        if text
+        if source.reading_pictures()
+            && id == b"APIC"
+            && h[9] == 0
+            && let Some(data) = source.block(at, len as usize).await
+        {
+            picture(&mut tags, &data);
+        } else if text
             && h[9] == 0
             && (1..=131_072).contains(&len)
             && let Some(data) = source.block(at, len as usize).await
@@ -103,6 +109,18 @@ fn terminated<'a>(input: &mut &'a [u8], enc: u8) -> Option<&'a [u8]> {
     let text = take(input, n * width)?;
     take(input, width)?;
     Some(text)
+}
+
+fn picture(tags: &mut Embedded, data: &[u8]) -> Option<()> {
+    let (&enc, mut bytes) = data.split_first()?;
+    let mime = terminated(&mut bytes, 0)?;
+    if mime == b"-->" {
+        return None;
+    }
+    let kind = take(&mut bytes, 1)?[0];
+    terminated(&mut bytes, enc)?;
+    tags.covers.add(u32::from(kind), bytes);
+    Some(())
 }
 
 fn frame(tags: &mut Embedded, id: &[u8], raw: &[u8]) -> Option<()> {

@@ -9,8 +9,8 @@ use crate::{
     domain::scan::{
         actors::folder::ScannerFileFilterPolicy,
         catalog::{
-            AnimeDirectory, MediaTools, consider, list_selected, m3u,
-            path::safe_relative,
+            AnimeDirectory, MediaTools, consider, image_dependencies,
+            list_selected, m3u, path::safe_relative,
         },
     },
     error::{MediaError, Result},
@@ -435,6 +435,8 @@ impl CatalogScanner {
                         s.to_ascii_lowercase().as_str(),
                         "jpg"
                             | "jpeg"
+                            | "jpe"
+                            | "jfif"
                             | "png"
                             | "webp"
                             | "json"
@@ -467,6 +469,13 @@ impl CatalogScanner {
             let Some(name) = relative.to_str() else {
                 return Ok(None);
             };
+            if source.family == LibraryFamily::Music {
+                batch.paths.extend(
+                    image_dependencies(relative).into_iter().filter_map(
+                        |key| key.into_os_string().into_string().ok(),
+                    ),
+                );
+            }
             batch.paths.push(name.to_owned());
         }
         let mut dirs = Targets::new();

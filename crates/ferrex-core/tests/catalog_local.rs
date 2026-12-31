@@ -2930,3 +2930,6 @@ async fn catalog_review_mixed_selection_is_unlisted_until_every_release_is_check
 
 #[path = "fixtures/moves.rs"]
 mod moves;
+
+#[path = "fixtures/music_covers.rs"]
+mod music_covers;

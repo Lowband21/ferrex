@@ -330,7 +330,7 @@ impl PostgresCatalogRepository {
                     sqlx::query!("DELETE FROM ferrex.catalog_artwork WHERE library_id=$1 AND item_id=$2 AND slot=$3 AND NOT pinned",
                         library.0,target.item.0,slot).execute(&mut *tx).await?;
                 }
-                Selection::Invalid => {}
+                Selection::Invalid | Selection::Retained => {}
             }
         }
         if mixed {
@@ -363,10 +363,13 @@ impl PostgresCatalogRepository {
                     return false;
                 }
                 match &image.selection {
-                    Selection::Absent => {
-                        prior.is_some_and(|p| p.provenance != "tmdb:catalog")
-                    }
-                    Selection::Invalid => false,
+                    Selection::Absent => prior.is_some_and(|p| {
+                        !matches!(
+                            p.provenance.as_str(),
+                            "tmdb:catalog" | "local:album"
+                        )
+                    }),
+                    Selection::Invalid | Selection::Retained => false,
                     Selection::Selected(pic) => prior.is_none_or(|p| {
                         p.fingerprint != pic.fingerprint
                             || p.provenance != pic.provenance

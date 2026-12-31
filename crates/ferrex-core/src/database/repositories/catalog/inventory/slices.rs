@@ -71,11 +71,25 @@ impl PostgresCatalogRepository {
               WHERE library_id=$1 AND source_id=$2 AND active AND NOT (slice_key=ANY($3::text[]))
               RETURNING item_id",library,source,&keys
         ).fetch_all(&mut *tx).await?;
-        Self::withdraw_ranges(tx, item, active, withdrawn).await?;
+        Self::withdraw_ranges(
+            tx,
+            item,
+            active,
+            withdrawn,
+            LibraryFamily::MixedVideo,
+        )
+        .await?;
         if !active {
             return Self::organize_one(tx, item, kind, fields, notes).await;
         }
-        Self::prune_placements(tx, item, vec![], vec![]).await?;
+        Self::prune_placements(
+            tx,
+            item,
+            vec![],
+            vec![],
+            LibraryFamily::MixedVideo,
+        )
+        .await?;
         let binding=sqlx::query!(
             "SELECT a.id,a.content FROM ferrex.catalog_local_bindings b
                JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
@@ -164,6 +178,7 @@ impl PostgresCatalogRepository {
         item: ItemRef,
         active: bool,
         mut withdrawn: Vec<Uuid>,
+        family: LibraryFamily,
     ) -> Result<()> {
         let library = item.library.0;
         let source = item.item.0;
@@ -176,6 +191,7 @@ impl PostgresCatalogRepository {
                 },
                 vec![],
                 vec![],
+                family,
             )
             .await?;
         }

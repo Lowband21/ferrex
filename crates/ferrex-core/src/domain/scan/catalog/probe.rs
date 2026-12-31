@@ -1,7 +1,11 @@
 //! Local, bounded inspection runs in a child process, using a small set of
 //! container demuxers. Playlists, concat scripts and network protocols are
 //! excluded. Select attached pictures only for artwork.
-use super::path::{Observation, open_checked};
+use super::{
+    Candidate, Selection,
+    artwork::normalize,
+    path::{Observation, open_checked},
+};
 use crate::{
     api::types::catalog::{Content, Lyrics, Marker, MusicTags},
     error::{MediaError, Result},
@@ -55,6 +59,10 @@ pub struct ProbeNotes {
     /// Local evidence only, omitted from every public metadata response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) audio_digest: Option<String>,
+    // None also describes inventories made before native image extraction.
+    // Only persist a successful choice or a confirmed absence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) embedded_cover: Option<bool>,
     // A missing clock can also mean the edit list is not usable. Remember
     // that distinction so a coarse MP4 is not inspected on every scan.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -278,6 +286,7 @@ fn parse(
         .collect();
     let notes = ProbeNotes {
         audio_digest: None,
+        embedded_cover: None,
         aac_checked,
         music,
         lyrics,
@@ -304,9 +313,24 @@ fn parse(
         album: tag("album"),
         attached_picture: streams
             .iter()
-            .find(|s| {
+            .filter(|s| {
                 s.disposition.attached_pic == 1
-                    && matches!(s.codec_name.as_deref(), Some("mjpeg" | "png"))
+                    && matches!(
+                        s.codec_name.as_deref(),
+                        Some("mjpeg" | "png" | "webp")
+                    )
+            })
+            .filter(|s| {
+                !s.tags.values().any(|v| {
+                    let label = v.to_ascii_lowercase();
+                    label.contains("cover (back)")
+                        || label.contains("file icon")
+                })
+            })
+            .min_by_key(|s| {
+                !s.tags
+                    .values()
+                    .any(|v| v.to_ascii_lowercase().contains("front"))
             })
             .map(|s| s.index),
     })
@@ -345,8 +369,14 @@ impl MediaTools {
         } else {
             Default::default()
         };
-        let data = self.run(root, relative, file, None).await?;
-        parse(&data, embedded)
+        let mut data = self.run(root, relative, file, None, false).await?;
+        if music && data.is_none() {
+            // A legacy Ogg COVERART value can exceed the entire JSON
+            // budget. Keep the cap and request only ordinary fields.
+            let file = open_checked(root, relative, stamp).await?;
+            data = self.run(root, relative, file, None, true).await?;
+        }
+        parse(&data.ok_or_else(unreadable)?, embedded)
     }
 
     /// Bring a previously verified, unchanged AAC file up to date using
@@ -377,6 +407,56 @@ impl MediaTools {
         }
     }
 
+    pub(super) async fn music_picture(
+        &self,
+        candidate: &Candidate,
+        facts: &mut StreamFacts,
+    ) -> Selection {
+        if let Some(embedded) = facts.notes.embedded_cover {
+            return if embedded {
+                Selection::Retained
+            } else {
+                Selection::Absent
+            };
+        }
+        let (root, relative, stamp) =
+            (&candidate.root, &candidate.relative, &candidate.observed);
+        let Ok(mut file) = open_checked(root, relative, stamp).await else {
+            return Selection::Invalid;
+        };
+        let pictures =
+            super::tag_reader::extract(&mut file, stamp.byte_len as u64).await;
+        let mut failed = !pictures.is_empty();
+        for (index, bytes) in pictures.into_iter().enumerate() {
+            let image =
+                normalize(bytes, format!("embedded:tag:{index}"), true).await;
+            if matches!(image, Selection::Selected(_)) {
+                facts.notes.embedded_cover = Some(true);
+                return image;
+            }
+        }
+        // Keep the demuxer for attachments and tag variants the native
+        // reader cannot parse. Never use a normal video stream as a still.
+        if let Some(index) = facts.attached_picture {
+            failed = true;
+            if let Ok(bytes) = self.picture(root, relative, stamp, index).await
+            {
+                let image =
+                    normalize(bytes, format!("embedded:{index}"), true).await;
+                if matches!(image, Selection::Selected(_)) {
+                    facts.notes.embedded_cover = Some(true);
+                    return image;
+                }
+            }
+        }
+        if failed {
+            Selection::Invalid
+        } else {
+            facts.notes.embedded_cover = Some(false);
+            Selection::Absent
+        }
+    }
+
     pub(super) async fn picture(
         &self,
         root: &Path,
@@ -385,7 +465,9 @@ impl MediaTools {
         index: u32,
     ) -> Result<Vec<u8>> {
         let file = open_checked(root, relative, stamp).await?;
-        self.run(root, relative, file, Some(index)).await
+        self.run(root, relative, file, Some(index), false)
+            .await?
+            .ok_or_else(unreadable)
     }
 
     async fn run(
@@ -394,7 +476,8 @@ impl MediaTools {
         relative: &Path,
         file: tokio::fs::File,
         picture: Option<u32>,
-    ) -> Result<Vec<u8>> {
+        limited_tags: bool,
+    ) -> Result<Option<Vec<u8>>> {
         #[cfg(target_os = "linux")]
         let _ = (root, relative);
         #[cfg(target_os = "linux")]
@@ -448,13 +531,24 @@ impl MediaTools {
             );
             (&self.ffmpeg, super::artwork::MAX_INPUT)
         } else {
-            args.extend(["-show_entries",
+            let fields = if limited_tags {
+                "=title,artist,artists,album,album_artist,albumartist,track,tracknumber,disc,discnumber,genre,composer,date,year,compilation,lyrics"
+            } else {
+                ""
+            };
+            let entries = format!(
                 concat!(
                     "stream=index,codec_type,codec_name,sample_rate,time_base,duration_ts,start_pts,channels,bits_per_sample,bits_per_raw_sample,bit_rate:",
-                    "stream_disposition=attached_pic:stream_tags:format=format_name,duration,bit_rate:format_tags:",
+                    "stream_disposition=attached_pic:stream_tags{0}:format=format_name,duration,bit_rate:format_tags{0}:",
                     "chapter=start_time,end_time:chapter_tags=title"
                 ),
-                "-of","json"].into_iter().map(String::from));
+                fields
+            );
+            args.extend(
+                ["-show_entries", &entries, "-of", "json"]
+                    .into_iter()
+                    .map(String::from),
+            );
             (&self.ffprobe, PROBE_LIMIT)
         };
         let output = run_bounded_command(
@@ -467,10 +561,10 @@ impl MediaTools {
         )
         .await
         .map_err(|_| unreadable())?;
-        if !output.status.success() || output.stdout_truncated {
+        if !output.status.success() {
             return Err(unreadable());
         }
-        Ok(output.stdout)
+        Ok((!output.stdout_truncated).then_some(output.stdout))
     }
 }
 

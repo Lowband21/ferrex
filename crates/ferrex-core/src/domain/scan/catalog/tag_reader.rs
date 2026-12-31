@@ -4,6 +4,8 @@
 //! back to the probe. No attached image or media payload is decoded here.
 mod id3;
 mod mp4;
+mod pictures;
+pub(super) use pictures::extract;
 
 use super::{lyrics, music::field_key};
 use crate::api::types::catalog::Lyrics;
@@ -21,6 +23,7 @@ pub(super) struct Embedded {
     pub fields: BTreeMap<String, String>,
     pub timed: Option<Lyrics>,
     pub simple_audio_edit: bool,
+    pub(super) covers: pictures::Covers,
 }
 
 impl Embedded {
@@ -119,11 +122,16 @@ struct Source<'a> {
     budget: usize,
     reads: u16,
     prefix: Vec<u8>,
+    limit: usize,
 }
 
 impl Source<'_> {
+    fn reading_pictures(&self) -> bool {
+        self.limit > TAG_LIMIT
+    }
+
     async fn block(&mut self, start: u64, size: usize) -> Option<Vec<u8>> {
-        if size > TAG_LIMIT || start.checked_add(size as u64)? > self.len {
+        if size > self.limit || start.checked_add(size as u64)? > self.len {
             return None;
         }
         self.reads = self.reads.checked_sub(1)?;
@@ -142,11 +150,16 @@ impl Source<'_> {
 }
 
 pub(super) async fn read(file: &mut File, len: u64) -> Embedded {
+    parse(file, len, TAG_LIMIT).await
+}
+
+async fn parse(file: &mut File, len: u64, limit: usize) -> Embedded {
     let mut source = Source {
+        limit,
         file,
         len,
-        budget: 2 * TAG_LIMIT,
-        reads: 192,
+        budget: 2 * limit,
+        reads: if limit > TAG_LIMIT { 640 } else { 192 },
         prefix: Vec::new(),
     };
     let Some(prefix) = source.block(0, len.min(16 * 1024) as usize).await
@@ -186,7 +199,12 @@ fn little(input: &mut &[u8]) -> Option<usize> {
     Some(u32::from_le_bytes(take(input, 4)?.try_into().ok()?) as usize)
 }
 
-fn comments(mut bytes: &[u8]) -> Option<Embedded> {
+#[cfg(test)]
+fn comments(bytes: &[u8]) -> Option<Embedded> {
+    read_comments(bytes, false)
+}
+
+fn read_comments(mut bytes: &[u8], pictures: bool) -> Option<Embedded> {
     let mut tags = Embedded::default();
     let vendor = little(&mut bytes)?;
     take(&mut bytes, vendor)?;
@@ -197,7 +215,9 @@ fn comments(mut bytes: &[u8]) -> Option<Embedded> {
     for _ in 0..count {
         let len = little(&mut bytes)?;
         let raw = take(&mut bytes, len)?;
-        if len <= lyrics::LIMIT + 129
+        if pictures {
+            tags.covers.comment(raw);
+        } else if len <= lyrics::LIMIT + 129
             && let Ok(comment) = std::str::from_utf8(raw)
             && let Some((name, value)) = comment.split_once('=')
         {
@@ -209,14 +229,26 @@ fn comments(mut bytes: &[u8]) -> Option<Embedded> {
 
 async fn flac(source: &mut Source<'_>) -> Option<Embedded> {
     let mut at = 4;
+    let mut tags = Embedded::default();
     loop {
         let h = source.block(at, 4).await?;
         let size = u32::from_be_bytes([0, h[1], h[2], h[3]]);
-        if h[0] & 0x7f == 4 {
-            return comments(&source.block(at + 4, size as usize).await?);
+        match h[0] & 0x7f {
+            4 if !source.reading_pictures() => {
+                return read_comments(
+                    &source.block(at + 4, size as usize).await?,
+                    false,
+                );
+            }
+            6 if source.reading_pictures() => {
+                if let Some(block) = source.block(at + 4, size as usize).await {
+                    tags.covers.flac(&block);
+                }
+            }
+            _ => {}
         }
         if h[0] & 0x80 != 0 {
-            return None;
+            return Some(tags);
         }
         at += 4 + u64::from(size);
     }
@@ -227,7 +259,11 @@ async fn ogg(source: &mut Source<'_>) -> Option<Embedded> {
     let mut serial = None;
     let mut packet = Vec::new();
     let mut opus = None;
-    for page in 0..32_u32 {
+    for page in 0..(if source.reading_pictures() {
+        192_u32
+    } else {
+        32
+    }) {
         let h = source.block(at, 27).await?;
         if &h[..5] != b"OggS\0" || h[18..22] != page.to_le_bytes() {
             return None;
@@ -246,7 +282,7 @@ async fn ogg(source: &mut Source<'_>) -> Option<Embedded> {
         let mut bytes = body.as_slice();
         for len in lacing {
             packet.extend_from_slice(take(&mut bytes, len as usize)?);
-            if packet.len() > TAG_LIMIT {
+            if packet.len() > source.limit {
                 return None;
             }
             if len == 255 {
@@ -257,10 +293,16 @@ async fn ogg(source: &mut Source<'_>) -> Option<Embedded> {
                 None if packet.starts_with(b"\x01vorbis") => opus = Some(false),
                 None => return None,
                 Some(true) => {
-                    return comments(packet.strip_prefix(b"OpusTags")?);
+                    return read_comments(
+                        packet.strip_prefix(b"OpusTags")?,
+                        source.reading_pictures(),
+                    );
                 }
                 Some(false) => {
-                    return comments(packet.strip_prefix(b"\x03vorbis")?);
+                    return read_comments(
+                        packet.strip_prefix(b"\x03vorbis")?,
+                        source.reading_pictures(),
+                    );
                 }
             }
             packet.clear();
@@ -304,7 +346,13 @@ async fn ape(source: &mut Source<'_>) -> Option<Embedded> {
         let key = std::str::from_utf8(take(&mut input, n)?).ok()?;
         take(&mut input, 1)?;
         let value = take(&mut input, size)?;
-        if flags & 6 == 0
+        if source.reading_pictures()
+            && flags & 6 == 2
+            && key.eq_ignore_ascii_case("Cover Art (Front)")
+            && let Some(n) = value.iter().take(1024).position(|&b| b == 0)
+        {
+            fields.covers.add(3, &value[n + 1..]);
+        } else if flags & 6 == 0
             && let Ok(text) = std::str::from_utf8(value)
         {
             fields.add(key, text);
@@ -400,6 +448,7 @@ mod tests {
                         unique_stem: true,
                         single_owner: false,
                         cue_sheet: None,
+                        images: Default::default(),
                         lyric_files: Vec::new(),
                     };
                     let key = music::album_key(&candidate, &tags).unwrap();

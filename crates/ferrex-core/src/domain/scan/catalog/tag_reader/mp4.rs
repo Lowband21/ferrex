@@ -62,6 +62,24 @@ async fn field(
         b"\xa9lyr" => "lyrics",
         b"\xa9wrk" => "work",
         b"\xa9mvn" => "movement",
+        b"covr" if source.reading_pictures() => {
+            let mut at = parent.start;
+            while let Some(child) = next(source, at, parent.end).await {
+                at = child.end;
+                if &child.key == b"data"
+                    && child.end - child.start > 8
+                    && let Some(data) = source
+                        .block(
+                            child.start + 8,
+                            (child.end - child.start - 8) as usize,
+                        )
+                        .await
+                {
+                    tags.covers.add(3, &data);
+                }
+            }
+            return Some(());
+        }
         b"----" => "",
         _ => return None,
     };

@@ -267,6 +267,7 @@ impl PostgresCatalogRepository {
             "UPDATE ferrex.catalog_groups SET needs_summary=false WHERE library_id=$1 AND item_id=ANY($2)",
             library.0,&ids
         ).execute(&mut *tx).await?;
-        Ok(ids.len() == BATCH as usize)
+        // A release cover change can schedule an artist even in a short batch.
+        Ok(true)
     }
 }

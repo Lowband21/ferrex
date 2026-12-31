@@ -114,7 +114,14 @@ impl PostgresCatalogRepository {
               RETURNING c.item_id",library,source,&first,&after
         ).fetch_all(&mut *tx).await?;
         let changed = active || !withdrawn.is_empty();
-        Self::withdraw_ranges(tx, item, active, withdrawn).await?;
+        Self::withdraw_ranges(
+            tx,
+            item,
+            active,
+            withdrawn,
+            LibraryFamily::Music,
+        )
+        .await?;
         if !active {
             Self::organize_one(tx, item, ItemKind::Recording, fields, notes)
                 .await?;
@@ -125,7 +132,8 @@ impl PostgresCatalogRepository {
         }
         let rate = rate.ok_or_else(invalid)? as i32;
         let duration = tags.duration_ms.ok_or_else(invalid)?;
-        Self::prune_placements(tx, item, vec![], vec![]).await?;
+        Self::prune_placements(tx, item, vec![], vec![], LibraryFamily::Music)
+            .await?;
         Self::save_notes(tx, item, notes, None, false).await?;
         let asset = sqlx::query_scalar!(
             "SELECT asset_id FROM ferrex.catalog_local_bindings WHERE library_id=$1 AND item_id=$2",

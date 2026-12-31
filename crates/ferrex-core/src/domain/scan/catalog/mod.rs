@@ -7,6 +7,8 @@ mod cue;
 mod lyrics;
 pub(crate) mod m3u;
 mod music;
+mod music_art;
+pub(crate) use music_art::image_dependencies;
 mod tag_reader;
 pub use anime::automatic::{
     AnimeDirectory, AnimePass, AnimeQuery, EpisodeNumber,
@@ -102,6 +104,8 @@ pub struct Candidate {
     unique_stem: bool,
     single_owner: bool,
     cue_sheet: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "music_art::Files::empty")]
+    images: music_art::Files,
     lyric_files: Vec<(String, PathBuf)>,
 }
 
@@ -155,6 +159,7 @@ pub(crate) async fn list_selected(
     let mut directories = Vec::new();
     let mut playlists = Vec::new();
     let mut cues = Vec::new();
+    let mut images = music_art::Index::default();
     let mut lyric_files: HashMap<String, Vec<(String, PathBuf)>> =
         HashMap::new();
     let mut files = Vec::new();
@@ -171,6 +176,11 @@ pub(crate) async fn list_selected(
         }
         if kind.is_dir() {
             directories.push(path);
+        } else if family == LibraryFamily::Music
+            && kind.is_file()
+            && music_art::image(&path)
+        {
+            images.add(path);
         } else if kind.is_file()
             && family == LibraryFamily::Music
             && path
@@ -229,6 +239,11 @@ pub(crate) async fn list_selected(
             });
         }
     }
+    if family == LibraryFamily::Music && !files.is_empty() {
+        images
+            .collect_shared(root, relative, &directories, filters)
+            .await;
+    }
     let mut candidates = Vec::with_capacity(files.len());
     for relative in files {
         let observed = path::observe(root, &relative).await?;
@@ -276,6 +291,7 @@ pub(crate) async fn list_selected(
             }
         }
         candidates.push(Candidate {
+            images: images.files(&relative, unique_stem, single_owner),
             lyric_files: translations,
             cue_sheet,
             root: root.to_owned(),
@@ -316,14 +332,14 @@ impl Candidate {
     }
 
     pub(crate) async fn resolve(
-        self,
+        mut self,
         tools: &MediaTools,
         existing: Option<StreamFacts>,
     ) -> Result<Inspection> {
         let mut kind = local_kind(self.family).ok_or_else(|| {
             MediaError::InvalidMedia("unsupported_catalog_family".into())
         })?;
-        let streams = match existing {
+        let mut streams = match existing {
             Some(mut known) => {
                 if self.family == LibraryFamily::Music {
                     tools
@@ -348,7 +364,7 @@ impl Candidate {
                 .ok(),
         };
         let item = if let Some(facts) =
-            streams.as_ref().filter(|s| kind.accepts(s.content))
+            streams.as_mut().filter(|s| kind.accepts(s.content))
         {
             let mut metadata = metadata::Metadata::load(&self).await;
             let mut release_revision = None;
@@ -375,6 +391,7 @@ impl Candidate {
                             metadata.invalid = true;
                         }
                     }
+                    self.images.match_album(&music);
                     metadata.fields.folders = music::folders(&self);
                     metadata.fields.album_key = music::album_key(&self, &music);
                     metadata.fields.album.clone_from(&music.album);
@@ -451,10 +468,12 @@ impl Candidate {
                 ArtworkSlot::Thumbnail,
                 ArtworkSlot::Backdrop,
             ] {
-                artwork.push(
-                    Artwork::resolve(slot, &self, &metadata, facts, tools)
-                        .await,
-                );
+                let art = if self.family == LibraryFamily::Music {
+                    self.images.resolve(slot, &self, facts, tools).await
+                } else {
+                    Artwork::resolve(slot, &self, &metadata, facts, tools).await
+                };
+                artwork.push(art);
             }
             let mut fields = metadata.fields;
             let filename = self

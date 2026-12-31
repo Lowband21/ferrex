@@ -13,7 +13,7 @@ pub(super) const MAX_INPUT: usize =
 
 pub use crate::api::types::catalog::ArtSlot as ArtworkSlot;
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
     pub fingerprint: String,
     pub provenance: String,
@@ -25,10 +25,12 @@ pub struct Picture {
 
 /// A broken or partially written source retains the last good image. Confirmed
 /// absence clears only the externally selected slot.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Selection {
     Selected(Picture),
     Absent,
+    /// An unchanged embedded image already occupies this item’s slot.
+    Retained,
     Invalid,
 }
 
@@ -53,7 +55,7 @@ struct Cached {
 static RECENT: std::sync::Mutex<std::collections::VecDeque<Cached>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
-async fn normalize(
+pub(super) async fn normalize(
     bytes: Vec<u8>,
     provenance: String,
     reuse: bool,
@@ -143,23 +145,7 @@ impl Artwork {
                 );
             }
         }
-        if slot == ArtworkSlot::Cover
-            && candidate.family == LibraryFamily::Music
-        {
-            for folder in relative
-                .parent()
-                .into_iter()
-                .chain(super::music::disc_parent(relative))
-            {
-                for name in ["cover", "folder", "front", "Cover", "Folder"] {
-                    for ext in extensions {
-                        result
-                            .dependencies
-                            .push(folder.join(format!("{name}.{ext}")));
-                    }
-                }
-            }
-        } else if candidate.family == LibraryFamily::MixedVideo
+        if candidate.family == LibraryFamily::MixedVideo
             && slot == ArtworkSlot::Cover
             && let Some(show) = metadata
                 .fields

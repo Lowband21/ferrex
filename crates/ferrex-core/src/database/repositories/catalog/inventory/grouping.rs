@@ -380,7 +380,7 @@ impl PostgresCatalogRepository {
                 );
                 Self::place(tx, parent, item, scheme, &sort).await?;
                 parents.push((parent, scheme));
-                Self::inherit_cover(tx, parent).await?;
+                // Album and artist artwork is published by the summary batch.
                 release_item = Some((parent, album));
             }
             let mut facets = std::collections::BTreeSet::new();
@@ -554,7 +554,7 @@ impl PostgresCatalogRepository {
             .iter()
             .map(|(p, scheme)| format!("{}:{scheme}", p.item.0))
             .collect();
-        Self::prune_placements(tx, item, keep, summaries).await
+        Self::prune_placements(tx, item, keep, summaries, kind.family()).await
     }
 
     pub(super) async fn prune_placements(
@@ -562,6 +562,7 @@ impl PostgresCatalogRepository {
         item: ItemRef,
         keep: Vec<String>,
         mut summaries: Vec<Uuid>,
+        family: LibraryFamily,
     ) -> Result<()> {
         let removed = sqlx::query_scalar!(
             "DELETE FROM ferrex.catalog_placements
@@ -605,6 +606,9 @@ impl PostgresCatalogRepository {
                                 AND c.scheme IN ('album','videos'))))",
                 item.library.0,&removed
             ).execute(&mut *tx).await?;
+            if family == LibraryFamily::Music {
+                return Ok(());
+            }
             for id in removed {
                 Self::inherit_cover(
                     tx,

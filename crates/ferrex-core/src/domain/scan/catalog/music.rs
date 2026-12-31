@@ -167,14 +167,35 @@ pub(super) fn folders(candidate: &Candidate) -> Vec<(String, String)> {
     result
 }
 
-pub(super) fn disc_parent(path: &std::path::Path) -> Option<&std::path::Path> {
-    let folder = path.parent()?;
-    let name = field_key(folder.file_name()?.to_str()?);
-    ["disc", "cd", "disk"]
+// Only a numbered disc can share its parent's cover and release key.
+// A year, an edition folder, or a sibling album is never an ancestor hint.
+fn disc_number(path: &std::path::Path) -> Option<u16> {
+    let name = path.file_name()?.to_str()?.trim().to_ascii_lowercase();
+    let name = name.trim_matches(['[', ']', '(', ')']);
+    let rest = ["disc", "cd", "disk"]
         .iter()
-        .any(|prefix| name.strip_prefix(prefix).and_then(number).is_some())
-        .then(|| folder.parent())
-        .flatten()
+        .find_map(|prefix| name.strip_prefix(prefix))?
+        .trim_start_matches([' ', '.', '_', '-']);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if !(1..=3).contains(&digits) {
+        return None;
+    }
+    let disc = number(&rest[..digits])?;
+    let suffix = rest[digits..].trim();
+    if suffix.is_empty() || suffix.starts_with(['-', ':', '(', '[']) {
+        return Some(disc);
+    }
+    let total = number(suffix.strip_prefix("of")?.trim())?;
+    (total >= disc).then_some(disc)
+}
+
+pub(super) fn disc_parent(path: &std::path::Path) -> Option<&std::path::Path> {
+    disc_album(path.parent()?)
+}
+
+pub(super) fn disc_album(folder: &std::path::Path) -> Option<&std::path::Path> {
+    disc_number(folder)?;
+    folder.parent()
 }
 
 pub(super) fn album_key(
@@ -234,16 +255,7 @@ pub(super) async fn sidecars(
         }
     }
     if music.disc.is_none() {
-        if let Some(folder) = file
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-        {
-            let folder = field_key(folder);
-            music.disc = ["disc", "disk", "cd"]
-                .iter()
-                .find_map(|key| folder.strip_prefix(key).and_then(number));
-        }
+        music.disc = file.parent().and_then(disc_number);
     }
     if music.track.is_none() {
         let stem = file

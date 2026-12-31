@@ -356,10 +356,30 @@ impl PostgresCatalogRepository {
                         .as_ref()
                         .is_some_and(|f| f.content == Content::Audio)
             });
-        let cached = previous
+        let mut cached = previous
             .as_ref()
             .filter(|p| !recheck && p.observed == candidate.observed)
             .and_then(|p| p.facts.clone());
+        if let Some(facts) = &mut cached
+            && facts.notes.embedded_cover == Some(true)
+        {
+            // A restored or detached catalog may still have probe notes
+            // without the corresponding image. Never skip repair in that case.
+            let stored = if let Some(item) =
+                previous.as_ref().and_then(|p| p.item)
+            {
+                sqlx::query!(
+                    "SELECT slot,width,height,revision FROM ferrex.catalog_artwork
+              WHERE library_id=$1 AND item_id=$2 ORDER BY slot",
+                    run.library.0, item.0
+                ).fetch_all(&self.pool).await?.iter().any(|a| a.slot == "cover")
+            } else {
+                false
+            };
+            if !stored {
+                facts.notes.embedded_cover = None;
+            }
+        }
         let result = candidate.resolve(tools, cached).await?;
         if moved && !previous.as_ref().is_some_and(|p| p.verified_move(&result))
         {
