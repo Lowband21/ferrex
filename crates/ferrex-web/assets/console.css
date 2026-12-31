@@ -676,6 +676,44 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .turned > div { flex: 1; min-width: 0; }
 .turned p { font-size: 13px; }
 
+/* Sources */
+
+.shelf .aside { flex: none; display: grid; text-align: right; font-size: 13px; }
+.shelf .aside span { color: var(--dim); }
+.shelf.selected .aside span { color: var(--dim-lit); }
+.both { display: flex; align-items: center; gap: var(--edge); }
+.ways { display: flex; gap: 8px; margin-top: 10px; }
+.ways .action { flex: 1; }
+.look .facts { padding: 8px 0 0; }
+.look p { margin-top: 10px; }
+.problem.works { color: var(--good); }
+.rule { border-bottom: 1px solid var(--seam-strong); }
+.rule > .head { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--rest) 0 var(--edge); }
+.rule > .head .action { border: 0; }
+.setting.plain .words:hover b { color: inherit; }
+.rule > .place { padding: 0 var(--rest) 14px var(--edge); }
+.ticks .inside { height: auto; max-height: 232px; }
+.ticks .inside b { font-size: 13px; font-weight: 400; color: var(--dim); }
+.ticks .inside .sign { color: inherit; }
+.ticks p { font-size: 13px; }
+.which { padding-bottom: 14px; border-bottom: 1px solid var(--seam); }
+.which h3, .which p { padding: 0 var(--edge); font-size: 13px; }
+.which .another { grid-template-columns: 1fr auto; padding-block: 8px; }
+.which .another > .dim { display: none; }
+.which .thumb { width: 32px; }
+.digits b { display: block; margin: 6px 0; font-size: 28px; line-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.before-rows { margin-bottom: 10px; }
+.single b { display: block; margin-bottom: 4px; }
+.singles { margin-right: calc(-1 * var(--edge)); }
+.singles .another { grid-template-columns: 1fr auto; padding: 8px var(--edge) 8px 0; }
+.singles .another > .dim { display: none; }
+.singles .entry { padding-left: 0; }
+.viewers .segments { margin: 10px 0 8px; }
+.viewers .segments button { padding: 0 12px; }
+.foreseen { flex: none; display: flex; gap: 12px; padding: 14px var(--rest) 14px var(--edge); background: var(--raised); border-top: 1px solid var(--seam-strong); }
+.foreseen .sign { margin-top: 2px; }
+.foreseen:not(.warn) .sign { color: var(--live); }
+
 .summary { padding: 14px var(--edge) 0; font-size: 17px; line-height: 24px; }
 .difference p { display: flex; gap: 8px; overflow-wrap: anywhere; }
 .difference span { min-width: 0; }
@@ -910,7 +948,12 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .review .inline { display: block; border-top: 1px solid var(--seam-strong); }
 }
 
+@media (min-width: 560px) {
+  .setting.plain { grid-template-columns: minmax(180px, 1.1fr) minmax(200px, 1fr); }
+}
+
 @media (max-width: 759px) {
+  .shelf .aside { display: none; }
   .bench > .seam { display: none; }
   .rail { width: 56px !important; }
   .rail button { height: 44px; }

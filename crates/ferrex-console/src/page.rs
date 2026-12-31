@@ -1,8 +1,8 @@
 //! The pages of the console and how they are arranged.
 
 use crate::{
-    backup, connections, day, health, jobs, libraries, log, machine, people,
-    review, viewing,
+    backup, connections, day, health, jobs, libraries, log, machine, origins,
+    people, review, shares, viewing,
 };
 use ferrex_api_types::api::routes::v1::admin::{CHANGES, playback::ACTIVITY};
 use ferrex_settings::wire::SETTINGS;
@@ -21,6 +21,9 @@ pub enum Page {
     Log,
     /// Folders, scanning and access.
     Libraries,
+    /// What providers and friends have, what is taken from them, and what
+    /// friends may use here.
+    Sources,
     /// Files whose match is missing or doubtful.
     Review,
     /// Accounts, roles, devices and changes.
@@ -59,6 +62,14 @@ pub enum Tab {
     Libraries,
     /// How folders are looked after.
     Scanning,
+    /// Every source.
+    Sources,
+    /// What one of them offers.
+    Catalogue,
+    /// What is taken from it by itself.
+    Taking,
+    /// What the servers of friends may use here.
+    Shared,
     /// Programs that bring films and series.
     Programs,
     /// Where messages go.
@@ -79,6 +90,10 @@ impl Tab {
             Self::Changes => "Changes",
             Self::Libraries => "Libraries",
             Self::Scanning => "Folders and scanning",
+            Self::Sources => "Sources",
+            Self::Catalogue => "Catalogue",
+            Self::Taking => "Rules",
+            Self::Shared => "Shared",
             Self::Programs => "Programs",
             Self::Messages => "Messages",
             Self::Keys => "Keys",
@@ -95,6 +110,10 @@ impl Tab {
             Self::Rules | Self::Scanning => SETTINGS,
             Self::Changes => CHANGES,
             Self::Libraries => libraries::LIBRARIES,
+            Self::Sources => origins::ORIGINS,
+            Self::Catalogue => origins::OFFERS,
+            Self::Taking => origins::RULES,
+            Self::Shared => shares::SHARES,
             Self::Programs | Self::Messages | Self::Keys => {
                 connections::CONNECTIONS
             }
@@ -164,6 +183,7 @@ pub const MENU: [Group; 3] = [
         title: "Manage",
         pages: &[
             Page::Libraries,
+            Page::Sources,
             Page::Review,
             Page::People,
             Page::Playback,
@@ -190,6 +210,7 @@ impl Page {
             Self::Jobs => "Jobs",
             Self::Log => "Log",
             Self::Libraries => "Libraries",
+            Self::Sources => "Sources",
             Self::Review => "Review",
             Self::People => "People",
             Self::Playback => "Playback",
@@ -218,6 +239,12 @@ impl Page {
             Self::Jobs => &[jobs::JOBS],
             Self::Log => &[log::LOG],
             Self::Libraries => &[libraries::LIBRARIES, SETTINGS],
+            Self::Sources => &[
+                origins::ORIGINS,
+                origins::OFFERS,
+                origins::RULES,
+                shares::SHARES,
+            ],
             Self::Review => &[review::REVIEW],
             Self::People => &[people::PEOPLE, SETTINGS, CHANGES],
             Self::Backups => &[backup::BACKUPS],
@@ -234,6 +261,9 @@ impl Page {
         match self {
             Self::Activity => &[Tab::Now, Tab::History, Tab::Statistics],
             Self::Libraries => &[Tab::Libraries, Tab::Scanning],
+            Self::Sources => {
+                &[Tab::Sources, Tab::Catalogue, Tab::Taking, Tab::Shared]
+            }
             Self::People => &[Tab::Accounts, Tab::Rules, Tab::Changes],
             Self::Connections => &[Tab::Programs, Tab::Messages, Tab::Keys],
             _ => &[],
@@ -274,6 +304,7 @@ impl Page {
             Self::Jobs => "jobs",
             Self::Log => "log",
             Self::Libraries => "libraries",
+            Self::Sources => "sources",
             Self::Review => "review",
             Self::People => "people",
             Self::Playback => "playback",
@@ -298,6 +329,7 @@ impl Page {
             Self::Jobs => "clock",
             Self::Log => "text",
             Self::Libraries => "library",
+            Self::Sources => "cloud",
             Self::Review => "list-checks",
             Self::People => "users",
             Self::Playback => "square-play",

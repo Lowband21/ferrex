@@ -14,6 +14,7 @@ mod people;
 mod playback;
 mod review;
 pub mod settings;
+mod sources;
 
 use crate::{
     bench::Bench,
@@ -165,6 +166,7 @@ fn of(page: Page, bench: Bench) -> Parts {
         Page::Playback => playback::view(bench),
         Page::Backups => backups::view(bench),
         Page::Connections => connections::view(bench),
+        Page::Sources => sources::view(bench),
         Page::People if bench.desk.read().tab == Tab::Accounts => {
             people::view(bench)
         }

@@ -1,6 +1,6 @@
 //! What the console asks the server, and what comes back.
 
-use crate::review::About;
+use crate::{review::About, sharing, sources};
 use serde::{Deserialize, de::DeserializeOwned};
 
 /// Something to send to the server. Whoever draws the console sends it, with
@@ -80,6 +80,15 @@ pub enum Ask {
     Libraries,
     /// What the server did in the last 24 hours.
     Day,
+    /// Every source.
+    Sources,
+    /// One of them, its catalogue, or what is taken from it. The number tells
+    /// a late answer from one that still matters.
+    Source(u64, sources::About),
+    /// Everything that is shared with the servers of friends.
+    Shares,
+    /// One of them, or what could be in it. The number is as for a source.
+    Share(u64, sharing::About),
     /// The folders in a folder of the server.
     Folders(String),
     /// A folder reply from the separately configured music source.

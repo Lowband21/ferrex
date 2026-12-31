@@ -22,6 +22,7 @@ pub fn view(bench: Bench) -> Parts {
                 Find::Library(_, _, Kind::Music) => "library",
                 Find::Person(..) => "user",
                 Find::Connection(..) => "plug",
+                Find::Source(..) => "cloud",
                 Find::Watched(_) => "history",
                 Find::Lines(_) => "text",
             })

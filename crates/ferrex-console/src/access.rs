@@ -17,7 +17,9 @@ use crate::{
     question::Question,
     review,
     rights::{self, Held},
-    shares, viewing,
+    shares,
+    sources::{catalogue, rules},
+    viewing,
 };
 use ferrex_api_types::api::routes::v1::{
     admin::{self, playback},
@@ -508,6 +510,45 @@ impl Desk {
                 return draft.is_some_and(|one| self.may_try(one.part, false));
             }
             Message::Try(part, _) => return self.may_try(*part, true),
+            Message::WriteSource(None) => (Post, origins::ORIGINS),
+            Message::WriteSource(Some(_)) => (Put, origins::ORIGIN),
+            Message::EditSource(_) | Message::SaveSource => {
+                match &self.source {
+                    Some(draft) if draft.id.is_some() => (Put, origins::ORIGIN),
+                    Some(draft) if draft.joins() => (Post, shares::ACCEPT),
+                    _ => (Post, origins::ORIGINS),
+                }
+            }
+            Message::JoinServer => (Post, shares::ACCEPT),
+            Message::WriteShare(None) | Message::InviteAgain(_) => {
+                (Post, shares::SHARES)
+            }
+            Message::WriteShare(Some(_)) => (Put, shares::SHARE),
+            Message::EditShare(_) | Message::SaveShare => match &self.share {
+                Some(draft) if draft.id.is_some() => (Put, shares::SHARE),
+                _ => (Post, shares::SHARES),
+            },
+            Message::FindToShare => (Get, shares::TITLES),
+            Message::Agree(_) => (Post, shares::AGREE),
+            Message::PauseShare(..) => (Put, shares::PAUSE),
+            Message::FreeViewer(..) => (Delete, shares::VIEWER),
+            Message::TrySource => (Post, origins::TRY),
+            Message::SwitchSource(..) => (Put, origins::SWITCH),
+            Message::LetWatch(..) => (Put, origins::AUDIENCE),
+            Message::LookThrough(_, true) => (Post, origins::REFRESH),
+            Message::LookThrough(_, false) => (Delete, origins::REFRESH),
+            Message::OpenSource(_, tab) => (Get, tab.reads()),
+            Message::Catalogue(
+                catalogue::Action::Decide(..) | catalogue::Action::Is(..),
+            ) => (Put, origins::OFFER),
+            Message::Catalogue(
+                catalogue::Action::Another(..)
+                | catalogue::Action::Words(_)
+                | catalogue::Action::Search,
+            ) => (Get, origins::TITLES),
+            Message::Catalogue(_) => (Get, origins::OFFERS),
+            Message::Taking(rules::Action::Preview) => (Post, origins::PREVIEW),
+            Message::Taking(_) => (Put, origins::RULES),
             Message::Scan(..) | Message::ScanAll => (Post, libraries::SCAN),
             Message::Person(_)
             | Message::Title(_)
@@ -570,6 +611,7 @@ impl Desk {
             Remedy::OpenBackups => access.opens(Page::Backups),
             Remedy::OpenReview => access.opens(Page::Review),
             Remedy::OpenConnections { .. } => access.opens(Page::Connections),
+            Remedy::OpenSources { .. } => access.opens(Page::Sources),
             Remedy::LookAgain => access.allows(Post, health::LOOK_AGAIN),
             Remedy::Unknown => false,
         }
@@ -588,6 +630,8 @@ impl Desk {
             Question::StartFromNothing => (Post, backup::START_FROM_NOTHING),
             Question::RemoveBackup { .. } => (Delete, backup::BACKUP),
             Question::Disconnect { part, .. } => (Delete, part.ended_at()),
+            Question::LeaveSource { .. } => (Delete, origins::ORIGIN),
+            Question::EndShare { .. } => (Delete, shares::SHARE),
         };
         let theirs = match question {
             // Nobody should lock themselves out by a slip.
@@ -724,6 +768,9 @@ impl Subject {
             Self::Library(_) => libraries::LIBRARIES,
             Self::Change(_) => admin::CHANGES,
             Self::Connection(..) => connections::CONNECTIONS,
+            Self::Source(_) => origins::ORIGINS,
+            Self::Offer(_) => origins::OFFERS,
+            Self::Share(_) => shares::USE,
         }
     }
 }
@@ -739,8 +786,14 @@ mod tests {
         desk::{Download, Effect, Place},
         libraries::{Edit as Change, Kind, Order},
         log::Level,
+        origins::Only,
         review::{Group, Verdict},
         sample,
+        sharing::draft::{Blank as Limit, Edit as Shares},
+        sources::{
+            draft::{Blank as Asks, Edit as Typed},
+            viewers::Who,
+        },
     };
     use ferrex_settings::Value;
 
@@ -865,6 +918,9 @@ mod tests {
         let known = sample::connections();
         let finder = || known.programs[0].id.clone();
         let phone = || known.targets[0].id.clone();
+        let source = sample::origins()[0].id;
+        let title = sample::offers()[0].id;
+        let share = sample::shares().remove(0);
         for subject in [
             Subject::Setting(every()),
             Subject::Stream(sample::key(1)),
@@ -876,6 +932,7 @@ mod tests {
             Subject::Library(library),
             Subject::Change(ANNA),
             Subject::Connection(Part::Program, finder()),
+            Subject::Source(source),
         ] {
             all.push(Message::Look(subject));
         }
@@ -889,6 +946,10 @@ mod tests {
             Remedy::OpenJobs,
             Remedy::OpenBackups,
             Remedy::OpenReview,
+            Remedy::OpenSources {
+                one: Some(share.id),
+                share: true,
+            },
             Remedy::OpenConnections { one: None },
             Remedy::OpenConnections {
                 one: Some((Part::Target, phone())),
@@ -950,6 +1011,54 @@ mod tests {
             Message::Try(Part::Target, phone()),
             Message::Renew(known.programs[2].id.clone()),
             Message::SaveConnection,
+            Message::WriteSource(None),
+            Message::EditSource(Typed(Asks::Address, words())),
+            Message::EditSource(Typed(Asks::User, words())),
+            Message::EditSource(Typed(Asks::Password, words())),
+            Message::TrySource,
+            Message::SaveSource,
+            Message::WriteSource(Some(source)),
+            Message::SaveSource,
+            Message::SwitchSource(source, false),
+            Message::LetWatch(source, Who::Everybody(false)),
+            Message::LookThrough(source, true),
+            Message::LookThrough(source, false),
+            Message::OpenSource(source, Tab::Catalogue),
+            Message::Look(Subject::Offer(title)),
+            Message::Catalogue(catalogue::Action::Series(true)),
+            Message::Catalogue(catalogue::Action::Section(Some("1".into()))),
+            Message::Catalogue(catalogue::Action::Only(Some(Only::Doubtful))),
+            Message::Catalogue(catalogue::Action::Find(words())),
+            Message::Catalogue(catalogue::Action::More),
+            Message::Catalogue(catalogue::Action::Another(title, true)),
+            Message::Catalogue(catalogue::Action::Words(words())),
+            Message::Catalogue(catalogue::Action::Search),
+            Message::Catalogue(catalogue::Action::Is(title, 949)),
+            Message::Catalogue(catalogue::Action::Decide(title, Some(true))),
+            Message::OpenSource(source, Tab::Taking),
+            Message::Taking(rules::Action::Remove(1)),
+            Message::Taking(rules::Action::Preview),
+            Message::Taking(rules::Action::Save),
+            Message::JoinServer,
+            Message::EditSource(Typed(Asks::Invitation, words())),
+            Message::EditSource(Typed(Asks::OwnName, words())),
+            Message::SaveSource,
+            Message::WriteShare(None),
+            Message::EditShare(Shares::Library(library, true)),
+            Message::EditShare(Shares::Collection(library, true)),
+            Message::EditShare(Shares::Find(words())),
+            Message::FindToShare,
+            Message::EditShare(Shares::Text(Limit::Name, words())),
+            Message::EditShare(Shares::Text(Limit::OwnName, words())),
+            Message::SaveShare,
+            Message::Close,
+            Message::Look(Subject::Share(share.id)),
+            Message::WriteShare(Some(share.id)),
+            Message::SaveShare,
+            Message::InviteAgain(share.id),
+            Message::Agree(share.id),
+            Message::PauseShare(share.id, true),
+            Message::FreeViewer(share.id, "Blue Fox".into()),
             Message::Scan(library, Order::Start),
             Message::ScanAll,
             Message::Person(Some("Ben".into())),
@@ -1042,6 +1151,20 @@ mod tests {
             };
             all.extend([Message::Ask(question), Message::Yes]);
         }
+        for question in [
+            Question::LeaveSource {
+                id: source,
+                name: name(),
+                friend: false,
+            },
+            Question::EndShare {
+                id: share.id,
+                name: name(),
+                stage: share.stage,
+            },
+        ] {
+            all.extend([Message::Ask(question), Message::Yes]);
+        }
         all
     }
 
@@ -1118,6 +1241,21 @@ mod tests {
                 Message::Connect(Part::Target),
                 Message::EditConnection(fill(Blank::Address)),
             ],
+            [
+                Message::Open(Page::Sources),
+                Message::WriteSource(None),
+                Message::EditSource(Typed(Asks::Address, "words".into())),
+            ],
+            [
+                Message::Open(Page::Sources),
+                Message::Tab(Tab::Taking),
+                Message::Taking(rules::Action::Add(false)),
+            ],
+            [
+                Message::Open(Page::Sources),
+                Message::WriteShare(None),
+                Message::EditShare(Shares::Text(Limit::Name, "words".into())),
+            ],
         ];
         for form in forms {
             let mut asks = 0;
@@ -1131,6 +1269,11 @@ mod tests {
                         | Message::SaveLibrary
                         | Message::EditConnection(_)
                         | Message::SaveConnection
+                        | Message::EditSource(_)
+                        | Message::SaveSource
+                        | Message::Taking(_)
+                        | Message::EditShare(_)
+                        | Message::SaveShare
                 );
                 if is_of_the_form {
                     continue;

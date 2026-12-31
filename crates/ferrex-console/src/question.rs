@@ -1,6 +1,6 @@
 //! Questions before something that cannot be taken back.
 
-use crate::{connections::Part, libraries::REMEMBERED_DAYS};
+use crate::{connections::Part, libraries::REMEMBERED_DAYS, shares::Stage};
 use ferrex_api_types::api::types::playback::WatchingKey;
 use uuid::Uuid;
 
@@ -78,6 +78,24 @@ pub enum Question {
         /// What people call it.
         name: String,
     },
+    /// Takes nothing more from a source, and gives back what it has brought.
+    LeaveSource {
+        /// The source.
+        id: Uuid,
+        /// Its name.
+        name: String,
+        /// Whether it is a friend's server.
+        friend: bool,
+    },
+    /// Shares nothing more with a friend's server.
+    EndShare {
+        /// The share.
+        id: Uuid,
+        /// What it is called, or who asks to get in.
+        name: String,
+        /// How far it is.
+        stage: Stage,
+    },
     /// Goes on to something else, although this would be lost.
     Leave(Lost),
 }
@@ -109,6 +127,8 @@ impl Question {
             Self::RemoveBackup { name, .. } => format!("remove {name}"),
             Self::StartFromNothing => "start from nothing".into(),
             Self::Disconnect { id, .. } => format!("disconnect {id}"),
+            Self::LeaveSource { id, .. } => format!("disconnect {id}"),
+            Self::EndShare { id, .. } => format!("end {id}"),
             Self::Leave(_) => "leave".into(),
         }
     }
@@ -141,6 +161,14 @@ impl Question {
                 Part::Key => format!("Revoke the key of {name}?"),
                 Part::Target => format!("Send nothing more to {name}?"),
                 _ => format!("Disconnect {name}?"),
+            },
+            Self::LeaveSource { name, .. } => format!("Disconnect {name}?"),
+            Self::EndShare { name, stage, .. } => match stage {
+                Stage::Invited => {
+                    format!("Take the invitation of {name} back?")
+                }
+                Stage::Asked => format!("Refuse {name}?"),
+                _ => format!("End the share {name} for good?"),
             },
             Self::Leave(Lost::Sent(_)) => "Leave before it is saved?".into(),
             Self::Leave(Lost::New) => "Leave without copying it?".into(),
@@ -217,6 +245,34 @@ impl Question {
                 };
                 words.into()
             }
+            Self::LeaveSource { friend, .. } => {
+                let forgets = match friend {
+                    true => {
+                        "Its rules are forgotten, and it takes a new \
+                         invitation to connect it again."
+                    }
+                    false => {
+                        "Its rules, its user name and its password are \
+                         forgotten."
+                    }
+                };
+                format!(
+                    "Titles that only it has leave your libraries. What \
+                     people watched stays, and is there again if the titles \
+                     come back. {forgets}"
+                )
+            }
+            Self::EndShare { stage, .. } => match stage {
+                Stage::Invited => "Nobody can use it any more.".into(),
+                Stage::Asked => "It gets nothing from here, and nobody can \
+                     use the invitation again."
+                    .into(),
+                _ => "Running films stop at once, and its titles leave the \
+                      lists of the other server. What people there have \
+                      watched stays known. It cannot go on after that. To \
+                      stop it for a while, switch it off instead."
+                    .into(),
+            },
             Self::Leave(Lost::Typed(what)) => {
                 format!("{what} is not saved yet, and would be lost.")
             }
@@ -244,6 +300,12 @@ impl Question {
                 Part::Key => "Revoke",
                 Part::Program => "Disconnect",
                 _ => "Delete",
+            },
+            Self::LeaveSource { .. } => "Disconnect",
+            Self::EndShare { stage, .. } => match stage {
+                Stage::Invited => "Take it back",
+                Stage::Asked => "Refuse",
+                _ => "End it",
             },
             Self::RemoveBackup { .. }
             | Self::RemoveAccount { .. }

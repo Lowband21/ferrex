@@ -13,6 +13,7 @@ mod people;
 mod playback;
 mod review;
 mod settings;
+mod sources;
 
 use crate::window::{self, Window};
 use ferrex_console::{
@@ -138,6 +139,7 @@ fn of<'a>(page: Page, desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         Page::Playback => playback::view(desk, kit),
         Page::Backups => backups::view(desk, kit),
         Page::Connections => connections::view(desk, kit),
+        Page::Sources => sources::view(desk, kit),
         Page::People if desk.tab == Tab::Accounts => people::view(desk, kit),
         Page::People if desk.tab == Tab::Changes => changes::view(desk, kit),
         Page::Libraries if desk.tab == Tab::Libraries => {
@@ -164,6 +166,7 @@ pub(crate) fn sign(page: Page) -> Icon {
         Page::Jobs => Icon::Clock,
         Page::Log => Icon::AlignLeft,
         Page::Libraries => Icon::Library,
+        Page::Sources => Icon::Cloud,
         Page::Review => Icon::ListChecks,
         Page::People => Icon::Users,
         Page::Playback => Icon::SquarePlay,

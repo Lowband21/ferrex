@@ -32,6 +32,8 @@ pub mod rights;
 pub mod sample;
 pub mod settings;
 pub mod shares;
+pub mod sharing;
+pub mod sources;
 pub mod viewing;
 
 /// How something is, for the colour of the words about it.

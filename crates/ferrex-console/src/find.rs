@@ -23,6 +23,8 @@ pub enum Find {
     Person(Uuid, String),
     /// Something that is connected, with its kind, its id and its name.
     Connection(Part, String, String),
+    /// A source with its name.
+    Source(Uuid, String),
     /// Films and series with these words that somebody watched.
     Watched(String),
     /// Lines of the log with these words.
@@ -36,7 +38,8 @@ impl Find {
             Self::Page(page) => page.title().into(),
             Self::Library(_, name, _)
             | Self::Person(_, name)
-            | Self::Connection(_, _, name) => name.clone(),
+            | Self::Connection(_, _, name)
+            | Self::Source(_, name) => name.clone(),
             Self::Watched(words) => {
                 format!("\u{201c}{words}\u{201d} in what was watched")
             }
@@ -53,6 +56,7 @@ impl Find {
             Self::Connection(Part::Program, ..) => "Connected program",
             Self::Connection(Part::Target, ..) => "Place for messages",
             Self::Connection(..) => "Key of a program",
+            Self::Source(..) => "Source",
             Self::Watched(_) => "Films and series, by title",
             Self::Lines(_) => "What the server wrote down",
         }
@@ -67,6 +71,7 @@ impl Find {
             Self::Connection(part, id, _) => {
                 Message::Look(Subject::Connection(*part, id.clone()))
             }
+            Self::Source(id, _) => Message::Look(Subject::Source(*id)),
             Self::Watched(words) => Message::FindWatched(words.clone()),
             Self::Lines(words) => Message::FindLines(words.clone()),
         }
@@ -87,6 +92,16 @@ fn also_about(page: Page) -> &'static [&'static str] {
             "ntfy",
             "Discord",
             "email",
+        ],
+        Page::Sources => &[
+            "providers",
+            "Xtream Codes",
+            "IPTV",
+            "video on demand",
+            "catalogue",
+            "friends",
+            "sharing",
+            "invitations",
         ],
         _ => &[],
     }
@@ -110,7 +125,8 @@ pub(crate) fn looks_for(access: &Access) -> String {
 }
 
 impl Desk {
-    /// The pages, libraries, people and connections that fit the search.
+    /// The pages, libraries, people, connections and sources that fit the
+    /// search.
     pub fn found(&self) -> Vec<Find> {
         let wanted = self.search.trim().to_lowercase();
         let fits = |name: &str| name.to_lowercase().contains(&wanted);
@@ -136,6 +152,9 @@ impl Desk {
             })
         });
         found.extend(connected.filter(|one| fits(&one.name())));
+        let sources = self.console.sources.all.iter().flatten();
+        let sources = sources.filter(|one| fits(&one.name));
+        found.extend(sources.map(|one| Find::Source(one.id, one.name.clone())));
         found
     }
 
@@ -164,6 +183,7 @@ mod tests {
         ask::Ask,
         clock::Clock,
         desk::{Effect, Place, Tab},
+        sample,
     };
 
     fn paths(effects: &[Effect]) -> Vec<&str> {
@@ -200,11 +220,26 @@ mod tests {
     }
 
     #[test]
+    fn a_source_is_found_by_its_name_and_by_what_it_is() {
+        let mut desk = Desk::new(Place::default(), Access::all());
+        let all = Ok((200, sample::answer(&sample::origins())));
+        desk.update(Message::Answered(Ask::Sources, all));
+        desk.update(Message::Search("provider".into()));
+        assert_eq!(desk.found(), [Find::Page(Page::Sources)]);
+        desk.update(Message::Search("north".into()));
+        let [north]: [Find; 1] = desk.found().try_into().unwrap();
+        desk.update(north.message());
+        assert_eq!((desk.page(), desk.tab), (Page::Sources, Tab::Sources));
+        assert!(desk.is_subject(&Subject::Source(sample::origins()[0].id)));
+    }
+
+    #[test]
     fn a_name_leads_to_the_person_and_words_to_the_log() {
         let mut desk = Desk::new(Place::default(), Access::all());
         desk.update(Message::Tick(Clock::new(1_000_000, 0)));
         let effects = desk.update(Message::Search("an".into()));
-        let all = ["/api/v1/admin/people", "/api/v1/admin/connections"];
+        let all = ["people", "connections", "origins"];
+        let all = all.map(|one| format!("/api/v1/admin/{one}"));
         assert_eq!(paths(&effects), all, "who and what is there");
         assert_eq!(desk.update(Message::Search("ann".into())), []);
         let people = r#"{"data":{"roles":[],"libraries":[],"accounts":[{

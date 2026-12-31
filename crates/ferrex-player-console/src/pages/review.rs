@@ -7,7 +7,10 @@ use crate::window::{Message, Window};
 use ferrex_console::{
     desk::Message as Do,
     page::Page,
-    review::{Candidate, Case, File, Fits, Group, Item, Line, Review, Verdict},
+    review::{
+        Candidate, Case, File, Fits, Group, Item, Line, NOTHING, Review,
+        Verdict,
+    },
 };
 use ferrex_player_kit::{
     Elide, Icon, Ink, Kit, Room, Seam, Type, above, action, actions, artwork,
@@ -15,8 +18,9 @@ use ferrex_player_kit::{
     color::mix,
     decision, empty, entry, failed, field, footer, icon, label, loading,
     paint::{Edges, Mark, Paint, Side},
-    panel, picture, press, prose, ruled, scroll, space, split, statement,
-    surface, tone,
+    panel, picture, press, prose,
+    row::Entry,
+    ruled, scroll, space, split, statement, surface, tone,
     workbench::{companion_seam, list_seam},
 };
 use iced::{
@@ -372,7 +376,10 @@ fn compared<'a>(
         } else {
             columns
         };
-        let more = others.into_iter().map(|title| other(desk, kit, title));
+        let more = others.into_iter().map(|title| {
+            let choose = Do::ChooseTitle(title.tmdb);
+            other(desk, kit, title).on_press(choose).into()
+        });
         let content = Column::new()
             .push(columns)
             .push(asks.then(|| search(desk, kit)))
@@ -546,12 +553,7 @@ fn said<'a>(
 
 fn search<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Do> {
     let review = &desk.console.review;
-    let find = field::text(kit, review.find())
-        .placeholder("Title, year or a TMDB link")
-        .id("review:find")
-        .on_input(Do::TypeTitle)
-        .on_submit(Do::FindTitle);
-    let some = !review.find().trim().is_empty();
+    let (words, busy) = (review.find(), review.is_searching());
     let line = Row::new()
         .push(
             label(kit, "Another title")
@@ -559,13 +561,14 @@ fn search<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Do> {
                 .ink(Ink::Dim)
                 .width(kit.px(NAMES - 28.0)),
         )
-        .push(find)
-        .push(
-            action(kit, "Search")
-                .busy(review.is_searching())
-                .disabled(!some)
-                .on_press(Do::FindTitle),
-        )
+        .push(another(
+            kit,
+            ANOTHER,
+            words,
+            busy,
+            Do::TypeTitle,
+            Do::FindTitle,
+        ))
         .spacing(kit.px(10.0))
         .align_y(Alignment::Center);
     surface(Paint::none(), line)
@@ -576,31 +579,54 @@ fn search<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Do> {
         .into()
 }
 
+/// What the search for another title takes.
+pub(super) const ANOTHER: &str = "Title, year or a TMDB link";
+
+/// A search for a title. `typed` and `find` say what happens with the words.
+pub(super) fn another<'a>(
+    kit: &Kit,
+    takes: &'a str,
+    words: &'a str,
+    busy: bool,
+    typed: fn(String) -> Do,
+    find: Do,
+) -> Element<'a, Do> {
+    let field = field::text(kit, words)
+        .placeholder(takes)
+        .id("another:title")
+        .on_input(typed)
+        .on_submit(find.clone());
+    let search = action(kit, "Search")
+        .busy(busy)
+        .disabled(words.trim().is_empty())
+        .on_press(find);
+    Row::new()
+        .push(field)
+        .push(search)
+        .spacing(kit.px(10.0))
+        .align_y(Alignment::Center)
+        .into()
+}
+
 /// A search that found nothing says so, and what to try.
 fn nothing<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
     let review = &desk.console.review;
     let none = review.is_searched() && review.titles().is_empty();
-    none.then(|| {
-        let words = "Fewer words find more. A link or number from TMDB, \
-                     IMDb or TVDB always works.";
-        empty(kit, Icon::Search, "Nothing has that title", words).into()
-    })
+    none.then(|| empty(kit, Icon::Search, NOTHING.0, NOTHING.1).into())
 }
 
-/// A title for which there was no room beside the others.
-fn other<'a>(
+/// A title in a list, with its poster.
+pub(super) fn other<'a>(
     desk: &'a Window,
     kit: &Kit,
     title: &'a Candidate,
-) -> Element<'a, Do> {
+) -> Entry<'a, Do> {
     let size = Size::new(kit.px(32.0), kit.px(48.0));
     let picture = desk.picture(title.poster.as_deref());
     entry(kit, title.name())
         .lead(artwork(kit, picture, "", size))
-        .detail(title.by.clone().unwrap_or_default(), Ink::Dim)
+        .detail(title.made(), Ink::Dim)
         .id(format!("title:{}", title.tmdb))
-        .on_press(Do::ChooseTitle(title.tmdb))
-        .into()
 }
 
 /// Several files that somebody decides about together.

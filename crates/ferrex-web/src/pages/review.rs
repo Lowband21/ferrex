@@ -15,7 +15,7 @@ use dioxus::prelude::*;
 use ferrex_console::{
     desk::Message,
     page::Page,
-    review::{Candidate, Case, Fits, Group, Item, Review, Verdict},
+    review::{Candidate, Case, Fits, Group, Item, NOTHING, Review, Verdict},
 };
 use uuid::Uuid;
 
@@ -319,6 +319,9 @@ fn compared(bench: Bench, case: &Case) -> Element {
     };
     let place = file.holds.as_deref().unwrap_or(&file.place);
     let none = review.is_searched() && titles.is_empty();
+    let (words, busy) = (review.find(), review.is_searching());
+    let (typed, find) = (Message::TypeTitle, Message::FindTitle);
+    let search = another(bench, ANOTHER, words, busy, typed, find);
     rsx! {
         {statement(&case.item.why, case.hint.as_deref(), None)}
         div { class: "scroll compared",
@@ -342,15 +345,8 @@ fn compared(bench: Bench, case: &Case) -> Element {
                 }
             }
             if asks {
-                {search(bench)}
-                if none {
-                    {empty(
-                        "search",
-                        "Nothing has that title",
-                        "Fewer words find more. A link or number from TMDB, \
-                         IMDb or TVDB always works.",
-                    )}
-                }
+                {search}
+                if none { {empty("search", NOTHING.0, NOTHING.1)} }
             }
             div { class: "inline",
                 {explained(bench, case)}
@@ -394,25 +390,35 @@ fn head(bench: Bench, title: &Candidate) -> Element {
     }
 }
 
-fn search(bench: Bench) -> Element {
-    let desk = bench.desk.read();
-    let review = &desk.console.review;
+/// What the search for another title is called, and what it takes.
+pub(super) const ANOTHER: (&str, &str) =
+    ("Another title", "Title, year or a TMDB link");
+
+/// A search for a title. `typed` and `find` say what happens with the words.
+pub(super) fn another(
+    bench: Bench,
+    (name, takes): (&str, &str),
+    words: &str,
+    busy: bool,
+    typed: fn(String) -> Message,
+    find: Message,
+) -> Element {
     let field = Field {
-        id: "review-find".into(),
-        name: "Another title".into(),
-        text: review.find().to_owned(),
-        placeholder: "Title, year or a TMDB link".into(),
+        id: "another-title".into(),
+        name: name.into(),
+        text: words.to_owned(),
+        placeholder: takes.into(),
         ..Field::default()
     };
-    let typed = move |text| bench.act(Message::TypeTitle(text));
-    let submit = Box::new(move || bench.act(Message::FindTitle));
+    let submit = find.clone();
+    let submit = Box::new(move || bench.act(submit.clone()));
+    let typed = move |text| bench.act(typed(text));
     let field = field.view(typed, Some(submit), None);
-    let some = !review.find().trim().is_empty();
-    let find = action("Search").busy(review.is_searching()).off(!some);
-    let find = find.on_press(Message::FindTitle);
+    let none = words.trim().is_empty();
+    let find = action("Search").busy(busy).off(none).on_press(find);
     rsx! {
         div { class: "another",
-            span { class: "dim", "Another title" }
+            span { class: "dim", "{name}" }
             {field}
             {find.view(bench)}
         }

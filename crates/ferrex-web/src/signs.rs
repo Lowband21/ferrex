@@ -21,6 +21,9 @@ pub fn drawing(name: &str) -> &'static str {
         "chevron-right" => r#"<path d="m9 18 6-6-6-6"/>"#,
         "chevron-up" => r#"<path d="m18 15-6-6-6 6"/>"#,
         "clock" => r#"<path d="M12 6v6l4 2"/><circle cx="12" cy="12" r="10"/>"#,
+        "cloud" => {
+            r#"<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>"#
+        }
         "copy" => {
             r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
         }
@@ -149,6 +152,7 @@ mod tests {
     use ferrex_console::{
         clock::Clock,
         connections::Part,
+        origins::Kind,
         page::MENU,
         sample::{NOW, connections},
     };
@@ -170,6 +174,9 @@ mod tests {
         }
         for by in ferrex_console::connections::By::ALL {
             assert_ne!(drawing(by.sign()), "", "{by:?}");
+        }
+        for kind in [Kind::Peer, Kind::Xtream, Kind::Unknown] {
+            assert_ne!(drawing(kind.sign()), "", "{kind:?}");
         }
     }
 }

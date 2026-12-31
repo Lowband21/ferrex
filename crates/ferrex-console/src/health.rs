@@ -7,6 +7,7 @@ use crate::{
     page::Page,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// Where the server says how it is.
 pub const HEALTH: &str = "/api/v1/admin/health";
@@ -87,6 +88,15 @@ pub enum Remedy {
         /// Which of them it is about, if it is about one.
         one: Option<(Part, String)>,
     },
+    /// Show the systems of others that titles come from, or what is shared
+    /// with them.
+    OpenSources {
+        /// The source or the share that it is about.
+        one: Option<Uuid>,
+        /// It is about a share.
+        #[serde(default)]
+        share: bool,
+    },
     /// Look again, once someone did something about it.
     LookAgain,
     /// Something a newer server knows.
@@ -146,6 +156,8 @@ impl Remedy {
             Self::OpenLibrary { .. } => "Open library",
             Self::OpenReview => "Look at them",
             Self::OpenConnections { .. } => "Open connections",
+            Self::OpenSources { share: true, .. } => "Open share",
+            Self::OpenSources { .. } => "Open source",
             Self::OpenPlayback => "Open playback",
             Self::OpenJobs => "Open jobs",
             Self::OpenBackups => "Open backups",
@@ -167,6 +179,7 @@ impl Remedy {
             Self::OpenBackups => Page::Backups,
             Self::OpenReview => Page::Review,
             Self::OpenConnections { .. } => Page::Connections,
+            Self::OpenSources { .. } => Page::Sources,
             Self::LookAgain | Self::Unknown => return None,
         })
     }

@@ -57,10 +57,12 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         let shelves = all.all.iter().map(|one| shelf(desk, kit, one));
         let disks = all.disks.iter().enumerate();
         let disks = disks.map(|(at, _)| disk(kit, all, at));
+        // Titles that only come from sources are on no disk here.
+        let place = (!all.disks.is_empty()).then(|| bar(kit, "Where they are"));
         let content = Column::new()
             .push(head)
             .extend(shelves)
-            .push(bar(kit, "Where they are"))
+            .push(place)
             .extend(disks);
         scroll(kit, content).into()
     };
@@ -245,6 +247,14 @@ fn explained<'a>(
         .width(Length::Fill)
         .edge(Side::Top, tone::seam());
     let folders = one.folders.iter().map(|folder| place_of(kit, all, folder));
+    let none = one.without_folders().map(|words| {
+        surface(Paint::none(), prose(kit, words, Type::Small, Ink::Soft))
+            .padding(iced::Padding {
+                top: 0.0,
+                ..kit.pad(space::GAP, space::EDGE)
+            })
+            .width(Length::Fill)
+    });
     let scans = one.ended.iter().map(|scan| {
         let bad = scan.how == How::Failed || scan.problems > 0;
         let ink = if bad { Ink::Attention } else { Ink::Dim };
@@ -259,6 +269,7 @@ fn explained<'a>(
         .push(facts)
         .push(title(kit, "Folders"))
         .extend(folders)
+        .push(none)
         .push((!one.ended.is_empty()).then(|| title(kit, "Last scans")))
         .extend(scans);
     let (id, name) = (one.id, one.name.clone());
@@ -273,7 +284,9 @@ fn explained<'a>(
     };
     let actions = offered([
         ask(action(kit, "Delete").danger(), remove),
-        ask(action(kit, "Start over"), again),
+        // Without a folder, no scan finds anything again.
+        ask(action(kit, "Start over"), again)
+            .filter(|_| !one.folders.is_empty()),
         desk.offer(action(kit, "Change"), Message::WriteLibrary(Some(id))),
     ]);
     let all = Column::new()
@@ -370,7 +383,7 @@ fn form<'a>(
             .align_y(Alignment::Center);
         ruled(kit, line).into()
     });
-    let leaving = draft.leaving().map(|words| {
+    let about = draft.about_folders().map(|words| {
         surface(Paint::none(), prose(kit, words, Type::Small, Ink::Dim))
             .padding(kit.pad(space::GAP, space::EDGE))
             .width(Length::Fill)
@@ -463,7 +476,7 @@ fn form<'a>(
         .push(head)
         .push(title(kit, "Folders"))
         .extend(folders)
-        .push(leaving)
+        .push(about)
         .push(chooser)
         .push(title(kit, "Scanning"))
         .push(rules);

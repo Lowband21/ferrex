@@ -49,7 +49,10 @@ pub fn view(bench: Bench) -> Parts {
             div { class: "scroll",
                 {statement(&all.summary(), None, Some(trail))}
                 {shelves}
-                {bar("Where they are", "", vec![])}
+                // Titles that only come from sources are on no disk here.
+                if !all.disks.is_empty() {
+                    {bar("Where they are", "", vec![])}
+                }
                 {disks}
             }
         }
@@ -178,16 +181,17 @@ fn explained(bench: Bench, all: &Libraries, one: &Library) -> Element {
     };
     let again = Question::ResetLibrary { id, name };
     let busy = |about: String| desk.console.is_busy(&about);
-    let actions = [
-        action("Delete")
-            .danger()
-            .busy(busy(remove.about()))
-            .on_press(Message::Ask(remove)),
-        action("Start over")
-            .busy(busy(again.about()))
-            .on_press(Message::Ask(again)),
-        action("Change").on_press(Message::WriteLibrary(Some(id))),
-    ];
+    let remove = action("Delete")
+        .danger()
+        .busy(busy(remove.about()))
+        .on_press(Message::Ask(remove));
+    let again = action("Start over")
+        .busy(busy(again.about()))
+        .on_press(Message::Ask(again));
+    // Without a folder, no scan finds anything again.
+    let again = (!one.folders.is_empty()).then_some(again);
+    let change = action("Change").on_press(Message::WriteLibrary(Some(id)));
+    let actions = std::iter::once(remove).chain(again).chain([change]);
     rsx! {
         {bar(&one.name, "", vec![])}
         div { class: "scroll",
@@ -201,6 +205,9 @@ fn explained(bench: Bench, all: &Libraries, one: &Library) -> Element {
             section { class: "why devices",
                 h3 { "Folders" }
                 {folders}
+                if let Some(words) = one.without_folders() {
+                    p { "{words}" }
+                }
             }
             if !one.ended.is_empty() {
                 section { class: "why", h3 { "Last scans" } }
@@ -309,7 +316,7 @@ fn form(bench: Bench, draft: &Draft, all: &Libraries) -> Element {
             {name}
             h3 { "Folders" }
             {folders}
-            if let Some(words) = draft.leaving() {
+            if let Some(words) = draft.about_folders() {
                 p { class: "dim", "{words}" }
             }
             if let Some(place) = &draft.place {

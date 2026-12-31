@@ -457,6 +457,13 @@ impl Review {
     }
 }
 
+/// What to say if no title fits a search, and what to try.
+pub const NOTHING: (&str, &str) = (
+    "Nothing has that title",
+    "Fewer words find more. A link or number from TMDB, IMDb or TVDB always \
+     works.",
+);
+
 impl Candidate {
     /// `The Fall (2006)`.
     pub fn name(&self) -> String {
@@ -473,6 +480,13 @@ impl Candidate {
         let number = format!("TMDB {}", self.tmdb);
         let parts = parts.into_iter().flatten().chain([number]);
         parts.collect::<Vec<_>>().join(" \u{b7} ")
+    }
+
+    /// `Tarsem Singh · 1:57`, as far as anybody knows.
+    pub fn made(&self) -> String {
+        let parts = [self.by.clone(), self.minutes.map(length)];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        parts.join(" \u{b7} ")
     }
 
     /// `2019, short film`.

@@ -40,6 +40,8 @@ KINDS = {
 NOW = 1_798_225_080_000
 OURS = "x-ferrex-console"
 CONNECTIONS = "/api/v1/admin/connections"
+SOURCES = "/api/v1/admin/origins"
+SHARES = "/api/v1/admin/shares"
 LOOK = "/api/v1/users/me/look"
 # What looks as if it could be pressed, but takes no keyboard. The cells of a table and the
 # row of a library only repeat a button.
@@ -62,6 +64,11 @@ UNEVEN = """() => [...document.querySelectorAll(".table .row")].filter(row => {
     const last = [...row.children].findLast(one => one.getClientRects().length);
     const place = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight);
     return Math.abs(last.getBoundingClientRect().right - place) > 1;
+}).map(row => row.innerText).slice(0, 2)"""
+# Rows of a table that do not begin where the one before them ends.
+APART = """() => [...document.querySelectorAll(".table .row + .row")].filter(row => {
+    const before = row.previousElementSibling.getBoundingClientRect();
+    return Math.abs(row.getBoundingClientRect().top - before.bottom) > 1;
 }).map(row => row.innerText).slice(0, 2)"""
 # What a table does not show to its end.
 CUT = """() => {
@@ -244,6 +251,13 @@ class Server(ThreadingHTTPServer):
         self.set = {}
         # The programs that are connected, and those that have told nothing yet.
         self.programs, self.quiet = {"Series finder"}, set()
+        # The sources that are connected.
+        self.sources = {"Film shelf", "Old account"}
+        # Who may watch from them and what becomes of their titles, by their ids, as far as
+        # somebody has decided about that.
+        self.viewers, self.decisions = {}, {}
+        # How far a share is, by its id, once somebody has done something about it.
+        self.stages = {}
         # What the account may do, if it is not everything.
         self.rights = None
         self.healthy = False
@@ -339,6 +353,19 @@ class Handler(BaseHTTPRequestHandler):
             apply(answer["data"], self.server.set)
         if path == CONNECTIONS:
             connected(answer["data"], self.server)
+        if path == SOURCES:
+            answer["data"] = [one for one in answer["data"] if one["name"] in self.server.sources]
+            for one in answer["data"]:
+                one["viewers"] = self.server.viewers.get(one["id"], one.get("viewers"))
+        if path == SHARES:
+            for one in answer["data"]:
+                one["stage"] = self.server.stages.get(one["id"], one["stage"])
+        if path.startswith(SOURCES) and path.endswith("/offers"):
+            for one in answer["data"]:
+                decision = self.server.decisions.get(one["id"], {})
+                one["take"] = decision.get("take", one.get("take"))
+                if "tmdb" in decision:
+                    one |= {"tmdb_id": decision["tmdb"], "is_doubtful": False}
         if path == "/api/v1/auth/browser/session" and self.server.rights is not None:
             access = {"everything": False, "rights": self.server.rights}
             answer["data"]["access"] = access
@@ -426,6 +453,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.tell({"recovery_codes": ["ONE-TIME-CODE"], "signed_out": True})
         if path.startswith(CONNECTIONS):
             return self.tell(self.connections(path, body))
+        if path == SOURCES:
+            self.server.sources.add("North TV")
+            return self.do_GET()
+        if path == SHARES:
+            share = self.server.sample(SHARES)[1] | {"name": body["name"], "stage": "invited"}
+            return self.tell({"share": share, "link": "ferrex://share/v1/" + "eyJzZXJ2ZXIiOiJh" * 12})
+        if path.startswith(SHARES):
+            share, _, what = path.removeprefix(f"{SHARES}/").partition("/")
+            if what == "agree":
+                self.server.stages[share] = "active"
+            elif what == "paused":
+                self.server.stages[share] = "paused" if body["paused"] else "active"
+            elif not what and self.command == "DELETE":
+                self.server.stages[share] = "ended"
+            return self.tell(None)
+        if path == f"{SOURCES}/accept":
+            self.server.sources.add("Cinema Berg")
+        # One of them is changed or gone. The answer has all that are left.
+        this = [one["name"] for one in self.server.sample(SOURCES) if path == f"{SOURCES}/{one['id']}"]
+        if this:
+            if self.command == "DELETE":
+                self.server.sources -= set(this)
+            self.path = SOURCES
+            return self.do_GET()
+        if path.startswith(SOURCES) and "/offers/" in path:
+            known = self.server.decisions.setdefault(path.rsplit("/", 1)[1], {})
+            known |= body
+            return self.tell(None)
+        if path.startswith(SOURCES) and path.endswith("/audience"):
+            self.server.viewers[path.split("/")[-2]] = body["viewers"]
+            self.path = SOURCES
+            return self.do_GET()
+        # A login that is tried and rules that nobody has saved have answers of their own.
+        if path.startswith(SOURCES):
+            return self.tell(body if path.endswith("/rules") else self.server.sample(path))
         if path == "/api/v1/admin/settings":
             self.server.set |= {one["key"]: one["value"] for one in body["changes"]}
             return self.do_GET()
@@ -571,7 +633,7 @@ class Album:
         page.wait_for_timeout(150)
         page.screenshot(path=self.pictures / f"{self.engine}-{name}.png")
         wrong = [f"the keyboard does not get to {one}" for one in page.evaluate(OUT_OF_REACH)]
-        wrong += page.evaluate(TOO_WIDE) + page.evaluate(UNEVEN)
+        wrong += page.evaluate(TOO_WIDE) + page.evaluate(UNEVEN) + page.evaluate(APART)
         if name.startswith("wide"):
             wrong += page.evaluate(CUT)
         if page.viewport_size == LARGE_TEXT:
@@ -677,6 +739,22 @@ def choose(page, name):
     page.keyboard.press("Enter")
 
 
+def heard(page, words):
+    """Dismisses a message that would go by itself, maybe while the keyboard is on its way through
+    the page."""
+    toast = page.locator(".toast").filter(has_text=words)
+    toast.get_by_role("button", name="Dismiss").click()
+
+
+def changed(page, server, method, end):
+    """Waits until the server has heard of a change at an address with this end."""
+    for _ in range(PATIENCE // 50):
+        if [one for one in server.changes[-1:] if one[0] == method and one[1].endswith(end)]:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"{server.changes[-1:]} and no {method} at {end}")
+
+
 def write(page, name, text):
     reach(page, name, field=True)
     page.keyboard.press("Control+a")
@@ -753,6 +831,7 @@ def connect(page, server, pictures, engine):
     # Its details take the place of the form.
     expect(details.get_by_role("button", name="Disconnect")).to_be_visible()
     expect(details.get_by_text("By Ferrex", exact=True)).to_be_visible()
+    heard(page, "Film finder is connected")
     method, path, body = server.changes[-1]
     assert (method, path) == ("POST", f"{CONNECTIONS}/programs"), path
     folders = {"/movies": "/mnt/media/films", "/movies-4k": "/mnt/media/uhd"}
@@ -996,6 +1075,240 @@ def libraries(page, server, pictures, engine):
     method, path, body = server.changes[-1]
     assert (method, path) == ("POST", "/api/v1/admin/libraries"), path
     assert (body["name"], body["folders"]) == ("Films", ["/mnt/media"]), body
+    album.close()
+
+
+def sources(page, server, pictures, engine):
+    """A provider is tried and connected, one of its titles is taken, and rules are saved once
+    somebody has seen what they take."""
+    server.start()
+    page.clock.install(time=NOW / 1000)
+    album = Album(page, pictures, engine)
+    details = page.get_by_label("Details")
+
+    page.goto(server.url)
+    open_page(page, "Sources")
+    expect(page.get_by_text("Looking through it, 4,120 titles so far")).to_be_visible()
+    # The switch of a source does not open what its row explains.
+    page.get_by_role("switch", name="Film shelf").click()
+    page.wait_for_timeout(200)
+    method, path, body = server.changes[-1]
+    assert (method, body) == ("PUT", {"enabled": False}) and path.endswith("/enabled"), path
+    expect(details).to_have_count(0)
+    page.get_by_role("button", name="Old account", exact=True).click()
+    expect(details.get_by_text("It does not accept the user name").first).to_be_visible()
+    album.keep_all("sources")
+    # One is looked through again, and another one no longer. Neither opens what its row explains.
+    choose(page, "Look again now")
+    changed(page, server, "POST", "/refresh")
+    page.get_by_role("button", name="Stop", exact=True).click()
+    changed(page, server, "DELETE", "/refresh")
+    expect(details.get_by_role("heading", name="Old account")).to_be_visible()
+
+    # The link that a provider hands out is enough, and nobody needs the pointer for it.
+    link = "http://tv.example.org:8080/get.php?username=anna&password=secret"
+    choose(page, "Connect a provider")
+    write(page, "Address", link)
+    expect(details.get_by_label("Name", exact=True)).to_have_value("tv.example.org")
+    choose(page, "Try")
+    expect(details.get_by_text("It works. It allows 2 streams at once.")).to_be_visible()
+    method, path, body = server.changes[-1]
+    assert (method, path, body["address"]) == ("POST", f"{SOURCES}/try", link), path
+    album.keep_all("source-new")
+    choose(page, "Connect")
+    expect(details.get_by_role("button", name="Disconnect")).to_be_visible()
+    expect(details.get_by_text("1 of 2 in use")).to_be_visible()
+    heard(page, "North TV is connected")
+    assert server.changes[-1][:2] == ("POST", SOURCES), server.changes[-1]
+    album.keep_all("source")
+    # Nobody is left out before somebody says so, and the next decision never waits for the last.
+    choose(page, "Only these accounts")
+    choose(page, "Clara")
+    clara = details.get_by_role("checkbox", name="Clara")
+    expect(clara).to_be_focused()
+    expect(clara).not_to_be_checked()
+    expect(details.get_by_role("checkbox", name="Ben")).to_be_checked()
+    page.wait_for_timeout(200)
+    method, path, body = server.changes[-1]
+    assert (method, len(body["viewers"])) == ("PUT", 3) and path.endswith("/audience"), path
+    expect(clara).not_to_be_checked()
+    album.keep_all("source-viewers")
+
+    details.get_by_role("button", name="Catalogue").click()
+    page.get_by_text("Thief (1981)").click()
+    details.get_by_role("button", name="Take it").click()
+    expect(details.get_by_text("On its way into your libraries")).to_be_visible()
+    method, path, body = server.changes[-1]
+    assert (method, body) == ("PUT", {"take": True}) and "/offers/" in path, path
+    album.keep_all("source-catalogue")
+    details.get_by_role("button", name="Leave it out").click()
+    expect(details.get_by_text("You left it out")).to_be_visible()
+    assert server.changes[-1][2] == {"take": False}, server.changes[-1]
+    # What nobody can name asks for its title, and begins with the name that it has.
+    page.get_by_text("The Fall (2008)").first.click()
+    another = details.get_by_role("textbox", name="Another title")
+    expect(another).to_have_value("The Fall (2008)")
+    expect(details.get_by_text("Tarsem Singh")).to_be_visible()
+    album.keep_all("source-title")
+    write(page, "Another title", "The Fall 2006")
+    page.keyboard.press("Enter")
+    details.get_by_role("button", name="The Fall (2006)").click()
+    heard(page, "It is The Fall (2006) now")
+    method, path, body = server.changes[-1]
+    assert (method, body) == ("PUT", {"take": None, "tmdb": 14784}) and "/offers/" in path, body
+    expect(details.get_by_role("button", name="It is another title")).to_be_visible()
+
+    # Nothing is saved before somebody has seen what it takes, or lost without a question.
+    page.get_by_role("tab", name="Rules").click()
+    save = page.get_by_role("button", name="Save", exact=True)
+    page.get_by_role("button", name="Add a rule").first.click()
+    second = page.get_by_role("region", name="Rule 2")
+    expect(second).to_be_visible()
+    second.get_by_role("button", name="Remove").click()
+    expect(second).to_have_count(0)
+    page.get_by_role("checkbox", name="Classics").click()
+    expect(save).to_be_disabled()
+    page.get_by_role("button", name="Preview").click()
+    expect(page.get_by_text("This takes 1,204 titles.")).to_be_visible()
+    album.keep_all("source-rules")
+    open_page(page, "Jobs")
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog.get_by_text("What you changed about the rules of North TV")).to_be_visible()
+    dialog.get_by_role("button", name="Cancel").click()
+    save.click()
+    heard(page, "Saved. Titles come and go in the next minutes")
+    expect(save).to_be_disabled()
+    method, path, body = server.changes[-1]
+    assert method == "PUT" and path.endswith("/rules"), path
+    assert body[0]["sections"] == ["1", "4", "5"] and body[1]["sections"] == [], body
+
+    # What a source has brought only goes after a question.
+    page.get_by_role("tab", name="Sources").click()
+    old = page.get_by_role("button", name="Old account", exact=True)
+    old.click()
+    choose(page, "Disconnect")
+    expect(dialog.get_by_text("Titles that only it has leave your libraries.")).to_be_visible()
+    dialog.get_by_role("button", name="Disconnect").click()
+    heard(page, "Disconnected")
+    expect(old).to_have_count(0)
+    method, path, body = server.changes[-1]
+    assert method == "DELETE" and path.startswith(SOURCES), path
+
+    # A library for nothing but its titles needs no folder.
+    open_page(page, "Libraries")
+    choose(page, "Add a library")
+    expect(details.get_by_text("Without a folder, only titles from sources")).to_be_visible()
+    write(page, "Name", "From North TV")
+    choose(page, "Save")
+    expect(page.get_by_text("From North TV is there")).to_be_visible()
+    method, path, body = server.changes[-1]
+    assert (method, path) == ("POST", "/api/v1/admin/libraries"), path
+    assert (body["folders"], body["scan"]) == ([], False), body
+    album.close()
+
+
+def friends(page, server, pictures, engine):
+    """The invitation of a friend is used, another friend is let in, and a third one gets an
+    invitation from here."""
+    server.start()
+    page.clock.install(time=NOW / 1000)
+    album = Album(page, pictures, engine)
+    details = page.get_by_label("Details")
+
+    page.goto(server.url)
+    open_page(page, "Sources")
+    choose(page, "Use an invitation")
+    write(page, "Invitation", "ferrex://share/v1/eyJzZXJ2ZXIiOiJiZXJnIn0")
+    write(page, "Name of this server", "Attic")
+    album.keep_all("friend-new")
+    choose(page, "Use it")
+    # Both owners see the same digits.
+    expect(details.get_by_text("314 159")).to_be_visible()
+    heard(page, "The other owner has to agree now")
+    method, path, body = server.changes[-1]
+    assert (method, path, body["own_name"]) == ("POST", f"{SOURCES}/accept", "Attic"), path
+    album.keep_all("friend")
+    choose(page, "Change")
+    write(page, "Name", "Uncle Berg")
+    choose(page, "Save")
+    heard(page, "is saved")
+    method, path, body = server.changes[-1]
+    assert (method, body["kind"], body["address"]) == ("PUT", "peer", ""), body
+    assert body["name"] == "Uncle Berg", body
+
+    page.get_by_role("tab", name="Shared").click()
+    page.get_by_role("button", name="Clara", exact=True).click()
+    expect(details.get_by_text("271 828")).to_be_visible()
+    album.keep_all("share-asks")
+    # Whoever is about to refuse somebody can still think better of it.
+    dialog = page.get_by_role("alertdialog")
+    choose(page, "Refuse")
+    expect(dialog.get_by_role("heading", name="Refuse Clara's flat?")).to_be_visible()
+    dialog.get_by_role("button", name="Cancel").click()
+    choose(page, "Let it in")
+    heard(page, "It can play from here now")
+    method, path, body = server.changes[-1]
+    assert method == "POST" and path.startswith(SHARES) and path.endswith("/agree"), path
+    # Its switch stops it for a while, and what ends for good asks first.
+    page.get_by_role("switch", name="Clara").first.click()
+    expect(details.get_by_text("It is switched off, so nothing plays from here")).to_be_visible()
+    assert server.changes[-1][2] == {"paused": True}, server.changes[-1]
+    choose(page, "End it")
+    expect(dialog.get_by_role("heading", name="End the share Clara for good?")).to_be_visible()
+    dialog.get_by_role("button", name="End it").click()
+    expect(details.get_by_text("It cannot go on.")).to_be_visible()
+    method, path, body = server.changes[-1]
+    assert method == "DELETE" and path.startswith(SHARES), path
+    # Another invitation begins with what this one allowed.
+    choose(page, "Invite again")
+    expect(details.get_by_role("checkbox", name="Films")).to_be_checked()
+    expect(details.get_by_label("Name", exact=True)).to_have_value("Clara")
+    choose(page, "Cancel")
+
+    page.get_by_role("button", name="Ben and his family", exact=True).click()
+    expect(details.get_by_text("Quiet Owl", exact=True)).to_be_visible()
+    album.keep_all("share")
+    details.get_by_role("button", name="Free the place").last.click()
+    heard(page, "Somebody else there can watch now")
+    method, path, body = server.changes[-1]
+    assert method == "DELETE" and path.endswith("/viewers/Quiet%20Owl"), path
+    details.get_by_role("button", name="Change").click()
+    expect(details.get_by_label("Last day")).to_have_value("2027-01-31")
+    details.get_by_role("checkbox", name="For the children").click()
+    # A title of a library that is shared can only be left out. Another one could be in a
+    # collection that is shared, so somebody has to say what they mean.
+    write(page, "Words in a title", "heat")
+    page.keyboard.press("Enter")
+    details.get_by_role("button", name="Heat (1995)").click()
+    details.get_by_role("button", name="Heated (2020)").click()
+    heated = details.get_by_role("group", name="Heated (2020)")
+    left_out = heated.get_by_role("radio", name="Left out")
+    expect(left_out).to_have_attribute("aria-checked", "false")
+    left_out.click()
+    expect(left_out).to_have_attribute("aria-checked", "true")
+    album.keep_all("share-change")
+    choose(page, "Save")
+    heard(page, "Saved")
+    method, path, body = server.changes[-1]
+    assert (method, len(body["content"]["collections"])) == ("PUT", 2), body
+    singles = [[is_in for _, is_in in body["content"][kind]] for kind in ("films", "series")]
+    assert singles == [[False, False], [True, False]], body
+
+    # An invitation is there once, and waits for whoever goes on without it.
+    choose(page, "Share with a friend")
+    write(page, "Name", "Dana")
+    write(page, "Name of this server", "Attic")
+    details.get_by_role("checkbox", name="Films").click()
+    choose(page, "Make an invitation")
+    link = details.get_by_text("ferrex://share/v1/")
+    expect(link).to_be_visible()
+    album.keep_all("share-link")
+    open_page(page, "Jobs")
+    open_page(page, "Sources")
+    page.get_by_role("tab", name="Shared").click()
+    expect(link).to_be_visible()
+    choose(page, "Done")
+    expect(link).to_have_count(0)
     album.close()
 
 
@@ -1682,7 +1995,9 @@ def main(console, samples, pictures, artwork=None):
     usual = {"viewport": USUAL, "timezone_id": "Europe/Berlin"}
     large_text = {"viewport": LARGE_TEXT}
     parts = [(first_day, large_text), (account_security, {"viewport": PHONE})]
-    parts += [(part, usual) for part in (visit, libraries, decide, everywhere, connect, beside, account_colours)]
+    pages = (visit, libraries, sources, friends, decide, everywhere, connect, beside,
+             account_colours)
+    parts += [(part, usual) for part in pages]
     parts += [(by_keyboard, large_text)]
     parts += [(part, small) for part in (bad_moments, other_form, no_cookies, late_answers)]
     failed = []

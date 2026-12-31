@@ -17,10 +17,14 @@ use crate::{
     libraries::{self, Libraries, Library},
     log::{self, Level, Line, Page as LogPage, Question},
     machine::{self, Machine, Measurements},
+    origins,
     page::Page,
     people::{self, People},
     review::{About, Heard, ReviewDesk},
     settings::SettingsDesk,
+    shares,
+    sharing::{self, SharingDesk},
+    sources::{self, SourcesDesk},
     viewing::{self, History, Statistics, Viewing},
 };
 use ferrex_api_types::api::{
@@ -78,6 +82,10 @@ pub struct Console {
     pub review: ReviewDesk,
     /// Everything that is connected.
     pub connections: Option<Connections>,
+    /// Every source, its catalogue and its rules.
+    pub sources: SourcesDesk,
+    /// What the servers of friends may use here.
+    pub sharing: SharingDesk,
     /// What the server did in the last 24 hours.
     pub day: Option<Day>,
     /// All backups.
@@ -100,6 +108,8 @@ enum Feed {
     People,
     Libraries,
     Connections,
+    Sources,
+    Shares,
     Day,
 }
 
@@ -121,7 +131,7 @@ const PATIENCE: i64 = 30_000;
 const TELL_AFTER: u32 = 2;
 
 impl Feed {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 14] = [
         Self::Health,
         Self::Machine,
         Self::Activity,
@@ -133,6 +143,8 @@ impl Feed {
         Self::People,
         Self::Libraries,
         Self::Connections,
+        Self::Sources,
+        Self::Shares,
         Self::Day,
     ];
 
@@ -153,6 +165,8 @@ impl Feed {
             Self::People => Ask::People,
             Self::Libraries => Ask::Libraries,
             Self::Connections => Ask::Connections,
+            Self::Sources => Ask::Sources,
+            Self::Shares => Ask::Shares,
             Self::Day => Ask::Day,
         }
     }
@@ -171,6 +185,8 @@ impl Feed {
             Self::People => people::PEOPLE,
             Self::Libraries => libraries::LIBRARIES,
             Self::Connections => connections::CONNECTIONS,
+            Self::Sources => origins::ORIGINS,
+            Self::Shares => shares::SHARES,
             Self::Day => day::DAY,
         }
     }
@@ -284,7 +300,8 @@ impl Console {
             Feed::Backups if page == Page::Backups => 3_000,
             Feed::Backups => return None,
             Feed::People if page == Page::People => 10_000,
-            Feed::People if self.searching => 60_000,
+            // A source can be kept to some of them.
+            Feed::People if self.searching || page == Page::Sources => 60_000,
             Feed::People => return None,
             Feed::Libraries if page == Page::Libraries => {
                 if self.is_scanning() { 2_000 } else { 10_000 }
@@ -300,6 +317,15 @@ impl Console {
             Feed::Connections if page == Page::Connections => 5_000,
             Feed::Connections if self.searching => 60_000,
             Feed::Connections => return None,
+            Feed::Sources if page == Page::Sources => {
+                let mut all = self.sources.all.iter().flatten();
+                let is_busy = all.any(|one| one.is_looked_through());
+                if is_busy { 2_000 } else { 5_000 }
+            }
+            Feed::Sources if self.searching => 60_000,
+            Feed::Sources => return None,
+            Feed::Shares if page == Page::Sources => 10_000,
+            Feed::Shares => return None,
             Feed::Day if page == Page::Overview => 60_000,
             Feed::Day => return None,
             Feed::Jobs if page == Page::Jobs => 2_000,
@@ -347,6 +373,9 @@ impl Console {
             };
             requests.push(get(feed.ask(), path));
         }
+        if self.page == Page::Sources {
+            requests.extend(self.sources.news(now));
+        }
         requests
     }
 
@@ -368,6 +397,59 @@ impl Console {
             | Ask::Trial(_) => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
+            Ask::Sources => match read(answer) {
+                Ok(all) => {
+                    self.heard(Feed::Sources, None);
+                    return self.sources.hear_all(all);
+                }
+                Err(trouble) => {
+                    let why = trouble.status.map(|_| trouble.message.clone());
+                    self.sources.trouble = why;
+                    Some(trouble)
+                }
+            },
+            Ask::Shares => match read(answer) {
+                Ok(all) => {
+                    self.sharing.hear_all(all);
+                    None
+                }
+                Err(trouble) => {
+                    self.sharing.failed(&trouble);
+                    Some(trouble)
+                }
+            },
+            Ask::Share(_, sharing::About::Use(id)) => {
+                if let Ok(used) = read(answer) {
+                    self.sharing.hear_use(*id, used);
+                }
+                return Vec::new();
+            }
+            Ask::Share(_, sharing::About::Collections) => {
+                if let Ok(all) = read(answer) {
+                    self.sharing.hear_collections(all);
+                }
+                return Vec::new();
+            }
+            // Whoever draws the form hears of these.
+            Ask::Share(..) => return Vec::new(),
+            Ask::Source(number, sources::About::Titles) => {
+                return self.sources.hear_titles(*number, answer);
+            }
+            Ask::Source(_, sources::About::Viewers(id)) => {
+                let heard = self.sources.hear_viewers(*id, answer);
+                return heard.unwrap_or_else(|trouble| {
+                    self.say(format!("{}.", trouble.message), true);
+                    Vec::new()
+                });
+            }
+            Ask::Source(number, about) => {
+                let now = self.clock.now_ms();
+                let told = self.sources.hear(*number, *about, answer, now);
+                if let Some(told) = told {
+                    self.say(told.text, told.wrong);
+                }
+                return Vec::new();
+            }
             Ask::Review(number, about) => {
                 let heard = match about {
                     About::Progress => {
@@ -506,6 +588,7 @@ impl Console {
             Page::People => Feed::People,
             Page::Libraries => Feed::Libraries,
             Page::Connections => Feed::Connections,
+            Page::Sources => Feed::Sources,
             _ => Feed::Settings,
         };
         let denied = self.feeds.get(&feed).is_some_and(|timing| timing.denied);

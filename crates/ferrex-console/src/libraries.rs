@@ -321,7 +321,10 @@ impl Libraries {
         }
         let bytes = self.all.iter().map(|one| one.bytes).sum();
         let all = many(self.all.len() as u64, "library", "libraries");
-        format!("{all} with {}", size(bytes))
+        match bytes {
+            0 => all,
+            bytes => format!("{all} with {}", size(bytes)),
+        }
     }
 
     /// The library with this id.
@@ -509,6 +512,12 @@ impl Library {
         }
     }
 
+    /// What to say where its folders would be, if it has none.
+    pub fn without_folders(&self) -> Option<&'static str> {
+        let words = "It has none. All of its titles come from sources.";
+        self.folders.is_empty().then_some(words)
+    }
+
     /// What is wrong with its folders: `/mnt/a is missing`.
     pub fn trouble(&self) -> Option<String> {
         let wrong = self.folders.iter().filter_map(|folder| {
@@ -525,6 +534,10 @@ impl Library {
         }
         if !self.on {
             let words = "It is switched off, so nothing new is found";
+            return (words.into(), Mood::Quiet);
+        }
+        if self.folders.is_empty() {
+            let words = "It has no folder, only titles from sources";
             return (words.into(), Mood::Quiet);
         }
         if let Some(trouble) = self.trouble() {
@@ -546,6 +559,9 @@ impl Library {
                 (format!("Scanning, {}%", scan.percent()), Mood::Busy)
             }
             _ if !self.on => ("Switched off".into(), Mood::Quiet),
+            _ if self.folders.is_empty() => {
+                ("From sources".into(), Mood::Quiet)
+            }
             _ if self.trouble().is_some() => {
                 let wrong = self.folders.iter().filter(|f| f.wrong.is_some());
                 let folders = many(wrong.count() as u64, "folder", "folders");
@@ -581,7 +597,8 @@ impl Library {
     /// What can be done about its scan, the first thing first.
     pub fn orders(&self) -> &'static [Order] {
         match self.scan.as_ref().map(|scan| scan.state) {
-            None if self.on => &[Order::Start],
+            // Without a folder there is nothing to look into.
+            None if self.on && !self.folders.is_empty() => &[Order::Start],
             None => &[],
             Some(State::Paused) => &[Order::Resume, Order::Stop],
             Some(_) => &[Order::Pause, Order::Stop],
@@ -590,6 +607,12 @@ impl Library {
 
     /// What there is to know about it.
     pub fn facts(&self) -> Facts {
+        let holds = ("Holds", capital(&self.holds()));
+        let seen_by = ("Seen by", self.seen_by());
+        if self.folders.is_empty() {
+            let never = "Never, it has no folder".to_owned();
+            return vec![holds, ("Is scanned", never), seen_by];
+        }
         let regular = match (self.on, self.regular) {
             (false, _) => "Never, it is switched off".into(),
             (_, false) => "Only when somebody asks".into(),
@@ -600,10 +623,10 @@ impl Library {
             false => "Found by the next scan",
         };
         vec![
-            ("Holds", capital(&self.holds())),
+            holds,
             ("Is scanned", regular),
             ("New files", found.into()),
-            ("Seen by", self.seen_by()),
+            seen_by,
         ]
     }
 
@@ -779,6 +802,8 @@ pub struct Draft {
     pub every_minutes: String,
     /// Whether a new one is scanned at once.
     pub now: bool,
+    /// Whether titles can come from sources.
+    from_sources: bool,
     /// What this began with: the library, or what a new one starts as.
     began: Seen,
     /// Whether the library is another one by now, as the server says.
@@ -882,6 +907,7 @@ impl Draft {
     /// Offer the matching switch before the first scan only when
     /// the operator enabled Anime and the server advertises that preset.
     pub(crate) fn presets(mut self, all: Option<&Libraries>) -> Self {
+        self.from_sources = all.is_some_and(|list| list.from_sources);
         if self.id.is_none()
             && all.is_some_and(|list| list.presets.contains(&Kind::Anime))
         {
@@ -934,6 +960,7 @@ impl Draft {
             regular: began.regular,
             every_minutes: began.every_minutes.to_string(),
             now: true,
+            from_sources: false,
             began,
             behind: false,
             wrong: None,
@@ -980,12 +1007,25 @@ impl Draft {
 
     /// Whether a new one is scanned at once.
     pub(crate) fn is_scanned(&self) -> bool {
-        self.on && (self.now || !self.may_wait())
+        let is_due = self.on && (self.now || !self.may_wait());
+        is_due && !self.folders.is_empty()
+    }
+
+    /// Whether it can be saved without a folder: a new one for films or
+    /// series once there is a source, and one that has had none all along.
+    fn does_without(&self) -> bool {
+        let is_fit = matches!(self.kind, Kind::Films | Kind::Series);
+        match self.id {
+            None => self.from_sources && is_fit,
+            Some(_) => self.began.folders.is_empty(),
+        }
     }
 
     /// Somebody else changed the library, and this has to go on from there.
     /// What was typed or chosen here stays, and all the rest follows.
     pub(crate) fn catch_up(&mut self, all: &Libraries) {
+        // The first source may be there only since the form is open.
+        self.from_sources = all.from_sources;
         let now = self.id.and_then(|id| all.library(id)).map(Library::seen);
         let (true, Some(now)) = (self.behind, now) else {
             return;
@@ -1095,8 +1135,18 @@ impl Draft {
         self.place = None;
     }
 
+    /// What to know about the folders as they are chosen now.
+    pub fn about_folders(&self) -> Option<String> {
+        if self.folders.is_empty() && self.does_without() {
+            let words = "Without a folder, only titles from sources get in, \
+                         and there is nothing to scan.";
+            return Some(words.into());
+        }
+        self.leaving()
+    }
+
     /// What it means that somebody has left folders out.
-    pub fn leaving(&self) -> Option<String> {
+    fn leaving(&self) -> Option<String> {
         let was = self.began.folders.iter().map(String::as_str);
         let stays = |was: &str| self.folders.iter().any(|one| holds(one, was));
         let gone: Vec<_> = was.filter(|was| !stays(was)).collect();
@@ -1126,7 +1176,7 @@ impl Draft {
         if !self.path.trim().is_empty() {
             return Err("Add the folder that you typed, or clear it");
         }
-        if self.folders.is_empty() {
+        if self.folders.is_empty() && !self.does_without() {
             return Err("Choose at least one folder");
         }
         let minutes = self.every_minutes.trim().parse::<u32>();
@@ -1251,6 +1301,26 @@ mod tests {
         one.on = false;
         assert_eq!(one.trouble(), None, "nobody looks there");
         assert_eq!(one.orders(), []);
+    }
+
+    #[test]
+    fn a_library_without_a_folder_has_nothing_to_scan() {
+        let clock = Clock::new(1_798_225_080_000, 60);
+        let mut one = library();
+        one.folders.clear();
+        one.bytes = 0;
+        let (words, mood) = one.status(&clock);
+        assert_eq!(words, "It has no folder, only titles from sources");
+        assert_eq!((mood, one.brief(&clock).1), (Mood::Quiet, Mood::Quiet));
+        assert!(one.without_folders().is_some());
+        let facts: Vec<_> = one.facts().into_iter().map(|one| one.0).collect();
+        assert_eq!(facts, ["Holds", "Is scanned", "Seen by"]);
+        let all = Libraries {
+            all: vec![one],
+            ..Libraries::default()
+        };
+        assert_eq!(all.idle().count(), 0, "a scan would find nothing");
+        assert_eq!(all.summary(), "1 library");
     }
 
     #[test]
@@ -1454,6 +1524,34 @@ mod tests {
         new.edit(Edit::Take("/mnt/films".into()));
         new.edit(Edit::Leave("/mnt/films".into()));
         assert_eq!(new.leaving(), None);
+    }
+
+    #[test]
+    fn a_library_does_without_a_folder_once_there_is_a_source() {
+        let needs_one = Err("Choose at least one folder");
+        let mut all = Libraries::default();
+        let mut draft = Draft::new().presets(Some(&all));
+        assert_eq!((draft.wanted(), draft.about_folders()), (needs_one, None));
+        // Somebody connects one while the form is open.
+        all.from_sources = true;
+        draft.catch_up(&all);
+        assert!(draft.wanted().is_ok() && draft.about_folders().is_some());
+        assert!(!draft.is_scanned(), "there is nothing to look into");
+        draft.edit(Edit::Kind(Kind::Music));
+        assert!(draft.wanted().is_err(), "sources have films and series");
+        draft.edit(Edit::Kind(Kind::Series));
+        draft.edit(Edit::Take("/mnt/series".into()));
+        assert_eq!((draft.is_scanned(), draft.about_folders()), (true, None));
+
+        // Whoever takes the last folder out would lose what is in it.
+        let mut one = library();
+        let mut draft = Draft::of(&one);
+        draft.catch_up(&all);
+        draft.edit(Edit::Leave("/mnt/films".into()));
+        assert!(draft.wanted().is_err());
+        one.folders.clear();
+        let draft = Draft::of(&one);
+        assert!(draft.wanted().is_ok() && draft.about_folders().is_some());
     }
 
     #[test]

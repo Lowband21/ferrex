@@ -3,7 +3,10 @@
 //! This crate has no clock of its own: the desktop and the browser each know
 //! the time in their own way and pass it in.
 
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Offset, Utc};
+use chrono::{
+    DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, Offset,
+    SecondsFormat, TimeDelta, Utc,
+};
 
 /// What time it is, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,19 @@ impl Clock {
     /// The day it is here.
     pub fn today(&self) -> NaiveDate {
         self.now.date_naive()
+    }
+
+    /// The end of a day here, as the server reads it.
+    pub fn end_of(&self, day: NaiveDate) -> Option<String> {
+        let end = day.succ_opt()?.and_time(NaiveTime::MIN);
+        let end = end.and_local_timezone(*self.now.offset()).single()?;
+        Some(end.to_utc().to_rfc3339_opts(SecondsFormat::Secs, true))
+    }
+
+    /// The day that ends then. The clocks may have changed by that time, so
+    /// it does not have to be midnight.
+    pub fn day_until(&self, time: &str) -> Option<NaiveDate> {
+        Some((self.read(time)? - TimeDelta::hours(2)).date_naive())
     }
 
     fn days_since(&self, day: NaiveDate) -> i64 {
