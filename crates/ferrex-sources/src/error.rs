@@ -18,6 +18,9 @@ pub enum SourceError {
     /// The login was right, and has expired or been blocked since.
     #[error("access to the source has ended")]
     Ended,
+    /// The other side has not decided yet whether to let us in.
+    #[error("the source has not agreed yet")]
+    Waiting,
     /// Every stream that the login allows is in use.
     #[error("every stream that this source allows is in use")]
     Busy,
@@ -42,7 +45,10 @@ impl SourceError {
     /// Whether the same request can work a little later, with nothing changed
     /// by an administrator.
     pub fn passes(&self) -> bool {
-        matches!(self, Self::Unreachable | Self::Busy | Self::SlowDown(_))
+        matches!(
+            self,
+            Self::Unreachable | Self::Waiting | Self::Busy | Self::SlowDown(_)
+        )
     }
 
     /// A stable word for storage, for apps and for the log.
@@ -51,6 +57,7 @@ impl SourceError {
             Self::Unreachable => "source-offline",
             Self::SignIn => "source-sign-in",
             Self::Ended => "source-ended",
+            Self::Waiting => "source-waiting",
             Self::Busy => "source-busy",
             Self::SlowDown(_) => "source-slow-down",
             Self::Gone => "source-gone",

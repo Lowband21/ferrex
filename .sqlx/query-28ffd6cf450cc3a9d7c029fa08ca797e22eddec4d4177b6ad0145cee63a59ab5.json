@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT show.id, show.title, show.tmdb_id,\n               (SELECT part.library_id FROM ferrex.share_libraries part\n                WHERE part.share_id = $1 AND part.library_id = show.library_id)\n                   AS library,\n               about.imdb_id, about.first_air_date AS \"released?\",\n               parts.changed AS \"changed!\",\n               ARRAY(SELECT part.id FROM ferrex.shared_collections part\n                     WHERE part.share_id = $1 AND part.media_id = show.id)\n                   AS \"collections!: Vec<Uuid>\"\n        FROM ferrex.series show\n        LEFT JOIN ferrex.series_metadata about ON about.series_id = show.id\n        CROSS JOIN LATERAL (\n            SELECT max(file.updated_at) AS changed\n            FROM ferrex.shared_files shared\n            JOIN ferrex.own_files file ON file.id = shared.file_id\n            WHERE shared.share_id = $1 AND shared.series_id = show.id\n        ) parts\n        WHERE parts.changed IS NOT NULL\n          AND ferrex.is_shared($1, show.library_id, NULL, show.id)\n          AND ($2::uuid IS NULL OR show.id > $2)\n        ORDER BY show.id LIMIT $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "imdb_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "released?",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 6,
+        "name": "changed!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "collections!: Vec<Uuid>",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "28ffd6cf450cc3a9d7c029fa08ca797e22eddec4d4177b6ad0145cee63a59ab5"
+}

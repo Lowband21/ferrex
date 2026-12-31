@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT caller_seal, half FROM ferrex.shares\n         WHERE id = $1 AND agreed_at IS NULL AND ended_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "caller_seal",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "half",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "2ec295d942f15064ecf7db61eee1549c520cdcc8f94f3ef65e5b791155782dc4"
+}

@@ -20,7 +20,7 @@ use chrono::Utc;
 use ferrex_console::{
     backup,
     connections::{KEY, KEYS, May},
-    health, jobs, machine, people,
+    health, jobs, machine, people, shares,
 };
 use ferrex_core::{
     api::routes::v1::{
@@ -151,6 +151,11 @@ fn administers(method: &Method, route: &str) -> bool {
     let closed = matches!(
         route,
         KEYS | KEY
+            | shares::SHARES
+            | shares::SHARE
+            | shares::PAUSE
+            | shares::AGREE
+            | shares::ACCEPT
             | admin::dev::RESET_DATABASE
             | backup::START_FROM_NOTHING
             | backup::RESTORE

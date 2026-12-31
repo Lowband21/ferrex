@@ -158,6 +158,20 @@ impl Bridge {
         Self::with_endpoint(descriptor, endpoint).await
     }
 
+    /// Start a facade from one server to another. The other side knows this
+    /// one by `key`, and nobody needs a password. Keep that apart from the key
+    /// that this server listens with: a relay takes two endpoints with one key
+    /// for the same, and only reaches the newer one.
+    pub async fn start_as(
+        descriptor: ConnectionDescriptor,
+        key: iroh::SecretKey,
+    ) -> anyhow::Result<Self> {
+        descriptor.validate()?;
+        let relay = crate::descriptor::relay(&descriptor)?;
+        let endpoint = crate::calling_endpoint(key, relay).await?;
+        Self::with_endpoint(descriptor, endpoint).await
+    }
+
     /// Network lab only: use a caller-built endpoint (for a test relay's
     /// certificate). It must have a relay transport exactly when the descriptor
     /// names a relay, or the direct-only rule is not enforced.

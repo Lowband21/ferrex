@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.share_collections (share_id, collection_id)\n         SELECT $1, id FROM ferrex.open_collections WHERE id = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "75f99da37e40bed67a70c020cb8a4146a44485a8ab5f0095735002332400669f"
+}

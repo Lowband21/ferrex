@@ -38,6 +38,7 @@ pub mod security_settings;
 pub mod semantic_discovery;
 pub mod server_changes;
 pub mod setup_claims;
+pub mod shares;
 pub mod sharing;
 pub mod story;
 pub mod sync_sessions;

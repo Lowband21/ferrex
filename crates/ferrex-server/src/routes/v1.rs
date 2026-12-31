@@ -5,7 +5,7 @@ use axum::{
 
 use ferrex_console::{
     backup, browser, connections, day, health, jobs, libraries, log, machine,
-    origins, people, review, viewing,
+    origins, people, review, shares, viewing,
 };
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
@@ -38,7 +38,7 @@ use crate::{
             machine as admin_machine, media_root, origins as admin_origins,
             people as admin_people, playback_markers as admin_markers,
             review as admin_review, settings as admin_settings,
-            viewing as admin_viewing,
+            shares as admin_shares, viewing as admin_viewing,
         },
         handle_websocket::websocket_handler,
         intelligence as intelligence_handlers,
@@ -120,6 +120,8 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .route(v1::setup::CREATE_ADMIN, post(create_initial_admin))
         .route(v1::setup::CLAIM_START, post(start_secure_claim))
         .route(v1::setup::CLAIM_CONFIRM, post(confirm_secure_claim))
+        // Another server is known by the key of its connection
+        .merge(crate::handlers::peer::routes())
         // A connected program comes with a key of its own
         .route(connections::EVENTS, post(admin_connections::hear))
         .route(
@@ -984,6 +986,24 @@ pub(crate) fn admin_routes() -> Router<AppState> {
             get(admin_origins::read).post(admin_origins::connect),
         )
         .route(origins::TRY, post(admin_origins::try_out))
+        .route(shares::ACCEPT, post(admin_shares::accept))
+        .route(
+            shares::SHARES,
+            get(admin_shares::read).post(admin_shares::invite),
+        )
+        .route(
+            shares::SHARE,
+            put(admin_shares::change).delete(admin_shares::end),
+        )
+        .route(shares::AGREE, post(admin_shares::agree))
+        .route(shares::PAUSE, put(admin_shares::pause))
+        .route(shares::USE, get(admin_shares::usage))
+        .route(shares::TITLES, get(admin_shares::titles))
+        .route(shares::COLLECTIONS, get(admin_shares::collections))
+        .route(
+            shares::VIEWER,
+            axum::routing::delete(admin_shares::forget_viewer),
+        )
         .route(
             origins::ORIGIN,
             put(admin_origins::change).delete(admin_origins::disconnect),

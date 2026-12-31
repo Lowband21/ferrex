@@ -63,6 +63,7 @@ pub mod review;
 pub mod scan;
 pub mod settings;
 pub mod setup_code;
+pub mod shares;
 /// Startup and server-lifecycle helpers.
 pub mod startup;
 pub mod stuck;

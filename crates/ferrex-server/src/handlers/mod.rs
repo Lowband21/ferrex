@@ -21,6 +21,7 @@ pub mod handle_websocket;
 pub mod intelligence;
 /// Library, media, search, image, and streaming-adjacent media handlers.
 pub mod media;
+pub mod peer;
 /// Scan-control and scan-status handlers.
 pub mod scan;
 /// Scoped, temporary replays from previously played film intervals.

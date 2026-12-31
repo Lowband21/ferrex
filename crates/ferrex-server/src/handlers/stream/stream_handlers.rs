@@ -306,7 +306,7 @@ pub(super) async fn ensure_playback_source_available(
 ///
 /// The scanner indexes extensions case-insensitively (`Movie.MKV`), so the
 /// lookup lowercases too; otherwise those files go out as octet-stream.
-pub(super) fn stream_content_type(path: &std::path::Path) -> &'static str {
+pub(crate) fn stream_content_type(path: &std::path::Path) -> &'static str {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())

@@ -70,10 +70,12 @@ pub(super) fn trouble(name: &str, error: &GetError) -> Response {
             format!("{name} asks for fewer requests. Try again in a while.")
         }
         "source-gone" => format!("{name} no longer has this title."),
-        "source-off" | "source-sign-in" | "source-ended" => format!(
-            "This server has no access to {name} right now. An administrator \
+        "source-off" | "source-sign-in" | "source-ended" | "source-waiting" => {
+            format!(
+                "This server has no access to {name} right now. An administrator \
              can look into it."
-        ),
+            )
+        }
         "source-cannot-seek" => {
             format!("{name} only plays this from the beginning.")
         }

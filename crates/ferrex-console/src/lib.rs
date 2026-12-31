@@ -31,6 +31,7 @@ pub mod rights;
 #[cfg(any(test, feature = "sample"))]
 pub mod sample;
 pub mod settings;
+pub mod shares;
 pub mod viewing;
 
 /// How something is, for the colour of the words about it.

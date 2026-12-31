@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.shares (\n             name, invitation, invitation_ends, streams, viewers, max_height,\n             ends_at, created_by, own_name\n         ) VALUES (btrim($1), $2, $3, $4, $5, $6, $7, $8, btrim($9))\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Timestamptz",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Timestamptz",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1b34149cd433e997b91e58efa82ee06c1c5b80b6a079b4351c65bc7f5841aba6"
+}

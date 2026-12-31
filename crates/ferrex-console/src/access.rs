@@ -17,7 +17,7 @@ use crate::{
     question::Question,
     review,
     rights::{self, Held},
-    viewing,
+    shares, viewing,
 };
 use ferrex_api_types::api::routes::v1::{
     admin::{self, playback},
@@ -277,6 +277,20 @@ const TABLE: &[Row] = &[
         &[],
     ),
     (Delete, &[origins::ORIGIN, origins::REFRESH], &[]),
+    // The same goes for what other servers may use here.
+    (
+        Get,
+        &[
+            shares::SHARES,
+            shares::USE,
+            shares::TITLES,
+            shares::COLLECTIONS,
+        ],
+        &[],
+    ),
+    (Post, &[shares::SHARES, shares::AGREE, shares::ACCEPT], &[]),
+    (Put, &[shares::SHARE, shares::PAUSE], &[]),
+    (Delete, &[shares::SHARE, shares::VIEWER], &[]),
     (Post, &[admin::sessions::REGISTER], &[]),
     (Delete, &[admin::sessions::REMOVE], &[]),
 ];

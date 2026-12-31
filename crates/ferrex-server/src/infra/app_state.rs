@@ -18,6 +18,7 @@ use crate::infra::websocket::ConnectionManager;
 use crate::infra::{
     backup::Backups, connections::Connections, folders::Folders, keep::Keeper,
     machine::Machine, needs::Needs, origins::Origins, regular::Regular,
+    shares::Shares,
 };
 use ferrex_core::application::{
     intelligence_runtime::IntelligenceRunManager, unit_of_work::AppUnitOfWork,
@@ -60,6 +61,7 @@ pub struct AppState {
     settings: Arc<Store>,
     connections: Connections,
     origins: Origins,
+    shares: Shares,
     needs: Needs,
     folders: Folders,
     machine: Machine,
@@ -120,7 +122,11 @@ impl AppState {
         let tools = Tools::new(&ffmpeg.ffmpeg_path, &ffmpeg.ffprobe_path)
             .with_cache(cache.join("drivers"));
         let inspector = Arc::new(Inspector::new(tools.clone(), pool.clone()));
-        let origins = Origins::open(pool.clone(), settings.home());
+        let origins = Origins::open(
+            pool.clone(),
+            settings.home(),
+            &context.config().direct.key_file,
+        );
         let playbacks = Arc::new(Playbacks::new(
             Arc::clone(&inspector),
             Routes::new(tools),
@@ -141,6 +147,7 @@ impl AppState {
             metadata_provider,
             connections: Connections::open(settings.home()),
             origins,
+            shares: Shares::default(),
             backups: Backups::open(settings.home()),
             settings,
             needs: Needs::default(),
@@ -257,6 +264,11 @@ impl AppState {
     /// Providers and friends' servers that titles can play from.
     pub fn origins(&self) -> &Origins {
         &self.origins
+    }
+
+    /// What other servers use of this one.
+    pub fn shares(&self) -> &Shares {
+        &self.shares
     }
 
     pub fn context(&self) -> &AppContext {

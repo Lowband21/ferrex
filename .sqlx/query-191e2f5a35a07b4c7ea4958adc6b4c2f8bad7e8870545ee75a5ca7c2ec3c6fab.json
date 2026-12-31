@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT kept.id AS \"id!\", kept.title AS \"title!\",\n               count(member.id) AS \"titles!\"\n        FROM ferrex.open_collections kept\n        LEFT JOIN ferrex.collection_manual_memberships member\n          ON member.collection_id = kept.id\n         AND member.media_type IN ('movie', 'series')\n        GROUP BY kept.id, kept.title ORDER BY lower(kept.title), kept.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "titles!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "191e2f5a35a07b4c7ea4958adc6b4c2f8bad7e8870545ee75a5ca7c2ec3c6fab"
+}

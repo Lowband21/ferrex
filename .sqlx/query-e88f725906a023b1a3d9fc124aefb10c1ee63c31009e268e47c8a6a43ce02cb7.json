@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH before AS (\n             SELECT id FROM ferrex.share_plays\n             WHERE share_id = $1 AND alias = $2 AND file_id = $3\n               AND last_at > now() - interval '4 hours'\n             ORDER BY last_at DESC LIMIT 1\n         ), more AS (\n             UPDATE ferrex.share_plays play\n             SET last_at = now(), bytes = play.bytes + $5\n             FROM before WHERE play.id = before.id\n         )\n         INSERT INTO ferrex.share_plays (share_id, alias, file_id, title, bytes)\n         SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (SELECT FROM before)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e88f725906a023b1a3d9fc124aefb10c1ee63c31009e268e47c8a6a43ce02cb7"
+}

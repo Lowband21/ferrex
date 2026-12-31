@@ -255,6 +255,17 @@ pub async fn keep(
     })
 }
 
+/// Lets go of everything that an origin has listed, because it is over with
+/// it for good.
+pub async fn withdraw_all(pool: &PgPool, origin: Uuid) -> Result<u64> {
+    let gone = sqlx::query!(
+        "UPDATE ferrex.origin_offers SET withdrawn_at = now()
+         WHERE origin_id = $1 AND withdrawn_at IS NULL",
+        origin,
+    );
+    Ok(gone.execute(pool).await?.rows_affected())
+}
+
 /// Lets go of what an origin no longer lists. `present` has the keys of all
 /// that it lists, so call this only after a list that came to its end.
 ///

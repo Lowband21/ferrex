@@ -54,7 +54,15 @@ pub async fn direct_endpoint(
 pub(crate) async fn client_endpoint(
     relay: Option<RelayUrl>,
 ) -> anyhow::Result<Endpoint> {
-    Ok(direct_builder(SecretKey::generate(), false, relay)?
+    calling_endpoint(SecretKey::generate(), relay).await
+}
+
+/// An endpoint that only calls others, and that they know by its key.
+pub(crate) async fn calling_endpoint(
+    key: SecretKey,
+    relay: Option<RelayUrl>,
+) -> anyhow::Result<Endpoint> {
+    Ok(direct_builder(key, false, relay)?
         .bind_addr("0.0.0.0:0")?
         .bind_addr_with_opts(
             "[::]:0",

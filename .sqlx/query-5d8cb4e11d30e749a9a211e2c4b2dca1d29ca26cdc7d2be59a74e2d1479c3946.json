@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.share_viewers WHERE share_id = $1 AND alias = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5d8cb4e11d30e749a9a211e2c4b2dca1d29ca26cdc7d2be59a74e2d1479c3946"
+}

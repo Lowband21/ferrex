@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.shares SET paused = $2\n         WHERE id = $1 AND ended_at IS NULL AND paused <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f7a75adb7d2a56b0308fc671d713b0f572fa299e60ea32d4de1856de820e8a7"
+}

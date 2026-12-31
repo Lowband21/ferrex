@@ -64,6 +64,17 @@ fn open(path: &Path, expected: Uuid) -> anyhow::Result<SecretKey> {
     Ok(SecretKey::from_bytes(&record.secret_key))
 }
 
+/// The key that this server calls other servers with. It always is the same
+/// one, so a friend's server knows this one again. Nobody can get from it to
+/// the key that players know this server by.
+pub fn calling_key(own: &SecretKey) -> SecretKey {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"ferrex/calls-other-servers/v1/");
+    hash.update(own.to_bytes());
+    SecretKey::from_bytes(&hash.finalize().into())
+}
+
 /// The key that a restore has put into the server's home, if it belongs to
 /// this server. If it cannot be used, somebody has to look at it: a new key
 /// would lock out every paired device.

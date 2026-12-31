@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.shares SET\n             ended_at = now(), ended_by_them = $2, caller = NULL,\n             caller_seal = NULL, half = NULL, code = NULL,\n             invitation = NULL, invitation_ends = NULL\n         WHERE id = $1 AND ended_at IS NULL RETURNING name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "872fc9e34f51dd400bd08ac4e941c5faf812918a67d7e0a1593b56d21cffc9f3"
+}

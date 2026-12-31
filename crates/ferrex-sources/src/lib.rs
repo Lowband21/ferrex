@@ -13,7 +13,8 @@
 //! An **origin** is a system that has sources to offer. What it lists is an
 //! [`offer::Offer`] and stays outside the library until an administrator takes
 //! it in. [`provider::Provider`] is all that Ferrex needs to know about a new
-//! kind of origin. [`xtream`] is the first one.
+//! kind of origin. [`xtream`] is the first one, and [`peer`] is a friend's
+//! server.
 //!
 //! This crate stores nothing and knows no accounts of this server.
 
@@ -24,6 +25,7 @@ pub mod error;
 pub mod fence;
 pub mod name;
 pub mod offer;
+pub mod peer;
 pub mod provider;
 pub mod secret;
 pub mod slots;

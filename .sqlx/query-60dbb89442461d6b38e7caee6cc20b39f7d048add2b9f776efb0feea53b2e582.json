@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.share_viewers (share_id, alias)\n         SELECT $1, $2\n         WHERE EXISTS (SELECT FROM ferrex.share_viewers\n                       WHERE share_id = $1 AND alias = $2)\n            OR (SELECT count(*) FROM ferrex.share_viewers\n                WHERE share_id = $1) < coalesce($3::integer, 1000)\n         ON CONFLICT (share_id, alias) DO UPDATE SET last_seen = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "60dbb89442461d6b38e7caee6cc20b39f7d048add2b9f776efb0feea53b2e582"
+}

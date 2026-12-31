@@ -16,4 +16,5 @@ pub mod playback;
 pub mod playback_markers;
 pub mod review;
 pub mod settings;
+pub mod shares;
 pub mod viewing;

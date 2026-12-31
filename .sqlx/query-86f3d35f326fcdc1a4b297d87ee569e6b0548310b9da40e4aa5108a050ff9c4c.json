@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.shares SET\n             name = btrim($2), streams = $3, viewers = $4, max_height = $5,\n             ends_at = $6\n         WHERE id = $1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "86f3d35f326fcdc1a4b297d87ee569e6b0548310b9da40e4aa5108a050ff9c4c"
+}

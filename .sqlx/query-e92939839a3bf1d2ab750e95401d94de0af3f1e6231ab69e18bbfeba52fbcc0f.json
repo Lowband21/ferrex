@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT server_id FROM content_access_server\n                 WHERE singleton = true",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e92939839a3bf1d2ab750e95401d94de0af3f1e6231ab69e18bbfeba52fbcc0f"
+}

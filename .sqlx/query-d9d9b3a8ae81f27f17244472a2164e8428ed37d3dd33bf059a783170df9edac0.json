@@ -1,0 +1,116 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, own_name, invitation_ends, caller, caller_name,\n                      code, asked_at, agreed_at, paused, streams, viewers,\n                      max_height, ends_at,\n                      ended_at, ended_by_them,\n                      (ended_at IS NOT NULL OR ends_at <= now()\n                       OR (caller IS NULL AND invitation_ends <= now()))\n                      IS TRUE AS \"over!\"\n               FROM ferrex.shares WHERE ended_at IS NULL OR ended_at > now() - interval '30 days'\n         ORDER BY created_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "own_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "invitation_ends",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "caller",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "caller_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "asked_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "agreed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "paused",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "streams",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "viewers",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "max_height",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "ends_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "ended_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "ended_by_them",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 16,
+        "name": "over!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "d9d9b3a8ae81f27f17244472a2164e8428ed37d3dd33bf059a783170df9edac0"
+}

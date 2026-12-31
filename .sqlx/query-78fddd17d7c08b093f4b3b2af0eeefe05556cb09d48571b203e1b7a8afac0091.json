@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.shares SET\n             caller_seal = $2, half = $3, code = NULL, tries = tries + 1\n         WHERE id = $1 AND caller IS NOT NULL AND agreed_at IS NULL\n           AND ended_at IS NULL AND tries < 5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "78fddd17d7c08b093f4b3b2af0eeefe05556cb09d48571b203e1b7a8afac0091"
+}

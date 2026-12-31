@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.share_titles (share_id, series_id, shared)\n         SELECT $1, one.id, one.shared\n         FROM unnest($2::uuid[], $3::boolean[]) AS one(id, shared)\n         JOIN ferrex.series show ON show.id = one.id\n         ON CONFLICT (share_id, series_id)\n         DO UPDATE SET shared = EXCLUDED.shared",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "BoolArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0bc6fcd92e21803d35526c9d092480f5e6fc42de2cc2a4caf9eb676d67ecde29"
+}

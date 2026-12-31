@@ -29,7 +29,9 @@ use ferrex_core::{
     error::MediaError,
     types::LibraryId,
 };
-use ferrex_sources::{Secret, name::language, offer::SectionOf, xtream::Login};
+use ferrex_sources::{
+    Secret, SourceError, name::language, offer::SectionOf, xtream::Login,
+};
 use serde_json::json;
 use sqlx::PgConnection;
 use tracing::info;
@@ -68,6 +70,10 @@ pub async fn read(State(state): State<AppState>) -> Answer {
             limit.and_then(|limit| u32::try_from(limit).ok())
         };
         let in_use = state.origins().in_use(origin.id);
+        // What the owner of a friend's server compares before they agree.
+        let trouble = origin.trouble.as_ref().map(|(code, _)| code.as_str());
+        let waits = trouble == Some(SourceError::Waiting.code());
+        let code = origin.code.clone().filter(|_| waits);
         all.push(Origin {
             id: origin.id,
             kind: match origin.kind {
@@ -95,6 +101,7 @@ pub async fn read(State(state): State<AppState>) -> Answer {
                 episodes_taken: titles.episodes_taken,
             },
             refresh: running.map(going_on).or_else(|| last.map(over)),
+            code,
         });
     }
     answer(all)
@@ -140,6 +147,18 @@ struct Checked {
     stream_limit: Option<i32>,
 }
 
+/// What it is called, and how many streams of it this server uses.
+fn named(wanted: &WantedOrigin) -> AppResult<(&str, Option<i32>)> {
+    let name = wanted.name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(AppError::bad_request(
+            "Give it a name of up to 80 letters",
+        ));
+    }
+    let limit = wanted.stream_limit.filter(|limit| *limit > 0);
+    Ok((name, limit.and_then(|limit| i32::try_from(limit).ok())))
+}
+
 impl Checked {
     fn new(wanted: &WantedOrigin, known: Option<&Words>) -> AppResult<Self> {
         if wanted.kind != Kind::Xtream {
@@ -147,12 +166,7 @@ impl Checked {
                 "A friend's server is connected with an invitation",
             ));
         }
-        let name = wanted.name.trim();
-        if name.is_empty() || name.chars().count() > 80 {
-            return Err(AppError::bad_request(
-                "Give it a name of up to 80 letters",
-            ));
-        }
+        let (name, stream_limit) = named(wanted)?;
         let word = |given: &str, known: Option<&Secret>| {
             let given = given.trim();
             let known = known.filter(|_| given.is_empty());
@@ -164,12 +178,10 @@ impl Checked {
         let login = login.map_err(|why| {
             AppError::bad_request(ferrex_console::capital(&why.to_string()))
         })?;
-        let stream_limit = wanted.stream_limit.filter(|limit| *limit > 0);
         Ok(Self {
             name: name.to_owned(),
             login,
-            stream_limit: stream_limit
-                .and_then(|limit| i32::try_from(limit).ok()),
+            stream_limit,
         })
     }
 
@@ -263,6 +275,10 @@ pub async fn change(
 ) -> Answer {
     let pool = state.postgres().pool().clone();
     let before = origins::find(&pool, id).await?.ok_or_else(gone)?;
+    if before.kind == origins::Kind::Peer {
+        rename(&state, &author, &before, &wanted).await?;
+        return read(State(state)).await;
+    }
     let known = match origins::login(&pool, id).await? {
         Some(sealed) => {
             state.origins().vault().open(id, &sealed).map_err(unkept)?
@@ -323,6 +339,36 @@ pub async fn change(
     read(State(state)).await
 }
 
+/// Changes what a friend's server is called here, and how many streams of it
+/// this server uses. Where it is comes from its invitation.
+async fn rename(
+    state: &AppState,
+    author: &Author,
+    before: &origins::Origin,
+    wanted: &WantedOrigin,
+) -> AppResult<()> {
+    let (name, stream_limit) = named(wanted)?;
+    let told = |name: &str, streams: Option<i32>| json!({ "name": name, "streams": streams });
+    let change = Change::edit(
+        "connection.change_source",
+        Target::connection(&before.id.to_string(), name),
+        told(&before.name, before.stream_limit),
+        told(name, stream_limit),
+        |what| format!("Changed the {what} of {name}"),
+    );
+    in_one(state, author, change, async |connection| {
+        let wanted = Wanted {
+            name,
+            address: &before.address,
+            home: before.home,
+            login: None,
+            stream_limit,
+        };
+        origins::change(connection, before.id, &wanted).await
+    })
+    .await
+}
+
 /// Takes one out, with the titles that only it has. What people watched
 /// stays.
 pub async fn disconnect(
@@ -332,6 +378,9 @@ pub async fn disconnect(
 ) -> Answer {
     let pool = state.postgres().pool().clone();
     let origin = origins::find(&pool, id).await?.ok_or_else(gone)?;
+    if origin.kind == origins::Kind::Peer {
+        state.origins().say_goodbye(id).await;
+    }
     let words = format!("Disconnected {}, a source of titles", origin.name);
     let target = Target::connection(&id.to_string(), &origin.name);
     let change = Change::new("connection.disconnect_source", target, words)

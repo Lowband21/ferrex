@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT shared.key AS \"key!\", shared.season AS \"season!\",\n               shared.episode AS \"episode!\", about.name AS \"name?\",\n               about.air_date AS \"released?\", file.filename AS \"filename!\",\n               file.metadata, file.updated_at AS \"changed!\"\n        FROM ferrex.shared_files shared\n        JOIN ferrex.own_files file ON file.id = shared.file_id\n        LEFT JOIN ferrex.episode_metadata about ON about.episode_id = shared.key\n        WHERE shared.share_id = $1 AND shared.series_id = $2\n        ORDER BY shared.season, shared.episode\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "season!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "episode!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "released?",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 5,
+        "name": "filename!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "metadata",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "changed!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "2af13f9bdd2643ace526f0b239adb1dea78682f28e3239165a210442e3b55c88"
+}

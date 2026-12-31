@@ -1,5 +1,5 @@
-//! Systems of other people that this server uses: providers and, later,
-//! friends' servers.
+//! Systems of other people that this server uses: providers and friends'
+//! servers.
 //!
 //! Everything that needs one asks [`Origins::get`]. There is one connection
 //! for each account, and one count of its streams, whoever uses them.
@@ -9,7 +9,8 @@ pub mod stream;
 pub mod take;
 pub mod vault;
 
-use crate::infra::log;
+use crate::infra::{direct_identity, log};
+use ferrex_connect::{Bridge, ConnectionDescriptor, SecretKey};
 use ferrex_core::{
     database::repositories::origins::{self, Kind, Origin},
     error::MediaError,
@@ -17,16 +18,17 @@ use ferrex_core::{
 use ferrex_sources::{
     Provider, SourceError,
     offer::Account,
+    peer::Peer,
     slots::Slots,
     xtream::{Login, Panel, Xtream},
 };
 use sqlx::PgPool;
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vault::{Vault, Words};
@@ -54,6 +56,10 @@ pub struct Origins(Arc<Inner>);
 struct Inner {
     pool: PgPool,
     vault: Vault,
+    home: PathBuf,
+    /// The key that players know this server by.
+    key_file: PathBuf,
+    calls: OnceCell<SecretKey>,
     open: Mutex<HashMap<Uuid, Arc<Connection>>>,
     refreshing: Mutex<HashMap<Uuid, refresh::Running>>,
     /// Origins whose titles somebody takes in now.
@@ -72,6 +78,8 @@ pub struct Connection {
     revision: i64,
     provider: Arc<dyn Provider>,
     panel: Option<Panel>,
+    /// The way to a friend's server. It is there as long as this is.
+    bridge: Option<Arc<Bridge>>,
     slots: Arc<Slots<Holder>>,
     /// Is cancelled once nobody may use it any more.
     stop: CancellationToken,
@@ -134,10 +142,13 @@ impl GetError {
 }
 
 impl Origins {
-    pub fn open(pool: PgPool, home: &Path) -> Self {
+    pub fn open(pool: PgPool, home: &Path, key_file: &Path) -> Self {
         Self(Arc::new(Inner {
             pool,
             vault: Vault::at(home),
+            home: home.to_owned(),
+            key_file: key_file.to_owned(),
+            calls: OnceCell::new(),
             open: Mutex::default(),
             refreshing: Mutex::default(),
             taking: Mutex::default(),
@@ -174,15 +185,26 @@ impl Origins {
             known.slots.allow(origin.streams());
             return Ok(known.clone());
         }
-        let sealed = origins::login(self.pool(), id).await?;
-        let sealed = sealed.ok_or(GetError::NoLogin)?;
-        let words = self.0.vault.open(id, &sealed).map_err(GetError::Vault)?;
-        let words = words.ok_or(GetError::NoLogin)?;
-        let panel = match origin.kind {
+        let (provider, panel, bridge) = match origin.kind {
             Kind::Xtream => {
-                connect(&origin.address, &words, origin.home).await?
+                let sealed = origins::login(self.pool(), id).await?;
+                let sealed = sealed.ok_or(GetError::NoLogin)?;
+                let words = self.0.vault.open(id, &sealed);
+                let words = words.map_err(GetError::Vault)?;
+                let words = words.ok_or(GetError::NoLogin)?;
+                let panel =
+                    connect(&origin.address, &words, origin.home).await?;
+                let provider: Arc<dyn Provider> =
+                    Arc::new(Xtream::new(panel.clone()));
+                (provider, Some(panel), None)
             }
-            Kind::Peer => return Err(GetError::Unknown),
+            Kind::Peer => {
+                let bridge = self.bridge_to(&origin.address).await;
+                let bridge = bridge.map_err(GetError::Vault)?;
+                let peer = Peer::through(bridge.base_url())?;
+                let provider: Arc<dyn Provider> = Arc::new(peer);
+                (provider, None, Some(Arc::new(bridge)))
+            }
         };
         let stop = known.as_ref().map(|known| known.stop.clone());
         let stop = stop.unwrap_or_default();
@@ -194,8 +216,9 @@ impl Origins {
             id,
             name: origin.name,
             revision: origin.revision,
-            provider: Arc::new(Xtream::new(panel.clone())),
-            panel: Some(panel),
+            provider,
+            panel,
+            bridge,
             slots,
             stop,
         });
@@ -209,6 +232,7 @@ impl Origins {
                 revision: new.revision,
                 provider: new.provider.clone(),
                 panel: new.panel.clone(),
+                bridge: new.bridge.clone(),
                 slots: now.slots.clone(),
                 stop: now.stop.clone(),
             });
@@ -218,6 +242,41 @@ impl Origins {
         let words = panels.flat_map(|panel| panel.login().words());
         log::remember("origins", words.map(|word| word.reveal().to_owned()));
         Ok(now)
+    }
+
+    /// The key that this server calls friends' servers with.
+    pub async fn calling_key(&self) -> anyhow::Result<SecretKey> {
+        let key = self.0.calls.get_or_try_init(async || {
+            let id = sqlx::query_scalar!(
+                "SELECT server_id FROM content_access_server
+                 WHERE singleton = true"
+            );
+            let id = id.fetch_one(self.pool()).await?;
+            let (file, home) = (&self.0.key_file, &self.0.home);
+            let own = direct_identity::load_or_create(file, home, id)?;
+            Ok::<_, anyhow::Error>(direct_identity::calling_key(&own))
+        });
+        Ok(key.await?.clone())
+    }
+
+    async fn bridge_to(&self, address: &str) -> anyhow::Result<Bridge> {
+        let server = ConnectionDescriptor::from_link(address)?;
+        Bridge::start_as(server, self.calling_key().await?).await
+    }
+
+    /// Tells a friend's server that this one no longer uses its share. If it
+    /// does not answer, its owner sees that nothing is watched any more.
+    pub async fn say_goodbye(&self, id: Uuid) {
+        let Ok(connection) = self.get(id).await else {
+            return;
+        };
+        let Some(bridge) = &connection.bridge else {
+            return;
+        };
+        let said = async { Peer::through(bridge.base_url())?.leave().await };
+        if let Err(error) = said.await {
+            tracing::info!(origin = %id, %error, "nobody heard the goodbye");
+        }
     }
 
     /// Forgets the connection to an origin, and ends all that comes over it.
@@ -248,6 +307,7 @@ impl Origins {
                 error @ (SourceError::Unreachable
                 | SourceError::SignIn
                 | SourceError::Ended
+                | SourceError::Waiting
                 | SourceError::Unexpected
                 | SourceError::Forbidden),
             ) => origins::failed(self.pool(), id, error).await,
@@ -279,6 +339,9 @@ pub fn sentence(code: &str) -> &'static str {
             "It does not accept the user name and password. Enter them again."
         }
         "source-ended" => "Access to it has ended.",
+        "source-waiting" => {
+            "Its owner has not agreed yet. Compare the digits with them."
+        }
         "source-busy" => "Every stream that it allows is in use.",
         "source-slow-down" => "It asks for fewer requests. Try again later.",
         "source-gone" => "It no longer has this title.",

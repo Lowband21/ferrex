@@ -14,18 +14,25 @@ pub struct Offer {
     /// The name as the origin writes it. [`crate::name::Name`] reads it.
     pub name: String,
     /// Year of the first release, if the origin says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
     /// First release or broadcast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<NaiveDate>,
     /// Who the origin says it is. Evidence, never proof.
+    #[serde(default)]
     pub claims: Claims,
     /// Sections it is listed under, by [`Section::key`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<String>,
     /// What the origin says about the file.
+    #[serde(default)]
     pub release: Release,
     /// Meant for adults only.
+    #[serde(default)]
     pub adult: bool,
     /// When the origin added or last changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<DateTime<Utc>>,
 }
 
@@ -94,8 +101,10 @@ fn is_codec(word: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claims {
     /// Number at The Movie Database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmdb: Option<u64>,
     /// Identity at IMDb, such as `tt0083658`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imdb: Option<String>,
 }
 
@@ -103,22 +112,31 @@ pub struct Claims {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Release {
     /// Extension of the file: `mkv`, `mp4`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
     /// Running time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     /// Width of the picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     /// Height of the picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
     /// Shows more than standard brightness and colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<bool>,
     /// Codec of the picture, in FFmpeg's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<String>,
     /// Codec of the first soundtrack, in FFmpeg's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
     /// Channels of the first soundtrack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<u16>,
     /// Bits per second of the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bit_rate: Option<u64>,
 }
 
@@ -158,9 +176,12 @@ pub enum SectionOf {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     /// Streams that may run at once. Absent when the origin sets no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streams: Option<u32>,
     /// Streams running now, for anybody who uses the login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_use: Option<u32>,
     /// When the login ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<DateTime<Utc>>,
 }

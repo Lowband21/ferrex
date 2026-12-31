@@ -1,6 +1,10 @@
 //! HTTP ingress over the direct-only Ferrex transport. An optional relay helps
 //! clients find a direct path; ferrex_connect::route keeps every response off it.
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use anyhow::Context as _;
 
@@ -19,6 +23,45 @@ use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
+
+/// Connections at once: of everybody, and of one device or server. A device
+/// that changes its network leaves a few behind for a while.
+const CONNECTIONS: usize = 256;
+const OF_ONE: usize = 16;
+
+/// How many connections each of them has, by its key.
+#[derive(Clone, Default)]
+struct Guests(Arc<Mutex<HashMap<String, usize>>>);
+
+/// The place of one connection.
+struct Guest(Guests, String);
+
+impl Guests {
+    /// `None` if this one has so many already that others would find no place.
+    fn enter(&self, who: String) -> Option<Guest> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = all.entry(who.clone()).or_default();
+        if *count >= OF_ONE {
+            return None;
+        }
+        *count += 1;
+        drop(all);
+        Some(Guest(self.clone(), who))
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let all = &self.0.0;
+        let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = all.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&self.1);
+            }
+        }
+    }
+}
 
 /// Trusted peer context supplied by the encrypted acceptor, never by headers.
 #[derive(Clone, Debug)]
@@ -100,7 +143,8 @@ impl DirectListener {
         let stop = cancel.clone();
         let children = tasks.clone();
         tasks.spawn(async move {
-            let capacity = Arc::new(Semaphore::new(64));
+            let capacity = Arc::new(Semaphore::new(CONNECTIONS));
+            let guests = Guests::default();
             loop {
                 let incoming = tokio::select! { biased; _ = stop.cancelled() => break, incoming = listen.accept() => match incoming {Some(i) => i,None => break} };
                 let Ok(permit) = capacity.clone().try_acquire_owned() else {incoming.refuse(); continue;};
@@ -108,10 +152,12 @@ impl DirectListener {
                 let stop = stop.clone();
                 let streams = children.clone();
                 let accept_config = accept_config.clone();
+                let guests = guests.clone();
                 children.spawn(async move {
                     let _permit = permit;
                     let accepting = async { anyhow::Ok(incoming.accept_with(accept_config)?.await?) };
                     let connection = tokio::select! { biased; _ = stop.cancelled() => return, connection = accepting => match connection {Ok(c) => c,Err(_) => return} };
+                    let Some(_guest) = guests.enter(connection.remote_id().to_string()) else { connection.close(2u32.into(), b"too many connections"); return; };
                     // No stream is accepted, and so no response written, before a direct path exists.
                     let route = tokio::select! { biased; _ = stop.cancelled() => return, route = DirectRoute::establish(connection.clone(), relayed, DIRECT_PATH_WAIT) => match route {
                         Ok(route) => route,

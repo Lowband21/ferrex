@@ -10,7 +10,8 @@ pub const ORIGINS: &str = "/api/v1/admin/origins";
 /// A POST finds out whether a [`WantedOrigin`] works, and saves nothing. The
 /// answer is an [`Account`].
 pub const TRY: &str = "/api/v1/admin/origins/try";
-/// One of them. PUT changes it to a [`WantedOrigin`], DELETE disconnects it.
+/// One of them. PUT changes it to a [`WantedOrigin`], of which only the name
+/// and the streams count for a friend's server. DELETE disconnects it.
 pub const ORIGIN: &str = "/api/v1/admin/origins/{id}";
 /// PUT with a [`Switch`].
 pub const SWITCH: &str = "/api/v1/admin/origins/{id}/enabled";
@@ -59,6 +60,10 @@ pub struct Origin {
     /// The look through its catalogue that goes on or was the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<Refresh>,
+    /// Digits that the owner of a friend's server sees as well, until they
+    /// have agreed. Compare them if somebody could stand in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// What kind of system it is.

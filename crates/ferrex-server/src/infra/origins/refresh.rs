@@ -1,14 +1,14 @@
 //! Looks through the catalogues of origins, once a day and when somebody asks.
 //!
 //! This only changes what administrators see of a catalogue. A look that does
-//! not get to its end withdraws nothing.
+//! not get to its end withdraws nothing, unless a friend has ended the share.
 
 use super::{GetError, Origins, lock, take};
 use crate::infra::app_state::AppState;
 use chrono::{DateTime, TimeDelta, Utc};
 use ferrex_core::{
     database::repositories::origins::{
-        self,
+        self, Kind, Origin,
         offers::{self, Withdrawn},
         refreshes::{self, Counts, Ended},
     },
@@ -36,6 +36,8 @@ const LOOK: Duration = Duration::from_secs(5 * 60);
 const START: Duration = Duration::from_secs(60);
 /// Between two looks through a catalogue.
 const FRESH: TimeDelta = TimeDelta::hours(24);
+/// The same for a friend's server.
+const OFTEN: TimeDelta = TimeDelta::hours(4);
 /// The same after one that failed.
 const AGAIN: TimeDelta = TimeDelta::hours(1);
 /// Longest look. A hundred thousand titles take a few minutes at most.
@@ -43,6 +45,8 @@ const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// More titles of one kind than anybody has put together. An origin that lists
 /// more means harm.
 const MOST: usize = 500_000;
+/// The same while the owner of a friend's server has not agreed yet.
+const SOON: TimeDelta = TimeDelta::minutes(4);
 
 /// A look that goes on.
 #[derive(Debug, Clone)]
@@ -132,12 +136,15 @@ async fn look_through(
             seen.unwrap_or_else(slow).map(|()| true)
         }
     };
-    let counts = running.counts();
     let unknown = SourceError::Unexpected;
     let result = match &seen {
         Ok(to_the_end) => Ok(*to_the_end),
         Err(Failure::Source(error) | Failure::Get(GetError::Source(error))) => {
             origins.note(id, Err(error)).await?;
+            if *error == SourceError::Ended {
+                let gone = say_farewell(pool, id).await?;
+                lock(&running.counts).withdrawn += number(gone);
+            }
             Err(error)
         }
         Err(Failure::Get(GetError::NoLogin)) => {
@@ -149,10 +156,25 @@ async fn look_through(
             Err(&unknown)
         }
     };
+    let counts = running.counts();
     refreshes::end(pool, refresh, result, counts).await?;
     info!(origin = %id, ?counts, complete = matches!(result, Ok(true)),
         "looked through a catalogue");
     Ok(())
+}
+
+/// A friend who ends a share means it, so what came from there leaves the
+/// library. A login that has run out can be paid for again.
+async fn say_farewell(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+) -> Result<usize, MediaError> {
+    let origin = origins::find(pool, id).await?;
+    if origin.is_none_or(|origin| origin.kind != Kind::Peer) {
+        return Ok(0);
+    }
+    let gone = offers::withdraw_all(pool, id).await?;
+    Ok(usize::try_from(gone).unwrap_or(usize::MAX))
 }
 
 async fn look(
@@ -244,7 +266,7 @@ async fn look_after(
         if !origin.enabled {
             continue;
         }
-        if is_due(pool, origin.id).await? {
+        if is_due(pool, &origin).await? {
             origins.refresh(origin.id, stop);
         }
         // A slow origin keeps nobody else waiting.
@@ -259,13 +281,28 @@ async fn look_after(
     Ok(())
 }
 
-async fn is_due(pool: &sqlx::PgPool, id: Uuid) -> Result<bool, MediaError> {
-    let last = refreshes::newest(pool, id, 1).await?.pop();
+async fn is_due(
+    pool: &sqlx::PgPool,
+    origin: &Origin,
+) -> Result<bool, MediaError> {
+    let last = refreshes::newest(pool, origin.id, 1).await?.pop();
     let Some(last) = last else { return Ok(true) };
     let pause = match (last.ended_at, &last.result) {
         // The server stopped in the middle, perhaps because of what it read.
         (None, _) => AGAIN,
+        // Somebody who wanted to watch has heard since that it is over.
+        (Some(at), _)
+            if origin.trouble.as_ref().is_some_and(|(code, since)| {
+                code == SourceError::Ended.code() && *since > at
+            }) =>
+        {
+            return Ok(true);
+        }
+        // An owner who has just agreed should not have to wait for long.
+        (_, Some(Ended::Failed(why))) if why == "source-waiting" => SOON,
         (_, Some(Ended::Failed(_))) => AGAIN,
+        // What friends share changes more often, and costs little to read.
+        _ if origin.kind == Kind::Peer => OFTEN,
         _ => FRESH,
     };
     Ok(last.began_at + pause <= Utc::now())

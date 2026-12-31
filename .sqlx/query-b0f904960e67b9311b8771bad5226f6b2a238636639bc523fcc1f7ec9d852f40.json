@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH titles AS (DELETE FROM ferrex.share_titles WHERE share_id = $1),\n              kept AS (DELETE FROM ferrex.share_collections WHERE share_id = $1)\n         DELETE FROM ferrex.share_libraries WHERE share_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b0f904960e67b9311b8771bad5226f6b2a238636639bc523fcc1f7ec9d852f40"
+}

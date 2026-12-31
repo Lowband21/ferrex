@@ -108,7 +108,7 @@ async fn one_case(
 #[derive(Debug, Deserialize)]
 pub struct Search {
     #[serde(rename = "for")]
-    text: String,
+    pub(super) text: String,
 }
 
 /// Titles that somebody could have in mind for it.

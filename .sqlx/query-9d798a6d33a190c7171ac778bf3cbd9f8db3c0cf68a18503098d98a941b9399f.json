@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT shared.file_id AS \"file!\", file.file_path AS \"path!\",\n               shared.title AS \"title!\", shared.season, shared.episode\n        FROM ferrex.shared_files shared\n        JOIN ferrex.own_files file ON file.id = shared.file_id\n        WHERE shared.share_id = $1 AND shared.key = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "season",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "episode",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "9d798a6d33a190c7171ac778bf3cbd9f8db3c0cf68a18503098d98a941b9399f"
+}

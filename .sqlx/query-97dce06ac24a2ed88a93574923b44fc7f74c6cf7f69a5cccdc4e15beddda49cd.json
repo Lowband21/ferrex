@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT film_id, series_id, shared FROM ferrex.share_titles\n         WHERE share_id = $1 ORDER BY film_id, series_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "film_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "series_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "shared",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "97dce06ac24a2ed88a93574923b44fc7f74c6cf7f69a5cccdc4e15beddda49cd"
+}

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT collection_id FROM ferrex.share_collections\n         WHERE share_id = $1 ORDER BY collection_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "collection_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "896538bf83982d71ed7df2ec05885a412ed0f2e6201ea2fe0ef3153bed4e6b7a"
+}

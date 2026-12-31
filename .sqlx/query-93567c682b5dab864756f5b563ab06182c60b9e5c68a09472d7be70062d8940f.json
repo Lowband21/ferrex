@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.share_libraries (share_id, library_id)\n         SELECT $1, id FROM ferrex.libraries\n         WHERE id = ANY($2) AND private_owner_id IS NULL\n           AND library_type IN ('movies', 'tvshows')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "93567c682b5dab864756f5b563ab06182c60b9e5c68a09472d7be70062d8940f"
+}
