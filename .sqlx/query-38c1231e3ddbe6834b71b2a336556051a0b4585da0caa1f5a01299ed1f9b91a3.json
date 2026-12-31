@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_music_matches AS m\n                (library_id,album_id,generation,album_revision,evidence,comparison,choices,chosen,retry_at,failures)\n                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::integer*interval '1 second',$10)\n                ON CONFLICT(library_id,album_id) DO UPDATE SET\n                    generation=excluded.generation,album_revision=excluded.album_revision,revision=m.revision+1,\n                    evidence=excluded.evidence,comparison=excluded.comparison,choices=excluded.choices,\n                    chosen=excluded.chosen,skipped=false,retry_at=excluded.retry_at,failures=excluded.failures",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Bytea",
+        "Jsonb",
+        "Jsonb",
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38c1231e3ddbe6834b71b2a336556051a0b4585da0caa1f5a01299ed1f9b91a3"
+}

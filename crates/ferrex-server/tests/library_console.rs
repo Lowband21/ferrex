@@ -2567,6 +2567,8 @@ async fn catalog_review_provider_preview_is_scoped_and_publishes_once(
             name: "Screening".into(),
             pending: 3,
             repairs: 0,
+            music: 0,
+            music_decided: 0,
             moves: 0
         }]
     );

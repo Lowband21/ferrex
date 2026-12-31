@@ -22,6 +22,7 @@ mod sequences;
 mod shoko;
 mod tmdb;
 pub(crate) use automatic::anime_directory;
+pub(crate) use musicbrainz::MusicBrainz;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_music_matches SET\n                generation=$3,album_revision=$4,revision=revision+1 WHERE library_id=$1 AND album_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a2ef06b418f04ed3a4baac11a5bf4ed3e93df45d76b5ae1c4b94cddc577febd4"
+}

@@ -1,5 +1,8 @@
-//! One exact release lookup. No audio, collection paths, search strings,
-//! user identities, listening history or artwork are sent.
+//! Manual exact lookups and the scan queue share one process-wide permit.
+mod albums;
+mod compare;
+pub(crate) use albums::MusicBrainz;
+
 use super::*;
 use std::sync::LazyLock;
 use tokio::sync::Mutex;
@@ -43,23 +46,9 @@ impl Profile {
             if cache.len() >= 5 {
                 return None;
             }
-            // At most one request per second for the entire Ferrex process.
-            // Even a cancelled request consumes its interval.
-            let mut next = NEXT.lock().await;
-            tokio::time::sleep_until(*next).await;
-            *next = tokio::time::Instant::now() + Duration::from_millis(1100);
-            let agent = format!(
-                "Ferrex/{} ({})",
-                env!("CARGO_PKG_VERSION"),
-                self.contact
-            );
-            let request=client.get(format!(
-                "https://musicbrainz.org/ws/2/release/{id}?inc=artist-credits+labels+recordings+release-groups&fmt=json"
-            )).header("User-Agent",agent);
-            let answer = json(request, 2 * 1024 * 1024).await;
-            if answer.is_none() {
-                *next = tokio::time::Instant::now() + Duration::from_secs(60);
-            }
+            let url = albums::release_url(id);
+            let answer =
+                albums::fetch(client, &self.contact, url, None).await.ok();
             cache.insert(key.clone(), answer.unwrap_or_default());
         }
         resolve(tags, cache.get(&key)?)

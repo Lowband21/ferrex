@@ -1,0 +1,423 @@
+use super::*;
+use ferrex_core::{
+    database::{
+        repositories::{
+            catalog::{CatalogFeatures, CatalogSource},
+            content_access::PostgresContentAccessRepository,
+            reviews::{Reader, Reviews},
+        },
+        repository_ports::content_access::ContentAccessRepository,
+    },
+    domain::scan::{
+        actors::folder::ScannerFileFilterPolicy, catalog::MediaTools,
+        orchestration::catalog::CatalogScanner,
+    },
+};
+use music_review::{Action, Decision, Request};
+use sqlx::PgPool;
+use std::process::Command;
+
+#[test]
+fn musicbrainz_search_sends_only_two_literal_fields() {
+    let url = search_url("A & B", r#"One" OR "*"#).unwrap();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.host_str(), Some("musicbrainz.org"));
+    assert_eq!(url.path(), "/ws/2/release/");
+    let pairs = url.query_pairs().collect::<HashMap<_, _>>();
+    assert_eq!(pairs.len(), 3);
+    assert_eq!(
+        pairs["query"],
+        r#"artist:"A & B" AND release:"One\" OR \"*""#
+    );
+    for unsafe_text in [
+        "/tmp/artist",
+        r"C:\album",
+        "person@example.test",
+        "https://example.test",
+        "\t",
+        "",
+    ] {
+        assert!(search_url(unsafe_text, "Record").is_none());
+        assert!(search_url("Artist", unsafe_text).is_none());
+    }
+    assert_eq!(retry_after(Some("1")), 60);
+    assert_eq!(retry_after(Some("540")), 540);
+    assert_eq!(retry_after(None), 60);
+}
+
+#[tokio::test]
+async fn musicbrainz_cancellation_consumes_the_request_interval() {
+    drop(permit(None).await.unwrap());
+    let now = Instant::now();
+    drop(permit(None).await.unwrap());
+    assert!(now.elapsed() >= Duration::from_secs(1));
+}
+
+struct Fixture {
+    ids: Vec<Uuid>,
+    calls: Mutex<Vec<Url>>,
+    count: u64,
+    failed: bool,
+}
+
+impl Fixture {
+    fn new(ids: &[Uuid]) -> Self {
+        Self {
+            ids: ids.into(),
+            calls: Mutex::default(),
+            count: ids.len() as u64,
+            failed: false,
+        }
+    }
+}
+
+fn release(id: Uuid) -> Value {
+    let credit = json!([{"name":"Duo","artist":{"id":Uuid::from_u128(3)}}]);
+    let medium = |disc: u16| {
+        json!({"position":disc,"format":"CD","track-count":1,"tracks":[{
+            "position":1,"length":1000,"title":format!("Song {disc}"),"artist-credit":credit,
+            "id":Uuid::from_u128(40+disc as u128),"recording":{"id":Uuid::from_u128(50+disc as u128)}
+        }]})
+    };
+    json!({"id":id,"title":"Pair","artist-credit":credit,"date":"2002-03-12","country":"DE",
+        "release-group":{"id":Uuid::from_u128(11)},"status":"Official",
+        "label-info":[{"label":{"name":"Example"},"catalog-number":"D-23"}],
+        "media":[medium(1),medium(2)]})
+}
+
+#[async_trait::async_trait]
+impl Source for Fixture {
+    async fn get(&self, _: &Work, url: Url) -> Reply<Value> {
+        self.calls.lock().await.push(url.clone());
+        if url.path() == "/ws/2/release/" {
+            let rows = self
+                .ids
+                .iter()
+                .map(|id| json!({"id":id}))
+                .collect::<Vec<_>>();
+            return Ok(json!({"count":self.count,"offset":0,"releases":rows}));
+        }
+        if self.failed {
+            return Err(Failure::Retry(420));
+        }
+        let id = self.ids.iter().find(|id| url == release_url(**id)).unwrap();
+        Ok(release(*id))
+    }
+}
+
+async fn library(
+    pool: &PgPool,
+    root: &std::path::Path,
+    tagged: Option<Uuid>,
+) -> anyhow::Result<(
+    PostgresCatalogRepository,
+    CatalogScanner,
+    CatalogSource,
+    AuthorizedCorpus,
+)> {
+    let directory = root.join("Private");
+    std::fs::create_dir(&directory)?;
+    for disc in [1, 2] {
+        let mut make = Command::new("ffmpeg");
+        make.current_dir(&directory).args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=d=1",
+            "-metadata",
+            "artist=Duo",
+            "-metadata",
+            "album_artist=Duo",
+            "-metadata",
+            "album=Pair",
+            "-metadata",
+            &format!("title=Song {disc}"),
+            "-metadata",
+            &format!("disc={disc}/2"),
+            "-metadata",
+            "track=1/1",
+        ]);
+        if let Some(id) = tagged {
+            make.args(["-metadata", &format!("MUSICBRAINZ_ALBUMID={id}")]);
+        }
+        assert!(
+            make.arg(format!("Never Send {disc}.flac"))
+                .status()?
+                .success()
+        );
+    }
+    let listener = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,'listener','Listener')")
+        .bind(listener).execute(pool).await?;
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let repo = PostgresCatalogRepository::new(pool.clone()).with_features(
+        CatalogFeatures {
+            music: true,
+            ..Default::default()
+        },
+    );
+    let lib = repo
+        .register(
+            &access.resolve_corpus(listener).await?,
+            root,
+            &RegisterLibrary {
+                name: "Fixture".into(),
+                family: LibraryFamily::Music,
+                roots: vec!["Private".into()],
+                watch_for_changes: false,
+            },
+        )
+        .await?
+        .id;
+    let corpus = access.resolve_corpus(listener).await?;
+    let source = repo.scan_source(&corpus, lib).await?;
+    let scanner = CatalogScanner::new(
+        repo.clone(),
+        ScannerFileFilterPolicy::default(),
+        MediaTools::default(),
+        Duration::ZERO,
+    );
+    Ok((repo, scanner, source, corpus))
+}
+
+async fn enable(pool: &PgPool, enabled: bool) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE libraries SET music_lookup=$1 WHERE library_type='music'",
+    )
+    .bind(enabled)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn covers(pool: &PgPool) -> anyhow::Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT release_id FROM catalog_music_cover_candidates",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn musicbrainz_scans_are_local_and_release_choices_are_reversible(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (repo, scanner, source, corpus) =
+        library(&pool, &temp.path().canonicalize()?, None).await?;
+    assert_eq!(scanner.full(&source).await?.published, 2);
+    assert!(repo.next_music_lookup().await?.is_none());
+    enable(&pool, true).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+    scanner.full(&source).await?;
+    let work = repo.next_music_lookup().await?.unwrap();
+    assert!(repo.music_lookup_allowed(&work).await?);
+    assert_eq!(work.members.len(), 2);
+    let id = Uuid::new_v4();
+    let single = Fixture::new(&[id]);
+    let result = lookup(&single, &work).await.unwrap();
+    assert_eq!(result.album.chosen, Some(id), "{:?}", result.album);
+    assert_eq!(
+        single.calls.lock().await.as_slice(),
+        [search_url("Duo", "Pair").unwrap(), release_url(id)]
+    );
+    enable(&pool, false).await?;
+    assert!(!repo.music_lookup_allowed(&work).await?);
+    assert!(matches!(
+        permit(Some((&repo, &work))).await,
+        Err(Failure::Cancelled)
+    ));
+    assert!(repo.save_music_lookup(&work, Some(result)).await.is_err());
+    enable(&pool, true).await?;
+    assert!(!repo.music_lookup_allowed(&work).await?);
+    scanner.full(&source).await?;
+    assert!(!repo.music_lookup_allowed(&work).await?);
+    let work = repo.next_music_lookup().await?.unwrap();
+    let mut other = release(id);
+    other["country"] = json!("GB");
+    other["artist-credit"][0]["name"] = json!("Another Duo");
+    other["media"][0]["tracks"][0]["artist-credit"][0]["name"] = json!("Guest");
+    let (different, _) = compare::candidate(&work, id, &other).unwrap();
+    assert!(
+        different
+            .differences
+            .iter()
+            .any(|v| v.contains("Album credits"))
+    );
+    assert!(
+        different
+            .differences
+            .iter()
+            .any(|v| v.contains("Track 1.1"))
+    );
+    let mut partial = release(id);
+    partial["media"].as_array_mut().unwrap().pop();
+    let (candidate, _) = compare::candidate(&work, id, &partial).unwrap();
+    assert!(!candidate.selectable && !candidate.differences.is_empty());
+    let mut wrong = release(id);
+    wrong["media"][1]["tracks"][0]["length"] = json!(99000);
+    assert!(!compare::candidate(&work, id, &wrong).unwrap().0.selectable);
+    wrong["media"][1]["tracks"][0]["length"] = json!(1000);
+    wrong["media"][1]["tracks"][0]["title"] = json!("Different");
+    assert!(
+        !compare::candidate(&work, id, &wrong)
+            .unwrap()
+            .0
+            .differences
+            .is_empty()
+    );
+    let mut limited = Fixture::new(&[id]);
+    limited.count = 9;
+    assert!(
+        lookup(&limited, &work)
+            .await
+            .unwrap()
+            .album
+            .chosen
+            .is_none()
+    );
+    let two = Fixture::new(&[id, Uuid::new_v4()]);
+    let result = lookup(&two, &work).await.unwrap();
+    assert!(result.album.chosen.is_none());
+    assert!(result.album.candidates[0].edition.contains("D-23"));
+    repo.save_music_lookup(&work, Some(result)).await?;
+    assert!(covers(&pool).await?.is_empty());
+    let counts = Reviews::new(pool.clone())
+        .music_matches(Reader {
+            account: corpus.account_id(),
+            library: Some(source.id.0),
+        })
+        .await?;
+    assert_eq!(counts, [(source.id.0, "Fixture".into(), 1, 0)]);
+    let mut request = Request {
+        library: source.id.0,
+        after: None,
+        decided: false,
+        decision: None,
+    };
+    let pending = repo.review_music(&corpus, &request).await?;
+    assert_eq!(pending.items.len(), 1);
+    assert_eq!(pending.items[0].tracks.len(), 2);
+    let decide = |revision, action| {
+        Some(Decision {
+            album: work.album,
+            revision,
+            action,
+        })
+    };
+    let revision = pending.items[0].revision;
+    request.decision = decide(revision, Action::Choose(Uuid::new_v4()));
+    assert!(repo.review_music(&corpus, &request).await.is_err());
+    request.decision = decide(revision, Action::Choose(id));
+    request.decided = true;
+    let chosen = repo.review_music(&corpus, &request).await?;
+    assert_eq!(chosen.items[0].chosen, Some(id));
+    assert!(repo.review_music(&corpus, &request).await.is_err());
+    assert_eq!(covers(&pool).await?, [id]);
+    let notes = sqlx::query_scalar::<_, String>(
+        "SELECT notes#>>'{music,release_id}' FROM catalog_display_notes
+        WHERE item_id=ANY($1) ORDER BY item_id",
+    )
+    .bind(vec![work.album, work.members[0].item, work.members[1].item])
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(notes, vec![id.to_string(); 3]);
+    let originals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM catalog_media_notes
+        WHERE notes#>>'{music,release_id}' IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(originals, 0);
+    // A cover publication advances the album independently of the match.
+    sqlx::query("UPDATE catalog_items SET title=title WHERE id=$1")
+        .bind(work.album)
+        .execute(&pool)
+        .await?;
+    request.decision = decide(chosen.items[0].revision, Action::Undo);
+    assert!(repo.review_music(&corpus, &request).await.is_err());
+    request.decision = None;
+    let refreshed = repo.review_music(&corpus, &request).await?;
+    request.decision = decide(refreshed.items[0].revision, Action::Undo);
+    request.decided = false;
+    let undone = repo.review_music(&corpus, &request).await?;
+    assert_eq!(undone.items[0].chosen, None);
+    assert!(covers(&pool).await?.is_empty());
+    scanner.full(&source).await?;
+    let cached = repo.next_music_lookup().await?.unwrap();
+    assert!(cached.cached);
+    repo.save_music_lookup(&cached, None).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+    request.decision = decide(undone.items[0].revision, Action::Skip);
+    assert!(repo.review_music(&corpus, &request).await.is_err());
+    request.decision = None;
+    let page = repo.review_music(&corpus, &request).await?;
+    request.decision = decide(page.items[0].revision, Action::Skip);
+    request.decided = true;
+    let skipped = repo.review_music(&corpus, &request).await?;
+    assert!(skipped.items[0].skipped);
+    request.decision = decide(skipped.items[0].revision, Action::Undo);
+    request.decided = false;
+    assert_eq!(repo.review_music(&corpus, &request).await?.items.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn musicbrainz_exact_release_backoff_and_revision_fence(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let id = Uuid::new_v4();
+    let (repo, scanner, source, _) =
+        library(&pool, &temp.path().canonicalize()?, Some(id)).await?;
+    scanner.full(&source).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+    assert_eq!(covers(&pool).await?, [id]);
+    enable(&pool, true).await?;
+    scanner.full(&source).await?;
+    let work = repo.next_music_lookup().await?.unwrap();
+    let mut fixture = Fixture::new(&[id]);
+    fixture.failed = true;
+    let failure = lookup(&fixture, &work).await.unwrap();
+    assert_eq!(fixture.calls.lock().await.as_slice(), [release_url(id)]);
+    assert_eq!(failure.retry_seconds, Some(420));
+    assert!(failure.album.chosen.is_none());
+    repo.save_music_lookup(&work, Some(failure)).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+    sqlx::query("UPDATE catalog_music_matches SET retry_at=now()")
+        .execute(&pool)
+        .await?;
+    let retry = repo.next_music_lookup().await?.unwrap();
+    assert_eq!(retry.failures, 1);
+    fixture.failed = false;
+    let result = lookup(&fixture, &retry).await.unwrap();
+    assert_eq!(result.album.chosen, Some(id));
+    sqlx::query("UPDATE catalog_items SET title_pinned=true WHERE id=$1")
+        .bind(retry.members[0].item)
+        .execute(&pool)
+        .await?;
+    assert!(!repo.music_lookup_allowed(&retry).await?);
+    assert!(repo.save_music_lookup(&retry, Some(result)).await.is_err());
+    sqlx::query("UPDATE catalog_items SET title_pinned=false WHERE id=$1")
+        .bind(retry.members[0].item)
+        .execute(&pool)
+        .await?;
+    let fresh = repo.next_music_lookup().await?.unwrap();
+    let verified = lookup(&fixture, &fresh).await.unwrap();
+    repo.save_music_lookup(&fresh, Some(verified)).await?;
+    let matched: Uuid =
+        sqlx::query_scalar("SELECT chosen FROM catalog_music_matches")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(matched, id);
+    sqlx::query(
+        "UPDATE catalog_assets SET probe_notes=probe_notes-'exact_release'",
+    )
+    .execute(&pool)
+    .await?;
+    assert!(covers(&pool).await?.is_empty());
+    Ok(())
+}

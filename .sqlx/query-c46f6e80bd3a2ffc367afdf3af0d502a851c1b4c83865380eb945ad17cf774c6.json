@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_scans s SET music_generation=$2,music_after=NULL\n            FROM ferrex.libraries l WHERE l.id=$1 AND l.enabled AND l.music_lookup\n             AND l.library_type='music' AND l.private_owner_id IS NULL\n             AND s.library_id=l.id AND s.generation=$2 AND s.completed_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c46f6e80bd3a2ffc367afdf3af0d502a851c1b4c83865380eb945ad17cf774c6"
+}

@@ -155,6 +155,8 @@ pub async fn read(
                     pending: r.pending,
                     repairs: r.repairs,
                     moves: 0,
+                    music: 0,
+                    music_decided: 0,
                 })
                 .collect()
         } else {
@@ -170,9 +172,31 @@ pub async fn read(
                 library,
                 name,
                 moves,
+                music: 0,
+                music_decided: 0,
                 pending: 0,
                 repairs: 0,
             });
+        }
+        for (library, name, music, music_decided) in
+            desk.reviews.music_matches(reader).await?
+        {
+            if let Some(count) =
+                releases.iter_mut().find(|r| r.library == library)
+            {
+                count.music = music;
+                count.music_decided = music_decided;
+            } else {
+                releases.push(wire::ReleaseCount {
+                    library,
+                    name,
+                    music,
+                    music_decided,
+                    moves: 0,
+                    pending: 0,
+                    repairs: 0,
+                });
+            }
         }
     }
     Ok(Review {

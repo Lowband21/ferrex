@@ -32,7 +32,7 @@ impl PostgresCatalogRepository {
                       n.notes#>>'{music,video}' AS "video?",
                       n.notes#>>'{music,duration_ms}' AS "duration?"
                  FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY p(lib,item,ord)
-                 JOIN ferrex.catalog_media_notes n ON n.library_id=p.lib AND n.item_id=p.item"#,
+                 JOIN ferrex.catalog_display_notes n ON n.library_id=p.lib AND n.item_id=p.item"#,
             &libraries,&items
         ).fetch_all(tx).await? {
             let entry=music.get_mut(row.offset as usize - 1).ok_or_else(invalid)?;

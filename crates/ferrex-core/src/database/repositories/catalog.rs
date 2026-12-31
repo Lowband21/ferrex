@@ -36,6 +36,8 @@ mod exchange;
 mod labels;
 pub mod listens;
 mod music_index;
+#[cfg(feature = "scan-runtime")]
+pub mod music_lookup;
 mod offline;
 mod positions;
 mod profile_downloads;

@@ -299,7 +299,10 @@ fn parse(
     let notes = ProbeNotes {
         audio_digest: None,
         embedded_cover: None,
-        exact_release: music.release_id.map(|id| evidence.confirms(id)),
+        exact_release: music
+            .release_id
+            .map(|id| evidence.confirms(id))
+            .or_else(|| evidence.observed().then_some(false)),
         aac_checked,
         music,
         lyrics,

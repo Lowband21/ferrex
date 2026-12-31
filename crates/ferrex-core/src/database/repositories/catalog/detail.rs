@@ -104,7 +104,7 @@ impl PostgresCatalogRepository {
         ).fetch_optional(&mut *tx).await?.map(|r|UploadInfo {site:r.site,external_id:r.external_id,channel_id:r.channel_id,
             playlist_id:r.playlist_id,playlist_position:r.playlist_position});
         let mut media: Option<MediaNotes> = sqlx::query_scalar!(
-            "SELECT notes FROM ferrex.catalog_media_notes WHERE library_id=$1 AND item_id=$2",
+            r#"SELECT notes AS "notes!" FROM ferrex.catalog_display_notes WHERE library_id=$1 AND item_id=$2"#,
             library,id
         ).fetch_optional(&mut *tx).await?
          .map(serde_json::from_value).transpose()?;

@@ -330,6 +330,33 @@ impl ScanOrchestrator {
         features: CatalogFeatures,
         tools: MediaTools,
     ) {
+        if features.music {
+            // A single consumer resumes completed walks on startup. The
+            // scanner, watcher and local playback never wait for a permit.
+            let weak = Arc::downgrade(self);
+            let repo = self.catalog.repository.clone().with_features(features);
+            tokio::spawn(async move {
+                let Some(service) =
+                    crate::handlers::admin::review::MusicBrainz::new(repo)
+                else {
+                    tracing::warn!("Music metadata client unavailable");
+                    return;
+                };
+                while weak.strong_count() != 0 {
+                    let delay = match service.step().await {
+                        Ok(true) => Duration::from_millis(25),
+                        Ok(false) => Duration::from_secs(10),
+                        Err(_) => {
+                            tracing::warn!(
+                                "Could not process a Music comparison"
+                            );
+                            Duration::from_secs(30)
+                        }
+                    };
+                    tokio::time::sleep(delay).await;
+                }
+            });
+        }
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(60));

@@ -443,6 +443,7 @@ async fn catalog_upgrade_keeps_ownership_offline_membership_and_resume() {
     for row in expected["libraries"].as_array_mut().unwrap() {
         row["private_owner_id"] = serde_json::Value::Null;
         row["anime_profile"] = false.into();
+        row["music_lookup"] = false.into();
         row["anime_lookup"] = serde_json::Value::Null;
     }
     for row in expected["movies"].as_array_mut().unwrap() {

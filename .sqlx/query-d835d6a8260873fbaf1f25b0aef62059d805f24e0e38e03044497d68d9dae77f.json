@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH job AS MATERIALIZED (\n            SELECT * FROM ferrex.catalog_music_work\n            ORDER BY library_id,album_id LIMIT 1\n        )\n        SELECT w.library_id AS \"library!\",w.album_id AS \"album!\",w.generation AS \"generation!\",\n               w.album_revision AS \"album_revision!\", w.revision AS \"revision!\",\n               ferrex.catalog_music_evidence(w.library_id,w.album_id,false) AS \"evidence!\",\n               ferrex.catalog_music_evidence(w.library_id,w.album_id,true) AS \"fence!\",\n               m.evidence AS \"previous?\",m.chosen AS \"chosen?\",m.failures AS \"failures?\",m.reviewed AS \"reviewed?\",\n               (w.retry_at IS NULL OR w.retry_at>now()) AS \"reusable!\"\n          FROM job w LEFT JOIN ferrex.catalog_music_matches m\n            ON m.library_id=w.library_id AND m.album_id=w.album_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "album!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "generation!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "album_revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "evidence!",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 6,
+        "name": "fence!",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 7,
+        "name": "previous?",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 8,
+        "name": "chosen?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "failures?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "reviewed?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "reusable!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "d835d6a8260873fbaf1f25b0aef62059d805f24e0e38e03044497d68d9dae77f"
+}

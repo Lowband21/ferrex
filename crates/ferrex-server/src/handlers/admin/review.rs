@@ -2,7 +2,7 @@
 //! about them.
 
 mod metadata;
-pub(crate) use metadata::{anime_directory, lookup_choice};
+pub(crate) use metadata::{MusicBrainz, anime_directory, lookup_choice};
 pub mod progress;
 
 use crate::infra::{
@@ -204,4 +204,32 @@ pub async fn local(
             _ => unrecorded(e),
         })?;
     Ok(Json(ApiResponse::success(result)))
+}
+
+/// List and decide cached comparisons. Review never contacts MusicBrainz.
+pub async fn music(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Extension(author): Extension<Author>,
+    Json(request): Json<ferrex_console::review::music::Request>,
+) -> Answer<ferrex_console::review::music::Page> {
+    use ferrex_core::error::MediaError;
+    if crate::infra::demo_mode::is_demo_mode(&state) {
+        return Err(AppError::conflict(
+            "Music Review is unavailable on the demo server.",
+        ));
+    }
+    let repo = crate::handlers::catalog::repository(&state).by(author);
+    let page=repo.review_music(&corpus,&request).await.map_err(|e|match e {
+        MediaError::NotFound(_)=>gone(),
+        MediaError::Conflict(_) | MediaError::RetryableTransaction(_) =>
+            AppError::conflict("The album changed. Reload Music Review before choosing a release."),
+        MediaError::Database(sqlx::Error::Database(db))
+            if matches!(db.code().as_deref(), Some("40001" | "40P01")) =>
+            AppError::conflict("The album changed. Reload Music Review before choosing a release."),
+        _=>unrecorded(e)
+    })?;
+    Ok(Json(ApiResponse::success(page)))
 }

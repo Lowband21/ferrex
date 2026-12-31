@@ -123,6 +123,30 @@ impl Reviews {
 
     /// Only count published-library inputs currently visible in Review.
     /// Never expose release names or unavailable private libraries here.
+    pub async fn music_matches(
+        &self,
+        reader: Reader,
+    ) -> Result<Vec<(Uuid, String, u64, u64)>> {
+        let rows=sqlx::query!(r#"SELECT l.id,l.name,
+                 count(*) FILTER (WHERE m.chosen IS NULL AND NOT m.skipped) AS "waiting!",
+                 count(*) FILTER (WHERE m.chosen IS NOT NULL OR m.skipped) AS "decided!"
+             FROM ferrex.catalog_music_review m JOIN ferrex.libraries l ON l.id=m.library_id
+             WHERE ($2::uuid IS NULL OR l.id=$2) AND ferrex.content_account_can_read_library($1,l.id)
+             GROUP BY l.id,l.name ORDER BY lower(l.name),l.id"#,reader.account,reader.library
+        ).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.id,
+                    r.name,
+                    r.waiting.unsigned_abs(),
+                    r.decided.unsigned_abs(),
+                )
+            })
+            .collect())
+    }
+
     pub async fn recording_moves(
         &self,
         reader: Reader,

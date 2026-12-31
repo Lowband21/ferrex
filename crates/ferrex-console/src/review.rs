@@ -2,6 +2,7 @@
 
 pub mod local;
 pub mod markers;
+pub mod music;
 /// Preview, confirm and undo shared watch status.
 pub mod progress;
 
@@ -64,6 +65,12 @@ pub struct ReleaseCount {
     /// waiting for verification on the next scan.
     #[serde(default)]
     pub moves: u64,
+    /// Albums awaiting a release choice.
+    #[serde(default)]
+    pub music: u64,
+    /// Chosen and skipped albums available for undo.
+    #[serde(default)]
+    pub music_decided: u64,
 }
 
 impl ReleaseCount {
@@ -2128,6 +2135,8 @@ mod tests {
             name: "Records".into(),
             pending: 0,
             repairs: 0,
+            music: 0,
+            music_decided: 0,
             moves: 2,
         };
         assert!(release.label().contains("2 possible recording moves"));
@@ -2161,6 +2170,8 @@ mod tests {
                 name: "Screening".into(),
                 pending,
                 repairs: 1,
+                music: 0,
+                music_decided: 0,
                 moves: 0,
             };
             assert!(release.label().contains("1 for repair"));

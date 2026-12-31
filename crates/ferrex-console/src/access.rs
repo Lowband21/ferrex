@@ -205,6 +205,7 @@ const TABLE: &[Row] = &[
         &[
             review::DECIDE,
             review::local::PATH,
+            review::music::PATH,
             review::SHOKO,
             review::progress::PATH,
         ],
@@ -713,6 +714,13 @@ mod tests {
                 assert!(rights::title(right).is_some(), "{right}");
             }
         }
+    }
+
+    #[test]
+    fn musicbrainz_comparisons_require_library_update() {
+        let path = review::music::PATH;
+        assert!(!somebody(&["libraries:scan"]).allows(Post, path));
+        assert!(somebody(&["libraries:update"]).allows(Post, path));
     }
 
     #[test]

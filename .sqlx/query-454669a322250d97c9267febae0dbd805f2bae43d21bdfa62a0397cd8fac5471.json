@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n            SELECT FROM ferrex.catalog_music_work w\n             WHERE library_id=$1 AND album_id=$2 AND generation=$3 AND album_revision=$4\n               AND revision=$5 AND ferrex.catalog_music_evidence($1,$2,true)=$6\n        ) AS \"current!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "current!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "454669a322250d97c9267febae0dbd805f2bae43d21bdfa62a0397cd8fac5471"
+}

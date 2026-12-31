@@ -42,6 +42,7 @@ pub(crate) struct Inventory {
     pub library: LibraryId,
     pub generation: i64,
     pub anime_lookup: AnimeLookup,
+    pub music_lookup: bool,
     had_audio: bool,
     roots: Vec<String>,
 }
@@ -206,6 +207,7 @@ impl PostgresCatalogRepository {
                ON CONFLICT(library_id) DO UPDATE SET generation=s.generation+1,
                    started_at=clock_timestamp(),completed_at=NULL
                RETURNING generation AS "generation!",
+                   (SELECT l.music_lookup FROM ferrex.libraries l WHERE l.id=$1) AS "music_lookup!",
                    (SELECT l.anime_lookup FROM ferrex.libraries l WHERE l.id=$1) AS "choice?",
                   EXISTS(SELECT FROM ferrex.catalog_assets a WHERE a.library_id=$1 AND a.content='audio'
                     AND a.probe_version=2 AND a.probe_notes ? 'audio_digest') AS "had_audio!""#,
@@ -214,6 +216,7 @@ impl PostgresCatalogRepository {
         Ok(Inventory {
             library: source.id,
             generation: run.generation,
+            music_lookup: run.music_lookup,
             had_audio: run.had_audio,
             roots: paths,
             anime_lookup: run

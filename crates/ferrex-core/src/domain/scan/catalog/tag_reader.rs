@@ -67,6 +67,10 @@ impl ReleaseEvidence {
         self.id = Some(id);
     }
 
+    pub fn observed(&self) -> bool {
+        self.id.is_some() || self.invalid
+    }
+
     pub fn confirms(&self, id: uuid::Uuid) -> bool {
         !self.invalid && self.id == Some(id)
     }

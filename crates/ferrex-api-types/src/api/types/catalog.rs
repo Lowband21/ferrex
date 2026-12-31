@@ -32,6 +32,7 @@ pub fn collection_video_id(kind: &str, id: Uuid) -> Option<CollectionVideoId> {
         _ => return None,
     })
 }
+pub mod music_review;
 mod corrections;
 pub use corrections::*;
 mod progress_links;

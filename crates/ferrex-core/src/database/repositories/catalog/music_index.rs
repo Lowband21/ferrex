@@ -124,7 +124,7 @@ impl PostgresCatalogRepository {
                    art.revision AS "cover?", album.parent_id AS "album?", performer.people AS "people?",
                    coalesce(children.total,0) AS "total!"
               FROM wanted w
-              LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=w.library_id AND n.item_id=w.id
+              LEFT JOIN ferrex.catalog_display_notes n ON n.library_id=w.library_id AND n.item_id=w.id
               LEFT JOIN ferrex.catalog_music_audio r ON r.library_id=w.library_id AND r.id=w.id
               LEFT JOIN ferrex.catalog_artwork art ON art.library_id=w.library_id AND art.item_id=w.id AND art.slot='cover'
               LEFT JOIN LATERAL (

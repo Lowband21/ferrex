@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_scans SET music_after=greatest(music_after,$2)\n            WHERE library_id=$1 AND generation=$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9b8f2b623b71c04e230eaec6ea337ad33c37d7c27998fa53dd75b19cfb306d6a"
+}

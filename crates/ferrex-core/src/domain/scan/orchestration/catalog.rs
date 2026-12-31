@@ -288,7 +288,7 @@ impl CatalogScanner {
                             candidate,
                             &self.tools,
                             notified,
-                            self.archive.is_some()
+                            (self.archive.is_some() || inventory.music_lookup)
                                 && source.family == LibraryFamily::Music,
                         )
                         .await
@@ -423,6 +423,17 @@ impl CatalogScanner {
                     control,
                 ))
                 .await?;
+        }
+        if source.family == LibraryFamily::Music && run.music_lookup {
+            control.checkpoint().await?;
+            if self
+                .repository
+                .queue_music(source.id, run.generation)
+                .await
+                .is_err()
+            {
+                tracing::warn!("Could not queue Music metadata");
+            }
         }
         Ok(report)
     }

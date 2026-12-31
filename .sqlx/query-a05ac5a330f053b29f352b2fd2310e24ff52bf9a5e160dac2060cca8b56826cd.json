@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.ord AS \"offset!\",\n                      n.notes#>>'{music,artists,0}' AS \"artist?\",\n                      n.notes#>>'{music,artists,1}' AS \"second?\",\n                      n.notes#>>'{music,album_artists,0}' AS \"lead?\",\n                      n.notes#>>'{music,album}' AS \"album?\",\n                      n.notes#>>'{music,edition}' AS \"edition?\",\n                      n.notes#>>'{music,year}' AS \"year?\",\n                      n.notes#>>'{music,track}' AS \"track?\",\n                      n.notes#>>'{music,disc}' AS \"disc?\",\n                      n.notes#>>'{music,video}' AS \"video?\",\n                      n.notes#>>'{music,duration_ms}' AS \"duration?\"\n                 FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY p(lib,item,ord)\n                 JOIN ferrex.catalog_media_notes n ON n.library_id=p.lib AND n.item_id=p.item",
+  "query": "SELECT p.ord AS \"offset!\",\n                      n.notes#>>'{music,artists,0}' AS \"artist?\",\n                      n.notes#>>'{music,artists,1}' AS \"second?\",\n                      n.notes#>>'{music,album_artists,0}' AS \"lead?\",\n                      n.notes#>>'{music,album}' AS \"album?\",\n                      n.notes#>>'{music,edition}' AS \"edition?\",\n                      n.notes#>>'{music,year}' AS \"year?\",\n                      n.notes#>>'{music,track}' AS \"track?\",\n                      n.notes#>>'{music,disc}' AS \"disc?\",\n                      n.notes#>>'{music,video}' AS \"video?\",\n                      n.notes#>>'{music,duration_ms}' AS \"duration?\"\n                 FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY p(lib,item,ord)\n                 JOIN ferrex.catalog_display_notes n ON n.library_id=p.lib AND n.item_id=p.item",
   "describe": {
     "columns": [
       {
@@ -79,5 +79,5 @@
       null
     ]
   },
-  "hash": "75a0093a9c55c4a7155e4e8f9889eaff6beec273cb64574898248c35d7fa28c1"
+  "hash": "a05ac5a330f053b29f352b2fd2310e24ff52bf9a5e160dac2060cca8b56826cd"
 }
