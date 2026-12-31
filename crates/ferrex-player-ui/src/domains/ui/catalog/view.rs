@@ -1072,7 +1072,10 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
     }
     if s.transfer.visible {
         let kit = state.domains.ui.state.size_provider.kit();
-        return body.push(exchange::view(&kit, s)).height(Length::Fill).into();
+        return body
+            .push(exchange::view(&kit, s))
+            .height(Length::Fill)
+            .into();
     }
     if s.lists.visible {
         return body

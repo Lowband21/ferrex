@@ -1469,9 +1469,9 @@ pub(crate) fn whole_page(state: &State) -> bool {
     if matches!(state.domains.ui.state.view, ViewState::Player) {
         return plays(state)
             && state.catalog.output().is_some_and(|s| {
-                s.detail.as_ref().is_some_and(|d| {
-                    d.summary.kind == "music.recording"
-                })
+                s.detail
+                    .as_ref()
+                    .is_some_and(|d| d.summary.kind == "music.recording")
             });
     }
     visible(state)
