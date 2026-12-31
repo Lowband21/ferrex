@@ -92,9 +92,17 @@ Ferrex skips recognized commentary and audio descriptions when regular dialogue 
 
 Bring up the playback controls and open the audio or subtitle menu. Choose an available track or turn subtitles off. During a [watch party](/start/watch-parties/), your language, subtitles and volume apply to your screen.
 
+## Titles from elsewhere
+
+Whoever looks after your server can add titles [from a provider or a friend's server](/operator/sources/). They play like all others, and your place in them stays with your account. The information panel names the source.
+
+If a title has several sources, the gauge in the player opens a list of them. Look for the picture quality and the length: a longer or shorter film is another cut, and each cut remembers your place on its own. In a [watch party](/start/watch-parties/) or a channel everybody sees the same cut, so there is nothing to choose.
+
+If a source is away, the player says so. It switches to another source by itself only if that has the same cut in at least the same quality. Otherwise it asks you first.
+
 ## Picture quality
 
-Open the information panel to see what the server is sending and why. The gauge opens **Quality** where available.
+Open the information panel to see what the server is sending and why. The gauge opens **Quality** where available, or **Quality and source** if a title has several sources.
 
 - Leave quality on **Automatic** to adapt to your connection.
 - If playback keeps stopping, try a lower quality. A smaller picture takes less bandwidth.

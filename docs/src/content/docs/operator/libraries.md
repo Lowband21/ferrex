@@ -75,7 +75,7 @@ The two moves below describe provider-matched Films and Series. For **local** an
 - **To another disk:** Mount it and copy the files first. Leave the old folder out and add the new one before choosing **Save**. Titles remain available and keep their history and matches.
 - **To another library of the same type:** Leave the folder out and save. Then add it to the other library. Its titles bring along their watch history, places in collections and your decisions.
 
-A library needs at least one folder. To join two libraries with one folder each, start with the one you no longer need and replace its folder with any other that contains a file. Add the original folder to the library you keep. Delete the other library when that scan has finished. Deleting it earlier loses your decisions about its titles and their places in collections.
+A library needs at least one folder, unless [a source is connected](/operator/sources/#keep-them-apart-from-your-own). To join two libraries with one folder each, start with the one you no longer need and replace its folder with any other that contains a file. Add the original folder to the library you keep. Delete the other library when that scan has finished. Deleting it earlier loses your decisions about its titles and their places in collections.
 
 ## Correct an opening or the end of a film
 

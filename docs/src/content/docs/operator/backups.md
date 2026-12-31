@@ -29,7 +29,7 @@ Check the latest archive before updating. A migration can proceed even if the pr
 
 ## Restore
 
-A restore replaces the current database, accounts and settings. **Deleted accounts, previous passwords, old authenticators, unused recovery codes, provider links and revoked [API keys](/operator/connections/#keys) can work again.** A recovery code used after the backup may be usable again. Review links and replace recovery codes after a restore. Allow space for two copies of the database. If the archive comes from a newer server, update Ferrex first. Check the [password key](#use-the-same-password-key) before moving a backup between servers.
+A restore replaces the current database, accounts and settings. **Deleted accounts, previous passwords, old authenticators, unused recovery codes, provider links, revoked [API keys](/operator/connections/#keys) and [shares](/operator/sources/#share-with-a-friends-server) that have ended can work again.** Whoever holds a backup can also reach the servers that your friends share with you. A recovery code used after the backup may be usable again. Review links and replace recovery codes after a restore. Allow space for two copies of the database. If the archive comes from a newer server, update Ferrex first. Check the [password key](#use-the-same-password-key) before moving a backup between servers.
 
 1. Select the archive in **Backups**. For a downloaded archive, use **Bring one in** first.
 2. Choose **Restore** and confirm. Ferrex restarts and performs the restore before serving requests.
@@ -83,4 +83,5 @@ Restrict access to backups. Each `tar` archive contains `about.json`, compressed
 
 - Save any external `AUTH_PASSWORD_PEPPER`, `AUTH_TOKEN_KEY` and other deployment secrets. On NixOS keep `/var/lib/ferrex/secrets.env` or your configured `secretsFile`.
 - Check for `home/remote.json` in the archive before moving a server that uses direct access. Older archives and backups made when the key was unreadable can lack it. In that case, keep a separate private copy of the original key.
+- Logins of [sources](/operator/sources/) are sealed in the database, and the key `origins.key` is never part of an archive. After a restore on another machine, copy that file from the old server folder or enter the logins again.
 - If you change the backup folder, include that location in your off-machine copies.

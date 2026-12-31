@@ -27,6 +27,7 @@ If the database is missing, Ferrex first tries to [restore a backup](/operator/b
 | `ferrex.toml` and `secrets.toml` | Settings and secret values saved in the console |
 | `connections.toml` | [API key hashes, notification credentials and connected programs](/operator/connections/) |
 | `keys.toml` | Generated authentication secrets. Keep these with your accounts |
+| `origins.key` | Opens the logins of [sources](/operator/sources/), which lie sealed in the database. No backup has it |
 | `remote.json` | The key for [direct remote access](/operator/direct-remote-access/), once enabled. A restore puts it here even for a custom key path |
 
 Keep the folder private. Ferrex rewrites `server.json`, `libraries.json`, `people.json` and `matches.json` from the database. Use the console to change them. You can edit `ferrex.toml`, `secrets.toml` and [`connections.toml`](/reference/connections/#edit-the-file) directly. Leave hidden files to the server.

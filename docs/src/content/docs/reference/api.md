@@ -59,6 +59,7 @@ For external programs and webhooks, see [administrative connections](/reference/
 ## Play and control
 
 - `POST /stream/{id}/playback` requests a playback plan for a file and device. Use the returned plan and the [client contract](https://github.com/Lowband21/ferrex/blob/main/docs/client-contracts.md) for stream credentials, renewal and access checks.
+- If a title has several [sources](/developer/sources/), the plan lists them in `sources`. Send `pick` with the file that the viewer chooses. Send `together: true` where others watch along or a channel sets the time, so that everybody gets the same cut. If the plan has `starts_at`, begin there, because the file is another cut than before.
 - `POST /watch/viewings` starts a viewing. See [watch routes](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-api-types/src/api/routes.rs) for observations and progress.
 - `POST /story/preview` requests a replay from the parts a viewer has played since opting in. See the [Story protocol](/developer/story/) for interval reporting, authenticated range reads and portable edits.
 - `DELETE /stream/{id}/playback/{playback}` releases the playback session.
@@ -74,6 +75,8 @@ Use a full session with the required permissions. The [console](/operator/consol
 | `GET /admin/people` | Accounts and devices |
 | `GET /admin/users/{id}/content-access` | An account's library access |
 | `GET /admin/libraries` | Library configuration |
+| `GET /admin/origins` | Providers and friends' servers that [titles come from](/operator/sources/) |
+| `GET /admin/shares` | What friends' servers may use |
 | `GET /admin/playback` | Playback activity |
 | `GET /admin/settings` | [Settings](/operator/settings/) and their sources |
 | `POST /admin/settings/check` | Check proposed changes |

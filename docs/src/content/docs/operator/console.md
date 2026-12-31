@@ -23,6 +23,7 @@ Drag the divider between panes to resize them. Double-click to reset it. Each de
 | **Jobs** | Check background work, failures and scheduled tasks. |
 | **Log** | Follow messages or save a **Report**. Check for private paths and account details before sharing. |
 | [Libraries and Review](/operator/libraries/) | Choose folders, follow scans and correct matches. |
+| [Sources](/operator/sources/) | Add titles from a provider or a friend's server, and share your own. |
 | [People](/operator/auth-security/) | Manage accounts, devices, browser sessions, permissions and sign-in rules. See who changed what under **Changes**. |
 | [Playback](/operator/conversion/) | Test conversion hardware and set limits. |
 | **Metadata** | Configure title and artwork providers, subtitle indexing and discovery. |

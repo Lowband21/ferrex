@@ -22,6 +22,8 @@ The [desktop player](/developer/player-dependency-boundaries/) uses Iced and an 
 - `ferrex-presentation` handles decisions such as what to play next. It takes explicit inputs and performs no I/O.
 - `ferrex-connect` handles [direct connections](/reference/direct-access/). This transport is separate from the remote protocol that lets one screen control another.
 
+Films can also play from a provider or another Ferrex server. [Titles from other systems](/developer/sources/) follows one from there to the screen.
+
 See the [workspace map](/reference/rust-api/) for specific crates and [settings reference](/operator/settings/) for the server's runtime controls.
 
 ## Experimental catalog
