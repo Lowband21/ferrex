@@ -28,6 +28,9 @@ pub const COMPARE: &str = "Compare these digits";
 pub const SAME: &str = "The other owner sees the same ones. Ask them on the \
                         phone, for example. If theirs are others, somebody \
                         stands between you, and you should disconnect it.";
+/// What happens once the other owner has agreed.
+pub const AGREES: &str = "Once they have agreed, its titles come within a few \
+                          minutes.";
 /// What the rules of a source are for.
 pub const RULES: &str = "Rules take titles in by themselves, now and later. \
                          Without one, nothing is taken.";
@@ -85,9 +88,24 @@ impl Titles {
 }
 
 impl Origin {
-    /// `Provider with 12,340 films and 1,120 series`.
+    /// `Provider with 12,340 films and 1,120 series`. Nobody knows that of a
+    /// friend who has not agreed yet.
     pub fn holds(&self) -> String {
-        format!("{} with {}", self.kind.title(), self.titles.offered())
+        let kind = self.kind.title();
+        match self.waits() {
+            true => kind.to_owned(),
+            false => format!("{kind} with {}", self.titles.offered()),
+        }
+    }
+
+    /// Whether the owner of a friend's server still has to agree. Until then
+    /// there is nothing in it to choose from, and nothing to switch off.
+    pub fn waits(&self) -> bool {
+        self.enabled && self.is_asked()
+    }
+
+    pub(super) fn is_asked(&self) -> bool {
+        self.trouble.as_ref().is_some_and(|one| one.code == WAITS)
     }
 
     /// Whether somebody goes through its catalogue at the moment.
@@ -100,6 +118,7 @@ impl Origin {
     pub fn looks(&self) -> Option<(&'static str, bool)> {
         match self.is_looked_through() {
             true => Some(("Stop", false)),
+            false if self.waits() => Some(("Ask again now", true)),
             false => self.enabled.then_some(("Look again now", true)),
         }
     }
@@ -107,7 +126,7 @@ impl Origin {
     /// Whether something is wrong with it. It is not while the owner of a
     /// friend's server has not agreed yet.
     pub fn is_in_trouble(&self) -> bool {
-        self.trouble.as_ref().is_some_and(|one| one.code != WAITS)
+        self.trouble.is_some() && !self.is_asked()
     }
 
     /// Whether this console knows what can be changed about it.
@@ -172,13 +191,14 @@ impl Origin {
         })
     }
 
-    /// `1 of 2 streams in use, access ends on 14 March at 01:00`.
-    pub fn terms(&self, clock: &Clock) -> String {
-        let used = self.used(" streams");
-        match self.ends(clock) {
-            Some(ends) => format!("{used}, access {ends}"),
-            None => used,
-        }
+    /// `1 of 2 streams in use, access ends on 14 March at 01:00`, or as much
+    /// of that as there is to say. Streams only count while somebody watches.
+    pub fn terms(&self, clock: &Clock) -> Option<String> {
+        let used = self.streams_in_use > 0;
+        let used = used.then(|| self.used(" streams"));
+        let ends = self.ends(clock).map(|ends| format!("access {ends}"));
+        let all: Vec<_> = used.into_iter().chain(ends).collect();
+        (!all.is_empty()).then(|| capital(&all.join(", ")))
     }
 
     /// What there is to know about it.
@@ -471,7 +491,7 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{origins::Trouble, sample};
+    use crate::{origins::Trouble, sample, sources::SourcesDesk};
 
     /// Friday, 25 December 2026, 19:58 in a place one hour ahead of UTC.
     fn clock() -> Clock {
@@ -488,7 +508,13 @@ mod tests {
         assert_eq!(said(&one), quiet("Looked through 3 hours ago"));
         let terms = "1 of 2 streams in use, access ends on 14 March 2027 at \
                      01:00";
-        assert_eq!(one.terms(&clock()), terms);
+        assert_eq!(one.terms(&clock()).unwrap(), terms);
+        one.streams_in_use = 0;
+        let ends = "Access ends on 14 March 2027 at 01:00";
+        assert_eq!(one.terms(&clock()).unwrap(), ends, "nobody watches");
+        let ends = one.access_ends.take();
+        assert_eq!(one.terms(&clock()), None);
+        (one.streams_in_use, one.access_ends) = (1, ends);
         one.stream_limit = Some(1);
         let streams = |one: &Origin| one.facts(&clock())[4].1.clone();
         assert_eq!(streams(&one), "1 of 1 in use. It allows 2");
@@ -527,6 +553,40 @@ mod tests {
         let words = "Looking through it, 13,460 titles so far".to_owned();
         assert_eq!(said(&one), (words, Mood::Busy));
         assert_eq!(one.looks(), Some(("Stop", false)));
+    }
+
+    #[test]
+    fn a_friend_who_has_not_agreed_is_asked_and_nothing_else() {
+        let all = sample::origins();
+        let mut one = all.into_iter().find(Origin::waits).unwrap();
+        assert_eq!(one.holds(), "Friend's server", "it has not said more");
+        assert_eq!(one.looks(), Some(("Ask again now", true)));
+        assert!(!one.is_in_trouble());
+        one.enabled = false;
+        assert!(!one.waits(), "somebody has to be able to switch it on");
+        one.enabled = true;
+        one.trouble = None;
+        assert!(!one.waits());
+        assert_eq!(one.looks(), Some(("Look again now", true)));
+    }
+
+    #[test]
+    fn a_friend_who_has_not_agreed_does_not_count() {
+        let mut all = sample::origins();
+        let friend = all.iter().position(Origin::waits).unwrap();
+        let friend = all.swap_remove(friend);
+        let desk = |all| SourcesDesk {
+            all: Some(all),
+            ..SourcesDesk::default()
+        };
+        let said = desk(vec![friend.clone(), all.swap_remove(0)]);
+        assert_eq!(said.summary(), "1 source is connected");
+        let brings = "It brings 612 films and 3,411 episodes";
+        assert_eq!(said.brings().unwrap(), brings);
+        assert_eq!(desk(all).summary(), "2 sources are connected");
+        let none = desk(vec![friend]);
+        assert_eq!(none.summary(), "No source is connected yet");
+        assert_eq!(none.brings(), None);
     }
 
     #[test]

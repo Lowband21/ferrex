@@ -1111,6 +1111,28 @@ fn a_title_is_taken_and_rules_are_saved_once_somebody_has_seen_them() {
     assert_eq!(asked(&effects), [format!("PUT {north}/rules")]);
 }
 
+/// Until its owner has agreed, there is one thing to do about a friend's
+/// server, and nothing in it to choose from.
+#[test]
+fn a_friend_who_has_not_agreed_yet_can_only_be_asked() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    press(&mut stage, &mut desk, "Sources");
+    let there = |stage: &mut Stage, desk: &Window, name: &str| {
+        stage.find(desk.view(&Kit::new(1.0)), name).is_some()
+    };
+    let [north, _, _, berg] = [0, 1, 2, 3].map(|at| origins()[at].clone());
+    press(&mut stage, &mut desk, &north.name);
+    assert!(there(&mut stage, &desk, "Only these accounts"));
+    press(&mut stage, &mut desk, &berg.name);
+    assert!(there(&mut stage, &desk, "314 159"));
+    assert!(!there(&mut stage, &desk, "Only these accounts"));
+    assert!(!there(&mut stage, &desk, "Its titles"));
+    let effects = press(&mut stage, &mut desk, "Ask again now");
+    let berg = format!("POST /api/v1/admin/origins/{}/refresh", berg.id);
+    assert_eq!(asked(&effects), [berg]);
+}
+
 #[test]
 fn a_friend_is_let_in_and_another_one_invited() {
     let mut stage = Stage::new(1440.0, 1700.0);
@@ -1143,6 +1165,16 @@ fn a_friend_is_let_in_and_another_one_invited() {
     press(&mut stage, &mut desk, "Jobs");
     press(&mut stage, &mut desk, "Sources");
     press(&mut stage, &mut desk, "Shared");
+    let effects = press(&mut stage, &mut desk, "Copy");
+    let is_link = |one: &Effect| {
+        let Effect::Desk(desk::Effect::Copy(text)) = one else {
+            return false;
+        };
+        text.starts_with("ferrex://share/")
+    };
+    assert!(effects.iter().any(is_link));
+    let said = desk.console.notices().last().map(|one| &*one.text);
+    assert_eq!(said, Some("Copied"), "nobody can see it here again");
     press(&mut stage, &mut desk, "Done");
     assert_eq!(desk.share, None);
 }

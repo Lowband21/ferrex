@@ -4,7 +4,7 @@ use super::{asked, lost, ticked};
 use crate::{
     bench::Bench,
     controls::{
-        Action, Field, action, bar, code, entry, facts, footer, guidance, ink,
+        Action, Field, action, bar, entry, facts, footer, guidance, ink, lines,
         nothing_yet, segments, sign, statement, switch,
     },
     pages::{Parts, review::another},
@@ -78,7 +78,7 @@ fn row(bench: Bench, one: &Share) -> Element {
     rsx! {
         div {
             key: "{id}",
-            class: "shelf",
+            class: "shelf source",
             class: if selected { "selected" },
             onclick: look,
             {sign("users")}
@@ -219,14 +219,17 @@ fn seen(bench: Bench, one: &Share, used: &Use) -> Element {
 /// made takes its place.
 fn form(bench: Bench, draft: &Draft) -> Element {
     if let Some(link) = &draft.link {
-        let done = action("Done").lead().on_press(Message::Close);
+        // Nobody can see it again, so this is the one thing to do here.
+        let copy = action("Copy").sign("copy").lead();
+        let copy = copy.on_press(Message::Copy(link.clone()));
+        let done = action("Done").on_press(Message::Close);
         return rsx! {
             {bar(draft.text(Blank::Name), "", vec![])}
             div { class: "scroll",
-                {code(bench, "Invitation", link.clone())}
+                {lines("Invitation", link, None)}
                 p { class: "help", "{ONCE}" }
             }
-            {footer(bench, [done])}
+            {footer(bench, [done, copy])}
         };
     }
     let edit = move |edit| bench.act(Message::EditShare(edit));

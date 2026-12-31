@@ -1228,6 +1228,12 @@ def friends(page, server, pictures, engine):
     method, path, body = server.changes[-1]
     assert (method, path, body["own_name"]) == ("POST", f"{SOURCES}/accept", "Attic"), path
     album.keep_all("friend")
+    # Before the owner has agreed there is nothing in it to choose from.
+    expect(page.get_by_role("heading", name="2 sources are connected")).to_be_visible()
+    expect(page.get_by_role("switch", name="Cinema Berg")).to_have_count(0)
+    expect(details.get_by_text("Who may watch")).to_have_count(0)
+    choose(page, "Ask again now")
+    changed(page, server, "POST", "/refresh")
     choose(page, "Change")
     write(page, "Name", "Uncle Berg")
     choose(page, "Save")
@@ -1307,6 +1313,8 @@ def friends(page, server, pictures, engine):
     open_page(page, "Sources")
     page.get_by_role("tab", name="Shared").click()
     expect(link).to_be_visible()
+    choose(page, "Copy")
+    expect(page.locator(".toast")).to_be_visible()
     choose(page, "Done")
     expect(link).to_have_count(0)
     album.close()

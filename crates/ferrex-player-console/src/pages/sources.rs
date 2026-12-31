@@ -15,7 +15,7 @@ use ferrex_console::{
     question::Question,
     sources::{
         draft::{Asked, Draft, Edit},
-        shown::{ADD, INVITES, JOIN, NONE, SAME},
+        shown::{ADD, AGREES, INVITES, JOIN, NONE, SAME},
         viewers::{CHOICES, MEANS, NOBODY, TITLE, Who},
     },
 };
@@ -36,6 +36,8 @@ use iced::{
 const DETAILS: Seam = inspector_seam("sources.details");
 /// Room for a name, what it has and how it is, as for a library.
 const SHELF: f32 = 104.0;
+/// What stays free above and below them, however many lines they take.
+const MARGIN: f32 = 14.0;
 /// The height of something to choose.
 const TICKED: f32 = 38.0;
 
@@ -68,7 +70,9 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
                 desk.offer(join, Message::JoinServer),
                 desk.offer(add, Message::WriteSource(None)),
             ]);
+            let brings = sources.brings().unwrap_or_default();
             let head = statement(kit, sources.summary())
+                .note(brings, Ink::Dim)
                 .trail(both.map(|both| actions(kit, both)));
             let rows = all.iter().map(|one| row(desk, kit, one));
             scroll(kit, Column::new().push(head).extend(rows)).into()
@@ -104,32 +108,42 @@ fn row<'a>(
     let small =
         |words: String, ink: Ink| label(kit, words).size(Type::Small).ink(ink);
     let (status, mood) = one.status(clock);
+    let terms = one.terms(clock);
+    let terms = terms.map(|words| prose(kit, words, Type::Small, Ink::Dim));
+    // What is wrong with it has to be read to its end.
     let status = Row::new()
-        .push(small(status, ink(mood)))
-        .push(small(one.terms(clock), Ink::Dim).fill())
-        .spacing(kit.px(space::GAP));
+        .push(prose(kit, status, Type::Small, ink(mood)))
+        .push(terms)
+        .spacing(kit.px(space::GAP))
+        .wrap()
+        .vertical_spacing(0.0);
     let name = label(kit, one.name.as_str()).size(Type::Heading).strong();
     let words = Column::new()
         .push(name.fill())
-        .push(small(one.holds(), Ink::Soft).fill())
+        .push(prose(kit, one.holds(), Type::Small, Ink::Soft))
         .push(status)
         .width(Length::Fill);
-    let taken = column![
-        small(capital(&one.titles.taken()), Ink::Text).strong(),
-        small("in your libraries".into(), Ink::Dim),
-    ]
-    .align_x(Alignment::End);
+    let connected = !one.waits();
+    let taken = connected.then(|| {
+        column![
+            small(capital(&one.titles.taken()), Ink::Text).strong(),
+            small("in your libraries".into(), Ink::Dim),
+        ]
+        .align_x(Alignment::End)
+    });
+    let looks = looks(desk, kit, one, true).filter(|_| connected);
     let content = Row::new()
         .push(icon(kit, sign(one.kind)).size(26.0).ink(Ink::Dim))
         .push(words)
         .push(taken)
-        .push(looks(desk, kit, one, true))
-        .push(turned(kit, one))
+        .push(looks)
+        .push(connected.then(|| turned(kit, one)))
         .spacing(kit.px(space::EDGE))
         .align_y(Alignment::Center);
     ruled(kit, content)
         .measured()
         .height(SHELF)
+        .padding(kit.pad(MARGIN, space::EDGE))
         .selected(selected)
         .id(format!("source:{}", one.id))
         .on_press(Message::Look(subject))
@@ -194,14 +208,15 @@ fn explained<'a>(
     kit: &Kit,
     one: &'a Origin,
 ) -> Element<'a, Message> {
-    let clock = desk.console.clock();
-    let (status, mood) = one.status(clock);
+    let (status, mood) = one.status(desk.console.clock());
     let on = if one.enabled { "On" } else { "Off" };
-    let both = Row::new()
-        .push(looks(desk, kit, one, false))
-        .push(turned(kit, one).named(on))
-        .spacing(kit.px(space::EDGE))
-        .align_y(Alignment::Center);
+    let both = (!one.waits()).then(|| {
+        Row::new()
+            .push(looks(desk, kit, one, false))
+            .push(turned(kit, one).named(on))
+            .spacing(kit.px(space::EDGE))
+            .align_y(Alignment::Center)
+    });
     let now = Column::new()
         .push(prose(kit, status, Type::Body, ink(mood)))
         .push(both)
@@ -209,42 +224,23 @@ fn explained<'a>(
     let now = surface(Paint::none(), now)
         .padding(kit.px(space::EDGE))
         .width(Length::Fill);
-    let facts = surface(Paint::none(), known(kit, one.facts(clock)))
-        .padding(kit.pad(space::GAP, space::EDGE))
-        .width(Length::Fill)
-        .edge(Side::Top, tone::seam());
-    let leads = [("Catalogue", Tab::Catalogue), ("Rules", Tab::Taking)];
-    let leads = leads.map(|(word, tab)| {
-        let open = Message::OpenSource(one.id, tab);
-        desk.offer(action(kit, word).id(format!("open:{word}")), open)
-    });
-    let next = one.next();
-    let next = next.map(|words| prose(kit, words, Type::Small, Ink::Soft));
-    let titles = Column::new()
-        .push(next)
-        .push(offered(leads).map(|leads| actions(kit, leads)))
-        .spacing(kit.px(space::GAP));
     let digits = one.code.as_ref();
     let digits = digits.map(|digits| shared::compare(kit, digits, SAME));
-    let mut content = Column::new()
-        .push(now)
-        .push(digits)
-        .push(facts)
-        .push(title(kit, "Its titles"))
-        .push(within(kit, titles))
-        .push(title(kit, TITLE))
-        .push(within(kit, watched_by(desk, kit, one)));
-    if let Some(last) = &one.refresh {
-        let held = last.held();
-        let held = held.map(|words| prose(kit, words, Type::Small, Ink::Soft));
-        let look = Column::new()
-            .push(known(kit, last.facts(clock)))
-            .push(held)
+    let content = Column::new().push(now).push(digits);
+    let content = if one.waits() {
+        let asks = looks(desk, kit, one, false).map(|one| actions(kit, [one]));
+        let asks = Column::new()
+            .push(prose(kit, AGREES, Type::Small, Ink::Soft))
+            .push(asks)
             .spacing(kit.px(space::GAP));
-        content = content
-            .push(title(kit, last.title()))
-            .push(within(kit, look));
-    }
+        let asks = surface(Paint::none(), asks)
+            .padding(kit.pad(space::GAP, space::EDGE))
+            .width(Length::Fill)
+            .edge(Side::Top, tone::seam());
+        content.push(asks)
+    } else {
+        connected(desk, kit, one, content)
+    };
     let end = Question::LeaveSource {
         id: one.id,
         name: one.name.clone(),
@@ -264,6 +260,50 @@ fn explained<'a>(
         .push(scroll(kit, content))
         .push(actions.map(|all| footer(kit, all)));
     surface(Paint::fill(tone::raised()), all).fill().into()
+}
+
+/// Adds what there is to know and to decide about a source that lets titles
+/// play here.
+fn connected<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    one: &'a Origin,
+    content: Column<'a, Message>,
+) -> Column<'a, Message> {
+    let clock = desk.console.clock();
+    let facts = surface(Paint::none(), known(kit, one.facts(clock)))
+        .padding(kit.pad(space::GAP, space::EDGE))
+        .width(Length::Fill)
+        .edge(Side::Top, tone::seam());
+    let leads = [("Catalogue", Tab::Catalogue), ("Rules", Tab::Taking)];
+    let leads = leads.map(|(word, tab)| {
+        let open = Message::OpenSource(one.id, tab);
+        desk.offer(action(kit, word).id(format!("open:{word}")), open)
+    });
+    let next = one.next();
+    let next = next.map(|words| prose(kit, words, Type::Small, Ink::Soft));
+    let titles = Column::new()
+        .push(next)
+        .push(offered(leads).map(|leads| actions(kit, leads)))
+        .spacing(kit.px(space::GAP));
+    let content = content
+        .push(facts)
+        .push(title(kit, "Its titles"))
+        .push(within(kit, titles))
+        .push(title(kit, TITLE))
+        .push(within(kit, watched_by(desk, kit, one)));
+    let Some(last) = &one.refresh else {
+        return content;
+    };
+    let held = last.held();
+    let held = held.map(|words| prose(kit, words, Type::Small, Ink::Soft));
+    let look = Column::new()
+        .push(known(kit, last.facts(clock)))
+        .push(held)
+        .spacing(kit.px(space::GAP));
+    content
+        .push(title(kit, last.title()))
+        .push(within(kit, look))
 }
 
 /// Who may watch from it.

@@ -657,9 +657,14 @@ impl Field {
 pub fn code(bench: Bench, title: &str, text: String) -> Element {
     let copy = action("Copy").quiet().sign("copy");
     let copy = copy.on_press(Message::Copy(text.clone()));
+    lines(title, &text, Some(copy.view(bench)))
+}
+
+/// The same with something else beside its name, or with nothing.
+pub fn lines(title: &str, text: &str, trail: Option<Element>) -> Element {
     rsx! {
         div { class: "code",
-            div { h3 { "{title}" } {copy.view(bench)} }
+            div { h3 { "{title}" } {trail} }
             pre {
                 for part in text.split_inclusive('.') { "{part}" wbr {} }
             }

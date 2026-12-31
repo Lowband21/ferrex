@@ -752,29 +752,36 @@ pub fn above<'a, Message: 'a>(
     crate::raise::Raised::new(page.into(), bar).into()
 }
 
-/// Some code or a command, and an action that copies it.
+/// Some code or a command, and an action that copies it unless there is
+/// another one for that elsewhere.
 pub fn code<'a, Message: Clone + 'static>(
     kit: &Kit,
     title: impl IntoFragment<'a>,
     lines: impl IntoFragment<'a>,
-    on_copy: Message,
+    on_copy: impl Into<Option<Message>>,
 ) -> Element<'a, Message> {
-    let word = label(kit, "Copy").size(Type::Small);
-    let sign = icon(kit, Icon::Copy);
-    let words = Row::new()
-        .push(sign)
-        .push(word)
-        .spacing(kit.px(6.0))
-        .align_y(Alignment::Center);
-    let copied = *kit;
-    let copy = press(kit, words, move |status| {
-        let ink = if status.hovered { Ink::Text } else { Ink::Live };
-        Paint::none().text(copied.ink(ink))
-    })
-    .named("Copy")
-    .padding(kit.pad(2.0, 2.0))
-    .on_press(on_copy);
-    let head = ends(label(kit, title).size(Type::Small).strong(), copy);
+    let copy = on_copy.into().map(|on_copy| {
+        let word = label(kit, "Copy").size(Type::Small);
+        let sign = icon(kit, Icon::Copy);
+        let words = Row::new()
+            .push(sign)
+            .push(word)
+            .spacing(kit.px(6.0))
+            .align_y(Alignment::Center);
+        let copied = *kit;
+        press(kit, words, move |status| {
+            let ink = if status.hovered { Ink::Text } else { Ink::Live };
+            Paint::none().text(copied.ink(ink))
+        })
+        .named("Copy")
+        .padding(kit.pad(2.0, 2.0))
+        .on_press(on_copy)
+    });
+    let title = label(kit, title).size(Type::Small).strong();
+    let head: Element<'a, Message> = match copy {
+        Some(copy) => ends(title, copy).into(),
+        None => title.into(),
+    };
     let (size, line) = kit.type_size(Type::Fine);
     let text = iced::widget::text(lines.into_fragment())
         .font(iced::Font::MONOSPACE)

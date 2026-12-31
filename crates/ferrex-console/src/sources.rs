@@ -12,7 +12,7 @@ pub mod viewers;
 use crate::{
     Mood,
     ask::{Answer, Ask, Method, Request, done, read},
-    clock::{Clock, many},
+    clock::{Clock, count},
     desk::Message,
     libraries::Libraries,
     origins::{Offer, Origin, SECTIONS, Section, Titles},
@@ -139,21 +139,36 @@ impl SourcesDesk {
         of.map(|one| one.name.as_str()).collect()
     }
 
-    /// `2 sources bring 653 films and 3,411 episodes`.
+    /// Those that let this server in.
+    fn connected(&self) -> impl Iterator<Item = &Origin> {
+        self.all.iter().flatten().filter(|one| !one.is_asked())
+    }
+
+    /// `2 sources are connected`. A friend who has not agreed yet does not
+    /// count.
     pub fn summary(&self) -> String {
-        let all = || self.all.iter().flatten().map(|one| one.titles);
-        let sources = many(all().count() as u64, "source", "sources");
+        match self.connected().count() as u64 {
+            0 => format!("{} yet", shown::NONE),
+            1 => "1 source is connected".to_owned(),
+            some => format!("{} sources are connected", count(some)),
+        }
+    }
+
+    /// `They bring 653 films and 3,411 episodes`, once something is taken.
+    pub fn brings(&self) -> Option<String> {
+        let all = || self.connected().map(|one| one.titles);
         let taken = Titles {
             films_taken: all().map(|one| one.films_taken).sum(),
             episodes_taken: all().map(|one| one.episodes_taken).sum(),
             ..Titles::default()
         };
-        match (taken == Titles::default(), all().count()) {
-            (true, 1) => format!("{sources} is connected"),
-            (true, _) => format!("{sources} are connected"),
-            (false, 1) => format!("{sources} brings {}", taken.taken()),
-            (false, _) => format!("{sources} bring {}", taken.taken()),
-        }
+        let they = if all().count() == 1 {
+            "It brings"
+        } else {
+            "They bring"
+        };
+        let some = taken != Titles::default();
+        some.then(|| format!("{they} {}", taken.taken()))
     }
 
     /// How a title stands, and whether that is as it should be.

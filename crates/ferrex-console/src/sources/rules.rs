@@ -30,7 +30,7 @@ pub const SECTIONS: &str = "Sections";
 /// Languages.
 pub const LANGUAGES: Words = (
     "Languages",
-    "As the source writes them, such as en, de. Leave it empty for all",
+    "Their short names, such as en, de. Leave it empty for all",
 );
 /// The smallest picture.
 pub const HEIGHT: Words =

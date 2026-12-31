@@ -85,14 +85,14 @@ fn row<'a>(
     let subject = Subject::Share(one.id);
     let selected = desk.is_subject(&subject);
     let kit = &kit.lit(selected);
-    let small =
-        |words: String, ink: Ink| label(kit, words).size(Type::Small).ink(ink);
+    // How far it goes, and until when, has to be read to its end.
+    let small = |words: String, ink| prose(kit, words, Type::Small, ink);
     let (status, mood) = one.status(clock);
     let name = label(kit, one.name.as_str()).size(Type::Heading).strong();
     let words = Column::new()
         .push(name.fill())
-        .push(small(one.limits.say(clock), Ink::Soft).fill())
-        .push(small(status, ink(mood)).fill())
+        .push(small(one.limits.say(clock), Ink::Soft))
+        .push(small(status, ink(mood)))
         .width(Length::Fill);
     let content = Row::new()
         .push(icon(kit, Icon::Users).size(26.0).ink(Ink::Dim))
@@ -103,6 +103,7 @@ fn row<'a>(
     ruled(kit, content)
         .measured()
         .height(SHELF)
+        .padding(kit.pad(super::MARGIN, space::EDGE))
         .selected(selected)
         .id(format!("share:{}", one.id))
         .on_press(Message::Look(subject))
@@ -248,19 +249,21 @@ fn form<'a>(
     draft: &'a Draft,
 ) -> Element<'a, Message> {
     if let Some(link) = &draft.link {
+        // Nobody can see it again, so this is the one thing to do here.
         let copy = Message::Copy(link.clone());
+        let copy = action(kit, "Copy").icon(Icon::Copy).lead().on_press(copy);
         let content = Column::new()
-            .push(code(kit, "Invitation", link.as_str(), copy))
+            .push(code(kit, "Invitation", link.as_str(), None))
             .push(prose(kit, ONCE, Type::Body, Ink::Soft))
             .spacing(kit.px(space::GAP));
         let content = surface(Paint::none(), content)
             .padding(kit.px(space::EDGE))
             .width(Length::Fill);
-        let done = action(kit, "Done").lead().on_press(Message::Close);
+        let done = action(kit, "Done").on_press(Message::Close);
         let all = Column::new()
             .push(bar(kit, draft.text(Blank::Name)))
             .push(scroll(kit, content))
-            .push(footer(kit, [done]));
+            .push(footer(kit, [done, copy]));
         return surface(Paint::fill(tone::raised()), all).fill().into();
     }
     let heights =

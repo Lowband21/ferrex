@@ -22,7 +22,7 @@ use ferrex_console::{
     question::Question,
     sources::{
         draft::{Asked, Draft, Edit},
-        shown::{ADD, INVITES, JOIN, NONE, SAME},
+        shown::{ADD, AGREES, INVITES, JOIN, NONE, SAME},
         viewers::{CHOICES, MEANS, NOBODY, TITLE, Who},
     },
 };
@@ -61,9 +61,10 @@ pub fn view(bench: Bench) -> Parts {
         Tab::Taking => return rules::view(bench),
         _ => {
             let rows = all.iter().map(|one| row(bench, one));
+            let (sum, both) = (sources.summary(), both(join, add));
             rsx! {
                 div { class: "scroll",
-                    {statement(&sources.summary(), None, Some(both(join, add)))}
+                    {statement(&sum, sources.brings().as_deref(), Some(both))}
                     {rows}
                 }
             }
@@ -91,7 +92,7 @@ fn row(bench: Bench, one: &Origin) -> Element {
     rsx! {
         div {
             key: "{id}",
-            class: "shelf",
+            class: "shelf source",
             class: if selected { "selected" },
             onclick: look,
             {sign(one.kind.sign())}
@@ -105,17 +106,21 @@ fn row(bench: Bench, one: &Origin) -> Element {
                 span { class: "soft", "{one.holds()}" }
                 span { class: "status",
                     span { class: ink(mood), "{status}" }
-                    span { class: "dim", "{one.terms(clock)}" }
+                    if let Some(terms) = one.terms(clock) {
+                        span { class: "dim", "{terms}" }
+                    }
                 }
             }
-            span { class: "aside",
-                b { "{ferrex_console::capital(&one.titles.taken())}" }
-                span { "in your libraries" }
-            }
-            {looks(bench, one, true)}
-            // It turns the source and does not explain it.
-            div { onclick: move |event| event.stop_propagation(),
-                {turned(bench, one)}
+            if !one.waits() {
+                span { class: "aside",
+                    b { "{ferrex_console::capital(&one.titles.taken())}" }
+                    span { "in your libraries" }
+                }
+                {looks(bench, one, true)}
+                // It turns the source and does not explain it.
+                div { onclick: move |event| event.stop_propagation(),
+                    {turned(bench, one)}
+                }
             }
         }
     }
@@ -149,13 +154,8 @@ fn turned(bench: Bench, one: &Origin) -> Element {
 
 fn explained(bench: Bench, one: &Origin) -> Element {
     let desk = bench.desk.read();
-    let clock = desk.console.clock();
-    let (status, mood) = one.status(clock);
+    let (status, mood) = one.status(desk.console.clock());
     let id = one.id;
-    let leads = |word: &str, tab| {
-        let open = Message::OpenSource(id, tab);
-        action(word).on_press(open).view(bench)
-    };
     let end = Question::LeaveSource {
         id,
         name: one.name.clone(),
@@ -172,28 +172,55 @@ fn explained(bench: Bench, one: &Origin) -> Element {
         div { class: "scroll",
             div { class: "doing",
                 p { class: ink(mood), "{status}" }
-                div { class: "both", {looks(bench, one, false)} {turned(bench, one)} }
+                if !one.waits() {
+                    div { class: "both",
+                        {looks(bench, one, false)}
+                        {turned(bench, one)}
+                    }
+                }
             }
             if let Some(digits) = &one.code { {shared::compare(digits, SAME)} }
-            {facts(one.facts(clock))}
-            section { class: "why",
-                h3 { "Its titles" }
-                if let Some(next) = one.next() { p { "{next}" } }
-                div { class: "ways",
-                    {leads("Catalogue", Tab::Catalogue)}
-                    {leads("Rules", Tab::Taking)}
+            if one.waits() {
+                section { class: "why",
+                    p { "{AGREES}" }
+                    div { class: "ways", {looks(bench, one, false)} }
                 }
-            }
-            {watched_by(bench, one)}
-            if let Some(last) = &one.refresh {
-                section { class: "why look",
-                    h3 { "{last.title()}" }
-                    {facts(last.facts(clock))}
-                    if let Some(held) = last.held() { p { "{held}" } }
-                }
+            } else {
+                {connected(bench, one)}
             }
         }
         {footer(bench, std::iter::once(end).chain(change))}
+    }
+}
+
+/// What there is to know and to decide about a source that lets titles play
+/// here.
+fn connected(bench: Bench, one: &Origin) -> Element {
+    let desk = bench.desk.read();
+    let clock = desk.console.clock();
+    let id = one.id;
+    let leads = |word: &str, tab| {
+        let open = Message::OpenSource(id, tab);
+        action(word).on_press(open).view(bench)
+    };
+    rsx! {
+        {facts(one.facts(clock))}
+        section { class: "why",
+            h3 { "Its titles" }
+            if let Some(next) = one.next() { p { "{next}" } }
+            div { class: "ways",
+                {leads("Catalogue", Tab::Catalogue)}
+                {leads("Rules", Tab::Taking)}
+            }
+        }
+        {watched_by(bench, one)}
+        if let Some(last) = &one.refresh {
+            section { class: "why look",
+                h3 { "{last.title()}" }
+                {facts(last.facts(clock))}
+                if let Some(held) = last.held() { p { "{held}" } }
+            }
+        }
     }
 }
 

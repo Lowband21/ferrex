@@ -438,7 +438,7 @@ button.entry:hover, .setup-link:hover .entry { background: var(--hover); }
 .steps button:hover:not(:disabled) { background: var(--hover); }
 .steps .sign { width: 14px; height: 14px; }
 .problem { font-size: 13px; line-height: 18px; color: var(--attention); margin-top: 4px; height: 36px; flex-shrink: 0; overflow: auto; overflow-wrap: anywhere; }
-.form-guidance { margin: 0; padding-inline: var(--edge); }
+.form-guidance { margin: 6px 0 10px; padding-inline: var(--edge); }
 .alone .form-guidance { padding-inline: 0; height: 54px; }
 
 .switch { display: inline-flex; align-items: center; gap: 10px; height: 36px; }
@@ -678,6 +678,9 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 
 /* Sources */
 
+/* What is wrong with a source has to be read to its end. */
+.source .status { flex-wrap: wrap; gap: 0 12px; }
+.source .status > * { white-space: normal; overflow-wrap: anywhere; }
 .shelf .aside { flex: none; display: grid; text-align: right; font-size: 13px; }
 .shelf .aside span { color: var(--dim); }
 .shelf.selected .aside span { color: var(--dim-lit); }
@@ -1024,6 +1027,10 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .setting .origin { grid-column: 1; margin: 0; }
   .statement { padding: 16px var(--edge) 12px; flex-wrap: wrap; }
   .statement .words { flex-basis: 200px; }
+  .statement .group { flex: 1 1 100%; }
+  .statement .group .action { flex: 1 1 auto; padding-inline: 8px; }
+  /* Whoever opens a source finds the rest there. */
+  .source > .action, .source .switch span { display: none; }
   .tabs { overflow-x: auto; }
   .tabs button { flex: none; }
   .entry .due { display: none; }

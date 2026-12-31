@@ -125,6 +125,11 @@ impl Window {
                 let open = !self.panes.is_collapsed(&STRIP);
                 self.desk.console.open_log(open);
                 let effects = self.desk.update(message);
+                let copies = |one: &_| matches!(one, desk::Effect::Copy(_));
+                if effects.iter().any(copies) {
+                    // The clipboard itself says nothing.
+                    self.desk.console.tell("Copied".into(), false);
+                }
                 let console = &self.desk.console;
                 if let Some(edge) = console.review.markers.edge() {
                     if self.frames.is_empty() {
