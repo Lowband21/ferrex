@@ -247,14 +247,16 @@ final class NativeExcerptTests: XCTestCase {
         let film = "api/v1/stream/\(origin.mediaID.uuidString.lowercased())/playback"
         var asked: [String] = [], closed: [String] = []
         var meanwhile: (() -> Void)?
+        var more: [String: Any] = [:]
         fixture.journalAnswer = { path, method, _ in
             if path == film, method == "POST" {
                 let session = UUID().uuidString.lowercased()
                 asked.append(session)
                 meanwhile?()
                 meanwhile = nil
-                let answer: [String: Any] = ["session": session, "player": "avplayer", "method": "original", "subtitles": [Any](),
+                var answer: [String: Any] = ["session": session, "player": "avplayer", "method": "original", "subtitles": [Any](),
                                              "qualities": ["original"]]
+                answer.merge(more) { $1 }
                 return NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: ["status": "success", "data": answer]))
             }
             guard path.hasPrefix(film + "/"), method == "DELETE" else { return nil }
@@ -278,10 +280,22 @@ final class NativeExcerptTests: XCTestCase {
         XCTAssertFalse(second.pictured, "its still picture takes over")
         try await eventually("and is closed as well") { closed == asked }
 
+        // Another file can have something else at this place, however often somebody asks.
+        more = ["sources": [["file": UUID().uuidString.lowercased(), "name": "Uncle Bob", "plays": true] as [String: Any]]]
+        for count in [3, 4] {
+            let other = try owner.openExcerpt(of: played, fromMS: 8_000, lengthMS: 1_500)
+            try await eventually("it is not shown") { other.phase == .failed }
+            try await eventually("and is closed as well") { asked.count == count && closed == asked }
+        }
+        more = [:]
+        let last = try owner.openExcerpt(of: played, fromMS: 8_000, lengthMS: 1_500)
+        try await eventually("the file that played is there again", seconds: 20) { last.phase == .playing }
+        last.stop()
+
         // One that ends before anything was asked never asks.
         try owner.openExcerpt(of: played, fromMS: 8_000, lengthMS: 1_500).stop()
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(asked.count, 5)
     }
 
     // MARK: - Helpers

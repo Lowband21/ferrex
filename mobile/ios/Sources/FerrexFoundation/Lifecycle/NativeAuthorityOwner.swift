@@ -938,6 +938,7 @@ public final class NativeAuthorityOwner {
     /// so playing it again resumes there.
     func mediaStopped(_ reason: NativePlaybackStop) {
         if currentMedia != nil { reportProgress(.stop) }
+        if case .refused = reason { playback.offer = film?.offer }
         endFilm()
         mediaAttempt = UUID()
         transport.invalidate()
@@ -2024,6 +2025,7 @@ public final class NativeAuthorityOwner {
                       sameFilm: Bool = false, answered: Bool = false,
                       replacement: NativeMediaSession.Replacement = .automatic, tap: PlaybackDiagnostics.Span? = nil,
                       resolveStart: (@MainActor (ScopedContentCache.Permit) async throws -> UInt64)? = nil) async throws {
+        playback.offer = nil
         guard let lease = lifetime, let permit = cachePermit, let deadline = verifiedDeadline, let shared = authority,
               request.authority.server == shared.server, request.authority.account == shared.account,
               request.authority.epoch == shared.epoch
@@ -2044,6 +2046,9 @@ public final class NativeAuthorityOwner {
         else {
             endFilm()
             film = try NativeFilm(file: request.file, after: lastFilm)
+            // Others may have watched the film before.
+            _ = film.watchTogether(request.together)
+            if let source = request.source { try film.pick(source) }
             film.allow(allowedNow)
             self.film = film
             lastFilm = film
@@ -2110,6 +2115,12 @@ public final class NativeAuthorityOwner {
                 return try await reopen(request, .network, .primary, attempt: attempt, continuing: continuing, tap: timeline.origin)
             }
         }
+        if let beginning = film.takeBeginning() {
+            // The place that was asked for, and the one in view, are in another cut.
+            request.startMS = beginning
+            loadingStartMS = beginning
+            observation = nil
+        }
         film.files = [:]
         let engine: NativePlaybackEngine
         if let named = NativePlaybackEngine(playerName: film.start.player) { engine = named }
@@ -2141,7 +2152,8 @@ public final class NativeAuthorityOwner {
                 }
                 self.accountLanguages = ticket.defaults
                 self.episodeSequence = ticket.episodeSequence?.episodes
-                self.episodeMarkers = ticket.episodeSequence?.markers ?? []
+                // They are times in the title's own file. Another one comes with another ticket.
+                self.episodeMarkers = self.otherFile == nil ? ticket.episodeSequence?.markers ?? [] : []
                 self.episodeStops = ticket.episodeSequence?.stopAfter ?? []
                 self.seriesDialogue = ticket.episodeSequence?.dialogue
                 probe?.finish(lease.isCurrent && self.mediaAttempt == attempt ? .completed : .cancelled)
@@ -2297,8 +2309,10 @@ public final class NativeAuthorityOwner {
         // What the viewer has seen some of can be played.
         let played = film?.played == true, lost = lost || played
         let tooSlow = film?.tooSlow == true, busy = film?.busy == true
-        if let message { playbackStop = .refused(message, again: played || busy) }
-        else { playbackStop = lost ? .streamFailed : .unplayable(engine: engine) }
+        if let message {
+            playbackStop = .refused(message, again: played || busy)
+            playback.offer = film?.offer
+        } else { playbackStop = lost ? .streamFailed : .unplayable(engine: engine) }
         endFilm()
         notify("This file cannot be played on this device")
         if let message { return busy ? .busy(message) : .unsupported(message) }
@@ -2839,6 +2853,31 @@ public final class NativeAuthorityOwner {
             throw error
         }
     }
+
+    /// The same for one of the files that can play the title. When nothing comes from it, the server can also answer with
+    /// another: the viewer has to hear that it is not the one they picked.
+    public func chooseSource(_ file: String) async throws {
+        guard currentMedia != nil, lifetime?.isCurrent == true, let film else { throw LocalMediaError.revoked }
+        guard film.source != file else { return }
+        try film.pick(file)
+        do {
+            _ = try await change(film)
+            guard film.source == file else { throw LocalMediaError.unavailableTrack }
+        } catch let error as LocalMediaError where error != .revoked {
+            film.kept()
+            throw error
+        }
+    }
+
+    /// Others watch along from here on, or no longer. They have the cut of the title's own file: whoever has another one on
+    /// the screen goes on with theirs, at the same place.
+    public func watchTogether(_ together: Bool) {
+        guard let film, film.watchTogether(together) else { return }
+        Task { @MainActor [weak self] in await self?.adapt(film) }
+    }
+
+    /// The file that plays, if it is not the title's own. What is known about the times in that one does not hold then.
+    public var otherFile: String? { film?.otherFile }
 
     /// A paused AVPlayer may have no periodic time callback. Opening the
     /// details view can still show a later mute or system volume change.

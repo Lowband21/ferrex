@@ -1,6 +1,7 @@
 import Foundation
 #if os(iOS)
 import Observation
+import FerrexConnectFfi
 import FerrexPresentationCore
 #endif
 
@@ -92,6 +93,10 @@ public struct NativePlaybackRequest: Equatable, Sendable {
     public var storyStart: Bool = false
     /// Chosen in the open player: languages chosen by hand for the episode before go on.
     public var nextEpisode: Bool = false
+    /// Another file of the title, which the viewer has just picked. The server remembers it for them.
+    public var source: String? = nil
+    /// Only the cut of this very file will do: others watch it as well, or the start is a place in it.
+    public var together: Bool = false
     /// Channel playback reports through its own receipt chain. It must never
     /// create a parallel ordinary viewing or overwrite a local file bookmark.
     public var channelLaunchID: UUID? = nil
@@ -149,6 +154,8 @@ public final class NativePlaybackState {
     public internal(set) var localPictureInPictureAvailable = false
     /// A few words where the server converts what plays.
     public internal(set) var note: String?
+    /// With `.refused`: the source that would play the title if the viewer agreed. The sentence says how it differs.
+    public internal(set) var offer: FilmSource?
     /// The active item only. Empty when it is released or replaced.
     public internal(set) var sound: PlaybackSound?
     public internal(set) var readiness = PlaybackReadiness()

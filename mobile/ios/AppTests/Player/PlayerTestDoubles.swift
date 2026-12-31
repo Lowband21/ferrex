@@ -32,8 +32,15 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     func playbackTracks() async throws -> NativePlaybackTracks { throw LocalMediaError.unavailableTrack }
     func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) async throws { throw LocalMediaError.unavailableTrack }
     let note: String? = nil
-    func filmView() -> NativeFilmView? { nil }
+    @ObservationIgnored var film: NativeFilmView?
+    func filmView() -> NativeFilmView? { film }
     func chooseQuality(_ quality: FilmQuality) async throws { throw LocalMediaError.unavailableTrack }
+    @ObservationIgnored private(set) var chosenSources: [String] = []
+    func chooseSource(_ file: String) async throws { chosenSources.append(file) }
+    @ObservationIgnored private(set) var together: [Bool] = []
+    func watchTogether(_ together: Bool) { self.together.append(together) }
+    @ObservationIgnored var otherFile: String?
+    @ObservationIgnored var offer: FilmSource?
     @ObservationIgnored private(set) var receivedTap = false
     @ObservationIgnored private(set) var plays: [NativePlaybackRequest] = []
     @ObservationIgnored var playError: (any Error)?
@@ -197,6 +204,18 @@ struct PlayerHarness {
                                                                     colorTransfer: nil, durationSeconds: 3_300)),
             start: start, mpv: false, caller: caller, title: "In Perpetuity")
     }
+}
+
+/// Files that can play one title, the first of them playing.
+@MainActor
+enum SourceSample {
+    static let olive = FilmSource(file: LibraryFixtures.id(0xb01), name: "Aunt Olive", cut: "Director's cut, 1 h 56 min",
+                                  about: "4K HDR · HEVC · 62 Mb/s", plays: true)
+    static let bob = FilmSource(file: LibraryFixtures.id(0xb02), name: "Uncle Bob", cut: "1 h 57 min",
+                                about: "720p · H.264", trouble: "Does not answer")
+    static let here = FilmSource(file: PlayerHarness.file, name: "This server", about: "")
+    static let all = [olive, bob, here]
+    static let film = NativeFilmView(details: [], scale: nil, sources: all)
 }
 
 struct FixedPlayerClock: PresentationClock {

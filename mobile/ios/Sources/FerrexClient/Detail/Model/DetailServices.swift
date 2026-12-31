@@ -59,6 +59,10 @@ struct DetailPlayRequest: Hashable, Sendable {
     var catchUp = false
     /// A reversible Find my place launch. Never a watch or enrollment write.
     var originalPlace: PlaceReturn? = nil
+    /// Another file of the title, which the viewer has just agreed to.
+    var source: String? = nil
+    /// The start was found in the pictures of this very file. Another cut has something else there.
+    var fromPlace = false
 }
 
 struct PlaceReturn: Hashable, Sendable {

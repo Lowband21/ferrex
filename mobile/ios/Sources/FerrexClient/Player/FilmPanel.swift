@@ -1,11 +1,75 @@
 import SwiftUI
 import FerrexConnectFfi
 import FerrexDesign
+import FerrexFoundation
 
 /// What the player shows about a film on request.
 enum FilmPanel {
     case quality
     case details
+}
+
+extension FilmSource {
+    /// Below its name: the cut and what its picture is like, or why it cannot play now.
+    var line: String {
+        trouble ?? [cut, about].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// What the viewer agrees to when nothing else plays.
+    var invitation: String { "Play from \(name == "This server" ? "this server" : name)" }
+}
+
+/// What the viewer can choose while a film plays: where it comes from, and its quality. A `low` screen has no room for
+/// one above the other.
+struct FilmChoices: View {
+    let film: NativeFilmView
+    let low: Bool
+    let pick: (FilmSource) -> Void
+    let choose: (FilmQuality) -> Void
+
+    var body: some View {
+        let layout = low ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 16)) : AnyLayout(VStackLayout(spacing: 12))
+        layout {
+            if !film.sources.isEmpty {
+                FilmSources(sources: film.sources, choose: pick)
+                    .frame(maxWidth: low && film.scale != nil ? 280 : 440)
+            }
+            if let scale = film.scale { QualityScale(film: scale, choose: choose) }
+        }
+    }
+}
+
+/// Everything that can play the title, with a mark at what does. A source that does not answer can be chosen as well:
+/// that tries it again.
+struct FilmSources: View {
+    let sources: [FilmSource]
+    let choose: (FilmSource) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            rows
+            ScrollViewReader { proxy in
+                ScrollView { rows }
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .onAppear {
+                        if let playing = sources.first(where: \.plays) { proxy.scrollTo(playing.file, anchor: .center) }
+                    }
+            }
+        }
+        .foregroundStyle(.white)
+        .background(Color.ferrex(.canvas))
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Source").font(.footnote).foregroundStyle(.ferrex(.muted)).accessibilityAddTraits(.isHeader)
+            ForEach(sources, id: \.file) { source in
+                PlayerChoice(label: source.name, detail: source.line, selected: source.plays) { choose(source) }
+            }
+        }
+        .font(.subheadline)
+        .padding(EdgeInsets(top: 12, leading: 18, bottom: 6, trailing: 18))
+    }
 }
 
 /// The qualities of a film along a line, few bits a second at the left. The

@@ -104,6 +104,10 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     /// Launched, and the owner has not yet reported this request's admission.
     @ObservationIgnored private var awaitingAdmission = false
     @ObservationIgnored private var lastSeconds: Double?
+    /// What would play the title that has just failed, if the viewer agreed.
+    private var offered: FilmSource?
+    /// What the owner has heard about `together`.
+    @ObservationIgnored private var toldTogether = false
     @ObservationIgnored private var reads: [OpId: Task<Void, Never>] = [:]
     @ObservationIgnored private var tap: PlaybackDiagnostics.Span?
     @ObservationIgnored private var playTask: Task<Void, Never>?
@@ -305,8 +309,19 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// Starts the failed item again: from where it stopped, or its start.
     func retry() {
-        guard canRetry, var again = request else { return }
+        if canRetry { again(from: nil) }
+    }
+
+    /// The same from the source that the server has offered for it.
+    func playOffer() {
+        guard let source = offer?.file else { return }
+        if cut.trouble != nil { cut.agree(to: source) } else { again(from: source) }
+    }
+
+    private func again(from source: String?) {
+        guard case .failed = status, var again = request else { return }
         again.catchUp = false
+        if let source { again.source = source }
         if let seconds = lastSeconds, seconds > 0 { again.start = .at(seconds: seconds) }
         play(again)
     }
@@ -337,7 +352,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     private var canObserveStory: Bool {
         presented && cut.stage == nil && launched != nil && launched?.channelLaunchID == nil && channel == nil
             && (party?.room == nil || party?.storyRoom != nil) && party?.checking != true && owner.engine != nil
-            && (status == .playing || status == .paused || status == .buffering)
+            // Story knows its scenes by their times in the title's own file.
+            && owner.otherFile == nil && (status == .playing || status == .paused || status == .buffering)
     }
 
     var canUseStory: Bool { canObserveStory && story.available }
@@ -390,6 +406,23 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         guard !story.showing, generation == self.generation, owner.engine != nil else { return }
         try await owner.chooseQuality(quality)
     }
+
+    /// How the film plays, for a viewer who looks. Another source can be another cut, and that would put everybody out of
+    /// step who watches with others or on several devices. They are not asked.
+    var film: NativeFilmView? {
+        var film = owner.filmView()
+        if !solo { film?.sources = [] }
+        return film
+    }
+
+    /// Another file of the title from here on.
+    func chooseSource(_ file: String, generation: Int) async throws {
+        guard solo, !story.showing, generation == self.generation, owner.engine != nil else { return }
+        try await owner.chooseSource(file)
+    }
+
+    /// What just failed would play from there, if the viewer agreed.
+    var offer: FilmSource? { solo ? offered : nil }
 
     func setRate(_ value: Float, generation: Int) {
         guard generation == self.generation, canChangePlayback, (0.5...2).contains(value) else { return }
@@ -537,6 +570,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         native.startPaused = startPaused
         native.storyStart = request.catchUp && startPaused && channel == nil
         native.nextEpisode = episodes != nil
+        native.source = request.source
+        native.together = together || request.fromPlace
+        toldTogether = native.together
         if let channel {
             guard let id = channel.launch, let confirmed = channel.view, let item = confirmed.load,
                   item.mediaId == DetailKey.canonical(request.subject.media) else { fail(.failed); return }
@@ -638,6 +674,16 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             default: return // an earlier item's state, before this request is admitted
             }
         }
+        let loaded = [.buffering, .playing, .paused].contains(phase)
+        if loaded {
+            // It is there. The server remembers the source, and the viewer may choose another one from now on.
+            request?.source = nil
+            request?.fromPlace = false
+        }
+        if toldTogether != together, together || loaded {
+            toldTogether = together
+            owner.watchTogether(together)
+        }
         switch phase {
         // Nobody closed it here: its access was withdrawn before the film was there again.
         case .idle: if !letGoOfHeld() { fail(.accessLapsed) }
@@ -684,9 +730,11 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// Only this screen says what plays: no room, no channel, and nothing on its way to or from another device.
     var solo: Bool {
-        channel == nil && party?.room == nil && party?.checking != true && party?.moveDestination == nil
-            && party?.state.routing == nil
+        !together && party?.checking != true && party?.moveDestination == nil && party?.state.routing == nil
     }
+
+    /// A room or a channel says where the film is, also to other screens.
+    private var together: Bool { channel != nil || party?.room != nil }
 
     var autoplays: Bool {
         let key = SettingsPreferenceKeys.autoplayNextEpisode
@@ -714,10 +762,12 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     /// The same start as Next in the controls, on the page that is open already.
-    func openNext(_ index: Int, in queue: PlayerEpisodeQueue, start: StartRequest, caller: CallerToken) {
+    func openNext(_ index: Int, in queue: PlayerEpisodeQueue, start: StartRequest, caller: CallerToken, from source: String?) {
         var queue = queue
         queue.index = index
-        activate(queue.entries[index].request(start, caller: caller), paused: false, queue: queue, afterCut: true)
+        var request = queue.entries[index].request(start, caller: caller)
+        request.source = source
+        activate(request, paused: false, queue: queue, afterCut: true)
     }
 
     func playAgain(_ request: DetailPlayRequest) {
@@ -785,12 +835,16 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             }
             return
         }
+        // Where the owner was not asked for this title yet, its offer is for the one before.
+        let offered = launched == nil ? nil : owner.offer
         // What follows did not open. The page that opened it stays, with the ending and another try.
         if cut.failed(failure.message) {
             diagnostics?.record(.playbackFailed)
             tap?.finish(.failed)
             tap = nil
-            return letGo()
+            letGo()
+            self.offered = offered
+            return
         }
         party?.browse()
         cut.forget()
@@ -798,6 +852,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         tap = nil
         let played = launched != nil
         stopFollowing()
+        self.offered = offered
         endLayer()
         if played { playbackChanged() }
         status = .failed(failure)
@@ -856,7 +911,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                         self.cancelCatchUp()
                         return
                     }
-                    if self.story.sourceUnavailable || self.storyData?.featureSession == nil { break }
+                    if self.story.sourceUnavailable || self.storyData?.featureSession == nil
+                        || self.owner.otherFile != nil { break }
                 }
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
@@ -885,6 +941,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         generation += 1
         launched = nil
         awaitingAdmission = false
+        offered = nil
         cut.rests()
     }
 

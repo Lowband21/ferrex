@@ -75,6 +75,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     private var streams: [String: Stream] = [:]
     private var subtitles: [String: Data] = [:]
     private var accountWishes: [String: String] = [:]
+    private var markers: [[String: Any]] = []
     private var endedStreams = false
     private var subtitlesWait = false
     /// Answers that wait for `endStreams()` or `sendSubtitles()`.
@@ -187,6 +188,11 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
 
     /// What the account asks of every film, by its names on the wire: tickets bring it.
     func accountWants(_ wishes: [String: String]) { lock.withLock { accountWishes = wishes } }
+
+    /// The file has its opening there, as tickets say of an episode.
+    func opens(fromMS start: Int, toMS end: Int) {
+        lock.withLock { markers = [["kind": "opening", "start_ms": start, "end_ms": end]] }
+    }
 
     /// Hold a stream of `pieces` (see `pieces(durationSeconds:)`), with subtitles of the names in `words`: "Name 3" is
     /// the line of piece 3. It stops for good when piece `count` is asked for. Returns its name and what the server
@@ -344,6 +350,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
                 var ticket: [String: Any] = ["access_token": token, "expires_in": ticketLifetime, "transport": "cookie_v1",
                                              "cookie_name": "ferrex_playback_v1"]
                 if !accountWishes.isEmpty { ticket["playback_defaults"] = accountWishes }
+                if !markers.isEmpty { ticket["episode_sequence"] = ["episodes": [String](), "markers": markers] as [String: Any] }
                 let body = try! JSONSerialization.data(withJSONObject: ["status": "success", "data": ticket])
                 return (200, ["Content-Type": "application/json"], body)
             }

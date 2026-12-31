@@ -12,6 +12,8 @@ import FerrexPresentationFfi
 public final class NativePlayedFilm {
     let film: NativeFilm
     let request: NativePlaybackRequest
+    /// The file of the title that was on the screen.
+    let source: String
     /// Chosen by hand, or for the whole device.
     let languages: FilmLanguages
     let account: PlaybackCookieTicket.Defaults?
@@ -25,6 +27,7 @@ public final class NativePlayedFilm {
          account: PlaybackCookieTicket.Defaults?, dialogue: String?) {
         self.film = film
         self.request = request
+        source = film.source
         self.languages = languages
         self.account = account
         self.dialogue = dialogue
@@ -173,6 +176,8 @@ public final class NativeExcerpt {
         try requireCurrent()
         guard case .play = film.answered(response), !film.notAllowed else { throw PlaybackTransportError.ticketUnavailable }
         asked = true
+        // Another file can have something else at this place.
+        guard film.source == played.source else { throw PlaybackTransportError.ticketUnavailable }
         let engine = try NativePlaybackEngine(playerName: film.start.player) ?? chosen()
         if engine == .local { try await openLocal(film) } else { try await openPrimary(film) }
         try requireCurrent()

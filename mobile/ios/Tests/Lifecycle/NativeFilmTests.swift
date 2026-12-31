@@ -160,6 +160,68 @@ final class NativeFilmTests: XCTestCase {
         XCTAssertNil(film.preferences(account, nothing, audio: [track("a")], own: []).manualAudioId)
     }
 
+    func testAPickGoesOutOnceAndAnotherFileHasTracksAndAPlaceOfItsOwn() throws {
+        let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "auto")
+        let film = try NativeFilm(file: UUID())
+        let own = film.file.uuidString.lowercased(), bob = UUID().uuidString.lowercased()
+        func playing(_ file: String, _ more: [String: Any] = [:]) -> [String: Any] {
+            let sources = [(own, "This server"), (bob, "Uncle Bob")].map { ["file": $0, "name": $1, "plays": $0 == file] as [String: Any] }
+            return more.merging(["sources": sources, "source": ["audio": [["index": 1], ["index": 3]]]]) { $1 }
+        }
+        XCTAssertNil(film.otherFile)
+        try answer(film, stream: false, playing(own))
+        XCTAssertEqual(film.source, own)
+        XCTAssertNil(film.otherFile)
+        XCTAssertEqual(film.view([], size: .zero).sources.map(\.plays), [true, false])
+        let tracks = [track("a"), track("b")]
+        film.hears("b", among: tracks)
+
+        try film.pick(bob)
+        XCTAssertEqual(film.source, own, "It plays until the server has another answer")
+        let question = try answer(film, stream: false, playing(bob, ["starts_at": 12.5]))
+        XCTAssertEqual(question["pick"] as? String, bob)
+        XCTAssertEqual(film.source, bob)
+        XCTAssertEqual(film.otherFile, bob)
+        XCTAssertNil(film.preferences(account, nothing, audio: tracks, own: []).manualAudioId, "That was a track of the other file")
+        XCTAssertEqual(film.takeBeginning(), 12_500)
+        XCTAssertNil(film.takeBeginning(), "Only the first load begins there")
+        XCTAssertNil(try answer(film, stream: false, playing(bob, ["starts_at": 12.5]))["pick"])
+        XCTAssertNil(film.takeBeginning())
+    }
+
+    func testWhereOthersWatchAlongOnlyTheCutOfTheTitlesOwnFileWillDo() throws {
+        let film = try NativeFilm(file: UUID())
+        let own = film.file.uuidString.lowercased(), bob = UUID().uuidString.lowercased()
+        func playing(_ file: String) -> [String: Any] {
+            ["sources": [own, bob].map { ["file": $0, "name": "One", "plays": $0 == file] as [String: Any] }]
+        }
+        try answer(film, stream: false, playing(bob))
+        XCTAssertEqual(film.otherFile, bob)
+        XCTAssertTrue(film.watchTogether(true), "The others have something else on their screens")
+        XCTAssertEqual(film.otherFile, bob, "It plays all the same, and has times of its own")
+        XCTAssertEqual(film.view([], size: .zero).sources, [])
+        let question = try answer(film, stream: false, playing(own))
+        XCTAssertEqual(question["together"] as? Bool, true)
+        XCTAssertNil(film.otherFile)
+        XCTAssertFalse(film.watchTogether(false))
+        XCTAssertNil(try answer(film, stream: false, playing(own))["together"])
+    }
+
+    func testARefusalNamesTheSourceThatWouldPlayIfThereIsOne() throws {
+        let film = try NativeFilm(file: UUID())
+        let bob = UUID().uuidString.lowercased()
+        func refused(_ offer: [String: Any]) throws -> String? {
+            let data: [String: Any] = ["reasons": [Any](), "sources": [["file": bob, "name": "Uncle Bob"]]]
+            _ = try film.request(nothing, at: 0)
+            let body = try JSONSerialization.data(withJSONObject: ["status": "error", "error": "No", "data": data.merging(offer) { $1 }])
+            guard case .unplayable = film.answered(NativeResponse(status: 422, body: body)) else { throw LocalMediaError.invalidResponse }
+            return film.offer?.name
+        }
+        XCTAssertNil(try refused([:]))
+        XCTAssertEqual(try refused(["offer": bob]), "Uncle Bob")
+        XCTAssertNil(try refused(["offer": UUID().uuidString.lowercased()]), "Nobody can agree to what has no name")
+    }
+
     func testAFilmTellsWhatPlaysAndWhatTheConnectionCarries() throws {
         let film = try NativeFilm(file: UUID())
         let choice: [String: Any] = ["qualities": ["original", "1080p", "720p"], "original": "4K HDR"]

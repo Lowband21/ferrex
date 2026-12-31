@@ -9,10 +9,13 @@ public struct NativeFilmView: Equatable, Sendable {
     public let details: [FilmDetail]
     /// Nil where there is nothing to choose from.
     public let scale: FilmScale?
+    /// Everything that can play the title. Empty if that is one file.
+    public var sources: [FilmSource]
 
-    public init(details: [FilmDetail], scale: FilmScale?) {
+    public init(details: [FilmDetail], scale: FilmScale?, sources: [FilmSource] = []) {
         self.details = details
         self.scale = scale
+        self.sources = sources
     }
 }
 
@@ -43,6 +46,8 @@ final class NativeFilm {
     var refusal: String?
     /// It lets this account play no films. The shared rules take its answer for that of an older server.
     private(set) var notAllowed = false
+    /// Where another cut begins, until it is loaded.
+    private var beginning: UInt64?
 
     /// `last` was opened before this one from the same server. What it showed about the connection still holds.
     init(file: UUID, after last: NativeFilm? = nil) throws {
@@ -58,14 +63,28 @@ final class NativeFilm {
     /// Nil when nothing came back.
     func answered(_ response: NativeResponse?) -> FilmAnswer {
         notAllowed = response?.status == 403 && response?.header("X-Media-Error") == "playback-not-allowed"
+        let before = source
         let answer = response.map {
             playback.answered(status: UInt16(clamping: $0.status), retryAfter: $0.header("Retry-After"), body: $0.body)
         } ?? playback.unanswered()
         if case .play(let start, let same) = answer {
             self.start = start
+            beginning = start.startsAtMs
+            if source != before {
+                // Another file counts its tracks anew. What the viewer hears and reads goes on by its language.
+                soundtrack = nil
+                wanted = nil
+            }
             if !same { chose() }
         }
         return answer
+    }
+
+    /// Where to begin instead of the place that was asked for, because that one is in another cut. Only the load after
+    /// the answer goes by it: from then on the film has a place of its own.
+    func takeBeginning() -> UInt64? {
+        defer { beginning = nil }
+        return beginning
     }
 
     /// The original, in the player that has not refused it yet.
@@ -100,6 +119,18 @@ final class NativeFilm {
     /// How much of the film the viewer wants. Whether to ask the server for it.
     func choose(_ quality: FilmQuality) -> Bool { playback.chooseQuality(quality: quality) }
 
+    /// The viewer wants the title from this file. The server hears of it with the next question.
+    func pick(_ source: String) throws { try playback.pick(file: source) }
+    /// The file that plays, which can be another one of the title than this film was opened with.
+    var source: String { playback.file() }
+    /// The same if it is another one. What is known about the times in its own file says nothing about that.
+    var otherFile: String? { playback.playsOwnFile() ? nil : source }
+    /// Its place is one in its own file, where others watch along or a channel plays: only that cut will do then. Whether
+    /// to ask the server, because something else plays.
+    func watchTogether(_ together: Bool) -> Bool { playback.watchTogether(together: together) }
+    /// What would play if the viewer agreed, after the server has refused the film.
+    var offer: FilmSource? { playback.offered().flatMap { file in playback.sources().first { $0.file == file } } }
+
     /// What the viewer should know about how the film plays, in a few words. Nil for the original.
     var note: String? { playback.note() }
     /// The connection carries less than the least that the server makes of a film.
@@ -112,7 +143,7 @@ final class NativeFilm {
         let heard = zip(own, indices(own)).first { $0.0.selected }?.1
         let shown = size.width >= 1 && size.height >= 1
         let scale = playback.scale(width: shown ? UInt32(size.width) : nil, height: shown ? UInt32(size.height) : nil, speed: fastest)
-        return NativeFilmView(details: playback.details(soundtrack: heard), scale: scale)
+        return NativeFilmView(details: playback.details(soundtrack: heard), scale: scale, sources: playback.sources())
     }
 
     // MARK: The connection

@@ -202,6 +202,7 @@ final class NativeSessionWireTests: XCTestCase {
             .init(path: "api/v1/users/me/look"),
             .init(path: "api/v1/users/me/look/pictures/3f0c9d2be1a84756a0b1c2d3e4f50617"),
             .init(path: "api/v1/stream/\(id)/ticket"),
+            .init(.post, path: "api/v1/stream/\(id)/playback", body: .json(Data(#"{"pick":"\#(id)","together":true}"#.utf8))),
             .init(.post, path: "/api/v1/media/references:resolve"),
             .init(.post, path: "/api/v1/discovery/connections"),
             .init(.post, path: "api/v1/libraries/\(id)/series-bundles:sync"),

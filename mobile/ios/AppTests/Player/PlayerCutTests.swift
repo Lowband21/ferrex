@@ -798,6 +798,33 @@ final class PlayerCutTests: XCTestCase {
         XCTAssertNil(cut.ending)
     }
 
+    func testTheNextEpisodeCanComeFromTheSourceThatTheServerOffers() async throws {
+        let harness = try await PlayerHarness.playing()
+        let player = harness.controller, cut = player.cut
+        defer { player.close() }
+        let sentence = "The file on this server is not there. Uncle Bob has it in 720p."
+        harness.owner.playError = PlaybackTransportError.unsupported(sentence)
+        harness.owner.offer = SourceSample.bob
+        try await harness.watch(0...29)
+        try harness.finish()
+        try await playerEventually { cut.trouble != nil }
+        XCTAssertEqual(cut.trouble, sentence)
+        XCTAssertEqual(player.offer, SourceSample.bob)
+        harness.owner.playError = nil
+        harness.owner.offer = nil
+        player.playOffer()
+        XCTAssertEqual(cut.stage, .waiting)
+        try await playerEventually { harness.owner.plays.count == 3 }
+        let next = try XCTUnwrap(harness.owner.plays.last)
+        XCTAssertEqual(next.logical.uuidString.lowercased(), CutShow.fourth.id)
+        XCTAssertEqual(next.source, SourceSample.bob.file)
+        XCTAssertEqual(next.startMS, 0)
+        harness.begin()
+        try await playerEventually { cut.stage == nil }
+        XCTAssertNil(player.offer)
+        XCTAssertTrue(cut.canGoBack, "the ending is still there")
+    }
+
     func testAnEpisodeThatCannotBeLoadedAgainKeepsItsPlace() async throws {
         let harness = try await PlayerHarness.playing()
         let player = harness.controller, cut = player.cut
@@ -907,6 +934,23 @@ final class PlayerCutTests: XCTestCase {
         }
         player.close()
         XCTAssertFalse(harness.owner.watchesPictures)
+    }
+
+    /// A place in one cut is another one in the next.
+    func testPicturesOfTheFileBeforeAreForgotten() async throws {
+        let harness = try await PlayerHarness.playing(autoplay: false)
+        let cut = harness.controller.cut
+        defer { harness.controller.close() }
+        harness.owner.episodeMarkers = [EpisodeMarker(kind: "recap", startMs: 0, endMs: 29_000)]
+        try await harness.watch(0...12)
+        XCTAssertFalse(try XCTUnwrap(cut.watch).asides.isEmpty)
+        harness.owner.otherFile = SourceSample.bob.file
+        harness.owner.episodeMarkers = []
+        try await harness.watch(13...28)
+        XCTAssertTrue(try XCTUnwrap(cut.watch).asides.isEmpty)
+        try await harness.end()
+        XCTAssertFalse(cut.moments.isEmpty)
+        XCTAssertTrue(cut.moments.allSatisfy { $0.positionMS >= 13_000 }, "\(cut.moments.map(\.positionMS))")
     }
 
     func testNothingOutlivesThePlayer() async throws {

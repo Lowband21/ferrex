@@ -30,6 +30,10 @@ Take each color from a [FerrexColorRole](Sources/FerrexDesign/Palette/FerrexColo
 
 The server can offer an original file or a converted stream. The app uses AVPlayer and [VLCKit](Dependencies/VLCKit.md). On a server without a playback plan, the client uses its synchronized media information to choose an engine. Preserve the logical movie or episode identity when changing files or engines.
 
+A title can have several files that play it. The server plays the one that the viewer picked, or another that is as good while nothing comes from the first, and the app goes on naming the title by the file it asked for. Where another cut begins, the server's answer wins over the position that the app had in mind. While `otherFile` is set, leave out whatever is known by its time in the title's own file, such as openings, credits and Story.
+
+Another cut would put people out of step. In a room or on a channel the app says so to the server (`together`), and only the cut of the title's own file plays, whatever the viewer picked before. A room that begins around another cut changes over to that one, or ends playback with the server's words if nothing has it. Nobody chooses a source there, nor while a title moves between devices. A start from **Find my place** needs that cut too, but only until it plays.
+
 When a title ends, the player stays open on [a page of its own](Sources/FerrexClient/Player/PlayerCut.swift). After an episode it shows a moment of what has played beside the next episode. That starts by itself unless autoplay is off, the viewer asked to stop or their own order stops there. For its first moments, and later in the controls, the viewer can go back while the next episode waits at its picture. If it cannot open, the page keeps the ending and another try. A party, a channel and a move between devices keep their own transitions.
 
 - Pictures come only from frames that were on this screen in this sitting. They stay in memory and go with the player. Do not store, send or log them.

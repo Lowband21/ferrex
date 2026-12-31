@@ -12,6 +12,8 @@ final class MomentWatch {
     private(set) var asides: [WatchedAside] = []
     /// Where the film was at the last look.
     private(set) var placeMS: UInt64?
+    /// The file of the title that was on the screen, if not its own.
+    private var otherFile: String?
     /// Where the viewer has sent it. It may say for a moment that it is still where it was.
     private var sent: (toMS: UInt64, looks: Int)?
     private weak var owner: (any PlaybackOwnerPort)?
@@ -68,6 +70,14 @@ final class MomentWatch {
     private func look() async {
         guard let owner, let position = owner.position, position.playing, (0..<604_800).contains(position.seconds) else {
             return forgetShot()
+        }
+        if otherFile != owner.otherFile {
+            // It can be another cut, where every place is another one.
+            otherFile = owner.otherFile
+            reel = WatchedReel()
+            asides = []
+            sent = nil
+            forgetShot()
         }
         let now = UInt64(position.seconds * 1_000)
         placeMS = now

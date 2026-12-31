@@ -279,7 +279,7 @@ final class DetailPageModel {
         let start: StartRequest = selection.position == 0 ? .fromBeginning : .at(seconds: Double(selection.position) / 1_000)
         services.playback.play(DetailPlayRequest(target: chosen.target, subject: chosen.subject, start: start,
                                                 mpv: false, caller: token, title: chosen.title,
-                                                originalPlace: finder.originalPlace))
+                                                originalPlace: finder.originalPlace, fromPlace: true))
         return true
     }
 

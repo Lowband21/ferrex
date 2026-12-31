@@ -344,7 +344,7 @@ final class PlayerCut {
         }
     }
 
-    private func open(_ start: StartRequest, byItself: Bool) {
+    private func open(_ start: StartRequest, byItself: Bool, from source: String? = nil) {
         guard let player, let onward, let ending else { return }
         endExcerpt()
         notice = nil
@@ -354,7 +354,7 @@ final class PlayerCut {
             return player.play(onward.queue.entries[onward.index].request(start, caller: ending.request.caller))
         }
         opens(byItself: byItself)
-        player.openNext(onward.index, in: onward.queue, start: start, caller: ending.request.caller)
+        player.openNext(onward.index, in: onward.queue, start: start, caller: ending.request.caller, from: source)
     }
 
     /// What opens by itself leaves it dark for a while. Who asked, or sees a page already, sees that something happens.
@@ -452,6 +452,14 @@ final class PlayerCut {
             }
             player.owner.resume()
         }
+    }
+
+    /// The next episode did not open, and the viewer agrees to another source for it.
+    func agree(to source: String) {
+        guard stage == .between, trouble != nil, let onward else { return }
+        turnedBack = false
+        let start = onward.positionMS.map { StartRequest.at(seconds: Double($0) / 1_000) }
+        open(start ?? .fromBeginning, byItself: false, from: source)
     }
 
     /// The held episode plays, whoever asked for that: a headset, the lock screen or this page.

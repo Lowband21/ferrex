@@ -394,6 +394,135 @@ final class FilmPlaybackAcceptanceTests: XCTestCase {
         XCTAssertEqual(shown.map(\.selected), [true])
     }
 
+    /// Two files that play as they are have the same address. Only the server's list tells them apart.
+    func testAnotherSourceReplacesTheFilmOnceItIsThereAndBeginsWhereItsCutDoes() async throws {
+        let server = try await FilmServer(try await AuthenticatedPlaybackFixture.movie(durationSeconds: 40))
+        defer { server.stop() }
+        server.origin.opens(fromMS: 1_000, toMS: 9_000)
+        server.answers = [server.plays("avplayer", sources: server.sources(playing: server.own))]
+        try await server.play(from: 5)
+        let owner = server.owner
+        try await picture(of: owner, after: 5)
+        XCTAssertEqual(owner.filmView()?.sources.map(\.name), ["This server", "Uncle Bob"])
+        XCTAssertEqual(owner.filmView()?.sources.map(\.plays), [true, false])
+        XCTAssertEqual(owner.episodeMarkers.map(\.kind), ["opening"])
+        try await owner.chooseSource(server.own)
+        XCTAssertEqual(server.questions.count, 1, "That one plays already")
+
+        let item = owner.player.currentItem
+        try await eventually("it plays") { owner.playback.phase == .playing }
+        var playedOn = false
+        server.meanwhile = { playedOn = owner.player.currentItem === item && owner.playback.phase == .playing }
+        server.answers = [server.plays("avplayer", sources: server.sources(playing: server.bob), startsAt: 20)]
+        try await owner.chooseSource(server.bob)
+        XCTAssertTrue(playedOn, "The film did not play on until the answer")
+        XCTAssertEqual(server.questions.last?["pick"] as? String, server.bob)
+        XCTAssertLessThan(try XCTUnwrap(server.questions.last?["position"] as? Double), 15)
+        XCTAssertFalse(owner.player.currentItem === item)
+        XCTAssertEqual(owner.player.currentTime().seconds, 20, accuracy: 1.5)
+        XCTAssertEqual(owner.otherFile, server.bob)
+        XCTAssertTrue(owner.episodeMarkers.isEmpty, "That is a place in the other cut")
+        try await picture(of: owner, after: 20)
+
+        // The same cut from somewhere else goes on where the viewer is.
+        server.answers = [server.plays("avplayer", sources: server.sources(playing: server.own))]
+        try await owner.chooseSource(server.own)
+        XCTAssertGreaterThan(owner.player.currentTime().seconds, 19)
+        XCTAssertNil(owner.otherFile)
+        XCTAssertEqual(owner.episodeMarkers.map(\.kind), ["opening"])
+        try await picture(of: owner, after: 20)
+    }
+
+    func testASourceWithNothingToGiveLeavesTheFilmAsItIs() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let sentence = "Nothing comes from Uncle Bob right now. This server has another cut (1 h 57 min)."
+        let stream = server.origin.addStream(try await pieces())
+        let playing = server.plays("avplayer", stream: stream, sources: server.sources(playing: server.own))
+        server.answers = [playing, NativeResponse(status: 503), server.refuses(sentence, offer: server.own),
+                          server.plays("avplayer", stream: stream, sources: server.sources(playing: server.own, trouble: "Does not answer"))]
+        try await server.play(from: 5)
+        let owner = server.owner
+        try await picture(of: owner, after: 5)
+        let item = owner.player.currentItem
+        do {
+            try await owner.chooseSource(server.bob)
+            XCTFail("A server that is away changed the source")
+        } catch LocalMediaError.unavailableTrack {}
+        do {
+            try await owner.chooseSource(server.bob)
+            XCTFail("A source without the film played it")
+        } catch LocalMediaError.refused(let message) { XCTAssertEqual(message, sentence) }
+        XCTAssertNil(owner.playback.offer, "Something plays")
+        do {
+            // The server found out itself, and has the film go on.
+            try await owner.chooseSource(server.bob)
+            XCTFail("Nobody heard that it plays from somewhere else")
+        } catch LocalMediaError.unavailableTrack {}
+        XCTAssertEqual(owner.filmView()?.sources.map(\.trouble), [nil, "Does not answer"])
+        XCTAssertTrue(owner.player.currentItem === item, "The film did not play on")
+        XCTAssertEqual(server.questions.dropFirst().map { $0["pick"] as? String }, [server.bob, server.bob, server.bob])
+        server.answers = [playing]
+        try await owner.chooseQuality(.p720)
+        XCTAssertNil(server.questions.last?["pick"], "Nobody wants it any more")
+        XCTAssertTrue(owner.player.currentItem === item)
+    }
+
+    func testASourceThatTheServerOffersPlaysOnceTheViewerAgrees() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let sentence = "The file on this server is not there. Uncle Bob has another cut (2 h 11 min)."
+        server.answers = [server.refuses(sentence, offer: server.bob)]
+        do {
+            try await server.play(from: 9)
+            XCTFail("Another cut played without a question")
+        } catch PlaybackTransportError.unsupported(let message) { XCTAssertEqual(message, sentence) }
+        let owner = server.owner
+        XCTAssertEqual(owner.playbackStop, .refused(sentence, again: false))
+        XCTAssertEqual(owner.playback.offer?.name, "Uncle Bob")
+
+        server.answers = [server.plays("avplayer", stream: server.origin.addStream(try await pieces()),
+                                       sources: server.sources(playing: server.bob), startsAt: 13)]
+        try await server.play(from: 9, source: server.bob)
+        XCTAssertNil(owner.playback.offer)
+        XCTAssertEqual(server.questions.last?["pick"] as? String, server.bob)
+        XCTAssertEqual(server.questions.last?["position"] as? Double, 9)
+        XCTAssertEqual(owner.player.currentTime().seconds, 13, accuracy: 0.5)
+        try await picture(of: owner, after: 13)
+    }
+
+    func testARoomGetsTheCutThatEverybodyHasAtTheSamePlace() async throws {
+        let server = try await FilmServer(try await AuthenticatedPlaybackFixture.movie(durationSeconds: 40))
+        defer { server.stop() }
+        server.answers = [server.plays("avplayer", sources: server.sources(playing: server.bob))]
+        try await server.play(from: 5)
+        let owner = server.owner
+        try await picture(of: owner, after: 5)
+        XCTAssertNil(server.questions[0]["together"])
+        XCTAssertEqual(owner.otherFile, server.bob)
+        let item = owner.player.currentItem
+        server.answers = [server.plays("avplayer", sources: server.sources(playing: server.own))]
+        owner.watchTogether(true)
+        try await eventually("the other cut", seconds: 10) {
+            owner.otherFile == nil && owner.player.currentItem !== item && owner.playback.phase == .playing
+        }
+        XCTAssertEqual(server.questions.count, 2)
+        XCTAssertEqual(server.questions[1]["together"] as? Bool, true)
+        let place = try XCTUnwrap(server.questions[1]["position"] as? Double)
+        XCTAssertGreaterThan(place, 5)
+        try await picture(of: owner, after: place)
+        XCTAssertLessThan(owner.player.currentTime().seconds, place + 8)
+        owner.watchTogether(false)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(server.questions.count, 2, "What plays goes on")
+
+        // The next film hears it from the start, and the one after it is nobody else's business.
+        for together in [true, false] {
+            try await server.play(from: 5, together: together)
+            XCTAssertEqual(server.questions.last?["together"] as? Bool, together ? true : nil)
+        }
+    }
+
     func testASubtitleFileFromBesideTheFilmShowsInTheLocalPlayer() async throws {
         let server = try await FilmServer(try await MatchedAudioFixture.load().mkv)
         defer { server.stop() }
@@ -580,18 +709,36 @@ private final class FilmServer {
         window.isHidden = true
     }
 
-    func play(from seconds: UInt64 = 0) async throws {
-        try await owner.play(NativePlaybackRequest(
-            authority: XCTUnwrap(owner.session.state.identity).authority, file: origin.mediaID, logical: UUID(), kind: .movie,
+    func play(from seconds: UInt64 = 0, source: String? = nil, together: Bool = false) async throws {
+        var request = NativePlaybackRequest(
+            authority: try XCTUnwrap(owner.session.state.identity).authority, file: origin.mediaID, logical: UUID(), kind: .movie,
             title: "Fixture movie", startMS: seconds * 1000,
             facts: EngineFacts(fileExtension: "mp4", videoCodec: "h264", audioCodec: "aac", colorTransfer: nil,
-                               localEngine: true, primaryRefused: false)))
+                               localEngine: true, primaryRefused: false))
+        request.source = source
+        request.together = together
+        try await owner.play(request)
     }
 
-    func refuses(_ sentence: String, busy: Bool = false) -> NativeResponse {
+    /// `offer`: the source that would play if the viewer agreed.
+    func refuses(_ sentence: String, busy: Bool = false, offer: String? = nil) -> NativeResponse {
         let reasons = busy ? [["kind": "server_busy"]] : []
+        var data: [String: Any] = ["reasons": reasons]
+        if let offer {
+            data["offer"] = offer
+            data["sources"] = sources(playing: nil)
+        }
         return NativeResponse(status: 422, body: try! JSONSerialization.data(withJSONObject: [
-            "status": "error", "error": sentence, "data": ["reasons": reasons]]))
+            "status": "error", "error": sentence, "data": data]))
+    }
+
+    /// The film has two files: its own, and one that somebody shares.
+    var own: String { origin.mediaID.uuidString.lowercased() }
+    let bob = UUID().uuidString.lowercased()
+    func sources(playing: String?, trouble: String? = nil) -> [[String: Any]] {
+        var shared: [String: Any] = ["file": bob, "name": "Uncle Bob", "cut": "2 h 11 min", "about": "720p", "plays": playing == bob]
+        shared["trouble"] = trouble
+        return [["file": own, "name": "This server", "cut": "1 h 57 min", "about": "4K HDR", "plays": playing == own], shared]
     }
 
     /// English subtitles that the stream or the file brings.
@@ -601,12 +748,14 @@ private final class FilmServer {
 
     /// The film in `player`: a stream made of it, or without one the file as it is, which takes so many bits a second.
     func plays(_ player: String, stream: (session: String, address: String)? = nil, subtitles: [[String: Any]] = [],
-               drawn: [String: Any]? = nil, bitRate: Int? = nil) -> NativeResponse {
+               drawn: [String: Any]? = nil, bitRate: Int? = nil, sources: [[String: Any]] = [], startsAt: Double? = nil) -> NativeResponse {
         var answer: [String: Any] = ["session": stream?.session ?? UUID().uuidString.lowercased(), "player": player,
                                      "method": stream == nil ? "original" : "video_converted", "subtitles": subtitles, "qualities": ["original"]]
         answer["stream"] = stream?.address
         answer["subtitle"] = drawn
         answer["source"] = bitRate.map { ["bit_rate": $0] }
+        answer["sources"] = sources
+        answer["starts_at"] = startsAt
         return NativeResponse(status: 200, body: try! JSONSerialization.data(withJSONObject: ["status": "success", "data": answer]))
     }
 }

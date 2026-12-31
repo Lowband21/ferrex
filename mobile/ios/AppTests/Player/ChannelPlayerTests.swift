@@ -247,10 +247,13 @@ final class ChannelPlayerTests: XCTestCase {
         let request = try XCTUnwrap(h.owner.plays.first)
         let id = try XCTUnwrap(request.channelLaunchID)
         XCTAssertEqual(request.startMS, 65_875)
+        XCTAssertTrue(request.together, "the channel says where the film is, even to one viewer")
         XCTAssertNil(h.controller.partySource)
         h.owner.channelPosition = position(id, 67_430)
         h.owner.phase = .playing
         try await playerEventually { h.controller.status == .playing }
+        h.owner.film = SourceSample.film
+        XCTAssertEqual(h.controller.film?.sources, [], "a channel has a clock of its own")
         h.controller.togglePlay()
         h.owner.phase = .paused
         try await playerEventually { h.controller.channel?.view?.session.phase == .paused && h.controller.status == .paused }

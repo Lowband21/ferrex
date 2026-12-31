@@ -173,6 +173,7 @@ final class PlaceFinderTests: XCTestCase {
         let request = try XCTUnwrap(harness.playback.requests.first)
         XCTAssertEqual(request.subject.media, F.episodeKey(1, 2))
         XCTAssertEqual(request.start, .at(seconds: 1_351))
+        XCTAssertTrue(request.fromPlace, "it is a place in this very file")
         XCTAssertFalse(request.catchUp)
         XCTAssertEqual(request.originalPlace?.target.subject.media, F.episodeKey(1, 3))
         XCTAssertEqual(request.originalPlace?.positionMS, 1_160_000)

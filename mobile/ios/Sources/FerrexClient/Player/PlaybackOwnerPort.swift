@@ -55,6 +55,14 @@ protocol PlaybackOwnerPort: AnyObject {
     /// Changes from one moment to the next, and does not say when.
     func filmView() -> NativeFilmView?
     func chooseQuality(_ quality: FilmQuality) async throws
+    /// Another of the files in `filmView()`, by its name there.
+    func chooseSource(_ file: String) async throws
+    /// A room has begun around what plays, or is over.
+    func watchTogether(_ together: Bool)
+    /// The file that plays, if it is not the one that was asked for. Times that are known from that one do not hold.
+    var otherFile: String? { get }
+    /// Once the server has refused a title: what would play it if the viewer agreed.
+    var offer: FilmSource? { get }
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws
     func stopPlayback()
     /// Waits for eligible progress attempts. Offline work remains queued.
@@ -124,6 +132,10 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
     var note: String? { owner.playback.note }
     func filmView() -> NativeFilmView? { owner.filmView() }
     func chooseQuality(_ quality: FilmQuality) async throws { try await owner.chooseQuality(quality) }
+    func chooseSource(_ file: String) async throws { try await owner.chooseSource(file) }
+    func watchTogether(_ together: Bool) { owner.watchTogether(together) }
+    var otherFile: String? { owner.otherFile }
+    var offer: FilmSource? { owner.playback.offer }
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws { try await owner.play(request, tap: tap) }
     func stopPlayback() { owner.stopPlayback() }
     func progressWritten() async { await owner.progressWritten() }

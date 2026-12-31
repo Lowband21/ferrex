@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import XCTest
+import FerrexConnectFfi
 import FerrexFoundation
 import FerrexPresentationCore
 import FerrexPresentationFfi
@@ -412,6 +413,141 @@ final class PlayerControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testASourceSaysWhatItIsOrWhyItCannotPlay() {
+        XCTAssertEqual(SourceSample.olive.line, "Director's cut, 1 h 56 min · 4K HDR · HEVC · 62 Mb/s")
+        XCTAssertEqual(SourceSample.bob.line, "Does not answer")
+        XCTAssertEqual(SourceSample.here.line, "")
+        XCTAssertEqual(FilmSource(file: "", name: "", about: "1080p").line, "1080p")
+        XCTAssertEqual(SourceSample.olive.invitation, "Play from Aunt Olive")
+        XCTAssertEqual(SourceSample.here.invitation, "Play from this server")
+    }
+
+    @MainActor
+    func testAnotherSourceIsChosenWhileTheFilmGoesOn() async throws {
+        let harness = PlayerHarness()
+        let player = harness.controller
+        harness.owner.film = NativeFilmView(details: [], scale: nil)
+        player.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        XCTAssertNil(harness.owner.plays[0].source)
+        harness.owner.phase = .playing
+        try await playerEventually { player.status == .playing }
+        XCTAssertEqual(player.film?.sources, [], "one file is no choice")
+        harness.owner.film = SourceSample.film
+        XCTAssertEqual(player.film?.sources, SourceSample.all)
+
+        let generation = player.playbackGeneration
+        // One that did not answer before is worth another try.
+        try await player.chooseSource(SourceSample.bob.file, generation: generation)
+        XCTAssertEqual(harness.owner.chosenSources, [SourceSample.bob.file])
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(harness.owner.plays.count, 1)
+        XCTAssertEqual(harness.owner.stops, 0)
+        try await player.chooseSource(SourceSample.here.file, generation: generation - 1)
+        XCTAssertEqual(harness.owner.chosenSources.count, 1, "that was for the film before")
+    }
+
+    @MainActor
+    func testAnOfferedSourcePlaysFromTheSamePlaceAndIsPickedOnce() async throws {
+        let harness = PlayerHarness()
+        let player = harness.controller
+        let sentence = "Nothing comes from Aunt Olive right now. Uncle Bob has it in 720p."
+        harness.owner.playError = PlaybackTransportError.unsupported(sentence)
+        harness.owner.film = SourceSample.film
+        player.play(H.request(start: .at(seconds: 754)))
+        try await playerEventually { player.status == .failed(.refused(sentence)) }
+        XCTAssertNil(player.offer, "there are sources, but none that would play")
+        XCTAssertFalse(player.canRetry)
+
+        harness.owner.offer = SourceSample.bob
+        player.play(H.request(start: .at(seconds: 754)))
+        try await playerEventually { harness.owner.plays.count == 2 && player.status == .failed(.refused(sentence)) }
+        XCTAssertEqual(player.offer, SourceSample.bob)
+        XCTAssertNil(harness.owner.plays[1].source, "the viewer has not agreed yet")
+        harness.owner.offer = nil
+        harness.owner.playError = PlaybackTransportError.ticketUnavailable
+        player.playOffer()
+        XCTAssertNil(player.offer)
+        try await playerEventually { player.status == .failed(.network) }
+        harness.owner.playError = nil
+        player.retry()
+        try await playerEventually { harness.owner.plays.count == 4 }
+        XCTAssertEqual(harness.owner.plays[2...].map(\.source), [SourceSample.bob.file, SourceSample.bob.file],
+                       "the server has not heard of it before")
+        XCTAssertEqual(harness.owner.plays[3].startMS, 754_000)
+
+        // It breaks off later. Retry goes by what the server remembers, and an offer by what it says now.
+        let choices: [FilmSource?] = [nil, SourceSample.olive]
+        for source in choices {
+            let count = harness.owner.plays.count
+            harness.owner.position = PlaybackPosition(seconds: 900, duration: 3_300, playing: true)
+            harness.owner.phase = .playing
+            try await playerEventually { player.status == .playing }
+            harness.owner.position = nil
+            harness.owner.engine = nil
+            harness.owner.offer = SourceSample.olive
+            harness.owner.phase = .stopped(.refused(sentence, again: true))
+            try await playerEventually { player.status == .failed(.ended(sentence)) }
+            XCTAssertTrue(player.canRetry)
+            XCTAssertEqual(player.offer, SourceSample.olive)
+            if source == nil { player.retry() } else { player.playOffer() }
+            try await playerEventually { harness.owner.plays.count == count + 1 }
+            XCTAssertEqual(harness.owner.plays[count].source, source?.file)
+            XCTAssertEqual(harness.owner.plays[count].startMS, 900_000)
+        }
+
+        // Nothing of it belongs to a title that the owner was never asked for.
+        player.close()
+        harness.readiness.readiness = Readiness(networkActions: true, networkMessage: nil, substrate: false)
+        player.play(H.request(start: .fromBeginning))
+        guard case .failed(.refused) = player.status else { return XCTFail("\(player.status)") }
+        XCTAssertNil(player.offer)
+    }
+
+    /// Another cut has something else at that place.
+    @MainActor
+    func testAFoundPlaceNeedsTheFileThatItWasFoundIn() async throws {
+        let harness = PlayerHarness()
+        let player = harness.controller
+        var request = H.request(start: .at(seconds: 754))
+        request.fromPlace = true
+        harness.owner.playError = PlaybackTransportError.ticketUnavailable
+        player.play(request)
+        try await playerEventually { player.status == .failed(.network) }
+        harness.owner.playError = nil
+        player.retry()
+        try await playerEventually { harness.owner.plays.count == 2 && player.status == .loading }
+        XCTAssertEqual(harness.owner.plays.map(\.together), [true, true])
+        XCTAssertEqual(harness.owner.together, [], "it is not there yet")
+        harness.owner.position = PlaybackPosition(seconds: 754, duration: 3_300, playing: true)
+        harness.owner.phase = .playing
+        try await playerEventually { harness.owner.together == [false] }
+
+        // From there on the viewer can have chosen another source.
+        harness.owner.engine = nil
+        harness.owner.phase = .stopped(.streamFailed)
+        try await playerEventually { player.canRetry }
+        player.retry()
+        try await playerEventually { harness.owner.plays.count == 3 }
+        XCTAssertFalse(harness.owner.plays[2].together)
+    }
+
+    /// Story knows its scenes by the times in the title's own file.
+    @MainActor
+    func testStoryRestsWhileAnotherFilePlays() async throws {
+        let harness = PlayerHarness()
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        harness.owner.phase = .playing
+        try await playerEventually { harness.controller.status == .playing }
+        XCTAssertTrue(harness.controller.story.permitted())
+        harness.owner.otherFile = SourceSample.bob.file
+        XCTAssertFalse(harness.controller.story.permitted())
+        harness.owner.otherFile = nil
+        XCTAssertTrue(harness.controller.story.permitted())
+    }
+
+    @MainActor
     func testControlsSeekWithinTheItem() async throws {
         let harness = PlayerHarness()
         harness.controller.play(H.request(start: .fromBeginning))
@@ -547,6 +683,7 @@ final class PlayerControllerTests: XCTestCase {
         host.view.layoutIfNeeded()
         harness.server.answer(MediaProgressRead.path(H.item), corpus: ClientCoreCorpus.mediaProgressInProgress)
         harness.server.held = [MediaProgressRead.path(H.item)]
+        harness.owner.film = SourceSample.film
         harness.controller.play(H.request())
         try await playerEventually { harness.server.waitingCount == 1 }
         host.view.layoutIfNeeded()
@@ -558,8 +695,9 @@ final class PlayerControllerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(30))
             host.view.layoutIfNeeded()
         }
-        harness.owner.phase = .stopped(.streamFailed)
-        try await playerEventually { harness.controller.canRetry }
+        harness.owner.offer = SourceSample.bob
+        harness.owner.phase = .stopped(.refused("Nothing comes from Aunt Olive right now.", again: true))
+        try await playerEventually { harness.controller.canRetry && harness.controller.offer != nil }
         host.view.layoutIfNeeded()
         XCTAssertNotNil(host.view)
     }

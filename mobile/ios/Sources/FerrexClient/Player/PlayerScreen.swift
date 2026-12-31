@@ -77,7 +77,12 @@ struct PlayerScreen: View {
             // What comes begins, or goes on, with nothing over it.
             if over, controller.holdsItem, !voiceOver { visible = false }
         }
-        .onChange(of: cut.trouble) { _, message in if let message { display.message = message } }
+        .onChange(of: cut.trouble) { _, message in
+            guard let message else { return }
+            guard let offer = controller.offer else { return display.message = message }
+            feedback.show(message, action: FerrexStatusAction(offer.invitation, perform: controller.playOffer),
+                          duration: .seconds(7))
+        }
         .onChange(of: scenePhase == .background, initial: true) { _, hidden in cut.hidden = hidden }
     }
 
@@ -176,8 +181,10 @@ struct PlayerScreen: View {
         }
         .task(id: visible) {
             while visible, !Task.isCancelled {
-                let now = controller.owner.filmView()
+                let now = controller.film
                 if film != now { film = now }
+                // Somebody can have joined from another device.
+                if panel == .quality, now?.scale == nil, now?.sources.isEmpty != false { panel = nil }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -205,16 +212,27 @@ struct PlayerScreen: View {
 
     private func open(_ other: FilmPanel) { panel = panel == other ? nil : other }
 
+    private var sources: [FilmSource] { film?.sources ?? [] }
+
     private func choose(_ quality: FilmQuality) {
+        change("This quality is not available right now.") { try await controller.chooseQuality(quality, generation: $0) }
+    }
+
+    private func choose(_ source: FilmSource) {
+        change("This source is not available right now.") { try await controller.chooseSource(source.file, generation: $0) }
+    }
+
+    /// The film goes on until the server has said how. `trouble`: it did not say why not.
+    private func change(_ trouble: String, _ ask: @escaping @MainActor (Int) async throws -> Void) {
         panel = nil
         show()
         let generation = controller.playbackGeneration
         Task {
-            do { try await controller.chooseQuality(quality, generation: generation) }
+            do { try await ask(generation) }
             catch LocalMediaError.refused(let message) where generation == controller.playbackGeneration {
                 display.message = message
             } catch LocalMediaError.unavailableTrack where generation == controller.playbackGeneration {
-                display.message = "This quality is not available right now."
+                display.message = trouble
             } catch {} // The player shows why it stopped, or something else plays.
         }
     }
@@ -303,7 +321,8 @@ struct PlayerScreen: View {
         switch controller.status {
         case .failed(let failure):
             PlayerFailurePanel(failure: failure, title: controller.title, canRetry: controller.canRetry,
-                               retry: controller.retry, close: controller.close)
+                               offer: controller.offer, retry: controller.retry, playOffer: controller.playOffer,
+                               close: controller.close)
         case .idle, .resolving, .loading:
             VStack(spacing: 12) {
                 ProgressView().controlSize(.large).tint(.white).accessibilityLabel("Loading")
@@ -370,7 +389,10 @@ struct PlayerScreen: View {
             Spacer(minLength: 0)
             if controller.engine != nil {
                 VStack(spacing: 0) {
-                    if panel == .quality, let scale = film?.scale { QualityScale(film: scale, choose: choose) }
+                    if panel == .quality, let film {
+                        FilmChoices(film: film, low: verticalSize == .compact, pick: choose, choose: choose)
+                            .accessibilityAction(.escape) { panel = nil }
+                    }
                     PlayerTimeline(controller: controller, scrubbing: $scrubbing, interacted: show)
                         .id(controller.playbackGeneration)
                         .allowsHitTesting(!channelGuest && controller.channel?.changing != true)
@@ -385,6 +407,8 @@ struct PlayerScreen: View {
                                    startPoint: .top, endPoint: .bottom)
                         .ignoresSafeArea().allowsHitTesting(false)
                 }
+                // A list of sources has what the others leave, and scrolls in that.
+                .layoutPriority(1)
             }
         }
         .foregroundStyle(.white)
@@ -606,9 +630,11 @@ struct PlayerScreen: View {
         HStack(spacing: 0) {
             button("captions.bubble", "Audio and subtitles") { sheet = .tracks }
                 .accessibilityIdentifier("player-tracks")
-            if film?.scale != nil {
+            if film?.scale != nil || !sources.isEmpty {
                 Spacer(minLength: 0)
-                button("gauge.with.dots.needle.67percent", "Quality", on: panel == .quality) { open(.quality) }
+                button("gauge.with.dots.needle.67percent",
+                       sources.isEmpty ? "Quality" : film?.scale == nil ? "Source" : "Quality and source",
+                       on: panel == .quality) { open(.quality) }
                     .accessibilityIdentifier("player-quality")
             }
             if controller.canChangePlayback {

@@ -56,6 +56,8 @@ final class WatchPartyTests: XCTestCase {
                 }
             case .intent(let request, .party(.open)):
                 try respond(["Party": ["Joined": ["request": request, "snapshot": continuousState(1, occurrence: nil)]]])
+            case .intent(let request, .party(.create)):
+                try respond(["Party": ["Joined": ["request": request, "snapshot": snapshot(1, shared: true)]]])
             case .intent(let request, .party(.join(let code))):
                 XCTAssertEqual(code, "ABC234")
                 try respond(["Party": ["Joined": ["request": request, "snapshot": snapshot(1, shared: false)]]])
@@ -522,6 +524,52 @@ final class WatchPartyTests: XCTestCase {
         player.controller.seek(to: 15)
         XCTAssertEqual(player.owner.seeks, [15])
         XCTAssertFalse(party.controlling)
+    }
+
+    /// Another cut would put this screen out of step with the others.
+    @MainActor
+    func testNobodyIsAskedForASourceInARoom() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        player.owner.film = SourceSample.film
+        XCTAssertEqual(player.controller.film?.sources, SourceSample.all)
+        let party = try await join(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset() }
+        party.didDismiss()
+        try await playerEventually { player.owner.plays.count == 1 }
+        XCTAssertTrue(player.owner.plays[0].together, "not even a choice from before counts here")
+        player.owner.phase = .paused
+        try await playerEventually { player.controller.status == .paused }
+        XCTAssertNotNil(player.controller.film)
+        XCTAssertEqual(player.controller.film?.sources, [])
+        try await player.controller.chooseSource(SourceSample.bob.file, generation: player.controller.playbackGeneration)
+        XCTAssertTrue(player.owner.chosenSources.isEmpty)
+        XCTAssertEqual(player.owner.together, [])
+        party.leave()
+        try await playerEventually("alone again") { player.controller.film?.sources == SourceSample.all }
+        try await playerEventually { player.owner.together == [false] }
+    }
+
+    @MainActor
+    func testARoomThatBeginsAroundAFilmNeedsTheCutThatEverybodyHas() async throws {
+        let player = PlayerHarness()
+        let party = makeParty(player, peer: Peer(), file: PlayerHarness.file)
+        defer { party.reset(); player.controller.close() }
+        player.controller.play(PlayerHarness.request(start: .fromBeginning))
+        try await playerEventually { player.owner.plays.count == 1 }
+        XCTAssertFalse(player.owner.plays[0].together)
+        player.owner.position = PlaybackPosition(seconds: 12.5, duration: 60, playing: false)
+        player.owner.phase = .paused
+        try await playerEventually { player.controller.status == .paused }
+        XCTAssertEqual(player.owner.together, [])
+        party.open()
+        try await playerEventually { party.state.available }
+        party.start()
+        try await playerEventually("the owner hears of it") { party.room != nil && player.owner.together == [true] }
+        XCTAssertEqual(player.owner.plays.count, 1, "the film goes on until there is another cut")
+        party.leave()
+        try await playerEventually { player.owner.together == [true, false] }
+        XCTAssertEqual(player.owner.plays.count, 1)
     }
 
     @MainActor

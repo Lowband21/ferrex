@@ -1,12 +1,15 @@
 import SwiftUI
+import FerrexConnectFfi
 import FerrexDesign
 
-/// Why playback stopped, with Retry when it can help and Close.
+/// Why playback stopped, with Retry when it can help, another source that has the title, and Close.
 struct PlayerFailurePanel: View {
     let failure: PlayerFailure
     let title: String
     let canRetry: Bool
+    var offer: FilmSource? = nil
     let retry: () -> Void
+    var playOffer: () -> Void = {}
     let close: () -> Void
 
     var body: some View {
@@ -21,18 +24,32 @@ struct PlayerFailurePanel: View {
                 .font(.body)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.85))
-            HStack(spacing: 16) {
-                if canRetry {
-                    Button("Retry", action: retry)
-                        .buttonStyle(.ferrexFilled)
-                }
-                Button("Close", action: close)
-                    .buttonStyle(.bordered)
+            // A name can be long.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { actions }
+                VStack(spacing: 16) { actions }
             }
         }
         .foregroundStyle(.white)
         .padding(32)
         .frame(maxWidth: 480)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let offer {
+            Button(action: playOffer) {
+                Text(verbatim: offer.invitation).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.ferrexFilled)
+            .accessibilityIdentifier("player-offer")
+        }
+        if canRetry {
+            Button("Retry", action: retry)
+                .buttonStyle(.ferrexFilled)
+        }
+        Button("Close", action: close)
+            .buttonStyle(.bordered)
     }
 }
 

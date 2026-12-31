@@ -175,7 +175,7 @@ private struct PlayerTracks: View {
     }
 }
 
-private struct PlayerChoice: View {
+struct PlayerChoice: View {
     let label: String
     var detail = ""
     let selected: Bool
