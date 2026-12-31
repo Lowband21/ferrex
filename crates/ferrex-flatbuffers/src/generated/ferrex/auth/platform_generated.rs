@@ -11,13 +11,13 @@ pub const ENUM_MIN_PLATFORM: i8 = 0;
     since = "2.0.0",
     note = "Use associated constants instead. This will no longer be generated in 2021."
 )]
-pub const ENUM_MAX_PLATFORM: i8 = 7;
+pub const ENUM_MAX_PLATFORM: i8 = 9;
 #[deprecated(
     since = "2.0.0",
     note = "Use associated constants instead. This will no longer be generated in 2021."
 )]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_PLATFORM: [Platform; 8] = [
+pub const ENUM_VALUES_PLATFORM: [Platform; 10] = [
     Platform::Unknown,
     Platform::MacOS,
     Platform::Linux,
@@ -26,10 +26,12 @@ pub const ENUM_VALUES_PLATFORM: [Platform; 8] = [
     Platform::Android,
     Platform::TvOS,
     Platform::Web,
+    Platform::WebOS,
+    Platform::Tizen,
 ];
 
 /// Device platform values mirror the backend JSON strings:
-/// unknown, macos, linux, windows, ios, android, tvos, web.
+/// unknown, macos, linux, windows, ios, android, tvos, web, webos, tizen.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(transparent)]
 pub struct Platform(pub i8);
@@ -43,9 +45,11 @@ impl Platform {
     pub const Android: Self = Self(5);
     pub const TvOS: Self = Self(6);
     pub const Web: Self = Self(7);
+    pub const WebOS: Self = Self(8);
+    pub const Tizen: Self = Self(9);
 
     pub const ENUM_MIN: i8 = 0;
-    pub const ENUM_MAX: i8 = 7;
+    pub const ENUM_MAX: i8 = 9;
     pub const ENUM_VALUES: &'static [Self] = &[
         Self::Unknown,
         Self::MacOS,
@@ -55,6 +59,8 @@ impl Platform {
         Self::Android,
         Self::TvOS,
         Self::Web,
+        Self::WebOS,
+        Self::Tizen,
     ];
     /// Returns the variant's name or "" if unknown.
     pub fn variant_name(self) -> Option<&'static str> {
@@ -67,6 +73,8 @@ impl Platform {
             Self::Android => Some("Android"),
             Self::TvOS => Some("TvOS"),
             Self::Web => Some("Web"),
+            Self::WebOS => Some("WebOS"),
+            Self::Tizen => Some("Tizen"),
             _ => None,
         }
     }

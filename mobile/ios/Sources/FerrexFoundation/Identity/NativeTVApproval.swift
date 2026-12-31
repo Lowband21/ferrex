@@ -59,6 +59,7 @@ public final class NativeTVApproval: Identifiable {
         public let account: String
         public let code: NativeTVCode
         public let device: String
+        public let platform: String
         public let remembered: Bool
         public var description: String { "TVApprovalDetails(redacted)" }
     }
@@ -123,7 +124,8 @@ public final class NativeTVApproval: Identifiable {
             let remaining = min(Double(ttl), max(0, expiresAt.timeIntervalSince(wall())))
             expiry = min(started.advanced(by: .seconds(ttl)), time().advanced(by: .seconds(remaining)))
             review = value
-            details = Details(account: name, code: code, device: value.device.device_name, remembered: value.device.remember_device)
+            details = Details(account: name, code: code, device: value.device.device_name,
+                              platform: value.device.platform, remembered: value.device.remember_device)
             step = .review
             tick()
         } catch {

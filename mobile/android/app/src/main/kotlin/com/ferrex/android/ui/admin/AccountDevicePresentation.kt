@@ -3,6 +3,7 @@ package com.ferrex.android.ui.admin
 import com.ferrex.android.core.admin.AdminDeviceAction
 import com.ferrex.android.core.admin.AdminDeviceRemoval
 import com.ferrex.android.core.admin.AdminDeviceRow
+import com.ferrex.android.ui.components.devicePlatformName
 import java.time.Instant
 
 internal data class AccountDevicePresentation(val title: String, val detail: String,
@@ -12,11 +13,7 @@ internal data class AccountDevicePresentation(val title: String, val detail: Str
 
 internal fun accountDevicePresentation(row: AdminDeviceRow): AccountDevicePresentation {
     val device = row.device
-    val platform = when (device.platform?.lowercase()) {
-        "android" -> "Android"; "ios" -> "iOS"; "tvos" -> "tvOS"; "macos" -> "macOS"
-        "linux" -> "Linux"; "windows" -> "Windows"; "web" -> "Web"
-        else -> "Platform unavailable"
-    }
+    val platform = devicePlatformName(device.platform)
     val active = device.last_activity?.let { runCatching { Instant.parse(it) }.getOrNull() }
     val seen = runCatching { Instant.parse(device.last_seen_at) }.getOrNull()
     return AccountDevicePresentation(

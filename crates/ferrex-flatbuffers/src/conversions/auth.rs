@@ -50,6 +50,8 @@ pub enum Platform {
     Android,
     TvOS,
     Web,
+    WebOS,
+    Tizen,
 }
 
 impl Platform {
@@ -64,6 +66,8 @@ impl Platform {
             Self::Android => "android",
             Self::TvOS => "tvos",
             Self::Web => "web",
+            Self::WebOS => "webos",
+            Self::Tizen => "tizen",
         }
     }
 }
@@ -79,6 +83,8 @@ impl From<Platform> for fb::Platform {
             Platform::Android => Self::Android,
             Platform::TvOS => Self::TvOS,
             Platform::Web => Self::Web,
+            Platform::WebOS => Self::WebOS,
+            Platform::Tizen => Self::Tizen,
         }
     }
 }
@@ -99,6 +105,10 @@ impl From<fb::Platform> for Platform {
             Self::TvOS
         } else if platform == fb::Platform::Web {
             Self::Web
+        } else if platform == fb::Platform::WebOS {
+            Self::WebOS
+        } else if platform == fb::Platform::Tizen {
+            Self::Tizen
         } else {
             Self::Unknown
         }

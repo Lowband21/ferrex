@@ -5,6 +5,12 @@ import FerrexPresentationCore
 @testable import FerrexClient
 
 final class AccountPageTests: XCTestCase {
+    func testTvPlatformLabels() {
+        XCTAssertEqual(AccountDevicePresenter.platformName("webos"), "webOS")
+        XCTAssertEqual(AccountDevicePresenter.platformName("tizen"), "Tizen")
+        XCTAssertEqual(AccountDevicePresenter.platformName("Future_TV-2"), "Unknown")
+    }
+
     /// Android's profile rules: nothing saves until something changed; a new
     /// password needs the current one and a matching confirmation; a changed
     /// password means signing in again; passwords never outlive a save.
@@ -103,7 +109,7 @@ final class AccountPageTests: XCTestCase {
         XCTAssertEqual(page.rows[1].title, "Unnamed device")
         XCTAssertEqual(page.rows[1].identifier, other, "A shared suffix shows the full id")
         XCTAssertEqual(page.rows[2].identifier, twin)
-        XCTAssertEqual(page.rows[2].detail, "Platform unavailable · Device \(twin)")
+        XCTAssertEqual(page.rows[2].detail, "Unknown · Device \(twin)")
         XCTAssertEqual(page.rows[2].activityLabel, "Last seen")
         XCTAssertEqual(page.rows[2].status, "Revoked")
 

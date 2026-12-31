@@ -15,6 +15,23 @@ use ferrex_model::{
 use std::path::PathBuf;
 use uuid::Uuid;
 
+#[test]
+fn tv_platforms_append_to_the_auth_wire_enum() {
+    for (platform, number, name) in [
+        (auth::Platform::Web, 7, "web"),
+        (auth::Platform::WebOS, 8, "webos"),
+        (auth::Platform::Tizen, 9, "tizen"),
+    ] {
+        let raw = fb::auth::Platform::from(platform);
+        assert_eq!(raw.0, number);
+        assert_eq!(auth::Platform::from(raw).as_json_str(), name);
+    }
+    assert_eq!(
+        auth::Platform::from(fb::auth::Platform(42)),
+        auth::Platform::Unknown
+    );
+}
+
 fn make_test_library(name: &str, lib_type: LibraryType) -> Library {
     let mut lib = Library::new(
         name.to_string(),

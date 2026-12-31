@@ -104,6 +104,8 @@ fn platform(device: &Value) -> (Icon, &str) {
         "android" => (Icon::Smartphone, "Android"),
         "ios" => (Icon::Smartphone, "iOS"),
         "tvos" => (Icon::Tv, "tvOS"),
+        "webos" => (Icon::Tv, "webOS"),
+        "tizen" => (Icon::Tv, "Tizen"),
         "web" => (Icon::Globe, "Browser"),
         "" | "unknown" => (Icon::Monitor, "Not known"),
         other => (Icon::Monitor, other),

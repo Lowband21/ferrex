@@ -81,7 +81,7 @@ pub(super) fn root() -> Root {
                     "$.data[].platform",
                     unit_enum!(
                         Platform, MacOS, Linux, Windows, IOS, Android, TvOS,
-                        Web, Unknown
+                        Web, WebOS, Tizen, Unknown
                     ),
                 ),
                 (
@@ -99,6 +99,28 @@ pub(super) fn root() -> Root {
         sets: &[],
         maps: &[],
     }
+}
+
+#[test]
+fn platform_is_a_display_hint_only_on_account_reads() {
+    let mut row = serde_json::to_value(device(0xd4, Platform::WebOS)).unwrap();
+    for (wire, label) in [
+        ("webos", "webos"),
+        ("tizen", "tizen"),
+        ("future_tv", "unknown"),
+    ] {
+        row["platform"] = json!(wire);
+        let rows = client(true)
+            .decode_devices(&[], 200, None, &success([&row]))
+            .unwrap();
+        assert_eq!(rows[0].platform, label);
+    }
+    row["status"] = json!("future_status");
+    assert!(
+        client(true)
+            .decode_devices(&[], 200, None, &success([row]))
+            .is_err()
+    );
 }
 
 pub(super) fn preferences_root() -> Root {

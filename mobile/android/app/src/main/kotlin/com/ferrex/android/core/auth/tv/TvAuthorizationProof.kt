@@ -34,7 +34,10 @@ object TvProof {
         field(domain.toByteArray()); writeShort(1); field(uuid(serverId))
     }
     fun device(device: TvDevice): ByteArray = transcript {
-        require(device.key_algorithm == "ed25519" && device.platform in setOf("macos", "linux", "windows", "ios", "android", "tvos", "web", "unknown"))
+        require(device.key_algorithm == "ed25519")
+        // A newer TV may report a platform this phone cannot name. Keep that
+        // token verbatim in the transcript. Only the UI substitutes a label.
+        require(device.platform.matches(Regex("[A-Za-z0-9._-]{1,64}")))
         require(device.device_name.codePointCount(0, device.device_name.length) <= 128)
         val hw = device.hardware_id?.let { require(it.isNotEmpty()); byteArrayOf(1) + text(it, 256) } ?: byteArrayOf()
         listOf("Ferrex-TV-device-v1".toByteArray(), uuid(device.device_id), "ed25519".toByteArray(),

@@ -42,6 +42,7 @@ struct TVApprovalView: View {
                     Section {
                         LabeledContent("Account", value: details.account)
                         LabeledContent("TV name", value: details.device)
+                        LabeledContent("Platform", value: AccountDevicePresenter.platformName(details.platform))
                         LabeledContent("TV code", value: details.code.value)
                             .font(.body.monospaced())
                         Text(details.remembered ? "The TV asks to be remembered on your account." :

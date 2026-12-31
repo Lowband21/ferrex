@@ -74,7 +74,11 @@ struct TVReviewWire: Decodable, CustomStringConvertible {
               request_digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               canonicalBase64(review_handle), canonicalBase64(device.public_key),
               UUID(deviceWire: device.device_id) != nil, device.key_algorithm == "ed25519",
-              ["macos", "linux", "windows", "ios", "android", "tvos", "web", "unknown"].contains(device.platform),
+              (1...64).contains(device.platform.utf8.count),
+              device.platform.utf8.allSatisfy({ byte in
+                  (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
+                      byte == 45 || byte == 46 || byte == 95
+              }),
               NativeClientIdentity.displayName(device.device_name) != nil, validText(device.device_name, limit: 512),
               validText(device.app_version, limit: 64), validText(device.user_agent, limit: 256),
               device.hardware_id.map({ !$0.isEmpty && validText($0, limit: 256) }) ?? true else {

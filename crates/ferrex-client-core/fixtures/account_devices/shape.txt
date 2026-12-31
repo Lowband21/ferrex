@@ -18,7 +18,7 @@ $.data[].locked_until  null  optional  null:ok
 $.data[].metadata  object  required  null:ok  unknown-key:ignored  opaque: Registration-specific metadata is discarded before projection.
 $.data[].name  string  required  null:fails
 $.data[].pin_configured  bool  required  null:fails
-$.data[].platform  string  required  null:fails  enum Platform(unit): macos linux windows ios android tvos web unknown  unknown-variant:fails
+$.data[].platform  string  required  null:fails  enum Platform(unit): macos linux windows ios android tvos web webos tizen unknown  unknown-variant:changes
 $.data[].revoked_at  null  optional  null:ok
 $.data[].revoked_by  null  optional  null:ok
 $.data[].revoked_reason  null  optional  null:ok
@@ -28,5 +28,5 @@ $.data[].updated_at  string  date-time  required  null:fails
 $.data[].user_id  string  uuid  required  null:fails
 $.status  string  checked  required  null:fails
 # Strict paths (wire_contract::strict::TABLE)
-$.data[].platform  unknown variant fails  response-only, strict: Reported platform is a closed device field  host: Do not offer a device action until refreshed
+$.data[].platform  unknown variant changes  response-only, tolerated: A new device platform does not change identity or trust  host: Show Unknown for this platform
 $.data[].status  unknown variant fails  response-only, strict: An unknown registration status cannot prove the device is active  host: Do not offer a device action until refreshed

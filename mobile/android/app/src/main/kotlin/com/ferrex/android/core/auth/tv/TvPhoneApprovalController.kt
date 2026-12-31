@@ -12,6 +12,7 @@ data class TvPhoneApprovalState(
     val status: TvStatus? = null, val failure: TvFailure? = null, val nextActionAtMillis: Long = 0,
     /** The server answered the decision itself with a refusal, so nothing was recorded. */
     val decisionRefused: Boolean = false,
+    val platform: String? = null,
 ) { override fun toString() = "TvPhoneApprovalState(stage=$stage)" }
 
 class TvPhoneApprovalController(
@@ -55,7 +56,7 @@ class TvPhoneApprovalController(
                     if (!valid) { mutable.value = TvPhoneApprovalState(TvPhoneStage.Unavailable, failure = TvFailure.InvalidResponse); return }
                     review = r
                     mutable.value = TvPhoneApprovalState(if (clock.elapsedMillis() < expires) TvPhoneStage.Review else TvPhoneStage.Expired,
-                        r.device.device_name, r.device.remember_device, r.status)
+                        r.device.device_name, r.device.remember_device, r.status, platform = r.device.platform)
                 }
             }
         }

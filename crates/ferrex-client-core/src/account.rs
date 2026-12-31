@@ -477,8 +477,21 @@ impl AccountClient {
         if !self.full {
             return Err(Refusal::Forbidden);
         }
+        // Only the account list treats a new platform as a display hint.
+        // Keep the closed enum for signed device requests and all trust fields.
+        let mut data =
+            response::decode_json(status, retry_after, body, MAX_BYTES)?
+                .ok_or(Refusal::Malformed)?;
+        for row in data.as_array_mut().ok_or(Refusal::Malformed)? {
+            if let Some(name) = row.get("platform").and_then(|v| v.as_str())
+                && name != "unknown"
+                && name.parse::<Platform>().is_err()
+            {
+                row["platform"] = "unknown".into();
+            }
+        }
         let rows: Vec<AuthenticatedDevice> =
-            response::decode(status, retry_after, body, MAX_BYTES)?;
+            serde_json::from_value(data).map_err(|_| Refusal::Malformed)?;
         let mut ids = HashSet::new();
         if rows.len() > WINDOW_MAX || trusted.len() > WINDOW_MAX {
             return Err(Refusal::Malformed);
@@ -496,16 +509,7 @@ impl AccountClient {
                 if r.id.is_nil() || !ids.insert(r.id) || !label(&r.name, 2048) {
                     return Err(Refusal::Malformed);
                 }
-                let platform = match r.platform {
-                    Platform::MacOS => "macos",
-                    Platform::IOS => "ios",
-                    Platform::TvOS => "tvos",
-                    Platform::Android => "android",
-                    Platform::Windows => "windows",
-                    Platform::Linux => "linux",
-                    Platform::Web => "web",
-                    Platform::Unknown => "unknown",
-                };
+                let platform = r.platform.as_ref();
                 let revoked = r.status == AuthDeviceStatus::Revoked;
                 Ok(DeviceRecord {
                     id: r.id.to_string(),

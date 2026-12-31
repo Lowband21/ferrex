@@ -21,6 +21,7 @@ import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import com.ferrex.android.core.auth.tv.*
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
+import com.ferrex.android.ui.components.devicePlatformName
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -70,7 +71,10 @@ fun PhoneTvAuthorizationScreen(
                 Text(phoneBody(state.stage, entry, differentServer), style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 HorizontalDivider(color = ModernBrowseTheme.Muted.copy(alpha = .3f))
-                if (!entry && !differentServer) state.deviceName?.let { IdentityRow("TV", it) }
+                if (!entry && !differentServer) {
+                    state.deviceName?.let { IdentityRow("TV", it) }
+                    state.platform?.let { IdentityRow("Platform", devicePlatformName(it)) }
+                }
                 IdentityRow("Server", identity.serverName)
                 if (!differentServer) IdentityRow("Account", identity.accountName)
                 HorizontalDivider(color = ModernBrowseTheme.Muted.copy(alpha = .3f))

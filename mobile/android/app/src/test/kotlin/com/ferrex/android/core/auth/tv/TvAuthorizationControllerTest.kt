@@ -25,12 +25,13 @@ internal fun status(state: TvState = TvState.Pending, revision: String = "0") = 
 internal open class FixtureTransport : TvAuthorizationTransport {
     var created: TvCreate? = null; var decisionCalls = 0; var redeemCalls = 0; var abandonRequest: TvAction? = null
     var current = status()
+    var reviewDevice = device
     override suspend fun capabilities(server: TvServerBinding) = TvResult.Ok(TvCapabilities(1,true,SERVER,"ferrex-tv-proof-v1","ed25519",300,5,false))
     override suspend fun create(server: TvServerBinding, request: TvCreate): TvResult<TvCreated> {
         created = request; return TvResult.Ok(TvCreated(current,"0123ABCD",TvProof.digest(TvProof.create(request))))
     }
     override suspend fun poll(server: TvServerBinding, id: String, request: TvPoll): TvResult<TvStatus> = TvResult.Ok(current)
-    override suspend fun review(phone: TvPhoneBinding, request: TvReviewRequest): TvResult<TvReview> = TvResult.Ok(TvReview(current,phone.accountId,device,"0".repeat(64),Base64.getEncoder().encodeToString(ByteArray(32))))
+    override suspend fun review(phone: TvPhoneBinding, request: TvReviewRequest): TvResult<TvReview> = TvResult.Ok(TvReview(current,phone.accountId,reviewDevice,"0".repeat(64),Base64.getEncoder().encodeToString(ByteArray(32))))
     override suspend fun decide(phone: TvPhoneBinding, id: String, request: TvDecision): TvResult<TvStatus> {
         decisionCalls++; current = status(if (request.approve) TvState.Approved else TvState.Denied,"1"); return TvResult.Ok(current)
     }
@@ -46,6 +47,30 @@ internal open class FixtureTransport : TvAuthorizationTransport {
 internal val server = TvServerBinding("https://fixture.invalid",SERVER,1)
 internal val phone = TvPhoneBinding(server,ACCOUNT,"session-1")
 class TvAuthorizationControllerTest {
+    @Test fun knownAndFutureTvPlatformsKeepTheirOriginalProofAndCanBeApproved() = runBlocking {
+        for ((name, label) in mapOf("webos" to "webOS", "tizen" to "Tizen", "Future_TV-2" to "Unknown")) {
+            val transport = FixtureTransport()
+            transport.reviewDevice = device.copy(platform = name)
+            val approval = TvPhoneApprovalController(transport, TestClock())
+            approval.bind(phone)
+            approval.reviewCode("0123ABCD")
+            assertEquals(TvPhoneStage.Review, approval.state.value.stage)
+            assertEquals(name, approval.state.value.platform)
+            assertEquals(label, com.ferrex.android.ui.components.devicePlatformName(approval.state.value.platform))
+            val proof = java.nio.ByteBuffer.wrap(TvProof.device(transport.reviewDevice))
+            repeat(4) { val length = proof.int; proof.position(proof.position() + length) }
+            val token = ByteArray(proof.int)
+            proof.get(token)
+            assertArrayEquals(name.toByteArray(), token)
+            approval.decide(true)
+            assertEquals(TvPhoneStage.Approved, approval.state.value.stage)
+        }
+    }
+    @Test fun unsafePlatformTokensAreRefused() {
+        for (name in listOf("", "webos\n", "future tv", "a".repeat(65), "\u202E")) {
+            assertThrows(IllegalArgumentException::class.java) { TvProof.device(device.copy(platform = name)) }
+        }
+    }
     @Test fun phoneReviewDecisionTvPollRedeemAndAdmissionCompleteWithoutSecondIssuance() = runBlocking {
         val transport = FixtureTransport(); val clock = TestClock(); var admissions=0
         val tv = TvSignInController(transport,TvSessionAdmission { binding, delivery ->

@@ -932,16 +932,10 @@ fn session_device_id(session: &DeviceSession) -> Uuid {
 }
 
 fn session_platform(session: &DeviceSession) -> Platform {
-    match session.platform().unwrap_or("unknown") {
-        "macos" => Platform::MacOS,
-        "linux" => Platform::Linux,
-        "windows" => Platform::Windows,
-        "ios" => Platform::IOS,
-        "android" => Platform::Android,
-        "tvos" => Platform::TvOS,
-        "web" => Platform::Web,
-        _ => Platform::Unknown,
-    }
+    session
+        .platform()
+        .and_then(|name| name.parse().ok())
+        .unwrap_or(Platform::Unknown)
 }
 
 fn device_session_to_authenticated_device(

@@ -370,11 +370,11 @@ pub(crate) const TABLE: &[Strict] = &[
         root: "account_devices",
         path: "$.data[].platform",
         probe: Probe::UnknownVariant,
-        outcome: Outcome::Fails,
-        class: Class::ResponseOnly(
-            "Reported platform is a closed device field",
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "A new device platform does not change identity or trust",
         ),
-        fallback: "Do not offer a device action until refreshed",
+        fallback: "Show Unknown for this platform",
     },
     Strict {
         root: "account_devices",

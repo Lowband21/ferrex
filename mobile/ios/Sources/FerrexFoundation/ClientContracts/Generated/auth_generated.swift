@@ -21,7 +21,7 @@ public enum ferrex_auth_SessionScope: Int8, FlatbuffersVectorInitializable, Enum
 
 
 ///  Device platform values mirror the backend JSON strings:
-///  unknown, macos, linux, windows, ios, android, tvos, web.
+///  unknown, macos, linux, windows, ios, android, tvos, web, webos, tizen.
 public enum ferrex_auth_Platform: Int8, FlatbuffersVectorInitializable, Enum, Verifiable {
   public typealias T = Int8
   public static var byteSize: Int { return MemoryLayout<Int8>.size }
@@ -34,8 +34,10 @@ public enum ferrex_auth_Platform: Int8, FlatbuffersVectorInitializable, Enum, Ve
   case android = 5
   case tvos = 6
   case web = 7
+  case webos = 8
+  case tizen = 9
 
-  public static var max: ferrex_auth_Platform { return .web }
+  public static var max: ferrex_auth_Platform { return .tizen }
   public static var min: ferrex_auth_Platform { return .unknown }
 }
 

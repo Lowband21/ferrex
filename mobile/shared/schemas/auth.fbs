@@ -23,7 +23,7 @@ enum SessionScope : byte {
 }
 
 /// Device platform values mirror the backend JSON strings:
-/// unknown, macos, linux, windows, ios, android, tvos, web.
+/// unknown, macos, linux, windows, ios, android, tvos, web, webos, tizen.
 enum Platform : byte {
   Unknown = 0,
   MacOS   = 1,
@@ -33,6 +33,8 @@ enum Platform : byte {
   Android = 5,
   TvOS    = 6,
   Web     = 7,
+  WebOS   = 8,
+  Tizen   = 9,
 }
 
 /// Trust lifecycle values mirror backend AuthDeviceStatus JSON strings:

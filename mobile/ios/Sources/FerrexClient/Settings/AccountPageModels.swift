@@ -250,11 +250,13 @@ enum AccountDevicePresenter {
         case "android": "Android"
         case "ios": "iOS"
         case "tvos": "tvOS"
+        case "webos": "webOS"
+        case "tizen": "Tizen"
         case "macos": "macOS"
         case "linux": "Linux"
         case "windows": "Windows"
         case "web": "Web"
-        default: "Platform unavailable"
+        default: "Unknown"
         }
     }
 

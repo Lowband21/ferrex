@@ -19,6 +19,7 @@ final class TVFixture: TVPhoneSession {
     var serverID: String?
     var owner: String?
     var deviceName = "Living room"
+    var platform = "android"
     var reviewError: NativeResponse?
     var decisionError: NativeResponse?
     var decisionID: String?
@@ -65,7 +66,7 @@ final class TVFixture: TVPhoneSession {
         case "api/v1/auth/tv/review":
             if let reviewError { return reviewError }
             let device: [String: Any] = [
-                "device_id": UUID().deviceWireID, "key_algorithm": "ed25519", "public_key": handle, "platform": "android",
+                "device_id": UUID().deviceWireID, "key_algorithm": "ed25519", "public_key": handle, "platform": platform,
                 "app_version": "1", "device_name": deviceName, "user_agent": "Fixture", "remember_device": true,
             ]
             data = ["device": device, "account_id": owner ?? grant.account.deviceWireID, "status": status("pending", "1"),
@@ -112,6 +113,37 @@ final class NativeTVApprovalTests: XCTestCase {
                     base + query.replacingOccurrences(of: "ABCD", with: "abcd-"),
                     base + query + String(repeating: "Z", count: 260)] {
             XCTAssertNil(NativeTVLink(url))
+        }
+    }
+
+    func testNewPlatformsKeepTheOriginalReviewAndDigest() async throws {
+        for platform in ["webos", "tizen", "Future_TV-2"] {
+            let fixture = TVFixture()
+            fixture.platform = platform
+            let approval = try fixture.make()
+            approval.requestReview(fixture.code)
+            await settled(approval)
+            XCTAssertEqual(approval.step, .review)
+            XCTAssertEqual(approval.details?.platform, platform)
+            approval.decide(approve: true)
+            await settled(approval)
+            XCTAssertEqual(approval.step, .approved)
+            guard case .json(let body) = fixture.decisions.first?.body else { return XCTFail("missing decision") }
+            let data = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(data["request_digest"] as? String, fixture.digest)
+        }
+    }
+
+    func testInvalidPlatformTokenCannotBeApproved() async throws {
+        for platform in ["", "webos\n", "future tv", String(repeating: "a", count: 65), "\u{202e}"] {
+            let fixture = TVFixture()
+            fixture.platform = platform
+            let approval = try fixture.make()
+            approval.requestReview(fixture.code)
+            await settled(approval)
+            XCTAssertNil(approval.details)
+            approval.decide(approve: true)
+            XCTAssertTrue(fixture.decisions.isEmpty)
         }
     }
 

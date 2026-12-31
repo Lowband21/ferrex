@@ -4,7 +4,7 @@ package ferrex.auth
 
 /**
  * Device platform values mirror the backend JSON strings:
- * unknown, macos, linux, windows, ios, android, tvos, web.
+ * unknown, macos, linux, windows, ios, android, tvos, web, webos, tizen.
  */
 @Suppress("unused")
 class Platform private constructor() {
@@ -17,5 +17,7 @@ class Platform private constructor() {
         const val Android: Byte = 5
         const val TvOS: Byte = 6
         const val Web: Byte = 7
+        const val WebOS: Byte = 8
+        const val Tizen: Byte = 9
     }
 }

@@ -21,6 +21,10 @@ pub enum Platform {
     TvOS,
     #[serde(rename = "web")]
     Web,
+    #[serde(rename = "webos")]
+    WebOS,
+    #[serde(rename = "tizen")]
+    Tizen,
     #[serde(rename = "unknown")]
     Unknown,
 }
@@ -28,7 +32,12 @@ pub enum Platform {
 impl Platform {
     pub fn from_user_agent(user_agent: &str) -> Self {
         let ua = user_agent.to_lowercase();
-        if ua.contains("mac") || ua.contains("darwin") {
+        // Smart TV agents also advertise Linux and browser compatibility.
+        if ua.contains("webos") || ua.contains("web0s") {
+            Platform::WebOS
+        } else if ua.contains("tizen") {
+            Platform::Tizen
+        } else if ua.contains("mac") || ua.contains("darwin") {
             Platform::MacOS
         } else if ua.contains("linux") {
             Platform::Linux
@@ -67,6 +76,8 @@ impl std::str::FromStr for Platform {
             "android" => Ok(Platform::Android),
             "tvos" => Ok(Platform::TvOS),
             "web" => Ok(Platform::Web),
+            "webos" => Ok(Platform::WebOS),
+            "tizen" => Ok(Platform::Tizen),
             _ => Err(anyhow::Error::msg("Unknown platform")),
         }
     }
@@ -82,6 +93,8 @@ impl AsRef<str> for Platform {
             Platform::Android => "android",
             Platform::TvOS => "tvos",
             Platform::Web => "web",
+            Platform::WebOS => "webos",
+            Platform::Tizen => "tizen",
             Platform::Unknown => "unknown",
         }
     }
@@ -277,4 +290,34 @@ pub struct DeviceUpdateParams {
     pub revoked_by: Option<Option<Uuid>>,
     pub revoked_reason: Option<Option<String>>,
     pub revoked_at: Option<Option<DateTime<Utc>>>,
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::Platform;
+
+    #[test]
+    fn tv_platform_names_round_trip_and_take_priority_over_linux() {
+        for (name, agent, platform) in [
+            ("webos", "Ferrex (Linux webOS)", Platform::WebOS),
+            ("webos", "Mozilla/5.0 (Web0S; Linux)", Platform::WebOS),
+            (
+                "tizen",
+                "Mozilla/5.0 (SMART-TV; Linux; Tizen 9)",
+                Platform::Tizen,
+            ),
+        ] {
+            assert_eq!(Platform::from_user_agent(agent), platform);
+            assert_eq!(name.parse::<Platform>().unwrap(), platform);
+            assert_eq!(platform.as_ref(), name);
+            let value = serde_json::to_value(&platform).unwrap();
+            assert_eq!(value, name);
+            assert_eq!(
+                serde_json::from_value::<Platform>(value).unwrap(),
+                platform
+            );
+        }
+        // A signed request must never be rewritten to the "unknown" tag.
+        assert!(serde_json::from_str::<Platform>(r#""future_tv""#).is_err());
+    }
 }
