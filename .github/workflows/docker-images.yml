@@ -1,8 +1,9 @@
 name: Docker Images
 
-# The nightly and the weekly release start this for the commit they publish.
-# `latest` is the newest weekly release, and `nightly` the newest nightly. Each
-# version also has a tag that stays: `0.304.0` or `nightly-0.304.0`.
+# The release service starts this. `build` makes a night's images before the
+# release, under a tag that stays, such as `nightly-0.304.0`. When the release is
+# out, `nightly` gives the same images the tag `nightly`, and `release` gives a
+# weekly release's `0.304.0` and `latest`. Both build what is not there yet.
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +15,7 @@ on:
         description: Which tags the images get
         required: true
         type: choice
-        options: [nightly, release]
+        options: [build, nightly, release]
 
 permissions:
   contents: read
@@ -40,7 +41,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
-          if [[ "$CHANNEL" == release ]]; then tags=("$VERSION" latest); else tags=(nightly "nightly-$VERSION"); fi
+          case "$CHANNEL" in
+            build) tags=("nightly-$VERSION") ;;
+            nightly) tags=(nightly "nightly-$VERSION") ;;
+            release) tags=("$VERSION" latest) ;;
+          esac
           for image in server:ferrex-server ferrexctl:ferrexctl; do
             printf -v names "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${image#*:}:%s," "${tags[@]}"
             echo "${image%%:*}=${names%,}" >> "$GITHUB_OUTPUT"
@@ -52,20 +57,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
+      - name: Take the image that is already built
+        id: built
+        env:
+          NAMES: ${{ needs.names.outputs.server }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          night="${NAMES%%:*}:nightly-$VERSION"
+          if ! skopeo inspect --raw "docker://$night" > /dev/null; then
+            echo "$night is not there yet"
+            exit 0
+          fi
+          for name in ${NAMES//,/ }; do
+            if [[ "$name" != "$night" ]]; then skopeo copy --all "docker://$night" "docker://$name"; fi
+          done
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
+        if: steps.built.outputs.done != 'true'
         uses: actions/checkout@v5
 
       # The runner has 14 GB left, and building the server and FFmpeg needs
       # more. Nothing here uses these.
       - name: Make room
+        if: steps.built.outputs.done != 'true'
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
 
       - uses: cachix/install-nix-action@v31
+        if: steps.built.outputs.done != 'true'
 
       # The same packages that NixOS machines run (nix/image.nix).
       - name: Build
+        if: steps.built.outputs.done != 'true'
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/build-info"
@@ -77,6 +104,7 @@ jobs:
           ./result > "$RUNNER_TEMP/image.tar"
 
       - name: Push
+        if: steps.built.outputs.done != 'true'
         env:
           NAMES: ${{ needs.names.outputs.server }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -93,13 +121,34 @@ jobs:
     needs: names
     runs-on: ubuntu-latest
     steps:
+      - name: Take the image that is already built
+        id: built
+        env:
+          NAMES: ${{ needs.names.outputs.ferrexctl }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          night="${NAMES%%:*}:nightly-$VERSION"
+          if ! skopeo inspect --raw "docker://$night" > /dev/null; then
+            echo "$night is not there yet"
+            exit 0
+          fi
+          for name in ${NAMES//,/ }; do
+            if [[ "$name" != "$night" ]]; then skopeo copy --all "docker://$night" "docker://$name"; fi
+          done
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
+        if: steps.built.outputs.done != 'true'
         uses: actions/checkout@v5
 
       - name: Set up Docker Buildx
+        if: steps.built.outputs.done != 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Login to GHCR
+        if: steps.built.outputs.done != 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -107,6 +156,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
+        if: steps.built.outputs.done != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
