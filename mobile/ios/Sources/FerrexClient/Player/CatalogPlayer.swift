@@ -455,6 +455,9 @@ final class CatalogPlayer {
                 guard let self, !Task.isCancelled, self.current, self.rendered,
                       self.activeItem === item else { return }
                 if self.nextItem != nil {
+                    // This observer is returning. Replacing it must not cancel
+                    // the task that authorizes the next recording.
+                    self.endObservation = nil
                     self.admitTransition()
                     return
                 }

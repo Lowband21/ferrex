@@ -59,6 +59,7 @@ pub mod v1 {
         pub const MEMBERSHIP: &str = v1_path!("/catalog/membership");
         pub const SCAN: &str = v1_path!("/catalog/libraries/{library}/scan");
         pub const PAGE: &str = v1_path!("/catalog/page");
+        pub const GRID: &str = v1_path!("/catalog/grid");
         pub const CHANGES: &str = v1_path!("/catalog/changes");
         pub const CHILDREN: &str = v1_path!("/catalog/children");
         pub const DETAIL: &str = v1_path!("/catalog/detail");

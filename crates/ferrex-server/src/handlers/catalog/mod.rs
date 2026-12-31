@@ -69,6 +69,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(route::MEMBERSHIP, put(membership))
         .route(route::SCAN, post(scan).layer(orders))
         .route(route::PAGE, post(page))
+        .route(route::GRID, post(grid))
         .route(route::CHANGES, post(changes))
         .route(route::CHILDREN, post(children))
         .route(route::DETAIL, post(detail))
@@ -373,6 +374,7 @@ macro_rules! operation {
     };
 }
 operation!(page, PageRequest, MAX_PAGE_BYTES);
+operation!(grid, GridRequest, MAX_PAGE_BYTES);
 operation!(changes, ChangesRequest, MAX_PAGE_BYTES);
 operation!(children, ChildrenRequest, MAX_PAGE_BYTES);
 async fn open(

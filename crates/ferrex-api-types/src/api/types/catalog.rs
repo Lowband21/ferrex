@@ -13,6 +13,8 @@ pub use ferrex_model::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod grid;
+pub use grid::*;
 mod video_selection;
 pub use ferrex_model::MediaID as CollectionVideoId;
 pub use video_selection::*;
@@ -137,7 +139,11 @@ impl CatalogFilter {
     /// Named filters return existing titles and a short list of matches.
     /// Music genres have their own ordered children in the catalog.
     pub fn is_topic(&self, anime: bool) -> bool {
-        match self.view.as_str() {
+        Self::topic_axis(&self.view, anime)
+    }
+
+    fn topic_axis(axis: &str, anime: bool) -> bool {
+        match axis {
             "genres" | "studios" | "cast" | "staff" | "languages"
             | "subtitles" | "premieres" | "formats" => anime,
             "composers" | "conductors" | "performers" | "works" | "labels"

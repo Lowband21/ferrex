@@ -442,6 +442,15 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
         server.post(routes::DETAIL).json(&target),
         server.post(routes::OPEN).json(&open),
         server.post(routes::PAGE).json(&input),
+        server.post(routes::GRID).json(&GridRequest {
+            library,
+            query: CatalogGridQuery {
+                view: "all".into(),
+                sort: "title".into(),
+                limit: 1,
+                ..Default::default()
+            },
+        }),
         server.post(routes::CHANGES).json(&ChangesRequest {
             library,
             after: 0,
@@ -570,6 +579,7 @@ async fn ordinary_startup_keeps_catalog_operations_closed(
     for path in [
         routes::LIBRARIES,
         routes::PAGE,
+        routes::GRID,
         routes::OPEN,
         routes::POSITION,
     ] {
@@ -669,6 +679,24 @@ async fn client_round_trip(
     else {
         panic!()
     };
+    assert!(page.grid.is_none());
+    let query = CatalogGridQuery {
+        view: "songs".into(),
+        sort: "title".into(),
+        limit: 1,
+        ..Default::default()
+    };
+    let CatalogData::Page(window) =
+        exchange(server, auth, &grant, session.grid(&library, &query)?).await?
+    else {
+        panic!()
+    };
+    assert_eq!(window.titles, page.titles);
+    let grid = window.grid.unwrap();
+    assert_eq!(grid.total, 1);
+    assert!(grid.viewer_revision.is_some());
+    assert_eq!(grid.cards.len(), 1);
+    assert!(!grid.cards[0].video);
     let song = &page.titles[0];
     assert_eq!(song.kind, "music.recording");
     let CatalogData::Detail(detail) =

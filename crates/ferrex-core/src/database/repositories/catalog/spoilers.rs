@@ -10,12 +10,20 @@ impl PostgresCatalogRepository {
         account: Uuid,
         rows: impl IntoIterator<Item = &'a mut Summary> + Send,
     ) -> Result<bool> {
+        Ok(!Self::redact_titles_on(tx, account, rows).await?.is_empty())
+    }
+
+    pub(super) async fn redact_titles_on<'a>(
+        tx: &mut PgConnection,
+        account: Uuid,
+        rows: impl IntoIterator<Item = &'a mut Summary> + Send,
+    ) -> Result<std::collections::HashSet<(Uuid, Uuid)>> {
         let episodes: Vec<_> = rows
             .into_iter()
             .filter(|s| s.kind == "tv.episode")
             .collect();
         if episodes.is_empty() {
-            return Ok(false);
+            return Ok(Default::default());
         }
         let libraries: Vec<_> =
             episodes.iter().map(|s| s.target.library.0).collect();
@@ -57,16 +65,21 @@ impl PostgresCatalogRepository {
                 ))"#,account,&libraries,&items
         ).fetch_all(tx).await?;
         if hidden.is_empty() {
-            return Ok(false);
+            return Ok(Default::default());
         }
         let labels = hidden
             .into_iter()
             .map(|r| {
                 // Some release labels are whole titles. Only reveal numbering.
-                let number =
-                    r.episode.as_deref().filter(|v| safe_number(v)).or_else(
-                        || r.absolute.as_deref().filter(|v| safe_number(v)),
-                    );
+                let number = r
+                    .episode
+                    .as_deref()
+                    .filter(|v| CatalogCard::episode_number(v))
+                    .or_else(|| {
+                        r.absolute
+                            .as_deref()
+                            .filter(|v| CatalogCard::episode_number(v))
+                    });
                 let label = match (
                     number,
                     r.season.as_deref().and_then(|v| v.parse::<u16>().ok()),
@@ -87,14 +100,6 @@ impl PostgresCatalogRepository {
                 ep.cover_revision = None;
             }
         }
-        Ok(true)
+        Ok(labels.into_keys().collect())
     }
-}
-
-fn safe_number(tag: &str) -> bool {
-    tag.len() <= 24
-        && tag.bytes().any(|c| c.is_ascii_digit())
-        && tag
-            .bytes()
-            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'+'))
 }

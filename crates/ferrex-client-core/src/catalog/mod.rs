@@ -18,9 +18,10 @@ pub use playlists::*;
 mod tests;
 mod view;
 pub use ferrex_api_types::api::types::catalog::{
-    Credit, CueTrack, LyricLine, LyricTrack, LyricWord, Lyrics, Marker,
-    MarkerKind, MusicRoom, Outputs, PersonalPlaylist, Presentation, RoomAction,
-    ScanReport, UploadInfo, ViewerFacts,
+    CatalogCard, CatalogGrid, CatalogGridQuery, Credit, CueTrack, LyricLine,
+    LyricTrack, LyricWord, Lyrics, Marker, MarkerKind, MusicRoom, Outputs,
+    PersonalPlaylist, Presentation, RoomAction, ScanReport, UploadInfo,
+    ViewerFacts,
 };
 pub use opening::*;
 pub use view::*;
@@ -89,6 +90,7 @@ enum Subject {
     Manage(LibraryAction),
     Discover(CatalogDiscoveryRequest, Vec<(LibraryId, LibraryFamily)>),
     Page(PageRequest),
+    Grid(GridRequest),
     Changes(ChangesRequest),
     Children(ChildrenRequest),
     Detail(ItemRef),
@@ -187,6 +189,7 @@ impl CatalogCall {
             }
             Subject::Discover(p, _) => read(route::DISCOVERY).with_body(p),
             Subject::Page(p) => read(route::PAGE).with_body(p),
+            Subject::Grid(p) => read(route::GRID).with_body(p),
             Subject::Changes(p) => read(route::CHANGES).with_body(p),
             Subject::Children(p) => read(route::CHILDREN).with_body(p),
             Subject::Detail(target) => read(route::DETAIL).with_body(target),
@@ -388,6 +391,33 @@ impl CatalogSession {
             return Err(Refusal::Invalid);
         }
         self.call(library, Subject::Page(p))
+    }
+
+    /// Read a bounded window of a public Music or Anime library. Supply
+    /// both returned revisions to keep subsequent jumps on this snapshot.
+    /// When the order is independent of playback, a queue may pin just
+    /// the catalog revision and receive fresh card facts on every jump.
+    pub fn grid(
+        &self,
+        library: &str,
+        query: &CatalogGridQuery,
+    ) -> Result<CatalogCall, Refusal> {
+        let library = LibraryId(id(library)?);
+        let entry = self
+            .libraries
+            .iter()
+            .find(|l| l.id == library && l.enabled && !l.private)
+            .ok_or(Refusal::Stale)?;
+        if !query.valid_for(entry.family) {
+            return Err(Refusal::Invalid);
+        }
+        self.call(
+            library,
+            Subject::Grid(GridRequest {
+                library,
+                query: query.clone(),
+            }),
+        )
     }
 
     /// Request invalidations since a committed publication revision.

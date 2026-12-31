@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce((SELECT revision FROM ferrex.catalog_viewer_heads\n                                 WHERE account_id=$1 AND library_id=$2),0)\n                    + coalesce((SELECT sequence FROM ferrex.catalog_index_watch_sequence\n                                 WHERE $3::boolean AND account_id=$1),0) AS \"revision!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2e96ed0cb5f694c9fba32f5d3bb4abaeb29ce0813f9ade1ec65e69ba7aa320fc"
+}

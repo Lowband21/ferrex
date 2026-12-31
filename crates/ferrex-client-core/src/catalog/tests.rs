@@ -1217,3 +1217,109 @@ fn catalog_profile_transfer_is_explicit_and_bound_to_the_default_cut() {
         assert!(s.play(&detail, None).is_ok());
     }
 }
+
+#[test]
+fn grid_checks_the_subject_revisions_and_complete_window() {
+    let query = CatalogGridQuery {
+        view: "albums".into(),
+        sort: "artist".into(),
+        filters: vec![("genres".into(), "Jazz".into())],
+        offset: 50,
+        limit: 50,
+        revision: Some(19),
+        viewer_revision: Some(7),
+        ..Default::default()
+    };
+    let call = session("music").grid(&uid(3), &query).unwrap();
+    let request = call.request(&grant()).unwrap();
+    assert!(request.read_only);
+    assert_eq!(request.path, "/api/v1/catalog/grid");
+    assert_eq!(
+        serde_json::from_slice::<GridRequest>(&request.body.unwrap())
+            .unwrap()
+            .query,
+        query
+    );
+    let card = CatalogCard {
+        artist: Some("First".into()),
+        ..Default::default()
+    };
+    let page = json!({
+        "library":uid(3), "revision":19, "entries":[title("music.release")],
+        "grid":{"offset":50, "total":51, "viewer_revision":7, "cards":[card]}
+    });
+    let decode = |value| call.decode(&grant(), 1, 200, None, &answer(value));
+    let result = decode(page.clone()).unwrap();
+    assert!(result.next.is_none());
+    let CatalogData::Page(window) = result.data else {
+        panic!()
+    };
+    assert_eq!(window.grid.unwrap().cards, [card]);
+    let mut queue = query.clone();
+    queue.viewer_revision = None;
+    let jump = session("music").grid(&uid(3), &queue).unwrap();
+    assert!(
+        jump.decode(&grant(), 1, 200, None, &answer(page.clone()))
+            .is_ok()
+    );
+    queue.sort = "rating".into();
+    assert!(session("music").grid(&uid(3), &queue).is_err());
+    for (path, bad) in [
+        ("/revision", json!(20)),
+        ("/library", json!(uid(4))),
+        ("/entries/0/target/library", json!(uid(9))),
+        ("/grid/offset", json!(49)),
+        ("/grid/total", json!(52)),
+        ("/grid/viewer_revision", json!(8)),
+        ("/grid/cards", json!([])),
+        ("/grid/cards/0/rating", json!(6)),
+        ("/grid/cards/0/episode", json!("Full episode title")),
+    ] {
+        let mut malformed = page.clone();
+        *malformed.pointer_mut(path).unwrap() = bad;
+        assert!(decode(malformed).is_err(), "{path}");
+    }
+    let mut changed = grant();
+    changed.policy_revision += 1;
+    assert_eq!(call.request(&changed).unwrap_err(), Refusal::Stale);
+    assert!(call.decode(&changed, 1, 200, None, &answer(page)).is_err());
+}
+
+#[test]
+fn grid_rejects_unknown_combinations_and_unbounded_input() {
+    let music = session("music");
+    let anime = session("mixed_video");
+    let valid = CatalogGridQuery {
+        view: "episodes".into(),
+        sort: "last_play".into(),
+        activity: Some("resume".into()),
+        limit: PAGE_LIMIT,
+        filters: vec![("studios".into(), "Studio".into())],
+        ..Default::default()
+    };
+    assert!(anime.grid(&uid(3), &valid).is_ok());
+    assert!(music.grid(&uid(3), &valid).is_err());
+    assert!(anime.grid(&uid(9), &valid).is_err());
+    for change in [
+        json!({"activity":"radio"}),
+        json!({"view":"albums"}),
+        json!({"sort":"artist"}),
+        json!({"sort":"random"}),
+        json!({"query":"x".repeat(257)}),
+        json!({"limit":0}),
+        json!({"limit":51}),
+        json!({"revision":12}),
+        json!({"revision":12,"viewer_revision":-1}),
+        json!({"filters":[["labels","Music"]]}),
+        json!({"filters":[["genres",""]]}),
+        json!({"filters":[["genres","A"],["genres","B"]]}),
+    ] {
+        let mut value = serde_json::to_value(&valid).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let q = serde_json::from_value(value).unwrap();
+        assert_eq!(anime.grid(&uid(3), &q).unwrap_err(), Refusal::Invalid);
+    }
+}

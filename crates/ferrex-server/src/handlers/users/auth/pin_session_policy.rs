@@ -58,6 +58,7 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
             route,
             "/api/v1/users/me/content-access/verify"
                 | v1::catalog::PAGE
+                | v1::catalog::GRID
                 | v1::catalog::DISCOVERY
                 | v1::catalog::PLAYLISTS
                 | v1::catalog::CHANGES
@@ -138,6 +139,7 @@ mod scan_recovery_tests {
         }
         for path in [
             v1::catalog::PAGE,
+            v1::catalog::GRID,
             v1::catalog::DISCOVERY,
             v1::catalog::PLAYLISTS,
             v1::catalog::DETAIL,

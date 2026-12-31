@@ -19,5 +19,6 @@ CatalogPage {
         },
     ],
     terms: [],
+    grid: None,
 }
 more = true

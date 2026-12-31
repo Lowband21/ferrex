@@ -2435,3 +2435,6 @@ mod playlist_visibility;
 
 #[path = "fixtures/playlist_groups.rs"]
 mod playlist_groups;
+
+#[path = "fixtures/catalog_grid.rs"]
+mod catalog_grid;

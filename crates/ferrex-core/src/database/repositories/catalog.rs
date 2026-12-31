@@ -13,6 +13,7 @@ use super::collections::channel_source::corpus_on;
 mod browse;
 mod detail;
 mod discovery;
+mod grid;
 #[cfg(feature = "scan-runtime")]
 mod inventory;
 mod video_membership;

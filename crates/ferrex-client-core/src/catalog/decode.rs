@@ -192,6 +192,40 @@ impl CatalogCall {
                     families,
                 )?)
             }
+            Subject::Grid(p) => {
+                let page: GridPage = reply.read()?;
+                let query = &p.query;
+                let grid = &page.grid;
+                let expected = grid
+                    .total
+                    .saturating_sub(query.offset)
+                    .min(u32::from(query.limit));
+                let mut ids = HashSet::new();
+                ensure(
+                    page.library == p.library
+                        && page.revision >= 0
+                        && grid.viewer_revision.is_some_and(|v| v >= 0)
+                        && grid.offset == query.offset
+                        && query.revision.is_none_or(|r| r == page.revision)
+                        && query
+                            .viewer_revision
+                            .is_none_or(|r| Some(r) == grid.viewer_revision)
+                        && page.entries.len() == expected as usize
+                        && grid.cards.len() == page.entries.len()
+                        && grid.cards.iter().all(CatalogCard::valid)
+                        && page.entries.iter().all(|s| {
+                            title_ok(s, p.library, self.family)
+                                && ids.insert(s.target.item)
+                        }),
+                )?;
+                CatalogData::Page(CatalogPage {
+                    library: p.library.0.to_string(),
+                    revision: page.revision,
+                    titles: page.entries.into_iter().map(Into::into).collect(),
+                    terms: Vec::new(),
+                    grid: Some(page.grid),
+                })
+            }
             Subject::Page(p) => {
                 let page: Page = reply.read()?;
                 let mut ids = HashSet::new();
@@ -241,6 +275,7 @@ impl CatalogCall {
                     library: page.library.0.to_string(),
                     revision: page.revision,
                     terms: page.terms,
+                    grid: None,
                     titles: page.entries.into_iter().map(Into::into).collect(),
                 })
             }
@@ -354,6 +389,7 @@ impl CatalogCall {
                         library: p.parent.library.0.to_string(),
                         revision: children.revision,
                         terms: Vec::new(),
+                        grid: None,
                         titles: children
                             .titles
                             .into_iter()

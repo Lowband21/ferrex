@@ -3,21 +3,20 @@
 use ferrex_client_core::{
     ResponseError,
     catalog::{
-        CatalogCall, CatalogChanges, CatalogChildren, CatalogChoice,
-        CatalogControls, CatalogCue, CatalogData, CatalogDetail,
-        CatalogDownload, CatalogFolder, CatalogImage, CatalogInvalidation,
-        CatalogLineup, CatalogListAction, CatalogListEntry, CatalogLocation,
-        CatalogLyricSelection, CatalogManaged, CatalogNotes,
-        CatalogOfflineEvent, CatalogOptions, CatalogPage, CatalogPart,
-        CatalogPlacement, CatalogPlan, CatalogPlayback, CatalogPlaylist,
-        CatalogPlaylistAccess, CatalogPlaylists, CatalogReceipt,
-        CatalogRecipient, CatalogRelated, CatalogRepeat, CatalogResource,
-        CatalogRule, CatalogSession, CatalogShelf, CatalogSlot, CatalogSource,
-        CatalogSync, CatalogTarget, CatalogTheme, CatalogTimeline,
-        CatalogTitle, CatalogVideoSelection, CatalogWindow, Credit, CueTrack,
-        LyricLine, LyricTrack, LyricWord, Lyrics, Marker, MarkerKind,
-        MusicRoom, OpenedCatalogItem, Outputs, Presentation, RoomAction,
-        ScanReport, UploadInfo, ViewerFacts, catalog_version,
+        CatalogCall, CatalogChanges, CatalogChoice, CatalogControls,
+        CatalogCue, CatalogData, CatalogDetail, CatalogDownload, CatalogFolder,
+        CatalogImage, CatalogInvalidation, CatalogLineup, CatalogListAction,
+        CatalogListEntry, CatalogLocation, CatalogLyricSelection,
+        CatalogManaged, CatalogNotes, CatalogOfflineEvent, CatalogOptions,
+        CatalogPart, CatalogPlacement, CatalogPlan, CatalogPlayback,
+        CatalogPlaylist, CatalogPlaylistAccess, CatalogPlaylists,
+        CatalogReceipt, CatalogRecipient, CatalogRelated, CatalogRepeat,
+        CatalogResource, CatalogRule, CatalogSession, CatalogShelf,
+        CatalogSlot, CatalogSource, CatalogSync, CatalogTarget, CatalogTheme,
+        CatalogTimeline, CatalogTitle, CatalogVideoSelection, CatalogWindow,
+        Credit, CueTrack, LyricLine, LyricTrack, LyricWord, Lyrics, Marker,
+        MarkerKind, MusicRoom, OpenedCatalogItem, Outputs, Presentation,
+        RoomAction, ScanReport, UploadInfo, ViewerFacts, catalog_version,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::ContentId,
@@ -331,13 +330,26 @@ pub struct CatalogShelf {
     pub titles: Vec<CatalogTitle>,
 }
 
-#[uniffi::remote(Record)]
+// Native hosts only request cursor pages. Preserve their record layout
+// independently of desktop grid metadata, including nested child pages.
+#[derive(Debug, uniffi::Record)]
 pub struct CatalogPage {
     pub library: String,
     pub revision: i64,
     pub titles: Vec<CatalogTitle>,
     /// Search refinements for the selected metadata field.
     pub terms: Vec<String>,
+}
+
+impl From<ferrex_client_core::catalog::CatalogPage> for CatalogPage {
+    fn from(page: ferrex_client_core::catalog::CatalogPage) -> Self {
+        Self {
+            library: page.library,
+            revision: page.revision,
+            titles: page.titles,
+            terms: page.terms,
+        }
+    }
 }
 
 #[uniffi::remote(Record)]
@@ -364,7 +376,7 @@ pub struct CatalogPlacement {
     pub position: u32,
 }
 
-#[uniffi::remote(Record)]
+#[derive(Debug, uniffi::Record)]
 pub struct CatalogChildren {
     pub parent: CatalogTarget,
     pub scheme: String,
@@ -709,11 +721,17 @@ impl CatalogRequestHandle {
                 position_ms,
             },
             CatalogData::Managed(result) => CatalogValue::Managed { result },
-            CatalogData::Page(page) => CatalogValue::Page { page },
+            CatalogData::Page(page) => CatalogValue::Page { page: page.into() },
             CatalogData::Changes(changes) => CatalogValue::Changes { changes },
-            CatalogData::Children(children) => {
-                CatalogValue::Children { children }
-            }
+            CatalogData::Children(children) => CatalogValue::Children {
+                children: CatalogChildren {
+                    parent: children.parent,
+                    scheme: children.scheme,
+                    revision: children.revision,
+                    entries: children.entries,
+                    page: children.page.map(Into::into),
+                },
+            },
             CatalogData::Detail(detail) => CatalogValue::Detail { detail },
             CatalogData::Opened(plan) => CatalogValue::Opened {
                 plan: Arc::new(CatalogPlanHandle(plan)),
@@ -1316,4 +1334,46 @@ impl CatalogLineupHandle {
     pub fn cycle(&self) -> CatalogRepeat {
         self.guard().cycle()
     }
+}
+
+#[test]
+fn catalog_cursor_record_keeps_legacy_fields_and_continuation() {
+    let library = "00000000-0000-4000-8000-0000000000a1".to_string();
+    let grant = FeatureGrant {
+        account_id: "00000000-0000-4000-8000-000000000acc".into(),
+        server_id: "00000000-0000-4000-8000-00000000005e".into(),
+        policy_revision: 7,
+        corpus_revision: 11,
+        permitted_libraries: vec![
+            library.clone(),
+            "00000000-0000-4000-8000-0000000000a2".into(),
+        ],
+    };
+    let decode = |call: Arc<CatalogRequestHandle>, body: &[u8]| {
+        call.decode(grant.clone(), 0, 200, None, body.to_vec())
+            .unwrap()
+    };
+    let answer = decode(
+        CatalogRequestHandle::directory(grant.clone()).unwrap(),
+        include_bytes!(
+            "../../../ferrex-client-core/fixtures/catalog_directory/permitted.json"
+        ),
+    );
+    let CatalogValue::Directory { session } = answer.value else {
+        panic!()
+    };
+    let answer = decode(
+        session.page(library.clone(), 1).unwrap(),
+        include_bytes!(
+            "../../../ferrex-client-core/fixtures/catalog_page/music.json"
+        ),
+    );
+    let CatalogValue::Page { page } = answer.value else {
+        panic!()
+    };
+    assert_eq!(page.library, library);
+    assert_eq!(page.revision, 19);
+    assert!(page.terms.is_empty());
+    assert_eq!(page.titles[0].title, "First light");
+    assert!(answer.next.is_some());
 }

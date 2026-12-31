@@ -133,6 +133,8 @@ pub struct CatalogPage {
     pub titles: Vec<CatalogTitle>,
     /// Search refinements for the selected metadata field.
     pub terms: Vec<String>,
+    /// Only grid reads return indexed cards and a filtered count.
+    pub grid: Option<CatalogGrid>,
 }
 
 /// One changed subject. Several edits can coalesce into a single entry.
