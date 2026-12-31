@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT for_everybody, ARRAY(\n            SELECT user_id FROM ferrex.origin_viewers\n            WHERE origin_id = $1 ORDER BY user_id) AS \"viewers!\"\n        FROM ferrex.origins WHERE id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "for_everybody",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "viewers!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "90fb66486c5fa525bb8b834051c002f33f680a228ec207aab6ea78ef1bf41e5b"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.source_choices (user_id, media_uuid, file_id)\n         VALUES ($1, $2, $3)\n         ON CONFLICT (user_id, media_uuid) DO UPDATE\n         SET file_id = EXCLUDED.file_id, chosen_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3f889d695f11b481004c21e3b17cb4b7571ce092dce4ac6b8107881623d747cc"
+}

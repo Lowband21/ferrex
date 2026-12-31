@@ -643,6 +643,12 @@ fn saving_a_library_is_not_a_scan_and_requires_the_exact_grant() {
     let mut invalid = settings.clone();
     invalid.kind = crate::catalog_index::CatalogMediaKind::Series;
     assert!(admin.edit_library(&saved, invalid).is_err());
+    // Without a folder, all titles of a library come from elsewhere.
+    let mut without = saved.clone();
+    without.settings.paths.clear();
+    let renamed = without.settings.clone();
+    assert!(admin.edit_library(&without, renamed.clone()).is_ok());
+    assert!(admin.edit_library(&saved, renamed).is_err());
     assert!(
         admin
             .changed_library(

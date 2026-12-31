@@ -271,6 +271,7 @@ const TABLE: &[Row] = &[
         &[
             origins::ORIGIN,
             origins::SWITCH,
+            origins::AUDIENCE,
             origins::OFFER,
             origins::RULES,
         ],

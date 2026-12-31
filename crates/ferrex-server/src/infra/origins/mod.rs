@@ -13,7 +13,7 @@ pub mod window;
 use crate::infra::{direct_identity, log};
 use ferrex_connect::{Bridge, ConnectionDescriptor, SecretKey};
 use ferrex_core::{
-    database::repositories::origins::{self, Kind, Origin, REMOTE},
+    database::repositories::origins::{self, Kind, Origin, REMOTE, viewers},
     error::MediaError,
 };
 use ferrex_sources::{
@@ -24,6 +24,7 @@ use ferrex_sources::{
     xtream::{Login, Panel, Xtream},
 };
 use sqlx::PgPool;
+use std::time::{Duration, Instant};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -33,6 +34,9 @@ use tokio::sync::{Notify, OnceCell};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vault::{Vault, Words};
+
+/// An origin that failed gets so long before somebody else waits for it.
+const RESTS_FOR: Duration = Duration::from_secs(60);
 
 /// Who has a stream of an origin.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -67,6 +71,8 @@ struct Inner {
     taking: Mutex<HashSet<Uuid>>,
     /// Whoever finds out where a title belongs has a turn until it is there.
     storing: tokio::sync::Mutex<()>,
+    /// When something last went wrong with an origin as a whole.
+    failed: Mutex<HashMap<Uuid, Instant>>,
     /// Somebody changed something that the background sees to.
     changed: Notify,
     /// Where the converter reads films, once it has to.
@@ -120,6 +126,9 @@ pub enum GetError {
     /// An administrator has switched it off.
     #[error("the source is switched off")]
     Off,
+    /// An administrator keeps it to other accounts.
+    #[error("this account may not watch from the source")]
+    NotAllowed,
     /// Its login cannot be opened. Somebody has to enter it again.
     #[error("the sign-in for the source has to be entered again")]
     NoLogin,
@@ -137,6 +146,7 @@ impl GetError {
         match self {
             Self::Unknown => "source-gone",
             Self::Off => "source-off",
+            Self::NotAllowed => "source-not-allowed",
             Self::NoLogin => "source-sign-in",
             Self::Source(error) => error.code(),
             Self::Store(_) | Self::Vault(_) => "internal",
@@ -156,6 +166,7 @@ impl Origins {
             refreshing: Mutex::default(),
             taking: Mutex::default(),
             storing: tokio::sync::Mutex::default(),
+            failed: Mutex::default(),
             changed: Notify::new(),
             window: OnceCell::new(),
         }))
@@ -172,6 +183,20 @@ impl Origins {
     /// Lets the background see to what somebody has just changed.
     pub fn changed(&self) {
         self.0.changed.notify_one();
+    }
+
+    /// The connection for somebody who wants a stream, if they may have one.
+    async fn get_for(
+        &self,
+        id: Uuid,
+        holder: &Holder,
+    ) -> Result<Arc<Connection>, GetError> {
+        if let Holder::Viewer { user, .. } = holder
+            && !viewers::may_watch(self.pool(), *user, id).await?
+        {
+            return Err(GetError::NotAllowed);
+        }
+        self.get(id).await
     }
 
     /// The connection to an origin. It is made at the first use, and anew when
@@ -306,7 +331,10 @@ impl Origins {
         found: Result<&Account, &SourceError>,
     ) -> Result<(), MediaError> {
         match found {
-            Ok(account) => origins::answered(self.pool(), id, account).await,
+            Ok(account) => {
+                lock(&self.0.failed).remove(&id);
+                origins::answered(self.pool(), id, account).await
+            }
             Err(
                 error @ (SourceError::Unreachable
                 | SourceError::SignIn
@@ -314,9 +342,28 @@ impl Origins {
                 | SourceError::Waiting
                 | SourceError::Unexpected
                 | SourceError::Forbidden),
-            ) => origins::failed(self.pool(), id, error).await,
+            ) => {
+                lock(&self.0.failed).insert(id, Instant::now());
+                origins::failed(self.pool(), id, error).await
+            }
             Err(_) => Ok(()),
         }
+    }
+
+    /// An origin has sent something, whatever came of the request before.
+    async fn sends(&self, id: Uuid) -> Result<(), MediaError> {
+        let had_failed = lock(&self.0.failed).remove(&id).is_some();
+        match had_failed {
+            true => origins::sends(self.pool(), id).await,
+            false => Ok(()),
+        }
+    }
+
+    /// Whether an origin has just failed. Nobody waits for it again right
+    /// away where something else plays the same.
+    pub fn rests(&self, id: Uuid) -> bool {
+        let failed = lock(&self.0.failed);
+        failed.get(&id).is_some_and(|at| at.elapsed() < RESTS_FOR)
     }
 }
 

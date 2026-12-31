@@ -72,7 +72,7 @@ impl Origins {
         holder: Holder,
         part: Part,
     ) -> Result<Passing, GetError> {
-        let connection = self.get(file.origin).await?;
+        let connection = self.get_for(file.origin, &holder).await?;
         // Somebody who only looks at the size watches nothing.
         let viewer = match &holder {
             Holder::Viewer { user, .. } => {
@@ -84,7 +84,10 @@ impl Origins {
         let item = item(file, viewer);
         let slot = connection.slots().take(holder).await?;
         let opened = match open(&connection, &item, part).await {
-            Ok(opened) => opened,
+            Ok(opened) => {
+                self.sends(file.origin).await?;
+                opened
+            }
             Err(error) => {
                 self.note(file.origin, Err(&error)).await?;
                 return Err(error.into());

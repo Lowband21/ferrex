@@ -42,6 +42,7 @@ pub mod shares;
 pub mod sharing;
 pub mod story;
 pub mod sync_sessions;
+pub mod title_sources;
 pub mod trailers;
 pub mod transaction_retry;
 pub mod transcripts;

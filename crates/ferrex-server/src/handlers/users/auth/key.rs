@@ -20,7 +20,7 @@ use chrono::Utc;
 use ferrex_console::{
     backup,
     connections::{KEY, KEYS, May},
-    health, jobs, machine, people, shares,
+    health, jobs, machine, origins, people, shares,
 };
 use ferrex_core::{
     api::routes::v1::{
@@ -156,6 +156,7 @@ fn administers(method: &Method, route: &str) -> bool {
             | shares::PAUSE
             | shares::AGREE
             | shares::ACCEPT
+            | origins::AUDIENCE
             | admin::dev::RESET_DATABASE
             | backup::START_FROM_NOTHING
             | backup::RESTORE

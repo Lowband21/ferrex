@@ -6,4 +6,5 @@ mod documents;
 pub mod inspector;
 pub mod markers;
 pub mod service;
+pub mod sources;
 pub(crate) mod story;

@@ -9,6 +9,7 @@ pub mod offers;
 pub mod refreshes;
 pub mod rules;
 pub mod taken;
+pub mod viewers;
 
 use super::media::go_by_other_files;
 use crate::{
@@ -42,7 +43,7 @@ impl Kind {
         }
     }
 
-    fn of(word: &str) -> Result<Self> {
+    pub(super) fn of(word: &str) -> Result<Self> {
         match word {
             "peer" => Ok(Self::Peer),
             "xtream" => Ok(Self::Xtream),
@@ -293,6 +294,20 @@ pub async fn failed(
          WHERE id = $1 AND removed_at IS NULL",
         id,
         error.code(),
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Takes back what [`failed`] said, because an origin has sent a film after
+/// all. Whether its catalogue makes sense is seen with the next look.
+pub async fn sends(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query!(
+        "UPDATE ferrex.origins SET
+             answered_at = now(), trouble = NULL, trouble_since = NULL
+         WHERE id = $1 AND trouble <> 'source-unexpected'",
+        id,
     )
     .execute(pool)
     .await?;

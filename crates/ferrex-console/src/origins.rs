@@ -15,6 +15,8 @@ pub const TRY: &str = "/api/v1/admin/origins/try";
 pub const ORIGIN: &str = "/api/v1/admin/origins/{id}";
 /// PUT with a [`Switch`].
 pub const SWITCH: &str = "/api/v1/admin/origins/{id}/enabled";
+/// PUT with an [`Audience`].
+pub const AUDIENCE: &str = "/api/v1/admin/origins/{id}/audience";
 /// A POST looks through the catalogue now, and DELETE stops that.
 pub const REFRESH: &str = "/api/v1/admin/origins/{id}/refresh";
 /// Every [`Section`] of a catalogue.
@@ -49,6 +51,9 @@ pub struct Origin {
     pub stream_limit: Option<u32>,
     #[serde(default)]
     pub streams_in_use: u32,
+    /// The only accounts that may watch from it. Absent for everybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewers: Option<Vec<Uuid>>,
     /// When the login ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_ends: Option<String>,
@@ -164,6 +169,14 @@ pub struct Account {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Switch {
     pub enabled: bool,
+}
+
+/// Who may watch from an origin. Who sees its titles depends on their library.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Audience {
+    /// These accounts only, or everybody if it is absent.
+    #[serde(default)]
+    pub viewers: Option<Vec<Uuid>>,
 }
 
 /// A part of a catalogue.

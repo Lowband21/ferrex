@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.id, file.file_path, file.filename, file.file_size,\n               origin.id AS \"origin_id?\", origin.name AS \"origin_name?\",\n               origin.kind AS \"origin_kind?\",\n               origin.position AS \"origin_position?\",\n               origin.enabled AS \"origin_enabled?\",\n               offer.release AS \"release?\", offer.cut AS \"cut?\",\n               offer.height AS \"height?\", offer.hdr AS \"hdr?\",\n               inspection.facts AS \"facts?\", inspection.source_size AS \"looked_at?\"\n        FROM ferrex.media_files file\n        LEFT JOIN ferrex.origins origin ON origin.id = file.origin_id\n        LEFT JOIN ferrex.origin_offers offer ON offer.id = file.offer_id\n        LEFT JOIN ferrex.media_inspections inspection\n            ON inspection.media_file_id = file.id\n        WHERE file.is_available AND file.tombstoned_at IS NULL\n          AND (file.origin_id IS NULL\n               OR origin.removed_at IS NULL AND offer.withdrawn_at IS NULL\n                  AND ferrex.may_watch_from($4, origin.id))\n          AND CASE WHEN $2 THEN file.media_id = $1 ELSE EXISTS (\n              SELECT FROM ferrex.episode_file_memberships member\n              WHERE member.file_id = file.id AND member.episode_id = $1) END\n        ORDER BY file.id <> $3, file.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "file_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "filename",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "file_size",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "origin_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "origin_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "origin_kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "origin_position?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "origin_enabled?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "release?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 10,
+        "name": "cut?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "height?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "hdr?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 13,
+        "name": "facts?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 14,
+        "name": "looked_at?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "aac29831e82dbb5d771ec08f8b16b51f97e0a2b95c4db2a34ae8bee213527eb9"
+}

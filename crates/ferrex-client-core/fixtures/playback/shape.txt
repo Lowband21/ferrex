@@ -26,6 +26,15 @@ $.data.reasons[].detail  string  optional  null:ok
 $.data.reasons[].kind  string  required  null:fails  enum ReasonKind(unit): container video_codec video_profile video_size frame_rate bit_depth chroma bit_rate hdr keeps_hdr interlaced audio_codec audio_channels subtitles connection data_limit quality failed server_speed server_busy server_off unknown  unknown-variant:ignored
 $.data.session  string  uuid  required  null:fails
 $.data.source  object  optional  null:ok  unknown-key:ignored  opaque: what the file holds, of which apps read the soundtracks
+$.data.sources  array  optional  null:fails
+$.data.sources[]  object  unknown-key:ignored
+$.data.sources[].about  string  optional  null:fails
+$.data.sources[].cut  string  optional  null:ok
+$.data.sources[].file  string  uuid  required  null:fails
+$.data.sources[].name  string  required  null:fails
+$.data.sources[].plays  bool  optional  null:fails
+$.data.sources[].trouble  string  optional  null:ok
+$.data.starts_at  number  optional  null:ok
 $.data.stream  string  checked  optional  null:ok
 $.data.subtitle  object  optional  null:ok  enum SubtitleChoice(external): off track file  unknown-variant:fails
 $.data.subtitle.track  integer

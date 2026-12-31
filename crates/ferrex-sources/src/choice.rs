@@ -215,9 +215,19 @@ pub fn choose<Id: Clone + PartialEq>(
     }
 }
 
-/// What a viewer gets on an ordinary day: the first source by preference that
-/// is not gone for good. Only that makes a smaller picture a surprise.
-fn usual<Id>(candidates: &[Candidate<Id>], wish: &Wish<Id>) -> Option<Quality> {
+/// What a viewer gets on an ordinary day: what they picked, or the first
+/// source by preference that is not gone for good. Only that makes a smaller
+/// picture a surprise.
+fn usual<Id: PartialEq>(
+    candidates: &[Candidate<Id>],
+    wish: &Wish<Id>,
+) -> Option<Quality> {
+    let picked = candidates.iter().find(|one| {
+        wish.source.as_ref() == Some(&one.id) && one.state != State::Gone
+    });
+    if let Some(picked) = picked {
+        return Some(picked.quality);
+    }
     let expected = candidates.iter().filter(|one| {
         one.edition == wish.edition
             && one.fit != Fit::Unverified
@@ -355,6 +365,25 @@ mod tests {
         // Once the good file is gone for good, this is what there is.
         own.state = State::Gone;
         assert_eq!(choose(&[own, provider], &WISH), Choice::Play("provider"));
+    }
+
+    #[test]
+    fn what_a_viewer_picked_is_what_they_expect() {
+        let own = source("own", Place::Here, FHD);
+        let mut picked = source("picked", Place::Provider, UHD);
+        picked.state = State::Offline;
+        let wish = Wish {
+            source: Some("picked"),
+            ..WISH
+        };
+        let asked = Choice::Ask {
+            id: "own",
+            differs: vec![Difference::LowerQuality],
+        };
+        assert_eq!(choose(&[own.clone(), picked.clone()], &wish), asked);
+        // Nobody can have it any more, so nobody is asked about it.
+        picked.state = State::Gone;
+        assert_eq!(choose(&[own, picked], &wish), Choice::Play("own"));
     }
 
     #[test]

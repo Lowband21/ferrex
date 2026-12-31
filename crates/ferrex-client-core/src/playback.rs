@@ -26,12 +26,12 @@ use ferrex_api_types::{
         plan::{
             Attempt, AudioOutput, LEAST_BIT_RATE, Method, Part, Playback,
             PlaybackRequest, Reason, ReasonKind, SubtitleDelivery,
-            SubtitleOutput,
+            SubtitleOutput, TitleSource,
         },
     },
 };
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 use uuid::Uuid;
 
 pub use connection::{FilmAdvice, FilmLoading};
@@ -110,6 +110,15 @@ pub fn data_limits() -> Vec<FilmDataLimit> {
 #[derive(Debug, Clone)]
 pub struct FilmPlayback {
     media: Uuid,
+    /// The file that the viewer picks among those that can play the title,
+    /// until the server has heard of it.
+    pick: Option<Uuid>,
+    /// Everything that can play the title, as the server last said.
+    sources: Vec<FilmSource>,
+    /// One of them that would play if the viewer agreed.
+    offered: Option<Uuid>,
+    /// Others watch along, or a channel says where the film is.
+    together: bool,
     /// Chosen by hand, by its index in the file.
     soundtrack: Option<u32>,
     /// The same, where the player's own menu was not enough.
@@ -157,6 +166,11 @@ struct Asked {
     /// The players that move between qualities by themselves. They get more
     /// than one only while the connection matters.
     adaptive: Vec<String>,
+    /// The file that the viewer had picked by then. Its answer says nothing
+    /// about one that they picked since.
+    pick: Option<Uuid>,
+    /// Others watched along by then.
+    together: bool,
 }
 
 /// What plays now.
@@ -176,6 +190,11 @@ pub(crate) struct Current {
     pub start: FilmStart,
     load: Load,
     offer: Offer,
+    pub sources: Vec<FilmSource>,
+    /// The file that plays under the address of the film.
+    file: Uuid,
+    /// The server knew that others watch along when it chose that.
+    together: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -232,6 +251,9 @@ pub struct FilmStart {
     pub connection: Option<u64>,
     /// Everything but the sound, which [`FilmPlayback::details`] adds.
     pub details: Vec<FilmDetail>,
+    /// Where to start instead of the place that was asked for, because this is
+    /// another cut.
+    pub starts_at_ms: Option<u64>,
 }
 
 /// One line about what plays, for a viewer who asks.
@@ -241,6 +263,38 @@ pub struct FilmDetail {
     pub label: String,
     /// `1080p HDR · HEVC · 10 Mb/s`.
     pub value: String,
+}
+
+/// A file that can play the title, for the viewer to choose from. All of its
+/// words come from the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmSource {
+    /// Names it in [`FilmPlayback::pick`].
+    pub file: String,
+    /// Who has it: `This server`, or somebody who shares it.
+    pub name: String,
+    /// `Director's cut, 1 h 56 min`, where the title has several. Each goes on
+    /// from a place of its own.
+    pub cut: Option<String>,
+    /// `4K HDR · HEVC · 62 Mb/s`. It can be empty.
+    pub about: String,
+    /// It is the one that plays.
+    pub plays: bool,
+    /// Why it cannot play now.
+    pub trouble: Option<String>,
+}
+
+impl From<TitleSource> for FilmSource {
+    fn from(one: TitleSource) -> Self {
+        Self {
+            file: one.file.to_string(),
+            name: one.name,
+            cut: one.cut,
+            about: one.about,
+            plays: one.plays,
+            trouble: one.trouble,
+        }
+    }
 }
 
 /// A playable rendition with the original track's identity and role evidence.
@@ -331,6 +385,10 @@ impl FilmPlayback {
     pub fn new(media_id: &str) -> Result<Self, FeatureRequestError> {
         Ok(Self {
             media: feature::id(media_id)?,
+            pick: None,
+            sources: Vec::new(),
+            offered: None,
+            together: false,
             soundtrack: None,
             subtitle: None,
             quality: FilmQuality::Auto,
@@ -359,6 +417,7 @@ impl FilmPlayback {
     ) -> Result<Self, FeatureRequestError> {
         let mut next = Self::new(media_id)?;
         next.seen_ms = now_ms;
+        next.together = self.together;
         next.limit = self.limit;
         if now_ms.saturating_sub(self.seen_ms) < REMEMBER_MS {
             next.quality = self.quality;
@@ -387,24 +446,100 @@ impl FilmPlayback {
             quality: self.quality,
             terms,
             adaptive: adaptive.filter(|_| terms != Terms::default()).collect(),
+            pick: self.pick,
+            together: self.together,
         };
+        let picks = self.pick.is_some();
         let path = format!("/api/v1/stream/{}/playback", self.media);
         // Another one that nobody plays only ends unused.
         FeatureRequest::post_read(path, ANSWER_MAX_BYTES).with_body(
             &PlaybackRequest {
                 device,
-                audio: self.soundtrack,
-                subtitle: self.subtitle.clone(),
+                audio: self.soundtrack.filter(|_| !picks),
+                subtitle: self.subtitle.clone().filter(|_| !picks),
                 kept: languages,
                 position: Some(position_ms as f64 / 1000.0),
                 quality: self.quality,
                 connection: terms.connection,
                 limit: terms.limit,
-                failed: self.failed.clone(),
+                failed: if picks { vec![] } else { self.failed.clone() },
                 replaces: self.current.as_ref().and_then(|one| one.session),
                 still_playing: self.current.is_some() && !self.stopped,
+                pick: self.pick,
+                together: self.together,
             },
         )
+    }
+
+    /// Everything that can play the title, or nothing if that is one file. The
+    /// server says so with every answer, even if nothing plays.
+    pub fn sources(&self) -> &[FilmSource] {
+        if self.together { &[] } else { &self.sources }
+    }
+
+    /// Others watch along, as in a party, or a channel says where the film
+    /// is. Then the title's own cut plays at the place that the app asks for,
+    /// whatever the viewer picked for themselves, and there is nothing to
+    /// pick. Returns whether the film has to be asked for again, because
+    /// something else plays.
+    pub fn watch_together(&mut self, together: bool) -> bool {
+        self.together = together;
+        if together {
+            self.pick = None;
+            self.offered = None;
+        }
+        together && !self.plays_own_file()
+    }
+
+    /// The file that plays, or the one that the app asked for while nothing
+    /// does. The same address can bring another one after an answer: then its
+    /// tracks count anew, and the player has to load it again.
+    pub fn file(&self) -> String {
+        let current = self.current.as_ref();
+        current
+            .map_or(self.media, |current| current.file)
+            .to_string()
+    }
+
+    /// Whether the file that the app asked for is the one that plays. What is
+    /// known about its openings and credits says nothing about another one.
+    pub fn plays_own_file(&self) -> bool {
+        let current = self.current.as_ref();
+        current.is_none_or(|current| current.file == self.media)
+    }
+
+    /// Others watch along by now, and the server chose what plays without
+    /// knowing that.
+    fn is_apart(&self) -> bool {
+        let current = self.current.as_ref();
+        self.together
+            && current.is_some_and(|current| {
+                !current.together && current.file != self.media
+            })
+    }
+
+    /// The file that would play if the viewer agreed, after a
+    /// [`FilmAnswer::Unplayable`] whose message says how it differs.
+    pub fn offered(&self) -> Option<String> {
+        self.offered.map(|file| file.to_string())
+    }
+
+    /// The viewer picks another file that can play the title, by its `file` in
+    /// [`FilmPlayback::sources`]. The server hears of it with the next
+    /// request, and remembers it. Nobody picks for others who watch along.
+    pub fn pick(&mut self, file: &str) -> Result<(), FeatureRequestError> {
+        self.pick = Some(feature::id(file)?).filter(|_| !self.together);
+        Ok(())
+    }
+
+    /// Another file counts its tracks anew, and what this device could not do
+    /// with one says nothing about the other.
+    fn begin_file(&mut self) {
+        self.soundtrack = None;
+        self.subtitle = None;
+        self.failed.clear();
+        self.stop = None;
+        self.most = None;
     }
 
     /// What to play, from the server's response to the last request.
@@ -418,8 +553,25 @@ impl FilmPlayback {
         self.busy = false;
         match read(status, retry_after, body) {
             Ok(mut current) => {
+                self.heard_pick();
+                self.offered = None;
+                self.sources = mem::take(&mut current.sources);
+                let plays = self.sources.iter().find(|one| one.plays);
+                let plays = plays.and_then(|one| feature::id(&one.file).ok());
+                current.file = plays.unwrap_or(self.media);
+                current.together = self.asked.together;
+                match &self.current {
+                    // The app knows better than the server where it is in the
+                    // file that plays.
+                    Some(old) if old.file == current.file => {
+                        current.start.starts_at_ms = None;
+                    }
+                    Some(_) => self.begin_file(),
+                    None => {}
+                }
                 let Asked { quality, terms, .. } = self.asked;
-                current.from_ms = self.asked.position_ms;
+                let from_ms = self.asked.position_ms;
+                current.from_ms = current.start.starts_at_ms.unwrap_or(from_ms);
                 current.quality = if current.refused {
                     self.give_up_quality()
                 } else {
@@ -444,18 +596,42 @@ impl FilmPlayback {
             }
             Err(ResponseError::Rejected { status: 422, .. }) => {
                 let current = self.current.as_ref().filter(|_| !self.stopped);
-                let ends = current.is_some_and(|current| {
+                let is_tighter = current.is_some_and(|current| {
                     is_tighter(self.asked.terms.limit, current.limit)
                 });
+                // Nobody goes on with another cut than those they watch with.
+                let ends = is_tighter || self.asked.together && self.is_apart();
                 self.keep_quality();
                 self.settle(true);
                 self.stopped |= ends;
-                let (message, busy) = refusal(body);
+                self.heard_pick();
+                let Refusal {
+                    message,
+                    busy,
+                    offer,
+                    sources,
+                } = refusal(body);
                 self.busy = busy;
+                self.offered = offer.filter(|_| !self.together);
+                let current = self.current.as_ref().filter(|_| !self.stopped);
+                match current {
+                    // What plays goes on, and it is still one of them.
+                    Some(current) => {
+                        if !sources.is_empty() {
+                            self.sources = sources;
+                        }
+                        let plays = current.file.to_string();
+                        for one in &mut self.sources {
+                            one.plays = one.file == plays;
+                        }
+                    }
+                    None => self.sources = sources,
+                }
                 FilmAnswer::Unplayable { message, ends }
             }
             Err(_) => {
-                if status == 401 || is_passing(status, None) {
+                let again = status == 401 || is_passing(status, None);
+                if again || self.is_apart() {
                     self.lost.begin(self.seen_ms, LOST_PAUSE_MS);
                 } else {
                     // It does not know the question.
@@ -500,7 +676,13 @@ impl FilmPlayback {
     }
 
     fn play_original(&mut self, away: bool) -> FilmAnswer {
-        let current = self.current.clone().unwrap_or(Current {
+        let goes_on = self.current.is_some() && !self.stopped;
+        if self.heard_pick() && goes_on {
+            // What plays is not what the viewer picked.
+            self.keep_quality();
+            return FilmAnswer::NoAnswer { away };
+        }
+        let mut current = self.current.clone().unwrap_or(Current {
             session: None,
             method: Method::Original,
             quality: self.asked.quality,
@@ -510,7 +692,11 @@ impl FilmPlayback {
             start: FilmStart::default(),
             load: Load::default(),
             offer: Offer::default(),
+            sources: Vec::new(),
+            file: self.media,
+            together: false,
         });
+        current.start.starts_at_ms = None;
         let original = current.start.stream.is_none()
             && self.failed.is_empty()
             && current.quality == self.asked.quality
@@ -530,8 +716,18 @@ impl FilmPlayback {
     fn keep_quality(&mut self) {
         // The viewer can have chosen another one since.
         if self.quality == self.asked.quality {
-            self.kept();
+            self.go_back();
         }
+    }
+
+    /// The pick of the last request is over, whatever came of it. Returns
+    /// whether there was one.
+    fn heard_pick(&mut self) -> bool {
+        let asked = self.asked.pick.take();
+        if self.pick == asked {
+            self.pick = None;
+        }
+        asked.is_some()
     }
 
     /// The server cannot make the film any smaller now. The viewer can choose
@@ -565,7 +761,9 @@ impl FilmPlayback {
             // Without an answer the app chose the player.
             let player =
                 old.start.player.is_none() || old.start.player == start.player;
-            player && old.start.stream == start.stream
+            player
+                && old.start.stream == start.stream
+                && old.file == current.file
         });
         let same = old.is_some();
         if let Some(old) = old {
@@ -587,6 +785,11 @@ impl FilmPlayback {
         let asks = self.asked_at.is_some_and(|at| now_ms < at + PATIENCE_MS);
         if asks || self.current.is_none() || self.stopped {
             return FilmAdvice::GoOn;
+        }
+        let is_left_over = self.pick.is_some() || self.is_apart();
+        if is_left_over && self.lost.is_over(now_ms) {
+            // It came too late for the last request, or that got lost.
+            return FilmAdvice::Ask;
         }
         let load = self.load();
         if self.quality == FilmQuality::Auto
@@ -620,7 +823,7 @@ impl FilmPlayback {
     /// The most bits a second the viewer allows on the connection in use.
     /// [`Self::loading`] says when the server has to know.
     pub fn allow(&mut self, limit: Option<u64>) {
-        let before = std::mem::replace(&mut self.limit, limit);
+        let before = mem::replace(&mut self.limit, limit);
         self.quality = still_chosen(self.quality, before, limit);
     }
 
@@ -634,7 +837,7 @@ impl FilmPlayback {
     /// another request. If that comes to nothing while the film goes on, the
     /// choice is void.
     pub fn choose_quality(&mut self, quality: FilmQuality) -> bool {
-        let old = std::mem::replace(&mut self.quality, quality);
+        let old = mem::replace(&mut self.quality, quality);
         let Some(current) = &self.current else {
             return false;
         };
@@ -652,6 +855,11 @@ impl FilmPlayback {
     /// The app has given up on the last request, or could not even send it, and
     /// the film goes on. What the viewer chose since is void.
     pub fn kept(&mut self) {
+        self.pick = None;
+        self.go_back();
+    }
+
+    fn go_back(&mut self) {
         if let Some(current) = &self.current
             && !self.stopped
         {
@@ -1065,6 +1273,7 @@ pub(crate) fn read(
         soundtracks,
         subtitles,
         details: details.collect(),
+        starts_at_ms: answer.starts_at.and_then(milliseconds),
         ..FilmStart::default()
     };
     start.drawn = answer
@@ -1080,6 +1289,9 @@ pub(crate) fn read(
         start,
         load,
         offer,
+        sources: answer.sources.into_iter().map(Into::into).collect(),
+        file: Uuid::nil(),
+        together: false,
     })
 }
 
@@ -1122,14 +1334,38 @@ fn is_query(address: &str) -> bool {
 
 /// The sentence a refusal carries, and whether the server is only busy. Unlike
 /// other errors it names nothing but formats.
-fn refusal(body: &[u8]) -> (String, bool) {
+struct Refusal {
+    message: String,
+    busy: bool,
+    offer: Option<Uuid>,
+    sources: Vec<FilmSource>,
+}
+
+fn refusal(body: &[u8]) -> Refusal {
     let body = serde_json::from_slice::<ApiResponse<serde_json::Value>>(body);
     let (error, data) = body.map_or((None, None), |it| (it.error, it.data));
-    let reasons = data.as_ref().and_then(|data| data.get("reasons"));
+    let part = |name| data.as_ref().and_then(|data| data.get(name));
+    let reasons = part("reasons");
     let reasons = reasons.and_then(|it| Vec::<Reason>::deserialize(it).ok());
     let busy = |one: &Reason| one.kind == ReasonKind::ServerBusy;
+    let sources = part("sources");
+    let sources =
+        sources.and_then(|it| Vec::<TitleSource>::deserialize(it).ok());
+    let sources = sources.unwrap_or_default().into_iter().map(Into::into);
+    let offer = part("offer").and_then(|it| Uuid::deserialize(it).ok());
     let message = error
         .filter(|message| feature::present(message, 1024))
         .unwrap_or_else(|| "This device cannot play this video".into());
-    (message, reasons.is_some_and(|all| all.iter().any(busy)))
+    Refusal {
+        message,
+        busy: reasons.is_some_and(|all| all.iter().any(busy)),
+        offer,
+        sources: sources.collect(),
+    }
+}
+
+/// Seconds as the server says them.
+fn milliseconds(seconds: f64) -> Option<u64> {
+    let is_known = seconds.is_finite() && (0.0..=1e7).contains(&seconds);
+    is_known.then(|| (seconds * 1000.0).round() as u64)
 }

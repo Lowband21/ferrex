@@ -1,8 +1,8 @@
 //! Playing a file that an origin has.
 //!
-//! Every app shows the sentence of an answer with status 422, and stops asking
-//! at a code that it does not know. So trouble with an origin is told that way,
-//! and never looks like trouble with this server.
+//! Every app shows the sentence of an answer with status 422 when it asks how
+//! to play a title. A player that gets nothing in the middle of it has its app
+//! ask again, and that answer names another file, or says what is wrong.
 
 use super::stream_handlers::{
     PlaybackHttpError, RangeRequest, parse_range_header, stream_content_type,
@@ -28,7 +28,7 @@ use ferrex_core::{
     },
 };
 use ferrex_sources::{SourceError, provider::Part};
-use tracing::error;
+use tracing::{error, info};
 
 /// The file of an origin that is behind `source`.
 pub(super) async fn find(
@@ -67,6 +67,10 @@ pub(super) fn trouble(name: &str, error: &GetError) -> Response {
              can look into it."
             )
         }
+        "source-not-allowed" => format!(
+            "This account may not watch from {name}. An administrator can \
+             change that."
+        ),
         "source-cannot-seek" => {
             format!("{name} only plays this from the beginning.")
         }
@@ -100,7 +104,15 @@ pub(super) async fn deliver(
             error!(%error, "cannot open the login of a source");
             Err(PlaybackHttpError::internal())
         }
-        Err(error) => Ok(trouble(&file.origin_name, &error)),
+        Err(error) => {
+            info!(file = %file.id, origin = %file.origin, reason = error.code(),
+                "a source sent nothing");
+            Err(PlaybackHttpError::typed(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "internal",
+                "Nothing comes from the source of this title right now.",
+            ))
+        }
     }
 }
 
@@ -115,7 +127,7 @@ async fn send(
     let holder = Holder::Viewer {
         user: viewer.user_id,
         device: viewer.device_session_id,
-        file: viewer.media_file_id,
+        file: source.id,
     };
     let origins = state.origins();
     let range = headers

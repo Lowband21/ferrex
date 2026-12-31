@@ -1,0 +1,157 @@
+00000000-0000-4000-8000-000000000513 Original
+FilmStart {
+    player: Some(
+        "media3",
+    ),
+    stream: None,
+    note: Some(
+        "Plays from Aunt Olive",
+    ),
+    soundtracks: [
+        FilmSoundtrack {
+            track: 1,
+            name: None,
+            chosen: false,
+            about: Some(
+                "Dolby TrueHD 7.1 Atmos",
+            ),
+            language: Some(
+                "eng",
+            ),
+            title: Some(
+                "Surround",
+            ),
+            is_default: true,
+            commentary: false,
+            visual_impaired: false,
+            matches_default: false,
+            channels: Some(
+                8,
+            ),
+        },
+        FilmSoundtrack {
+            track: 2,
+            name: None,
+            chosen: false,
+            about: None,
+            language: Some(
+                "ger",
+            ),
+            title: None,
+            is_default: false,
+            commentary: false,
+            visual_impaired: true,
+            matches_default: false,
+            channels: Some(
+                6,
+            ),
+        },
+        FilmSoundtrack {
+            track: 5,
+            name: None,
+            chosen: false,
+            about: None,
+            language: Some(
+                "eng",
+            ),
+            title: None,
+            is_default: false,
+            commentary: false,
+            visual_impaired: false,
+            matches_default: true,
+            channels: Some(
+                2,
+            ),
+        },
+    ],
+    subtitles: [
+        FilmSubtitle {
+            choice: Track(
+                3,
+            ),
+            language: Some(
+                "eng",
+            ),
+            title: Some(
+                "Captions",
+            ),
+            is_default: true,
+            forced: false,
+            hearing_impaired: true,
+            commentary: false,
+            source: Player {
+                name: None,
+            },
+        },
+        FilmSubtitle {
+            choice: Track(
+                4,
+            ),
+            language: Some(
+                "ger",
+            ),
+            title: None,
+            is_default: false,
+            forced: false,
+            hearing_impaired: false,
+            commentary: true,
+            source: Server,
+        },
+        FilmSubtitle {
+            choice: File(
+                "harbour.de.forced.srt",
+            ),
+            language: Some(
+                "de",
+            ),
+            title: None,
+            is_default: false,
+            forced: true,
+            hearing_impaired: false,
+            commentary: false,
+            source: File {
+                address: "?subtitle=harbour.de.forced.srt&format=srt",
+                format: Srt,
+            },
+        },
+    ],
+    drawn: None,
+    connection: None,
+    details: [
+        FilmDetail {
+            label: "Original",
+            value: "4K HDR10 · HEVC · 62 Mb/s · MKV",
+        },
+        FilmDetail {
+            label: "Player",
+            value: "Media3",
+        },
+    ],
+    starts_at_ms: Some(
+        1800500,
+    ),
+}
+[
+    FilmSource {
+        file: "00000000-0000-4000-8000-000000000501",
+        name: "This server",
+        cut: Some(
+            "1 h 57 min",
+        ),
+        about: "4K HDR · HEVC",
+        plays: false,
+        trouble: Some(
+            "Does not answer",
+        ),
+    },
+    FilmSource {
+        file: "00000000-0000-4000-8000-000000000502",
+        name: "Aunt Olive",
+        cut: Some(
+            "Director's cut, 2 h 11 min",
+        ),
+        about: "4K HDR · HEVC",
+        plays: true,
+        trouble: None,
+    },
+]

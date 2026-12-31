@@ -62,6 +62,15 @@ impl<Key: Clone + Eq + Hash + fmt::Debug> Slots<Key> {
         self.state().open.len()
     }
 
+    /// Whether `key` would get room now. Somebody else can still be faster.
+    pub fn has_room(&self, key: &Key) -> bool {
+        let state = self.state();
+        let is_free = state
+            .limit
+            .is_none_or(|limit| state.open.len() < limit as usize);
+        is_free || state.open.iter().any(|one| one.key == *key)
+    }
+
     /// Room for one more stream of `key`. [`SourceError::Busy`] when others
     /// have all of it.
     pub async fn take(

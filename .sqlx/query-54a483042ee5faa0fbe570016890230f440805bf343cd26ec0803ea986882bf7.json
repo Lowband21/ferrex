@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.origin_viewers\n         WHERE origin_id = $1 AND user_id <> ALL($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "54a483042ee5faa0fbe570016890230f440805bf343cd26ec0803ea986882bf7"
+}

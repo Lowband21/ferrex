@@ -114,6 +114,9 @@ pub fn answer(
         subtitle: plan.subtitle.as_ref().map(|shown| shown.choice.clone()),
         qualities: [vec![Quality::Original], reduced].concat(),
         original: source.map(VideoTrack::name),
+        // Whoever knows the other files adds them.
+        sources: Vec::new(),
+        starts_at: None,
     }
 }
 
@@ -237,6 +240,25 @@ fn details(
         })
     });
     lines.collect()
+}
+
+/// A file in a few words, to choose between several: `4K HDR · HEVC · 62
+/// Mb/s`. `lines` are those that [`names::lines`] counts.
+pub fn glance(
+    lines: Option<u32>,
+    hdr: bool,
+    codec: Option<&str>,
+    bit_rate: Option<u64>,
+) -> String {
+    let size = lines.map(names::size);
+    let size = match (size, hdr) {
+        (Some(size), true) => Some(format!("{size} HDR")),
+        (None, true) => Some("HDR".into()),
+        (size, false) => size,
+    };
+    let codec = codec.map(|codec| codec_label(codec).to_owned());
+    let parts = [size, codec, bit_rate.map(names::rate)];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// `4K Dolby Vision · HEVC · 62 Mb/s`.
@@ -575,6 +597,14 @@ mod tests {
             }],
         }}))
         .unwrap()
+    }
+
+    #[test]
+    fn a_file_fits_into_a_few_words() {
+        let all = glance(Some(2160), true, Some("hevc"), Some(62_000_000));
+        assert_eq!(all, "4K HDR · HEVC · 62 Mb/s");
+        assert_eq!(glance(Some(1080), false, None, None), "1080p");
+        assert_eq!(glance(None, false, None, None), "");
     }
 
     #[test]

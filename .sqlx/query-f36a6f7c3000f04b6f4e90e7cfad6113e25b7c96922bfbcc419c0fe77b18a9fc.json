@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins SET\n             answered_at = now(), trouble = NULL, trouble_since = NULL\n         WHERE id = $1 AND trouble <> 'source-unexpected'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f36a6f7c3000f04b6f4e90e7cfad6113e25b7c96922bfbcc419c0fe77b18a9fc"
+}

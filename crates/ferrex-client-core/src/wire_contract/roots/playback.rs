@@ -12,7 +12,8 @@ use ferrex_api_types::types::playback::{
     },
     plan::{
         AudioOutput, Detail, Method, Playback, Quality, Reason, ReasonKind,
-        SubtitleChoice, SubtitleDelivery, SubtitleOutput, VideoOutput,
+        SubtitleChoice, SubtitleDelivery, SubtitleOutput, TitleSource,
+        VideoOutput,
     },
 };
 use uuid::Uuid;
@@ -29,12 +30,18 @@ pub(super) fn root() -> Root {
             vec![
                 Fixture::success("original", original()),
                 Fixture::success("converted", converted()),
+                Fixture::success("elsewhere", elsewhere()),
             ]
         },
         decode: |status, retry_after, body| {
             let read = playback::read(status, retry_after, body)?;
             let session = read.session.unwrap_or_default();
-            Ok(format!("{session} {:?}\n{:#?}\n", read.method, read.start))
+            let start = format!("{:?}\n{:#?}", read.method, read.start);
+            let sources = match read.sources.as_slice() {
+                [] => String::new(),
+                sources => format!("{sources:#?}\n"),
+            };
+            Ok(format!("{session} {start}\n{sources}"))
         },
         enums: || {
             vec![
@@ -343,6 +350,37 @@ pub(crate) fn original() -> Playback {
             Quality::P480,
         ],
         original: Some("4K HDR".into()),
+        sources: vec![],
+        starts_at: None,
+    }
+}
+
+/// The film as a friend's server has it, which is another cut. The disk with
+/// the one here does not answer.
+pub(crate) fn elsewhere() -> Playback {
+    Playback {
+        session: id(0x513),
+        note: Some("Plays from Aunt Olive".into()),
+        sources: vec![
+            TitleSource {
+                file: MEDIA,
+                name: "This server".into(),
+                cut: Some("1 h 57 min".into()),
+                about: "4K HDR · HEVC".into(),
+                plays: false,
+                trouble: Some("Does not answer".into()),
+            },
+            TitleSource {
+                file: id(0x502),
+                name: "Aunt Olive".into(),
+                cut: Some("Director's cut, 2 h 11 min".into()),
+                about: "4K HDR · HEVC".into(),
+                plays: true,
+                trouble: None,
+            },
+        ],
+        starts_at: Some(1_800.5),
+        ..original()
     }
 }
 
@@ -402,5 +440,7 @@ pub(crate) fn converted() -> Playback {
         subtitle: Some(SubtitleChoice::Track(4)),
         qualities: original().qualities,
         original: original().original,
+        sources: vec![],
+        starts_at: None,
     }
 }

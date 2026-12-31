@@ -418,10 +418,20 @@ pub async fn stream_with_progress_handler(
     let range = headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok());
+    let viewer = Viewer {
+        user_id: validated.user_id,
+        device_session_id: validated.device_session_id,
+        media_file_id: media_id,
+    };
+    // Another file of the title can play in the place of this one.
+    let plays = state.playbacks().plays(viewer).await.map_err(|error| {
+        error!(%media_id, %error, "nobody knows which file plays");
+        PlaybackHttpError::internal()
+    })?;
     if let Some(name) = query.subtitle {
         let format = query.format.unwrap_or(SubtitleFormat::WebVtt);
         let response =
-            super::playback::subtitles(&state, media_id, name, format, range)
+            super::playback::subtitles(&state, plays, name, format, range)
                 .await?;
         let (parts, body) = response.into_parts();
         return Ok(Response::from_parts(parts, guard(body)));
@@ -437,21 +447,30 @@ pub async fn stream_with_progress_handler(
         return Ok(Response::from_parts(parts, guard(body)));
     }
 
-    let media_file = load_playback_source(&state, media_id).await?;
+    let media_file = load_playback_source(&state, plays).await?;
     debug!(
         "Found playback source: {:?} (path: {:?})",
         media_file.filename, media_file.path
     );
-    ensure_playback_source_available(&state, &media_file).await?;
+    if let Err(gone) =
+        ensure_playback_source_available(&state, &media_file).await
+    {
+        let user = validated.user_id;
+        if !super::playback::has_others(&state, user, plays).await? {
+            return Err(gone);
+        }
+        // Apps ask how to play the title after this one, and then something
+        // else steps in.
+        return Err(PlaybackHttpError::typed(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "internal",
+            "The file that played is not there any more.",
+        ));
+    }
 
     let content_type = stream_content_type(&media_file.path);
     debug!("Content-Type: {}", content_type);
 
-    let viewer = Viewer {
-        user_id: validated.user_id,
-        device_session_id: validated.device_session_id,
-        media_file_id: media_id,
-    };
     let loading = state.playbacks().loads(viewer);
     let loading = loading.ok_or(PlaybackHttpError::typed(
         StatusCode::FORBIDDEN,
@@ -697,7 +716,12 @@ pub async fn playback_ticket_handler(
     }
 
     let media_file = load_playback_source(&state, media_id).await?;
-    ensure_playback_source_available(&state, &media_file).await?;
+    if let Err(gone) =
+        ensure_playback_source_available(&state, &media_file).await
+        && !super::playback::has_others(&state, user.id, media_id).await?
+    {
+        return Err(gone);
+    }
 
     let episode_sequence = crate::handlers::catalog::repository(&state)
         .playback_sequence(&corpus, media_id)

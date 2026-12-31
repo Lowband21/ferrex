@@ -6,7 +6,7 @@ use ferrex_client_core::{
         FilmAdvice, FilmAnswer, FilmAudioSupport, FilmChroma, FilmDataLimit,
         FilmDetail, FilmDevice, FilmHdr, FilmLanguages, FilmLoading,
         FilmPlayback, FilmPlayer, FilmQuality, FilmRecovery, FilmScale,
-        FilmScreen, FilmSoundtrack, FilmSpeed, FilmStart, FilmStep,
+        FilmScreen, FilmSoundtrack, FilmSource, FilmSpeed, FilmStart, FilmStep,
         FilmStreamSupport, FilmSubtitle, FilmSubtitleChoice,
         FilmSubtitleFormat, FilmSubtitleMode, FilmSubtitleSource, FilmTrouble,
         FilmVideoSupport, data_limits,
@@ -131,6 +131,21 @@ pub struct FilmStart {
     pub connection: Option<u64>,
     #[uniffi(default = [])]
     pub details: Vec<FilmDetail>,
+    #[uniffi(default = None)]
+    pub starts_at_ms: Option<u64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilmSource {
+    pub file: String,
+    pub name: String,
+    #[uniffi(default = None)]
+    pub cut: Option<String>,
+    pub about: String,
+    #[uniffi(default = false)]
+    pub plays: bool,
+    #[uniffi(default = None)]
+    pub trouble: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -339,6 +354,47 @@ impl FilmPlaybackHandle {
         position_ms: u64,
     ) -> FilmRecovery {
         self.film().stopped(&player, trouble, position_ms)
+    }
+
+    /// Everything that can play the title, or nothing if that is one file. The
+    /// server says so with every answer, even if nothing plays.
+    pub fn sources(&self) -> Vec<FilmSource> {
+        self.film().sources().to_vec()
+    }
+
+    /// The file that plays, or the one that the app asked for while nothing
+    /// does. The same address can bring another one after an answer: then its
+    /// tracks count anew, and the player has to load it again.
+    pub fn file(&self) -> String {
+        self.film().file()
+    }
+
+    /// Whether the file that the app asked for is the one that plays. What is
+    /// known about its openings and credits says nothing about another one.
+    pub fn plays_own_file(&self) -> bool {
+        self.film().plays_own_file()
+    }
+
+    /// The file that would play if the viewer agreed, after an `Unplayable`
+    /// whose message says how it differs. `pick` it then, and send another
+    /// request.
+    pub fn offered(&self) -> Option<String> {
+        self.film().offered()
+    }
+
+    /// The viewer picks another file that can play the title, by its `file` in
+    /// `sources`. The next request tells the server, which remembers it.
+    pub fn pick(&self, file: String) -> Result<(), FeatureRequestError> {
+        self.film().pick(&file)
+    }
+
+    /// Others watch along, as in a party, or a channel says where the film
+    /// is. Say so before the first request. Then the title's own cut plays at
+    /// the place that the app asks for, whatever the viewer picked for
+    /// themselves, and `sources` is empty. The next film goes on like that.
+    /// Returns whether to send another request, because something else plays.
+    pub fn watch_together(&self, together: bool) -> bool {
+        self.film().watch_together(together)
     }
 
     /// The viewer wants it tried again. Whatever went wrong may be over by now,

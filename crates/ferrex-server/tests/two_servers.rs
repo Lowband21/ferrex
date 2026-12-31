@@ -6,7 +6,7 @@ use axum::{
     Router,
     http::{Method, StatusCode},
 };
-use axum_test::TestServer;
+use axum_test::{TestResponse, TestServer};
 use ferrex_connect::{Bridge, SecretKey};
 use ferrex_console::{
     origins::{self, Origin, Section},
@@ -134,6 +134,20 @@ impl House {
         ensure!(status.is_success(), "{path}: {status} {text}");
         let mut body: Value = serde_json::from_str(&text)?;
         Ok(serde_json::from_value(body["data"].take())?)
+    }
+
+    /// Asks how to play a file, as the viewer's app does.
+    async fn plan(&self, file: Uuid) -> TestResponse {
+        let body = json!({ "device": {
+            "players": [{ "name": "mpv" }],
+            "screen": { "width": 1920, "height": 1080 },
+            "audio_channels": 2,
+        }});
+        self.server
+            .post(&format!("/api/v1/stream/{file}/playback"))
+            .add_header("authorization", format!("Bearer {}", self.viewer.1))
+            .json(&body)
+            .await
     }
 
     fn path_of(&self, title: &str) -> PathBuf {
@@ -476,9 +490,12 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     };
     let rest = timeout(Duration::from_secs(30), rest).await?;
     assert!(rest < 29_000_000, "{rest} bytes after the end");
+    // Her app asks again, and is not told first that it plays.
+    let refused = ben.plan(file).await;
+    assert_eq!(refused.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.header("x-media-error"), "source-ended");
     let refused = ben.part(file, "bytes=0-999").await?;
-    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(refused.headers()["x-media-error"], "source-ended");
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     let origin = ben.refresh(origin.id).await?;
     let trouble = origin.trouble.context("no trouble")?;
     assert_eq!(trouble.code, "source-ended");

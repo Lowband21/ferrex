@@ -99,15 +99,24 @@ impl House {
             library,
             _dir: dir,
         };
+        house.connect("Aunt Olive", &house.provider, streams).await;
+        Ok(house)
+    }
+
+    async fn connect(
+        &self,
+        name: &str,
+        provider: &Provider,
+        streams: Option<u32>,
+    ) {
         let wanted = json!({
-            "kind": "xtream", "name": "Aunt Olive", "user": USER,
-            "address": house.provider.address, "password": PASSWORD,
+            "kind": "xtream", "name": name, "user": USER,
+            "address": provider.address, "password": PASSWORD,
             "stream_limit": streams,
         });
         let answer =
-            house.ask(&house.ann, Method::POST, origins::ORIGINS, wanted);
+            self.ask(&self.ann, Method::POST, origins::ORIGINS, wanted);
         answer.await.assert_status_success();
-        Ok(house)
     }
 
     async fn ask(
@@ -125,31 +134,70 @@ impl House {
     }
 
     async fn origin(&self) -> Result<Origin> {
+        self.origin_called("Aunt Olive").await
+    }
+
+    async fn origin_called(&self, name: &str) -> Result<Origin> {
         let all =
             self.ask(&self.ann, Method::GET, origins::ORIGINS, json!(null));
         let mut all: Value = all.await.json();
-        Ok(serde_json::from_value(all["data"][0].take())?)
+        let all: Vec<Origin> = serde_json::from_value(all["data"].take())?;
+        let mut all = all.into_iter();
+        all.find(|one| one.name == name).context("no such origin")
     }
 
     /// A film in the library that only the provider has.
     async fn film(&self, key: u32, bytes: Vec<u8>) -> Result<Uuid> {
-        self.provider.media(key, bytes);
-        self.provider.films(&[(key, "Heat (1995)", 1, Some(949))]);
-        let origin = self.origin().await?.id;
+        let film = Uuid::now_v7();
+        let file = self
+            .file_at("Aunt Olive", &self.provider, film, key, bytes)
+            .await?;
+        self.title(film, file).await?;
+        Ok(file)
+    }
+
+    async fn title(&self, film: Uuid, file: Uuid) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO ferrex.movie_references
+                 (id, library_id, file_id, tmdb_id, title, batch_id)
+             VALUES ($1, $2, $3, 949, 'Heat', 1)",
+        )
+        .bind(film)
+        .bind(self.library)
+        .bind(file)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A file of the film that a provider has.
+    async fn file_at(
+        &self,
+        name: &str,
+        provider: &Provider,
+        film: Uuid,
+        key: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Uuid> {
+        provider.media(key, bytes);
+        provider.films(&[(key, "Heat (1995)", 1, Some(949))]);
+        let origin = self.origin_called(name).await?.id;
         let stop = tokio_util::sync::CancellationToken::new();
         self.state.origins().refresh(origin, &stop);
         while self.state.origins().refreshing(origin).is_some() {
             sleep(Duration::from_millis(10)).await;
         }
         let offer: Uuid = sqlx::query_scalar(
-            "SELECT id FROM ferrex.origin_offers WHERE key = $1",
+            "SELECT id FROM ferrex.origin_offers
+             WHERE key = $1 AND origin_id = $2",
         )
         .bind(key.to_string())
+        .bind(origin)
         .fetch_one(&self.pool)
         .await?;
         let offer = taken::offered(&self.pool, &[offer]).await?.remove(0);
         let (_, path) = taken::path_of(origin, "Heat", Some(1995), &offer);
-        let (film, file) = (Uuid::now_v7(), Uuid::now_v7());
+        let file = Uuid::now_v7();
         sqlx::query(
             "INSERT INTO ferrex.media_files (id, library_id, media_id,
                  media_type, file_path, filename, file_size)
@@ -159,16 +207,6 @@ impl House {
         .bind(self.library)
         .bind(film)
         .bind(path)
-        .execute(&self.pool)
-        .await?;
-        sqlx::query(
-            "INSERT INTO ferrex.movie_references
-                 (id, library_id, file_id, tmdb_id, title, batch_id)
-             VALUES ($1, $2, $3, 949, 'Heat', 1)",
-        )
-        .bind(film)
-        .bind(self.library)
-        .bind(file)
         .execute(&self.pool)
         .await?;
         Ok(file)
@@ -190,6 +228,10 @@ impl House {
         file: Uuid,
         device: Value,
     ) -> TestResponse {
+        // Every app needs a ticket before it asks how to play.
+        let ticket = format!("/api/v1/stream/{file}/ticket");
+        let ticket = self.ask(who, Method::GET, &ticket, json!(null)).await;
+        ticket.assert_status_ok();
         let path = format!("/api/v1/stream/{file}/playback");
         self.ask(who, Method::POST, &path, device).await
     }
@@ -284,13 +326,18 @@ async fn a_film_plays_from_anywhere_and_says_where_it_is(
 /// A film with Dolby Digital and a line of subtitles, and nothing at its start
 /// that tells where anything is.
 fn made(path: &Path) -> Vec<u8> {
+    made_of(path, 20, "640x360")
+}
+
+fn made_of(path: &Path, seconds: u32, size: &str) -> Vec<u8> {
     const WORDS: &str = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n";
     let words = path.with_extension("srt");
     std::fs::write(&words, WORDS).unwrap();
     let made = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi"])
-        .args(["-i", "testsrc2=s=640x360:r=24:d=20", "-f", "lavfi"])
-        .args(["-i", "sine=f=440:b=4:r=48000:d=20", "-i"])
+        .args(["-i", &format!("testsrc2=s={size}:r=24:d={seconds}")])
+        .args(["-f", "lavfi"])
+        .args(["-i", &format!("sine=f=440:b=4:r=48000:d={seconds}"), "-i"])
         .arg(&words)
         .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264"])
         .args(["-preset", "veryfast", "-g", "48", "-c:a", "ac3", "-ac", "6"])
@@ -475,14 +522,18 @@ async fn nobody_takes_more_streams_than_the_provider_allows(
     assert!(bytes.starts_with(&first));
 
     // Somebody else has to wait, and reads why.
-    let refused = house.part(&house.ann, file, "bytes=0-").await?;
-    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(code(&refused), Some("source-busy"));
-    let words = refused.text().await?;
+    let refused = house.plan(&house.ann, file).await;
+    assert_eq!(refused.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.header("x-media-error"), "source-busy");
+    let words = refused.text();
     assert!(
         words.contains("Every stream that Aunt Olive allows"),
         "{words}"
     );
+    // A player that is too late has its app ask again.
+    let late = house.part(&house.ann, file, "bytes=0-").await?;
+    assert_eq!(late.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(code(&late), Some("internal"));
 
     // The same player goes somewhere else in the film. Its old stream makes
     // room, although nobody has read it to the end.
@@ -521,6 +572,13 @@ async fn trouble_with_a_provider_is_told_and_stays_there(
     let trouble = house.origin().await?.trouble.context("nobody noted it")?;
     assert_eq!(trouble.code, "source-offline");
 
+    // One that fails in the middle of a film is asked before the next answer,
+    // so nobody is sent to it in vain.
+    let part = house.part(&house.ben, file, "bytes=0-9").await?;
+    assert_eq!(part.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let plan = house.plan(&house.ben, file).await;
+    assert_eq!(plan.header("x-media-error"), "source-offline");
+
     // It is well again as soon as it answers.
     house.provider.go_down(false);
     house.plan(&house.ben, file).await.assert_status_success();
@@ -534,8 +592,247 @@ async fn trouble_with_a_provider_is_told_and_stays_there(
     let answer = house.ask(&house.ann, Method::PUT, &path, off).await;
     answer.assert_status_success();
     let part = house.part(&house.ben, file, "bytes=0-9").await?;
-    assert_eq!(code(&part), Some("source-off"));
+    assert_eq!(part.status(), StatusCode::SERVICE_UNAVAILABLE);
     let plan = house.plan(&house.ben, file).await;
     assert!(plan.text().contains("An administrator can look into it"));
+    Ok(())
+}
+
+/// A viewer's app that plays anything.
+fn app(pick: Option<Uuid>) -> Value {
+    let mut asked = television("ac3");
+    asked["pick"] = json!(pick);
+    asked
+}
+
+fn sources(plan: &Value) -> Vec<(&str, bool, Option<&str>)> {
+    let all = plan["sources"].as_array().into_iter().flatten();
+    all.map(|one| {
+        let name = one["name"].as_str().unwrap();
+        (name, one["plays"] == true, one["trouble"].as_str())
+    })
+    .collect()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_equal_file_steps_in_and_a_different_one_asks(
+    pool: PgPool,
+) -> Result<()> {
+    let house = House::new(pool, None).await?;
+    let bob = Provider::start().await;
+    house.connect("Uncle Bob", &bob, None).await;
+    let films = tempfile::tempdir()?;
+    // Running times differ by a share, so short films show it as well.
+    let own_path = films.path().join("Heat (1995).mkv");
+    let own_bytes = made(&own_path);
+    let same = made_of(&films.path().join("same.mkv"), 20, "800x450");
+    let longer = made_of(&films.path().join("longer.mkv"), 26, "640x360");
+    let (film, own) = (Uuid::now_v7(), Uuid::now_v7());
+    sqlx::query(
+        "INSERT INTO ferrex.media_files (id, library_id, media_id, media_type,
+             file_path, filename, file_size)
+         VALUES ($1, $2, $3, 'movie', $4, 'Heat (1995).mkv', $5)",
+    )
+    .bind(own)
+    .bind(house.library)
+    .bind(film)
+    .bind(own_path.to_str())
+    .bind(own_bytes.len() as i64)
+    .execute(&house.pool)
+    .await?;
+    house.title(film, own).await?;
+    let olive = &house.provider;
+    house
+        .file_at("Aunt Olive", olive, film, 1, same.clone())
+        .await?;
+    let at_bob = house
+        .file_at("Uncle Bob", &bob, film, 7, longer.clone())
+        .await?;
+    let open = async |pick| {
+        let plan = house.plan_for(&house.ben, own, app(pick)).await;
+        let status = plan.status_code();
+        let plan: Value = plan.json();
+        (status, plan)
+    };
+    let loads = async || -> Result<Vec<u8>> {
+        let answer = house.part(&house.ben, own, "bytes=0-").await?;
+        anyhow::ensure!(answer.status().is_success(), "{}", answer.status());
+        Ok(answer.bytes().await?.to_vec())
+    };
+
+    // The file here plays, and the others can be picked.
+    let (status, plan) = open(None).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let plan = &plan["data"];
+    assert_eq!(
+        sources(plan),
+        [
+            ("This server", true, None),
+            ("Aunt Olive", false, None),
+            ("Uncle Bob", false, None)
+        ]
+    );
+    assert!(loads().await? == own_bytes);
+
+    // Its disk goes. Olive's file has the same length, once somebody has
+    // looked, and plays under the name that the app knows.
+    std::fs::rename(&own_path, films.path().join("gone.mkv"))?;
+    let answer = house.part(&house.ben, own, "bytes=0-").await?;
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(code(&answer), Some("internal"), "apps ask again after that");
+    let (status, plan) = open(None).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let plan = &plan["data"];
+    let source = json!({ "label": "Source", "value": "Aunt Olive" });
+    let details = plan["details"].as_array().context("no details")?;
+    assert_eq!(details.last(), Some(&source));
+    assert_eq!(plan["note"], "Plays from Aunt Olive");
+    assert_eq!(
+        sources(plan)[0],
+        ("This server", false, Some("Does not answer"))
+    );
+    assert!(loads().await? == same);
+
+    // She does not answer either. What Bob has is longer, so that is a
+    // question and not an answer.
+    house.provider.go_down(true);
+    house.rests().await;
+    // Nobody asks her whether she is there before somebody loads the film.
+    assert_eq!(open(None).await.0, StatusCode::OK);
+    let broken = house.part(&house.ben, own, "bytes=0-").await?;
+    assert_eq!(broken.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let (status, refused) = open(None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["data"]["offer"], json!(at_bob), "{refused}");
+    let why = refused["error"].as_str().context("no words")?;
+    assert!(why.contains("Uncle Bob has another cut"), "{why}");
+
+    // Ben was in the middle of the usual cut, and now picks the longer one.
+    let stopped = async |position: f32, duration: f32| {
+        sqlx::query(
+            "INSERT INTO ferrex.user_watch_progress (user_id, position,
+                 duration, last_watched, updated_at, media_uuid, media_type)
+             SELECT id, $1, $2, 1, 1, $3, 0 FROM ferrex.users
+             WHERE username = 'ben'
+             ON CONFLICT (user_id, media_uuid) DO UPDATE
+             SET position = $1, duration = $2",
+        )
+        .bind(position)
+        .bind(duration)
+        .bind(film)
+        .execute(&house.pool)
+        .await
+    };
+    stopped(12.0, 20.0).await?;
+    let (status, plan) = open(Some(at_bob)).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["data"]["starts_at"], json!(0.0), "it is another cut");
+    assert!(loads().await? == longer);
+    stopped(3.0, 26.0).await?;
+
+    // Another day everything is there again. The longer one still plays,
+    // because Ben picked it, and goes on where he left it.
+    house.provider.go_down(false);
+    std::fs::rename(films.path().join("gone.mkv"), &own_path)?;
+    let (_, plan) = open(None).await;
+    let plan = &plan["data"];
+    let plays = |plan: &Value| {
+        let all = sources(plan).into_iter();
+        let mut all = all.filter(|(_, plays, _)| *plays);
+        all.next().map(|(name, ..)| name.to_owned())
+    };
+    assert_eq!(plays(plan).as_deref(), Some("Uncle Bob"));
+    assert_eq!(plan["starts_at"], json!(null), "the app knows where");
+    let cuts = plan["sources"].as_array().context("no sources")?;
+    assert!(cuts.iter().all(|one| one["cut"].is_string()), "{plan}");
+
+    // With others he sees what they see, from the place that they are at.
+    let with_others = async || {
+        let mut asked = app(Some(at_bob));
+        asked["together"] = json!(true);
+        let plan = house.plan_for(&house.ben, own, asked).await;
+        let status = plan.status_code();
+        (status, plan.json::<Value>())
+    };
+    let (status, plan) = with_others().await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let names = sources(&plan["data"]);
+    assert_eq!(
+        names,
+        [("This server", true, None), ("Aunt Olive", false, None)]
+    );
+    assert_eq!(plan["data"]["starts_at"], json!(null));
+    assert!(loads().await? == own_bytes);
+    std::fs::rename(&own_path, films.path().join("gone.mkv"))?;
+    let (_, plan) = with_others().await;
+    assert_eq!(plays(&plan["data"]).as_deref(), Some("Aunt Olive"));
+    assert!(loads().await? == same);
+    house.provider.go_down(true);
+    house.rests().await;
+    assert_eq!(with_others().await.0, StatusCode::OK);
+    let broken = house.part(&house.ben, own, "bytes=0-").await?;
+    assert_eq!(broken.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let (status, refused) = with_others().await;
+    assert!(!status.is_success(), "Bob has another cut: {refused}");
+    assert!(refused["data"].get("offer").is_none(), "{refused}");
+    house.provider.go_down(false);
+    std::fs::rename(films.path().join("gone.mkv"), &own_path)?;
+    // By himself he still has the cut that he picked.
+    let (_, plan) = open(None).await;
+    assert_eq!(plays(&plan["data"]).as_deref(), Some("Uncle Bob"));
+
+    // Back in the usual cut, the place there is still known.
+    let (_, plan) = open(Some(own)).await;
+    assert_eq!(plays(&plan["data"]).as_deref(), Some("This server"));
+    assert_eq!(plan["data"]["starts_at"], json!(12.0));
+    assert!(loads().await? == own_bytes);
+
+    // Ann has picked nothing, and nothing changed for her.
+    let ann = house.plan_for(&house.ann, own, app(None)).await;
+    let ann: Value = ann.json();
+    assert_eq!(plays(&ann["data"]).as_deref(), Some("This server"));
+    assert_eq!(ann["data"]["starts_at"], json!(null));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_source_can_be_kept_to_some_accounts(pool: PgPool) -> Result<()> {
+    let house = House::new(pool, None).await?;
+    let file = house.film(1, film(10_000)).await?;
+    house.plan(&house.ben, file).await.assert_status_success();
+    assert_eq!(house.origin().await?.viewers, None);
+    let ann: Uuid = sqlx::query_scalar(
+        "SELECT id FROM ferrex.users WHERE username = 'ann'",
+    )
+    .fetch_one(&house.pool)
+    .await?;
+    let id = house.origin().await?.id.to_string();
+    let path = origins::AUDIENCE.replace("{id}", &id);
+    let keep = async |who: &str, viewers: Value| {
+        let audience = json!({ "viewers": viewers });
+        house.ask(who, Method::PUT, &path, audience).await
+    };
+    let refused = keep(&house.ben, json!([])).await;
+    assert_eq!(refused.status_code(), StatusCode::FORBIDDEN);
+    keep(&house.ann, json!([ann])).await.assert_status_success();
+    assert_eq!(house.origin().await?.viewers, Some(vec![ann]));
+
+    // Ben still sees the film, and reads why it does not play for him. His
+    // player gets nothing either, however it asks.
+    let plan = house.plan(&house.ben, file).await;
+    assert_eq!(plan.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(plan.header("x-media-error"), "source-not-allowed");
+    let words = plan.text();
+    assert!(words.contains("may not watch from Aunt Olive"), "{words}");
+    let asked = house.provider.opened().len();
+    let part = house.part(&house.ben, file, "bytes=0-9").await?;
+    assert_eq!(part.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(house.provider.opened().len(), asked, "nobody was bothered");
+    house.plan(&house.ann, file).await.assert_status_success();
+    let part = house.part(&house.ann, file, "bytes=0-9").await?;
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+
+    keep(&house.ann, json!(null)).await.assert_status_success();
+    house.plan(&house.ben, file).await.assert_status_success();
     Ok(())
 }

@@ -139,6 +139,305 @@ fn the_original_does_not_depend_on_an_answer() {
     assert_eq!(film.unanswered(), FilmAnswer::NoAnswer { away: true });
 }
 
+/// Two files that can play a title, the first of them playing.
+fn sources() -> (Vec<TitleSource>, [String; 2]) {
+    let files = [0xa1, 0xa2].map(Uuid::from_u128);
+    let source = |file, name: &str, cut: &str, plays| TitleSource {
+        file,
+        name: name.into(),
+        cut: Some(cut.into()),
+        about: "1080p · HEVC".into(),
+        plays,
+        trouble: None,
+    };
+    let all = vec![
+        source(files[0], "This server", "1 h 57 min", true),
+        source(files[1], "Uncle Bob", "2 h 11 min", false),
+    ];
+    (all, files.map(|file| file.to_string()))
+}
+
+#[test]
+fn a_picked_file_is_named_once_and_starts_where_its_cut_does() {
+    let mut film = film();
+    assert!(ask(&mut film, 600_000).get("pick").is_none());
+    let (all, [_, longer]) = sources();
+    let playback = Playback {
+        sources: all,
+        ..original()
+    };
+    assert_eq!(answer(&mut film, &playback).starts_at_ms, None);
+    let known = film.sources().to_vec();
+    assert_eq!(known.len(), 2);
+    assert_eq!((&*known[1].name, &known[1].file), ("Uncle Bob", &longer));
+
+    // Its tracks have other numbers, and this device may well play it.
+    film.choose_soundtrack(Some(1));
+    film.stopped("media3", FilmTrouble::Video, 600_000);
+    film.stopped("media3", FilmTrouble::Video, 600_000);
+    film.pick(&longer).unwrap();
+    let asked = ask(&mut film, 610_000);
+    assert_eq!(asked["pick"], longer);
+    assert!(asked.get("audio").is_none() && asked.get("failed").is_none());
+    let playback = Playback {
+        starts_at: Some(12.5),
+        sources: with_playing(1),
+        ..playback
+    };
+    assert_eq!(answer(&mut film, &playback).starts_at_ms, Some(12_500));
+    let asked = ask(&mut film, 900_000);
+    assert!(asked.get("pick").is_none(), "it is known now");
+    assert!(
+        asked.get("audio").is_none(),
+        "that was one of the other file"
+    );
+    // Whoever has jumped on since stays there, whatever was saved before.
+    assert_eq!(answer(&mut film, &playback).starts_at_ms, None);
+    assert!(film.pick("not a file").is_err());
+}
+
+/// The same two files with this one playing.
+fn with_playing(at: usize) -> Vec<TitleSource> {
+    let mut all = sources().0;
+    for (n, one) in all.iter_mut().enumerate() {
+        one.plays = n == at;
+    }
+    all
+}
+
+#[test]
+fn two_originals_are_not_the_same_film_to_a_player() {
+    let mut film = film();
+    ask(&mut film, 0);
+    let playing = |at| Playback {
+        sources: with_playing(at),
+        ..original()
+    };
+    let answered = |film: &mut FilmPlayback, at| {
+        let body = ApiResponse::success(playing(at));
+        let body = serde_json::to_vec(&body).unwrap();
+        match film.answered(200, None, &body) {
+            FilmAnswer::Play { same, .. } => same,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!answered(&mut film, 0));
+    ask(&mut film, 60_000);
+    assert!(answered(&mut film, 0), "nothing has changed");
+    // Under the address of the film there is another file from now on, with
+    // or without a pick.
+    ask(&mut film, 60_000);
+    assert!(!answered(&mut film, 1));
+    // One file alone is the film itself.
+    let mut film = self::film();
+    ask(&mut film, 0);
+    answer(&mut film, &original());
+    ask(&mut film, 60_000);
+    assert_eq!(film.unanswered(), {
+        let start = film.current.as_ref().unwrap().start.clone();
+        FilmAnswer::Play { start, same: true }
+    });
+}
+
+#[test]
+fn a_pick_that_nobody_answers_changes_nothing() {
+    let (_, [_, longer]) = sources();
+    let mut film = film();
+    ask(&mut film, 0);
+    let playback = Playback {
+        sources: with_playing(0),
+        starts_at: Some(30.0),
+        ..original()
+    };
+    answer(&mut film, &playback);
+    film.choose_soundtrack(Some(1));
+    film.pick(&longer).unwrap();
+    ask(&mut film, 60_000);
+    // The viewer has to hear that it came to nothing.
+    assert_eq!(film.unanswered(), FilmAnswer::NoAnswer { away: true });
+    let asked = ask(&mut film, 70_000);
+    assert!(asked.get("pick").is_none(), "nobody wants it any more");
+    assert_eq!(asked["audio"], 1, "that is still a track of what plays");
+
+    // The player breaks off later, and the server is away. The film goes on
+    // where it was, and not where it once began.
+    film.stopped("media3", FilmTrouble::Network, 2_700_000);
+    ask(&mut film, 2_700_000);
+    match film.unanswered() {
+        FilmAnswer::Play { start, .. } => assert_eq!(start.starts_at_ms, None),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn others_who_watch_along_see_the_same_cut() {
+    let (_, [own, longer]) = sources();
+    let media: Uuid = own.parse().unwrap();
+    let mut film = FilmPlayback::new(&own).unwrap();
+    let path = format!("/api/v1/stream/{media}/playback");
+    assert!(ask_at(&mut film, &path, 0).get("together").is_none());
+    let playback = |at| Playback {
+        sources: with_playing(at),
+        ..original()
+    };
+    film.pick(&longer).unwrap();
+    ask_at(&mut film, &path, 0);
+    // A party begins while the longer cut is on its way to the screen.
+    assert!(!film.watch_together(true), "nothing else plays yet");
+    answer(&mut film, &playback(1));
+    assert_eq!(film.file(), longer);
+    let loading = FilmLoading {
+        waiting: false,
+        position_ms: 1_000,
+        loaded_ms: None,
+        received: None,
+        pace: None,
+    };
+    assert_eq!(film.loading(100_000, loading), FilmAdvice::Ask);
+    assert!(film.watch_together(true));
+    film.pick(&longer).unwrap();
+    let asked = ask_at(&mut film, &path, 60_000);
+    assert_eq!(asked["together"], true);
+    assert!(asked.get("pick").is_none());
+    // The request gets lost, so somebody has to ask once more, but not all
+    // the time.
+    film.unanswered();
+    assert_eq!(film.loading(100_100, loading), FilmAdvice::GoOn);
+    assert_eq!(film.loading(200_000, loading), FilmAdvice::Ask);
+    ask_at(&mut film, &path, 60_000);
+    film.answered(404, None, b"");
+    assert_eq!(film.loading(200_100, loading), FilmAdvice::GoOn);
+    // Without the cut that the others watch, this one ends.
+    let mut without = film.clone();
+    ask_at(&mut without, &path, 60_000);
+    let refusal = br#"{"status":"error","error":"Not there."}"#;
+    let refused = without.answered(422, None, refusal);
+    let message = "Not there.".to_owned();
+    assert_eq!(
+        refused,
+        FilmAnswer::Unplayable {
+            message,
+            ends: true
+        }
+    );
+    assert_eq!(without.loading(900_000, loading), FilmAdvice::GoOn);
+    ask_at(&mut film, &path, 60_000);
+    answer(&mut film, &playback(0));
+    assert_eq!(film.loading(300_000, loading), FilmAdvice::GoOn);
+    assert!(film.sources().is_empty(), "there is nothing to pick");
+    assert_eq!(film.file(), own);
+    assert!(film.plays_own_file() && !film.watch_together(true));
+    let refusal = json!({
+        "status": "error", "error": "No", "data": {"offer": longer},
+    });
+    film.answered(422, None, refusal.to_string().as_bytes());
+    assert_eq!(film.offered(), None);
+
+    let mut next = film.next(0, &longer).unwrap();
+    let path = format!("/api/v1/stream/{longer}/playback");
+    assert_eq!(ask_at(&mut next, &path, 0)["together"], true);
+    // Whoever leaves goes on with what plays.
+    assert!(!film.watch_together(false));
+    let path = format!("/api/v1/stream/{media}/playback");
+    assert!(ask_at(&mut film, &path, 0).get("together").is_none());
+}
+
+#[test]
+fn a_refusal_can_offer_another_file() {
+    let (all, [_, longer]) = sources();
+    let body = json!({
+        "status": "error",
+        "data": {"reasons": [], "offer": longer, "sources": all},
+        "error": "The file on this server is not there. Uncle Bob has another \
+                  cut (2 h 11 min).",
+    });
+    let mut film = film();
+    ask(&mut film, 0);
+    let refused = film.answered(422, None, body.to_string().as_bytes());
+    assert!(matches!(
+        refused,
+        FilmAnswer::Unplayable { message, .. } if message.contains("Bob")
+    ));
+    assert_eq!(film.offered(), Some(longer));
+    assert_eq!(film.sources().len(), 2);
+    ask(&mut film, 0);
+    answer(&mut film, &original());
+    assert_eq!((film.offered(), film.sources().len()), (None, 0));
+}
+
+#[test]
+fn a_pick_outlives_the_answer_to_an_older_request() {
+    let (_, [_, longer]) = sources();
+    let playback = Playback {
+        sources: with_playing(0),
+        ..original()
+    };
+    let refusal = br#"{"status":"error","error":"No"}"#;
+    // Whatever comes of the older one.
+    type Answer = fn(&mut FilmPlayback, &Playback);
+    let answers: [Answer; 3] = [
+        |film, playback| drop(answer(film, playback)),
+        |film, _| drop(film.unanswered()),
+        |film, _| drop(film.answered(422, None, br#"{"error":"No"}"#)),
+    ];
+    for later in answers {
+        let mut film = film();
+        ask(&mut film, 0);
+        answer(&mut film, &playback);
+        ask(&mut film, 60_000);
+        film.pick(&longer).unwrap();
+        later(&mut film, &playback);
+        // The app hears that there is something left to ask.
+        let loading = FilmLoading {
+            waiting: false,
+            position_ms: 61_000,
+            loaded_ms: None,
+            received: None,
+            pace: None,
+        };
+        assert_eq!(film.loading(100_000, loading), FilmAdvice::Ask);
+        assert_eq!(ask(&mut film, 61_000)["pick"], longer);
+        film.answered(422, None, refusal);
+        assert!(ask(&mut film, 61_000).get("pick").is_none());
+    }
+}
+
+#[test]
+fn what_goes_on_after_a_refusal_keeps_its_mark() {
+    let mut film = film();
+    ask(&mut film, 0);
+    let playback = Playback {
+        sources: with_playing(1),
+        ..original()
+    };
+    answer(&mut film, &playback);
+    assert!(!film.plays_own_file());
+    let marks = |film: &FilmPlayback| {
+        let all = film.sources().iter();
+        all.map(|one| one.plays).collect::<Vec<_>>()
+    };
+    let nobody: Vec<TitleSource> = sources()
+        .0
+        .into_iter()
+        .map(|one| TitleSource {
+            plays: false,
+            ..one
+        })
+        .collect();
+    for all in [json!([]), json!(nobody)] {
+        ask(&mut film, 60_000);
+        let body = json!({
+            "status": "error",
+            "data": {"reasons": [], "sources": all},
+            "error": "This server does not convert videos.",
+        });
+        film.answered(422, None, body.to_string().as_bytes());
+        assert_eq!(marks(&film), [false, true], "{body}");
+    }
+    let one = self::film();
+    assert!(one.plays_own_file());
+}
+
 #[test]
 fn a_refusal_says_why() {
     let sentence = "This device cannot play this video: AV1 cannot be \

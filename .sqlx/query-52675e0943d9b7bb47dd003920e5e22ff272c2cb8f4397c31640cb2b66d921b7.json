@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins SET for_everybody = $2\n         WHERE id = $1 AND removed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "52675e0943d9b7bb47dd003920e5e22ff272c2cb8f4397c31640cb2b66d921b7"
+}

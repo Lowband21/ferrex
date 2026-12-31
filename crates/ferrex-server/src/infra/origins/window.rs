@@ -39,6 +39,9 @@ use uuid::Uuid;
 /// Longest wait for a megabyte. A film that comes more slowly cannot be
 /// watched, and a thread of this server waits meanwhile.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// An origin that has just failed gets another chance each time that somebody
+/// wants to watch, and has to take it at once. Nobody waits longer again.
+const CHANCE: Duration = Duration::from_secs(5);
 
 /// The port, and what is behind it.
 pub(super) struct Window {
@@ -85,6 +88,10 @@ pub struct Film {
     /// What this server calls the file. Says nothing about the origin.
     path: PathBuf,
     reading: Arc<Reading>,
+    origins: Origins,
+    origin: Uuid,
+    /// Whether the origin allows one more stream, or this viewer has one.
+    has_room: bool,
 }
 
 impl Film {
@@ -96,7 +103,24 @@ impl Film {
     /// as well, so nothing is read twice.
     pub async fn ready(&self) -> Result<(), SourceError> {
         let mut parts = pin!(self.reading.shared.read(0, 1));
-        parts.next().await.transpose().map(drop)
+        let first = async { parts.next().await.transpose().map(drop) };
+        if !self.origins.rests(self.origin) {
+            return first.await;
+        }
+        let first = timeout(CHANCE, first).await;
+        first.unwrap_or(Err(SourceError::Unreachable))
+    }
+
+    /// Whether the origin will probably send it to a player that asks for all
+    /// of it by itself. Nobody bothers an origin that has just been well.
+    pub async fn expects(&self) -> Result<(), SourceError> {
+        if self.origins.rests(self.origin) {
+            return self.ready().await;
+        }
+        match self.has_room {
+            true => Ok(()),
+            false => Err(SourceError::Busy),
+        }
     }
 
     /// Why the origin sent nothing the last time, if that is so.
@@ -170,7 +194,8 @@ impl Origins {
         holder: Holder,
     ) -> Result<Film, GetError> {
         // Somebody who gets nothing has to know why before anything starts.
-        self.get(file.origin).await?;
+        let connection = self.get_for(file.origin, &holder).await?;
+        let has_room = connection.slots().has_room(&holder);
         let total = self.size_of(file, holder.clone()).await?;
         let total = total.ok_or(SourceError::CannotSeek)?;
         let window = self.0.window.get_or_try_init(Window::open).await;
@@ -179,12 +204,12 @@ impl Origins {
         if let Some(reading) = known
             && reading.shared.total() == total
         {
-            return Ok(Film { path, reading });
+            return Ok(self.film_of(path, file, reading, has_room));
         }
-        let (origins, file) = (self.clone(), file.clone());
+        let (origins, asked) = (self.clone(), file.clone());
         let watcher = holder.clone();
         let shared = Shared::new(total, move |part| {
-            let (origins, file) = (origins.clone(), file.clone());
+            let (origins, file) = (origins.clone(), asked.clone());
             let holder = holder.clone();
             async move {
                 let passing = origins.pass(&file, holder, part).await;
@@ -202,7 +227,23 @@ impl Origins {
         });
         let watched = Arc::downgrade(&reading);
         lock(&window.watched).insert(watcher, watched);
-        Ok(Film { path, reading })
+        Ok(self.film_of(path, file, reading, has_room))
+    }
+
+    fn film_of(
+        &self,
+        path: PathBuf,
+        file: &RemoteFile,
+        reading: Arc<Reading>,
+        has_room: bool,
+    ) -> Film {
+        Film {
+            path,
+            reading,
+            origins: self.clone(),
+            origin: file.origin,
+            has_room,
+        }
     }
 }
 
@@ -227,7 +268,7 @@ fn reduced(error: GetError) -> SourceError {
     match error {
         GetError::Source(error) => error,
         GetError::Unknown => SourceError::Gone,
-        GetError::Off => SourceError::Ended,
+        GetError::Off | GetError::NotAllowed => SourceError::Ended,
         GetError::NoLogin => SourceError::SignIn,
         GetError::Store(_) | GetError::Vault(_) => {
             tracing::error!(%error, "a source cannot be read");

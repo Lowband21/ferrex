@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT plays_file_id FROM playbacks\n             WHERE user_id = $1 AND media_file_id = $3\n               AND device_session_id IS NOT DISTINCT FROM $2\n             ORDER BY opened_at DESC, id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "plays_file_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a98fd098f9143c1f20e7693a9b9a4d568666c49fb6a3ffc9ceee71f46a8323db"
+}

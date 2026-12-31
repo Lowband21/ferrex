@@ -43,6 +43,14 @@ pub struct PlaybackRequest {
     /// That one still plays, and can go on if there is nothing better.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_playing: bool,
+    /// The file that the viewer picks among the sources of the title. The
+    /// server remembers it for them. Absent when they picked nothing now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<Uuid>,
+    /// Others watch along, or a channel says where the film is. Then only the
+    /// cut of this file will do, whatever the viewer picked for themselves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub together: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +250,36 @@ pub struct Playback<F = MediaFacts> {
     /// The original beside the other qualities: `4K HDR`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<String>,
+    /// Everything that can play the title, if that is more than this file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<TitleSource>,
+    /// Where the cut that plays goes on, in seconds, if that is not where the
+    /// app wants to start: a place in one cut means nothing in another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<f64>,
+}
+
+/// A file that can play the title, on this server or with somebody who shares
+/// it. All of its words are for the viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleSource {
+    /// Its file, for [`PlaybackRequest::pick`].
+    pub file: Uuid,
+    /// Who has it: `This server`, or the name of a source.
+    pub name: String,
+    /// `Director's cut, 1 h 56 min`. Only where the title has several cuts,
+    /// each with its own places to go on from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    /// `4K HDR · HEVC · 62 Mb/s`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// It is the one that plays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plays: bool,
+    /// Why it cannot play now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<String>,
 }
 
 /// One line about what plays: `Picture`, and `1080p HDR · HEVC · 10 Mb/s`.

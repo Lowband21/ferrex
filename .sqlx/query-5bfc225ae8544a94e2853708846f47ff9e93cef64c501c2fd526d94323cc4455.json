@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH move AS (\n            SELECT * FROM unnest($1::uuid[], $2::uuid[]) AS one(old, new)\n        ),\n        picked AS (\n            INSERT INTO ferrex.source_choices\n                (user_id, media_uuid, file_id, chosen_at)\n            SELECT DISTINCT ON (seen.user_id, move.new)\n                   seen.user_id, move.new, seen.file_id, seen.chosen_at\n            FROM move\n            JOIN ferrex.source_choices seen ON seen.media_uuid = move.old\n            ORDER BY seen.user_id, move.new, seen.chosen_at DESC\n            ON CONFLICT (user_id, media_uuid) DO NOTHING\n        )\n        INSERT INTO ferrex.cut_positions\n            (user_id, media_uuid, duration, \"position\", last_watched)\n        SELECT DISTINCT ON (seen.user_id, move.new, seen.duration)\n               seen.user_id, move.new, seen.duration, seen.\"position\",\n               seen.last_watched\n        FROM move\n        JOIN ferrex.cut_positions seen ON seen.media_uuid = move.old\n        ORDER BY seen.user_id, move.new, seen.duration, seen.last_watched DESC\n        ON CONFLICT (user_id, media_uuid, duration) DO NOTHING\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5bfc225ae8544a94e2853708846f47ff9e93cef64c501c2fd526d94323cc4455"
+}

@@ -354,6 +354,49 @@ async fn carry_ids(tx: &mut Tx<'_>, moves: &[Move], stays: bool) -> Result<()> {
     if old.is_empty() {
         return Ok(());
     }
+    // The file that somebody picked, and where they were in another cut. This
+    // comes first, because it goes with the position that goes below.
+    sqlx::query!(
+        r#"
+        WITH move AS (
+            SELECT * FROM unnest($1::uuid[], $2::uuid[]) AS one(old, new)
+        ),
+        picked AS (
+            INSERT INTO ferrex.source_choices
+                (user_id, media_uuid, file_id, chosen_at)
+            SELECT DISTINCT ON (seen.user_id, move.new)
+                   seen.user_id, move.new, seen.file_id, seen.chosen_at
+            FROM move
+            JOIN ferrex.source_choices seen ON seen.media_uuid = move.old
+            ORDER BY seen.user_id, move.new, seen.chosen_at DESC
+            ON CONFLICT (user_id, media_uuid) DO NOTHING
+        )
+        INSERT INTO ferrex.cut_positions
+            (user_id, media_uuid, duration, "position", last_watched)
+        SELECT DISTINCT ON (seen.user_id, move.new, seen.duration)
+               seen.user_id, move.new, seen.duration, seen."position",
+               seen.last_watched
+        FROM move
+        JOIN ferrex.cut_positions seen ON seen.media_uuid = move.old
+        ORDER BY seen.user_id, move.new, seen.duration, seen.last_watched DESC
+        ON CONFLICT (user_id, media_uuid, duration) DO NOTHING
+        "#,
+        &old,
+        &new,
+    )
+    .execute(&mut **tx)
+    .await?;
+    if !stays {
+        sqlx::query!(
+            "WITH picked AS (
+                 DELETE FROM ferrex.source_choices WHERE media_uuid = ANY($1)
+             )
+             DELETE FROM ferrex.cut_positions WHERE media_uuid = ANY($1)",
+            &old,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
     sqlx::query!(
         r#"
         INSERT INTO ferrex.user_completed_media AS known

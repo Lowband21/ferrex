@@ -44,6 +44,8 @@ pub(super) async fn coverage(
         failed: Vec::new(),
         replaces: None,
         still_playing: false,
+        pick: None,
+        together: false,
     });
     let mut count = Count {
         defaults,

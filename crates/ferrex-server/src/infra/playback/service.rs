@@ -29,6 +29,7 @@ use ferrex_core::{
 use ferrex_model::playback::{
     defaults::PlaybackDefaults,
     device::SubtitleFormat,
+    facts::MediaFacts,
     plan::{
         Detail, Method, Playback, PlaybackRequest, Quality, Reason,
         SubtitleChoice,
@@ -38,10 +39,10 @@ use ferrex_sources::SourceError;
 use ferrex_transcode::{
     answer::{Addresses, answer, summary},
     engine::{Asset, Saved, Session, Source, TrackError},
-    hardware::Routes,
+    hardware::{Now, Routes},
     input::Input,
     inspect::InspectError,
-    plan::{Situation, plan_or_try},
+    plan::{Plan, Situation, plan_or_try},
     subtitles::{self, Beside},
 };
 use sqlx::PgPool;
@@ -72,6 +73,9 @@ const STREAMS_PER_USER: usize = 8;
 const AWAY_AFTER: Duration = Duration::from_secs(120);
 /// The same, once its device plays something else.
 const LEFT_AFTER: Duration = Duration::from_secs(10);
+/// Answers about which file plays that stay in memory. The database has them
+/// all.
+const REMEMBERED: usize = 10_000;
 /// How long a film stays stopped. Apps ask again by themselves for a while,
 /// and whoever presses play later means it.
 const STOPPED_FOR: Duration = Duration::from_secs(60);
@@ -98,6 +102,9 @@ pub struct Playbacks {
     deciding: tokio::sync::Mutex<()>,
     live: Mutex<HashMap<Uuid, Arc<Live>>>,
     originals: Mutex<HashMap<Viewer, Load>>,
+    /// The file that plays in the place of the one that somebody's app asks
+    /// for, or `None` if that one does. The database knows all of them.
+    standing_in: Mutex<HashMap<Viewer, Option<Uuid>>>,
     /// Whose film an administrator stopped, and when.
     stopped: Mutex<HashMap<Viewer, Instant>>,
     /// A player asks for picture and sound at once. The first of them brings
@@ -125,6 +132,8 @@ pub struct Broken {
 #[derive(Debug)]
 struct Live {
     viewer: Viewer,
+    /// The file that it is made from.
+    plays: Uuid,
     session: Session,
     /// Whether the film is one that an origin has.
     is_remote: bool,
@@ -190,7 +199,10 @@ impl Drop for Loading {
 pub struct Viewing {
     pub user: Uuid,
     pub device: Option<Uuid>,
+    /// The file that the app asks for. It names what it plays by this.
     pub media: Uuid,
+    /// The file that plays, which can be another one of the same title.
+    pub plays: Uuid,
     pub path: PathBuf,
     /// The file as an origin has it, if it is not on this server.
     pub from: Option<RemoteFile>,
@@ -272,6 +284,7 @@ impl Playbacks {
             deciding: tokio::sync::Mutex::default(),
             live: Mutex::default(),
             originals: Mutex::default(),
+            standing_in: Mutex::default(),
             stopped: Mutex::default(),
             restoring: Mutex::default(),
             broken: Mutex::default(),
@@ -281,8 +294,8 @@ impl Playbacks {
     /// Decides how a film is played, and gets it going.
     pub async fn open(
         &self,
-        viewing: Viewing,
-        request: PlaybackRequest,
+        viewing: &Viewing,
+        request: &PlaybackRequest,
     ) -> Result<Playback, OpenError> {
         let id = Uuid::now_v7();
         if request.device.players.is_empty() {
@@ -291,17 +304,16 @@ impl Playbacks {
         if self.is_stopped(&viewing.viewer()) {
             return Err(OpenError::Stopped);
         }
-        let from = viewing.from.as_ref();
-        let found = self.find(viewing.viewer(), &viewing.path, from).await;
+        let found = self.find(viewing).await;
         let (film, remote) = match found {
             // Some origins send a film only from its start, or do not say how
             // long it is. A player may make do with that.
             Err(GetError::Source(SourceError::CannotSeek)) => {
-                return self.open_as_it_is(id, &viewing, &request).await;
+                return self.open_as_it_is(id, viewing, request).await;
             }
             found => found?,
         };
-        let looked = self.inspector.facts(viewing.media, &film).await;
+        let looked = self.inspector.facts(viewing.plays, &film).await;
         let known = match looked {
             Ok(known) => known,
             Err(InspectorError::Busy) => return Err(OpenError::Busy),
@@ -322,34 +334,37 @@ impl Playbacks {
                 }
                 tracing::info!(media = %viewing.media, %error,
                     "playing a file that could not be inspected");
-                return self.open_as_it_is(id, &viewing, &request).await;
+                return self.open_as_it_is(id, viewing, request).await;
             }
         };
         let files = match remote {
             Some(_) => Vec::new(),
             None => beside(&viewing.path).await,
         };
-        let without = remote.as_ref().map(|_| without_files(&request));
+        let without = remote.as_ref().map(|_| without_files(request));
         let situation = Situation {
             facts: &known.facts,
             keyframes: known.keyframes.as_ref(),
             files: &files,
             defaults: &viewing.defaults,
-            request: without.as_ref().unwrap_or(&request),
+            request: without.as_ref().unwrap_or(request),
         };
-        let answered = |id, plan: &_, now: &_| {
+        let answered = |id, plan: &Plan, now: &Now| {
             let mut playback = answer(id, &situation, plan, now, &Relative(id));
             playback.details.extend(viewing.says());
             playback
         };
-        let old = self.replaced(&viewing, &request).await?;
-        self.end_unplayed(&viewing, request.replaces).await?;
-        self.rest_what_was_left(&viewing, request.replaces);
+        let old = self.replaced(viewing, request).await?;
+        self.end_unplayed(viewing, request.replaces).await?;
+        self.rest_what_was_left(viewing, request.replaces);
         // One after the other. Two at once would both take the last place.
         let turn = self.deciding.lock().await;
         let number = old.as_ref().map(|(_, old)| old.session.number());
         let mut now = self.routes.now_without(number, &viewing.path).await;
-        let same = |one: &Live| one.viewer.media_file_id == viewing.media;
+        let same = |one: &Live| {
+            one.viewer.media_file_id == viewing.media
+                && one.plays == viewing.plays
+        };
         if old.as_ref().is_some_and(|(_, old)| same(old)) {
             now = now.going_on();
         }
@@ -377,7 +392,7 @@ impl Playbacks {
                 let session =
                     session.map_err(|_| OpenError::Unplayable(vec![]))?;
                 session.prepare(start as u64);
-                Some(self.start(id, &viewing, session))
+                Some(self.start(id, viewing, session))
             }
             None => None,
         };
@@ -385,10 +400,14 @@ impl Playbacks {
         let added = async {
             // Its viewer has to hear now that nothing comes, not from a
             // player that waits for the first picture.
-            if let (Some(film), Some(_)) = (&remote, &saved) {
-                film.ready().await.map_err(GetError::from)?;
+            if let Some(film) = &remote {
+                let comes = match saved {
+                    Some(_) => film.ready().await,
+                    None => film.expects().await,
+                };
+                comes.map_err(GetError::from)?;
             }
-            self.add(id, &viewing, &request, Some(&plan), saved.as_ref())
+            self.add(id, viewing, request, Some(&plan), saved.as_ref())
                 .await
                 .map_err(OpenError::from)
         };
@@ -397,9 +416,9 @@ impl Playbacks {
             lock(&self.live).remove(&id);
             return Err(error);
         }
-        self.replace(&viewing, &request).await;
+        self.replace(viewing, request).await;
         tracing::info!(playback = %id, media = %viewing.media,
-            player = %plan.player, method = ?plan.method,
+            plays = %viewing.plays, player = %plan.player, method = ?plan.method,
             reasons = ?plan.reasons, "playback opened");
         Ok(answered(id, &plan, &now))
     }
@@ -429,27 +448,68 @@ impl Playbacks {
     /// server.
     async fn find(
         &self,
-        viewer: Viewer,
-        path: &Path,
-        from: Option<&RemoteFile>,
+        viewing: &Viewing,
     ) -> Result<(Input, Option<Film>), GetError> {
-        let Some(file) = from else {
+        let path = viewing.path.clone();
+        let Some(file) = &viewing.from else {
             return Ok((path.into(), None));
         };
         let holder = Holder::Viewer {
-            user: viewer.user_id,
-            device: viewer.device_session_id,
-            file: viewer.media_file_id,
+            user: viewing.user,
+            device: viewing.device,
+            file: viewing.plays,
         };
-        let film = self.origins.film(path.to_owned(), file, holder).await?;
+        let film = self.origins.film(path, file, holder).await?;
         Ok((film.input(), Some(film)))
+    }
+
+    /// What is in the file that would play, for deciding whether it should.
+    pub async fn look_into(
+        &self,
+        viewing: &Viewing,
+    ) -> Result<MediaFacts, OpenError> {
+        let (film, remote) = self.find(viewing).await?;
+        let known = self.inspector.facts(viewing.plays, &film).await;
+        known.map(|known| known.facts).map_err(|error| {
+            let trouble = remote.as_ref().and_then(Film::trouble);
+            match (trouble, error) {
+                (Some(trouble), _) => GetError::from(trouble).into(),
+                (_, InspectorError::Busy) => OpenError::Busy,
+                (_, InspectorError::Store(error)) => error.into(),
+                (_, error) => {
+                    OpenError::Unavailable(std::io::Error::other(error))
+                }
+            }
+        })
+    }
+
+    /// The file that plays when somebody's app asks for one. That changes only
+    /// when the app asks how to play it.
+    pub async fn plays(&self, viewer: Viewer) -> Result<Uuid, MediaError> {
+        let known = lock(&self.standing_in).get(&viewer).copied();
+        let plays = match known {
+            Some(known) => known,
+            None => {
+                let found = self.store.stands_in(&viewer).await?;
+                // Another request may have said something newer meanwhile.
+                *lock(&self.standing_in).entry(viewer).or_insert(found)
+            }
+        };
+        Ok(plays.unwrap_or(viewer.media_file_id))
     }
 
     fn start(&self, id: Uuid, viewing: &Viewing, session: Session) -> Saved {
         let saved = session.saved();
-        let (viewer, is_remote) = (viewing.viewer(), viewing.from.is_some());
-        let live = self.keep(id, viewer, session, is_remote, saved.clone());
-        *lock(&live.unplayed) = viewing.device;
+        let live = Live {
+            viewer: viewing.viewer(),
+            plays: viewing.plays,
+            session,
+            is_remote: viewing.from.is_some(),
+            unplayed: Mutex::new(viewing.device),
+            used: Mutex::new(Instant::now()),
+            saved: Mutex::new(saved.clone()),
+        };
+        self.keep(id, live);
         saved
     }
 
@@ -506,24 +566,10 @@ impl Playbacks {
         }
     }
 
-    fn keep(
-        &self,
-        id: Uuid,
-        viewer: Viewer,
-        session: Session,
-        is_remote: bool,
-        saved: Saved,
-    ) -> Arc<Live> {
-        let new = Arc::new(Live {
-            viewer,
-            session,
-            is_remote,
-            unplayed: Mutex::default(),
-            used: Mutex::new(Instant::now()),
-            saved: Mutex::new(saved),
-        });
+    fn keep(&self, id: Uuid, new: Live) -> Arc<Live> {
+        let new = Arc::new(new);
         let mut live = lock(&self.live);
-        let user = |one: &Live| one.viewer.user_id == viewer.user_id;
+        let user = |one: &Live| one.viewer.user_id == new.viewer.user_id;
         let own = live.iter().filter(|(_, one)| user(one));
         if own.clone().count() >= STREAMS_PER_USER
             && let Some((oldest, _)) = own.max_by_key(|(_, one)| one.idle())
@@ -540,20 +586,26 @@ impl Playbacks {
         id: Uuid,
         viewing: &Viewing,
         request: &PlaybackRequest,
-        plan: Option<&ferrex_transcode::plan::Plan>,
+        plan: Option<&Plan>,
         stream: Option<&Saved>,
     ) -> Result<(), MediaError> {
+        let other = viewing.plays != viewing.media;
+        let plays = other.then_some(viewing.plays);
         self.store
             .add(NewPlayback {
                 id,
                 user_id: viewing.user,
                 device_session_id: viewing.device,
                 media_file_id: viewing.media,
+                plays,
                 request,
                 plan,
                 stream,
             })
-            .await
+            .await?;
+        // What the app loads from now on is this one.
+        lock(&self.standing_in).insert(viewing.viewer(), plays);
+        Ok(())
     }
 
     /// Ends the playback a new one takes over from.
@@ -699,6 +751,7 @@ impl Playbacks {
             user_id,
             device_session_id,
             media_file_id,
+            plays,
             path,
             stream,
         } = stored;
@@ -710,25 +763,41 @@ impl Playbacks {
         let is_remote = origins::is_remote(&path);
         let from = match is_remote {
             true => {
-                let file =
-                    taken::remote_file(self.origins.pool(), media_file_id);
+                let file = taken::remote_file(self.origins.pool(), plays);
                 Some(file.await.ok()??)
             }
             false => None,
         };
-        let found = self.find(viewer, &path, from.as_ref()).await;
-        let (film, _) = found.ok()?;
-        let known = self.inspector.facts(media_file_id, &film).await.ok()?;
-        let now = self.routes.now(&path).await;
+        let viewing = Viewing {
+            user: user_id,
+            device: device_session_id,
+            media: media_file_id,
+            plays,
+            path,
+            from,
+            defaults: PlaybackDefaults::default(),
+        };
+        let (film, _) = self.find(&viewing).await.ok()?;
+        let known = self.inspector.facts(plays, &film).await.ok()?;
+        let now = self.routes.now(&viewing.path).await;
         let files = match is_remote {
             true => Vec::new(),
-            false => beside(&path).await,
+            false => beside(&viewing.path).await,
         };
         let source = source(film, &known, files);
         match Session::restore(source, stream.clone(), &now) {
             Ok(session) => {
                 tracing::info!(playback = %id, "a stream goes on");
-                Some(self.keep(id, viewer, session, is_remote, stream))
+                let live = Live {
+                    viewer,
+                    plays,
+                    session,
+                    is_remote,
+                    unplayed: Mutex::default(),
+                    used: Mutex::new(Instant::now()),
+                    saved: Mutex::new(stream),
+                };
+                Some(self.keep(id, live))
             }
             Err(error) => {
                 tracing::info!(playback = %id, %error, "a stream cannot go on");
@@ -1033,6 +1102,12 @@ impl Playbacks {
     async fn tidy(&self) {
         lock(&self.originals).retain(|_, load| load.open > 0 || load.goes_on());
         lock(&self.stopped).retain(|_, at| at.elapsed() < STOPPED_FOR);
+        {
+            let mut standing_in = lock(&self.standing_in);
+            if standing_in.len() > REMEMBERED {
+                standing_in.clear();
+            }
+        }
         let mut used = Vec::new();
         lock(&self.live).retain(|id, live| {
             live.session.rest(STOP_AFTER, FORGET_AFTER);
@@ -1202,6 +1277,8 @@ fn original(session: Uuid, player: String) -> Playback {
         subtitle: None,
         qualities: vec![Quality::Original],
         original: None,
+        sources: Vec::new(),
+        starts_at: None,
     }
 }
 

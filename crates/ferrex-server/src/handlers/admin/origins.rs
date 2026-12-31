@@ -15,15 +15,15 @@ use axum::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::origins::{
-    Account, Asked, Decision, Kind, Offer, Only, Origin, Preview, Refresh,
-    Rule, Section, Switch, Titles, Trouble, WantedOrigin,
+    Account, Asked, Audience, Decision, Kind, Offer, Only, Origin, Preview,
+    Refresh, Rule, Section, Switch, Titles, Trouble, WantedOrigin,
 };
 use ferrex_core::{
     api::types::ApiResponse,
     database::repositories::origins::{
         self, Wanted, offers,
         refreshes::{self, Counts, Ended},
-        rules,
+        rules, viewers,
     },
     domain::server_changes::{Author, Change, Target},
     error::MediaError,
@@ -87,6 +87,7 @@ pub async fn read(State(state): State<AppState>) -> Answer {
             allowed_streams: number(origin.allowed_streams),
             stream_limit: number(origin.stream_limit),
             streams_in_use: u32::try_from(in_use).unwrap_or(u32::MAX),
+            viewers: viewers::of(&pool, origin.id).await?,
             access_ends: origin.access_ends.map(said),
             answered_at: origin.answered_at.map(said),
             trouble: origin.trouble.map(|(code, since)| Trouble {
@@ -421,6 +422,38 @@ pub async fn switch(
             state.origins().forget(id);
         }
         state.origins().changed();
+    }
+    read(State(state)).await
+}
+
+/// Says who may watch from one.
+pub async fn keep_to(
+    State(state): State<AppState>,
+    Extension(author): Extension<Author>,
+    Path(id): Path<Uuid>,
+    Json(Audience { viewers: wanted }): Json<Audience>,
+) -> Answer {
+    let pool = state.postgres().pool().clone();
+    let origin = origins::find(&pool, id).await?.ok_or_else(gone)?;
+    let before = viewers::of(&pool, id).await?;
+    let count = |who: &Option<Vec<Uuid>>| match who.as_ref().map(Vec::len) {
+        None => "everybody".to_owned(),
+        Some(0) => "nobody".into(),
+        Some(1) => "one account".into(),
+        Some(some) => format!("{some} accounts"),
+    };
+    if before != wanted {
+        let words =
+            format!("Let {} watch from {}", count(&wanted), origin.name);
+        let target = Target::connection(&id.to_string(), &origin.name);
+        let change = Change::new("connection.source_audience", target, words)
+            .before(json!({ "viewers": before }))
+            .after(json!({ "viewers": wanted }));
+        in_one(&state, &author, Some(change), async |connection| {
+            viewers::keep_to(connection, id, wanted.as_deref()).await
+        })
+        .await?;
+        state.origins().forget(id);
     }
     read(State(state)).await
 }

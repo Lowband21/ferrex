@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
 };
 use ferrex_core::database::repositories::{
-    playback_markers::PlaybackMarkers,
+    playback_markers::PlaybackMarkers, playbacks::Viewer,
     watch_status::PostgresWatchStatusRepository,
 };
 use ferrex_core::domain::content_access::AuthorizedCorpus;
@@ -721,9 +721,22 @@ pub async fn ordinary_viewing_begin_handler(
         )
         .into());
     }
+    // Where the credits of one file begin says nothing about another one that
+    // plays in its place.
+    let cue_file = match origin.cue_file_id {
+        Some(file) => {
+            let plays = state.playbacks().plays(Viewer {
+                user_id: user.id,
+                device_session_id,
+                media_file_id: file,
+            });
+            (plays.await? == file).then_some(file)
+        }
+        None => None,
+    };
     // A channel or a group owns its own watch rules. The file id is a
     // selector only. No client-supplied time can change a finish point.
-    let start = match (occurrence, origin.cue_file_id) {
+    let start = match (occurrence, cue_file) {
         (Some((_, Some(screen))), _) => ViewingStart::legacy(
             state
                 .postgres()

@@ -59,10 +59,12 @@ pub enum LibraryOperation {
 }
 
 impl LibrarySettings {
-    fn validate(&self) -> Result<(), Error> {
+    /// A library that `was` without a folder has its titles from elsewhere.
+    fn validate(&self, was: Option<&Self>) -> Result<(), Error> {
         let mut seen = HashSet::new();
+        let needs_none = was.is_some_and(|was| was.paths.is_empty());
         if !label(&self.name, 1024)
-            || self.paths.is_empty()
+            || self.paths.is_empty() && !needs_none
             || self.paths.len() > WINDOW_MAX
             || !self.paths.iter().all(|s| label(s, 8192) && seen.insert(s))
             || self.movie_ref_batch_size == 0
@@ -181,7 +183,7 @@ impl Administration {
         settings: LibrarySettings,
     ) -> Result<FeatureRequest, Error> {
         let path = self.library_path(LibraryOperation::Create, None)?;
-        settings.validate()?;
+        settings.validate(None)?;
         request(FeatureMethod::Post, &path).with_body(&CreateLibraryRequest {
             name: settings.name,
             library_type: match settings.kind {
@@ -208,7 +210,7 @@ impl Administration {
     ) -> Result<FeatureRequest, Error> {
         let path =
             self.library_path(LibraryOperation::Update, Some(&original.id))?;
-        settings.validate()?;
+        settings.validate(Some(&original.settings))?;
         if original.settings.kind != settings.kind {
             return Err(Error::Invalid);
         }

@@ -28,6 +28,8 @@ pub struct NewPlayback<'a> {
     pub user_id: Uuid,
     pub device_session_id: Option<Uuid>,
     pub media_file_id: Uuid,
+    /// The file that plays, if it is not that one.
+    pub plays: Option<Uuid>,
     pub request: &'a PlaybackRequest,
     /// `None` when the original is only given a try.
     pub plan: Option<&'a Plan>,
@@ -40,6 +42,8 @@ pub struct StoredStream {
     pub user_id: Uuid,
     pub device_session_id: Option<Uuid>,
     pub media_file_id: Uuid,
+    /// The file that it is made from.
+    pub plays: Uuid,
     pub path: PathBuf,
     pub stream: Saved,
 }
@@ -91,11 +95,11 @@ impl Playbacks {
             r#"
             INSERT INTO playbacks (
                 id, user_id, device_session_id, media_file_id, request, plan,
-                stream, marker_source_revision
+                stream, plays_file_id, marker_source_revision
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7,
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid,
                     (SELECT source_revision FROM playback_markers
-                     WHERE file_id=$4 AND NOT stale))
+                     WHERE file_id=$4 AND $8::uuid IS NULL AND NOT stale))
             "#,
             playback.id,
             playback.user_id,
@@ -104,6 +108,7 @@ impl Playbacks {
             serde_json::to_value(playback.request)?,
             serde_json::to_value(playback.plan)?,
             stream,
+            playback.plays,
         )
         .execute(&self.pool)
         .await?;
@@ -129,9 +134,10 @@ impl Playbacks {
         let row = sqlx::query!(
             r#"
             SELECT p.user_id, p.device_session_id, p.media_file_id,
-                   p.stream AS "stream!", mf.file_path
+                   p.stream AS "stream!", mf.id AS plays, mf.file_path
             FROM playbacks p
-            JOIN media_files mf ON mf.id = p.media_file_id
+            JOIN media_files mf
+                ON mf.id = COALESCE(p.plays_file_id, p.media_file_id)
             WHERE p.id = $1 AND p.stream IS NOT NULL AND mf.is_available
             "#,
             id
@@ -143,10 +149,26 @@ impl Playbacks {
                 user_id: row.user_id,
                 device_session_id: row.device_session_id,
                 media_file_id: row.media_file_id,
+                plays: row.plays,
                 path: PathBuf::from(row.file_path),
                 stream: serde_json::from_value(row.stream).ok()?,
             })
         }))
+    }
+
+    /// The file that this viewer got the last time in the place of the one
+    /// that their app asks for. `None` if that one plays.
+    pub async fn stands_in(&self, viewer: &Viewer) -> Result<Option<Uuid>> {
+        let last = sqlx::query_scalar!(
+            "SELECT plays_file_id FROM playbacks
+             WHERE user_id = $1 AND media_file_id = $3
+               AND device_session_id IS NOT DISTINCT FROM $2
+             ORDER BY opened_at DESC, id DESC LIMIT 1",
+            viewer.user_id,
+            viewer.device_session_id,
+            viewer.media_file_id,
+        );
+        Ok(last.fetch_optional(&self.pool).await?.flatten())
     }
 
     pub async fn save_stream(&self, id: Uuid, stream: &Saved) -> Result<()> {

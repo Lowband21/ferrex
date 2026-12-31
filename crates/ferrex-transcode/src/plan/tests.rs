@@ -227,6 +227,8 @@ fn asks(device: Device) -> PlaybackRequest {
         failed: vec![],
         replaces: None,
         still_playing: false,
+        pick: None,
+        together: false,
     }
 }
 

@@ -35,6 +35,11 @@ const IOS_ANSWERS: &[(&str, &str, &str)] = &[
         "The same film converted, with subtitles drawn into the picture.",
     ),
     (
+        "playback/elsewhere.json",
+        "playbackElsewhere",
+        "Another cut of it from a friend's server, while the file here is away.",
+    ),
+    (
         "catalog_directory/permitted.json",
         "catalogDirectory",
         "Two permitted libraries including private clips.",

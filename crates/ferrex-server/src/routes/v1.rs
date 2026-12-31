@@ -1009,6 +1009,7 @@ pub(crate) fn admin_routes() -> Router<AppState> {
             put(admin_origins::change).delete(admin_origins::disconnect),
         )
         .route(origins::SWITCH, put(admin_origins::switch))
+        .route(origins::AUDIENCE, put(admin_origins::keep_to))
         .route(
             origins::REFRESH,
             post(admin_origins::refresh).delete(admin_origins::stop_refresh),
