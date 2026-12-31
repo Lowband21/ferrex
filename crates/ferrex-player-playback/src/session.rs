@@ -324,6 +324,35 @@ impl PlaybackSession {
         self.backend.set_music_gain(gain)
     }
 
+    /// Whether [`Self::stereo_spectrum`] can work here. `None` for the moment
+    /// that it takes to find out. Only Ferrex's own libmpv for Linux can, and
+    /// only for sound without a picture.
+    pub fn stereo_analysis_supported(&self) -> Option<bool> {
+        self.backend.stereo_analysis_supported()
+    }
+
+    /// Turn the analysis on while a visualizer shows. It starts off in every
+    /// session, and its samples go when it is turned off or the session ends.
+    /// It never touches the sound.
+    ///
+    /// Without support this returns
+    /// [`crate::contract::PlaybackErrorKind::UnsupportedOperation`].
+    pub fn set_stereo_analysis(
+        &mut self,
+        on: bool,
+    ) -> Result<(), PlaybackError> {
+        self.backend.set_stereo_analysis(on)
+    }
+
+    /// The levels of what is heard now. Call this for each picture: it also
+    /// asks for the next levels. `None` means that there are none of now, as in
+    /// a pause, after a seek or in the last moments of the song before.
+    pub fn stereo_spectrum(
+        &mut self,
+    ) -> Option<crate::contract::StereoSpectrum> {
+        self.backend.stereo_spectrum()
+    }
+
     /// Read a frame from the running local audio filter, if enabled.
     pub fn request_spectrum(&mut self) {
         self.backend.request_spectrum()

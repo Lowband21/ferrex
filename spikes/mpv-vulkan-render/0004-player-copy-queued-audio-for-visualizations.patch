@@ -1,0 +1,373 @@
+diff --git a/meson.build b/meson.build
+index 5cb79ca..c205ff0 100644
+--- a/meson.build
++++ b/meson.build
+@@ -167,6 +167,7 @@ sources = files(
+ 
+     ## Player
+     'player/audio.c',
++    'player/audio_tap.c',
+     'player/client.c',
+     'player/command.c',
+     'player/configfiles.c',
+diff --git a/player/audio.c b/player/audio.c
+index b3e975d..fae30f8 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -37,6 +37,7 @@
+ #include "filters/f_decoder_wrapper.h"
+ #include "filters/filter_internal.h"
+ 
++#include "audio_tap.h"
+ #include "core.h"
+ #include "command.h"
+ 
+@@ -238,6 +239,7 @@ void reset_audio_state(struct MPContext *mpctx)
+     mpctx->audio_status = mpctx->ao_chain ? STATUS_SYNCING : STATUS_EOF;
+     mpctx->delay = 0;
+     mpctx->logged_async_diff = -1;
++    audio_tap_reset(mpctx);
+ }
+ 
+ void uninit_audio_out(struct MPContext *mpctx)
+@@ -735,6 +737,7 @@ static void ao_process(struct mp_filter *f)
+         if (mpctx->video_status != STATUS_EOF)
+             mpctx->delay += samples / real_samplerate;
+         ao_c->last_out_pts = mp_aframe_end_pts(af);
++        audio_tap_write(mpctx, af);
+         update_throttle(mpctx);
+ 
+         // Gapless case: the AO is still playing from previous file. It makes
+diff --git a/player/audio_tap.c b/player/audio_tap.c
+new file mode 100644
+index 0000000..b888dff
+--- /dev/null
++++ b/player/audio_tap.c
+@@ -0,0 +1,224 @@
++/*
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * mpv is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++// A copy of the audio that is on its way to the output, for visualizations.
++//
++// Everything here runs on the core thread. Samples are copied as they enter the
++// AO queue, before volume. The AO thread and the audio itself are not touched,
++// and nothing ever waits for a reader: old samples are simply overwritten.
++
++#include <math.h>
++#include <stdint.h>
++
++#include "mpv_talloc.h"
++
++#include "mpv/client.h"
++
++#include "audio/aframe.h"
++#include "audio/chmap.h"
++#include "audio/format.h"
++#include "audio/out/ao.h"
++#include "common/common.h"
++#include "misc/node.h"
++
++#include "core.h"
++#include "audio_tap.h"
++
++// Stereo frames, a power of 2. Has to hold what the AO buffers ahead.
++#define RING_FRAMES (1 << 17)
++
++struct stereo {
++    float side[2];
++};
++
++struct audio_tap {
++    struct stereo *ring;
++    uint64_t written;       // frames since the tap was turned on
++    uint64_t start;         // first frame of the current epoch
++    int64_t epoch;
++    int rate;
++    bool unsupported;       // the current audio has no stereo rendition
++};
++
++static void begin_epoch(struct audio_tap *tap)
++{
++    tap->start = tap->written;
++    tap->epoch++;
++}
++
++bool audio_tap_enabled(struct MPContext *mpctx)
++{
++    return mpctx->audio_tap && mpctx->audio_tap->ring;
++}
++
++void audio_tap_enable(struct MPContext *mpctx, bool enable)
++{
++    if (enable == audio_tap_enabled(mpctx))
++        return;
++    if (!mpctx->audio_tap)
++        mpctx->audio_tap = talloc_zero(mpctx, struct audio_tap);
++    struct audio_tap *tap = mpctx->audio_tap;
++    TA_FREEP(&tap->ring);
++    if (enable)
++        tap->ring = talloc_zero_array(tap, struct stereo, RING_FRAMES);
++    // Epochs go on, so that none is ever used twice.
++    begin_epoch(tap);
++}
++
++void audio_tap_reset(struct MPContext *mpctx)
++{
++    if (audio_tap_enabled(mpctx))
++        begin_epoch(mpctx->audio_tap);
++}
++
++// How much of a speaker goes to the left and right. LFE goes to neither.
++static void speaker_gain(int speaker, float gain[2])
++{
++    const float half = M_SQRT1_2;
++    gain[0] = gain[1] = 0;
++    switch (speaker) {
++    case MP_SPEAKER_ID_FL: case MP_SPEAKER_ID_DL: case MP_SPEAKER_ID_FLC:
++    case MP_SPEAKER_ID_WL:
++        gain[0] = 1;
++        break;
++    case MP_SPEAKER_ID_FR: case MP_SPEAKER_ID_DR: case MP_SPEAKER_ID_FRC:
++    case MP_SPEAKER_ID_WR:
++        gain[1] = 1;
++        break;
++    case MP_SPEAKER_ID_BL: case MP_SPEAKER_ID_SL: case MP_SPEAKER_ID_SDL:
++    case MP_SPEAKER_ID_TFL: case MP_SPEAKER_ID_TBL: case MP_SPEAKER_ID_TSL:
++    case MP_SPEAKER_ID_BFL:
++        gain[0] = half;
++        break;
++    case MP_SPEAKER_ID_BR: case MP_SPEAKER_ID_SR: case MP_SPEAKER_ID_SDR:
++    case MP_SPEAKER_ID_TFR: case MP_SPEAKER_ID_TBR: case MP_SPEAKER_ID_TSR:
++    case MP_SPEAKER_ID_BFR:
++        gain[1] = half;
++        break;
++    case MP_SPEAKER_ID_FC: case MP_SPEAKER_ID_BC: case MP_SPEAKER_ID_TC:
++    case MP_SPEAKER_ID_TFC: case MP_SPEAKER_ID_TBC: case MP_SPEAKER_ID_BFC:
++        gain[0] = gain[1] = half;
++        break;
++    }
++}
++
++static float read_sample(int format, const uint8_t *data, int index)
++{
++    switch (format) {
++    case AF_FORMAT_U8:      return (((const uint8_t *)data)[index] - 128) / 128.0f;
++    case AF_FORMAT_S16:     return ((const int16_t *)data)[index] / 32768.0f;
++    case AF_FORMAT_S32:     return ((const int32_t *)data)[index] / 2147483648.0f;
++    case AF_FORMAT_S64:     return ((const int64_t *)data)[index] / 9223372036854775808.0f;
++    case AF_FORMAT_FLOAT:   return ((const float *)data)[index];
++    case AF_FORMAT_DOUBLE:  return ((const double *)data)[index];
++    }
++    return 0;
++}
++
++// Takes a frame that is about to enter the AO queue. It is only read.
++void audio_tap_write(struct MPContext *mpctx, struct mp_aframe *af)
++{
++    if (!audio_tap_enabled(mpctx))
++        return;
++    struct audio_tap *tap = mpctx->audio_tap;
++
++    int format = mp_aframe_get_format(af);
++    int rate = mp_aframe_get_rate(af);
++    int samples = mp_aframe_get_size(af);
++    uint8_t **data = mp_aframe_get_data_ro(af);
++    struct mp_chmap map = {0};
++    mp_aframe_get_chmap(af, &map);
++
++    float gain[MP_NUM_CHANNELS][2];
++    float sum[2] = {0};
++    for (int c = 0; c < map.num; c++) {
++        speaker_gain(map.speaker[c], gain[c]);
++        sum[0] += gain[c][0];
++        sum[1] += gain[c][1];
++    }
++
++    bool unsupported = !data || rate <= 0 || !af_fmt_is_pcm(format) ||
++                       sum[0] <= 0 || sum[1] <= 0;
++    if (unsupported != tap->unsupported || rate != tap->rate) {
++        tap->unsupported = unsupported;
++        tap->rate = rate;
++        begin_epoch(tap);
++    }
++    if (unsupported)
++        return;
++
++    bool planar = af_fmt_is_planar(format);
++    int packed = af_fmt_from_planar(format);
++    for (int n = 0; n < samples; n++) {
++        float out[2] = {0};
++        for (int c = 0; c < map.num; c++) {
++            if (!gain[c][0] && !gain[c][1])
++                continue;
++            float v = planar ? read_sample(packed, data[c], n)
++                             : read_sample(packed, data[0], n * map.num + c);
++            out[0] += v * gain[c][0];
++            out[1] += v * gain[c][1];
++        }
++        tap->ring[(tap->written + n) & (RING_FRAMES - 1)] =
++            (struct stereo){{out[0] / sum[0], out[1] / sum[1]}};
++    }
++    tap->written += samples;
++}
++
++// The stereo frames around the one that is heard now. Frames outside of the
++// epoch are silent. False if there is nothing to be heard from this epoch.
++bool audio_tap_read(struct MPContext *mpctx, struct mpv_node *res)
++{
++    if (!audio_tap_enabled(mpctx) || !mpctx->ao || !mpctx->ao_chain)
++        return false;
++    struct audio_tap *tap = mpctx->audio_tap;
++    double pts = written_audio_pts(mpctx);
++    double delay = ao_get_delay(mpctx->ao);
++    if (tap->unsupported || tap->written == tap->start ||
++        pts == MP_NOPTS_VALUE || !(delay >= 0))
++        return false;
++
++    double behind = delay * tap->rate;
++    if (behind > tap->written - tap->start)
++        return false;       // still the end of what came before
++    uint64_t now = tap->written - (uint64_t)behind;
++
++    int frames = tap->rate <= 50000 ? 4096 : 8192;
++    if (tap->written - now + frames / 2 > RING_FRAMES)
++        return false;       // already overwritten
++
++    struct stereo *out = talloc_zero_array(NULL, struct stereo, frames);
++    for (int n = 0; n < frames; n++) {
++        int64_t at = (int64_t)now - frames / 2 + n;
++        if (at < (int64_t)tap->start || at >= (int64_t)tap->written)
++            continue;
++        out[n] = tap->ring[at & (RING_FRAMES - 1)];
++    }
++
++    node_init(res, MPV_FORMAT_NODE_MAP, NULL);
++    node_map_add_int64(res, "epoch", tap->epoch);
++    node_map_add_int64(res, "samplerate", tap->rate);
++    node_map_add_double(res, "pts", pts - mpctx->audio_speed * delay);
++    struct mpv_byte_array *ba =
++        node_map_add(res, "stereo", MPV_FORMAT_BYTE_ARRAY)->u.ba;
++    *ba = (struct mpv_byte_array){
++        .data = out,
++        .size = frames * sizeof(out[0]),
++    };
++    talloc_steal(ba, out);
++    return true;
++}
+diff --git a/player/audio_tap.h b/player/audio_tap.h
+new file mode 100644
+index 0000000..aaca3fe
+--- /dev/null
++++ b/player/audio_tap.h
+@@ -0,0 +1,30 @@
++/*
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * mpv is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include <stdbool.h>
++
++struct MPContext;
++struct mp_aframe;
++struct mpv_node;
++
++bool audio_tap_enabled(struct MPContext *mpctx);
++void audio_tap_enable(struct MPContext *mpctx, bool enable);
++void audio_tap_reset(struct MPContext *mpctx);
++void audio_tap_write(struct MPContext *mpctx, struct mp_aframe *af);
++bool audio_tap_read(struct MPContext *mpctx, struct mpv_node *res);
+diff --git a/player/command.c b/player/command.c
+index a0dccf4..28ef436 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -84,6 +84,7 @@
+ #include "osdep/subprocess.h"
+ #include "osdep/terminal.h"
+ 
++#include "audio_tap.h"
+ #include "core.h"
+ 
+ #ifdef _WIN32
+@@ -1383,6 +1384,33 @@ static int mp_property_chapter_metadata(void *ctx, struct m_property *prop,
+     return tag_property(action, arg, mpctx->chapters[chapter].metadata);
+ }
+ 
++// Not part of mpv. See audio_tap.c.
++static int mp_property_audio_tap(void *ctx, struct m_property *prop,
++                                 int action, void *arg)
++{
++    MPContext *mpctx = ctx;
++    if (action == M_PROPERTY_SET) {
++        audio_tap_enable(mpctx, *(bool *)arg);
++        return M_PROPERTY_OK;
++    }
++    return m_property_bool_ro(action, arg, audio_tap_enabled(mpctx));
++}
++
++static int mp_property_audio_tap_window(void *ctx, struct m_property *prop,
++                                        int action, void *arg)
++{
++    MPContext *mpctx = ctx;
++    switch (action) {
++    case M_PROPERTY_GET_TYPE:
++        *(struct m_option *)arg = (struct m_option){.type = CONF_TYPE_NODE};
++        return M_PROPERTY_OK;
++    case M_PROPERTY_GET:
++        return audio_tap_read(mpctx, arg) ? M_PROPERTY_OK
++                                          : M_PROPERTY_UNAVAILABLE;
++    }
++    return M_PROPERTY_NOT_IMPLEMENTED;
++}
++
+ static int mp_property_filter_metadata(void *ctx, struct m_property *prop,
+                                        int action, void *arg)
+ {
+@@ -4690,6 +4718,8 @@ static const struct m_property mp_properties_base[] = {
+     {"volume", mp_property_volume},
+     {"volume-gain", mp_property_volume_gain},
+     {"ao-volume", mp_property_ao_volume},
++    {"ferrex-audio-tap", mp_property_audio_tap},
++    {"ferrex-audio-tap-window", mp_property_audio_tap_window},
+     {"ao-mute", mp_property_ao_mute},
+     {"audio-delay", mp_property_audio_delay},
+     M_PROPERTY_ALIAS("audio-codec-name", "current-tracks/audio/codec"),
+diff --git a/player/core.h b/player/core.h
+index ec67844..d7b22ec 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -331,6 +331,7 @@ typedef struct MPContext {
+     struct ao *ao;
+     struct mp_aframe *ao_filter_fmt; // for weak gapless audio check
+     struct ao_chain *ao_chain;
++    struct audio_tap *audio_tap;    // NULL until first used
+ 
+     struct vo_chain *vo_chain;
+ 

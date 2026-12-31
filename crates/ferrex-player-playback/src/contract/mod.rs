@@ -9,6 +9,7 @@ mod channel;
 mod model;
 mod policy;
 mod reducer;
+mod spectrum;
 
 pub use channel::{
     BackendChannelError, DrainReport, PlaybackBackendEndpoint,
@@ -19,3 +20,5 @@ pub use model::*;
 pub(crate) use policy::embedded_playback_unavailable;
 pub use policy::{BackendRequest, default_in_process_mpv_target};
 pub use reducer::{Reduction, reduce_event};
+pub(crate) use spectrum::StereoAnalyzer;
+pub use spectrum::{SPECTRUM_BUCKETS, StereoSpectrum};

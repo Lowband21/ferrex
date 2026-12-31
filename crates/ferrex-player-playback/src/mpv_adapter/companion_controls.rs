@@ -450,6 +450,7 @@ pub(crate) mod tests {
             gapless: Default::default(),
             meter: None,
             gain: Default::default(),
+            stereo: Default::default(),
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),

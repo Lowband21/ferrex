@@ -4,7 +4,7 @@
 //! needs a machine without any sound output, and that variable unset.
 use super::*;
 use crate::{
-    contract::MusicGain,
+    contract::{MusicGain, StereoSpectrum},
     session::PlaybackSession,
     state::PlayerDomainState,
     video::{open_playback_session_impl, source_playback_availability},
@@ -44,6 +44,15 @@ impl Drop for Files {
 
 /// A quiet square wave in every channel.
 fn wav(channels: u16, millis: u32) -> Vec<u8> {
+    waves(channels, millis, |_, _| 50)
+}
+
+/// The same with half a period, in frames, for each channel and frame.
+fn waves(
+    channels: u16,
+    millis: u32,
+    half: impl Fn(u16, u32) -> u32,
+) -> Vec<u8> {
     let frames = RATE / 1000 * millis;
     let block = channels * 2;
     let size = frames * u32::from(block);
@@ -61,8 +70,12 @@ fn wav(channels: u16, millis: u32) -> Vec<u8> {
     data.extend(b"data");
     data.extend(size.to_le_bytes());
     for frame in 0..frames {
-        let value: i16 = if frame / 50 % 2 == 0 { 8000 } else { -8000 };
-        for _ in 0..channels {
+        for channel in 0..channels {
+            let up = match half(channel, frame) {
+                0 => None,
+                half => Some(frame / half % 2 == 0),
+            };
+            let value: i16 = up.map_or(0, |up| if up { 8000 } else { -8000 });
             data.extend(value.to_le_bytes());
         }
     }
@@ -268,6 +281,102 @@ fn audio_only_keeps_every_channel_without_drawing_a_spectrum() {
             property(&mut session, "lavfi-complex"),
             MpvNode::String(String::new())
         );
+    }
+}
+
+fn loudest(levels: &[f32]) -> usize {
+    (0..levels.len())
+        .max_by(|a, b| levels[*a].total_cmp(&levels[*b]))
+        .unwrap()
+}
+
+/// Levels of sound that has played for a while.
+fn levels(session: &mut PlaybackSession) -> StereoSpectrum {
+    let mut seen = None;
+    let mut count = 0;
+    until(session, "levels", |s| {
+        if let Some(levels) = s.stereo_spectrum() {
+            count += 1;
+            seen = Some(levels);
+        }
+        count > 20
+    });
+    seen.unwrap()
+}
+
+#[test]
+#[ignore = "requires Ferrex's own libmpv and FERREX_TEST_NULL_OUTPUT=1"]
+fn audio_only_analyzes_each_side_where_it_plays() {
+    null_output();
+    let files = Files::new();
+    let path = files.0.join("song.wav");
+    // Left is low and right high. From three seconds on it is the reverse.
+    let halves = |channel: u16, frame: u32| {
+        if (channel == 0) == (frame < 3 * RATE) {
+            120
+        } else {
+            12
+        }
+    };
+    std::fs::write(&path, waves(2, 6000, halves)).unwrap();
+    let mut state = PlayerDomainState::default();
+    let mut session = open(&mut state, &song(&path)).unwrap();
+    until(&mut session, "sound", plays);
+    assert_eq!(session.stereo_analysis_supported(), Some(true));
+    assert_eq!(session.stereo_spectrum(), None, "it starts turned off");
+
+    session.set_stereo_analysis(true).unwrap();
+    let before = levels(&mut session);
+    assert!(loudest(&before.left) + 10 < loudest(&before.right));
+    let position = session.position();
+    assert!(
+        before.at.abs_diff(position) < Duration::from_millis(150),
+        "{:?} at {position:?}",
+        before.at
+    );
+
+    session.seek(Duration::from_secs(4), true).unwrap();
+    assert_eq!(session.stereo_spectrum(), None, "of before the seek");
+    let after = levels(&mut session);
+    assert!(after.epoch > before.epoch);
+    assert!(after.at >= Duration::from_secs(4));
+    assert!(loudest(&after.right) + 10 < loudest(&after.left));
+
+    session.set_paused(true);
+    until(&mut session, "a pause", |s| s.snapshot().is_paused());
+    assert_eq!(session.stereo_spectrum(), None);
+    session.set_paused(false);
+    levels(&mut session);
+    session.set_stereo_analysis(false).unwrap();
+    session.synchronize_snapshot();
+    assert_eq!(session.stereo_spectrum(), None);
+}
+
+#[test]
+#[ignore = "requires Ferrex's own libmpv and FERREX_TEST_NULL_OUTPUT=1"]
+fn audio_only_analyzes_mono_and_surround_and_keeps_their_channels() {
+    null_output();
+    let files = Files::new();
+    // Of 5.1 only the left rear sounds. LFE is the fourth.
+    for (channels, sounding) in [(1, 0), (6, 4)] {
+        let path = files.0.join("song.wav");
+        let halves = |c: u16, _: u32| if c == sounding { 50 } else { 0 };
+        std::fs::write(&path, waves(channels, 4000, halves)).unwrap();
+        let mut state = PlayerDomainState::default();
+        let mut session = open(&mut state, &song(&path)).unwrap();
+        session.set_stereo_analysis(true).unwrap();
+        until(&mut session, "sound", plays);
+        let seen = levels(&mut session);
+        assert_eq!(seen.left[loudest(&seen.left)], 1.);
+        if channels == 1 {
+            for (left, right) in seen.left.iter().zip(&seen.right) {
+                assert!((left - right).abs() < 1e-4, "{left} {right}");
+            }
+        } else {
+            assert!(seen.right.iter().all(|level| *level == 0.));
+        }
+        let count = property(&mut session, "audio-params/channel-count");
+        assert_eq!(count, MpvNode::Int(channels.into()));
     }
 }
 

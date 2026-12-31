@@ -30,7 +30,13 @@ let
       path = ../../../spikes/mpv-vulkan-render/0003-libmpv-allow-newer-vulkan-instance.patch;
       sha256 = "addad97550a1d2cd58b2c2620e5a0b205a2f0a9fbfa6bbb4bdbd400a94c2f73b";
     }
-  ];
+  ]
+  # Only the Linux player reads it. Others keep the libmpv that they have.
+  ++ lib.optional stdenv.hostPlatform.isLinux {
+    name = "audio-tap-for-visualizations";
+    path = ../../../spikes/mpv-vulkan-render/0004-player-copy-queued-audio-for-visualizations.patch;
+    sha256 = "9b06d46291870467f3eacca62bc4eb116e3efaadf9ea5be42c2ee7594c61aa4d";
+  };
 
   publicPatchSeries = map (patch: builtins.removeAttrs patch [ "path" ]) patchSeries;
 
@@ -93,7 +99,10 @@ mpvUpstreamBase.overrideAttrs (old: {
     mpv.patch.2.sha256=${(builtins.elemAt patchSeries 1).sha256}
     mpv.patch.3.name=${(builtins.elemAt patchSeries 2).name}
     mpv.patch.3.sha256=${(builtins.elemAt patchSeries 2).sha256}
-    libplacebo.api=${toString sources.pins.libplacebo.api}
+    ${lib.concatImapStrings (n: patch: lib.optionalString (n > 3) ''
+      mpv.patch.${toString n}.name=${patch.name}
+      mpv.patch.${toString n}.sha256=${patch.sha256}
+    '') patchSeries}libplacebo.api=${toString sources.pins.libplacebo.api}
     libplacebo.commit=${sources.pins.libplacebo.commit}
     EOF
   '';
@@ -137,6 +146,9 @@ mpvUpstreamBase.overrideAttrs (old: {
     grep -Fxq 'mpv.patch.2.sha256=${(builtins.elemAt patchSeries 1).sha256}' "$provenance"
     grep -Fxq 'mpv.patch.3.name=${(builtins.elemAt patchSeries 2).name}' "$provenance"
     grep -Fxq 'mpv.patch.3.sha256=${(builtins.elemAt patchSeries 2).sha256}' "$provenance"
+    grep -Fxq 'mpv.patch.4.name=${(builtins.elemAt patchSeries 3).name}' "$provenance"
+    grep -Fxq 'mpv.patch.4.sha256=${(builtins.elemAt patchSeries 3).sha256}' "$provenance"
+    $out/bin/mpv --no-config --list-properties | grep -F 'ferrex-audio-tap-window' >/dev/null
     grep -Fxq 'libplacebo.api=362' "$provenance"
     grep -Fxq 'libplacebo.commit=${sources.pins.libplacebo.commit}' "$provenance"
 

@@ -340,6 +340,10 @@ fn capture_pcm(
     if spectrum {
         mpv.observe_property(meter::PROPERTY, MpvFormat::Node)
             .unwrap();
+    } else {
+        // The stereo analysis must not change a sample either.
+        mpv.set_property_async("ferrex-audio-tap", MpvNode::Bool(true))
+            .unwrap();
     }
     let source = |i| {
         PlaybackSource::new(

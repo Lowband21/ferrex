@@ -36,6 +36,7 @@ mod meter;
 mod music_gain;
 #[cfg(feature = "mpv")]
 pub(crate) mod silent_preparation;
+mod stereo_analysis;
 
 #[cfg(all(
     test,
@@ -173,6 +174,7 @@ enum PendingAction {
     SeekPosition(MpvRequestId),
     PositionSample(std::time::Instant),
     Spectrum,
+    StereoAnalysis,
     Control(&'static str),
     CompanionPause,
     CompanionControl,
@@ -341,6 +343,7 @@ pub(crate) struct MpvPlaybackAdapter {
     gapless: gapless::Handoff,
     meter: Option<meter::Meter>,
     gain: music_gain::SessionGain,
+    stereo: stereo_analysis::StereoAnalysis,
     companion_outstanding: HashSet<MpvRequestId>,
     companion_seek_requests: HashSet<MpvRequestId>,
     companion_retired_requests: HashSet<MpvRequestId>,
@@ -817,6 +820,7 @@ impl MpvPlaybackAdapter {
             gapless: Default::default(),
             meter: None,
             gain: Default::default(),
+            stereo: Default::default(),
             companion_outstanding: HashSet::new(),
             companion_seek_requests: HashSet::new(),
             companion_retired_requests: HashSet::new(),
@@ -849,7 +853,9 @@ impl MpvPlaybackAdapter {
         adapter.register_observations()?;
         // Not among the options, where an mpv that does not know the value
         // would not start.
-        if !target.is_audio_only() {
+        if target.is_audio_only() {
+            adapter.probe_stereo_analysis()?;
+        } else {
             adapter.submit_property(
                 "deinterlace",
                 MpvNode::String("auto".into()),
@@ -1877,6 +1883,10 @@ impl MpvPlaybackAdapter {
                     }
                     return;
                 }
+                if action == Some(PendingAction::StereoAnalysis) {
+                    self.stereo.reply(&reply, std::time::Instant::now());
+                    return;
+                }
                 if let Some(PendingAction::AppendRecording(ticket)) = action {
                     self.gapless.reply(
                         ticket,
@@ -1991,7 +2001,10 @@ impl MpvPlaybackAdapter {
                             Some(PendingAction::PositionSample(_)) => {
                                 "sample position"
                             }
-                            Some(PendingAction::Spectrum) => "sample spectrum",
+                            Some(
+                                PendingAction::Spectrum
+                                | PendingAction::StereoAnalysis,
+                            ) => "sample spectrum",
                             Some(PendingAction::Stop) => "stop",
                             Some(PendingAction::Seek) => "seek",
                             Some(PendingAction::SeekPosition(_)) => {
@@ -2082,9 +2095,11 @@ impl MpvPlaybackAdapter {
                         | MpvEvent::Seek
                         | MpvEvent::EndFile(_)
                         | MpvEvent::Shutdown
-                ) && let Some(meter) = self.meter.as_mut()
-                {
-                    meter.reset();
+                ) {
+                    self.stereo.reset();
+                    if let Some(meter) = self.meter.as_mut() {
+                        meter.reset();
+                    }
                 }
                 if matches!(&other, MpvEvent::Seek) {
                     // Loading a saved offset can emit Seek after FileLoaded.
