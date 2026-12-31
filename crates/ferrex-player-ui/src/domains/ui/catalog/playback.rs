@@ -37,6 +37,54 @@ pub(in crate::domains::ui) fn supported(state: &State) -> bool {
     )
 }
 
+/// A recording card can represent audio or a music video. Let it resolve
+/// when audio is available. The resolved stream always has the final say.
+pub(super) fn title_ready(state: &State, title: &CatalogTitle) -> bool {
+    source_ready(state, title.kind.starts_with("music."))
+}
+
+fn detail_audio(s: &Surface, detail: &CatalogDetail) -> bool {
+    if let Some(notes) = &detail.media
+        && detail.summary.kind == "music.recording"
+    {
+        return !notes.video;
+    }
+    detail.summary.kind.starts_with("music.")
+        && !matches!(
+            sequence::displayed(s, detail),
+            Some(("videos" | "music_videos", _))
+        )
+}
+
+pub(super) fn ready(state: &State, s: &Surface) -> bool {
+    let audio = s.detail.as_ref().map_or_else(
+        || s.selected().is_some_and(|f| f.family == "music"),
+        |d| detail_audio(s, d),
+    );
+    source_ready(state, audio)
+}
+
+pub(super) fn source_ready(state: &State, audio: bool) -> bool {
+    availability(state, audio).is_ok()
+}
+
+fn availability(state: &State, audio: bool) -> Result<(), String> {
+    ferrex_player_playback::video::source_playback_availability(
+        &state.domains.player.state,
+        backend_request(),
+        audio,
+    )
+    .map_err(|error| error.message)
+}
+
+pub(super) fn unavailable(s: &Surface, detail: &CatalogDetail) -> &'static str {
+    if detail_audio(s, detail) {
+        "Audio playback is unavailable in this build. Use a player with embedded mpv support."
+    } else {
+        "Video playback needs the embedded player and an available display."
+    }
+}
+
 /// Recheck on the tap and after asynchronous open and range work. Never
 /// displace a newly admitted movie, channel or party with an older reply.
 pub(in crate::domains::ui) fn can_start(state: &State) -> bool {
@@ -109,6 +157,22 @@ pub(super) async fn prepare(
     prepare_destination(connection, plan, None).await
 }
 
+/// Both the browser and the independent listening surface must claim
+/// the verified session after the new stream has passed its range probe.
+pub(super) async fn confirm_destination(
+    connection: &CatalogConnection,
+    claim: &CatalogCall,
+) -> Option<u64> {
+    let CatalogData::Queue {
+        lineup: None,
+        position_ms: Some(ms),
+    } = connection.exchange(claim).await.ok()?.data
+    else {
+        return None;
+    };
+    Some(ms)
+}
+
 pub(super) async fn prepare_destination(
     connection: CatalogConnection,
     plan: OpenedCatalogItem,
@@ -156,14 +220,7 @@ pub(super) async fn prepare_destination(
         .await
         .ok()?;
     let moved_position = if let Some(claim) = claim {
-        let CatalogData::Queue {
-            lineup: None,
-            position_ms: Some(ms),
-        } = confirm.exchange(&claim).await.ok()?.data
-        else {
-            return None;
-        };
-        Some(ms)
+        Some(confirm_destination(&confirm, &claim).await?)
     } else {
         None
     };
@@ -304,16 +361,25 @@ fn start_output(
     party_position: Option<u64>,
     channel: Option<ChannelPlaybackTicket>,
 ) -> DomainUpdateResult {
-    if (party_position.is_none() && channel.is_none() && !available(state))
-        || !supported(state)
-    {
+    let blocked =
+        if party_position.is_none() && channel.is_none() && !available(state) {
+            Some(
+                "Playback is busy. Finish the current session or pending save."
+                    .into(),
+            )
+        } else {
+            prepared.as_ref().and_then(|input| {
+                availability(state, !input.playback.video).err()
+            })
+        };
+    if let Some(reason) = blocked {
         if let Some(s) = state.catalog.output_mut() {
             s.busy = false;
-            s.notice =
-                Some("Playback is busy or the display is unavailable. Try again when ready.".into());
+            s.notice = Some(reason);
         }
         return none();
     }
+    let panel = sequence::panels::preferred(state);
     let Some(surface) = state.catalog.output_mut() else {
         return none();
     };
@@ -377,7 +443,8 @@ fn start_output(
             surface.sequence.lyrics.sheet = index as u32 + 1;
         }
     }
-    if surface.controls.resume_queue
+    if (surface.controls.resume_queue
+        || (panel.is_some() && !prepared.playback.video))
         && surface.is_collection()
         && surface.sequence.lineup.current().is_none()
         && let Some(detail) = &surface.detail
@@ -386,6 +453,9 @@ fn start_output(
             .sequence
             .lineup
             .insert(vec![detail.summary.clone()], false);
+    }
+    if let Some(panel) = panel {
+        sequence::panels::present(surface, panel);
     }
     let playback = &prepared.playback;
     let resume = channel

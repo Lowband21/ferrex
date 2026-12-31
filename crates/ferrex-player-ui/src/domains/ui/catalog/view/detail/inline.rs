@@ -634,6 +634,19 @@ fn open(
 ) -> Task<DomainMessage> {
     let previous = s.detail.as_ref().map(|d| d.summary.target.clone());
     let next = PlaybackOrder::from_row(&s.inline.rows, title, play_at);
+    if s.browser.enabled
+        && play_at.is_some()
+        && previous.as_ref() != Some(&title.target)
+        && title.kind == "music.recording"
+    {
+        let Some(order) = next else {
+            return Task::none();
+        };
+        s.sequence.reset_order();
+        order.restore(s);
+        return dock::listen(s, title.target.clone(), OpenPlayback::Play)
+            .unwrap_or_default();
+    }
     // A sibling row includes the open title. Reuse its checked detail and
     // normal Play action instead of trying to push the same route twice.
     if play_at.is_some() && previous.as_ref() == Some(&title.target) {

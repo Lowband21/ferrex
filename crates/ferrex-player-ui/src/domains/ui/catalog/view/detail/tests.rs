@@ -355,8 +355,14 @@ async fn a_track_starts_the_album_from_there() {
     let current = s.sequence.lineup.current().expect("a queue");
     assert_eq!(current.title.target.item, second);
     assert!(s.sequence.lineup.upcoming().is_some());
-    assert_eq!(s.play_on_open, Some(OpenPlayback::Play));
-    // The page of the track has its name before the server answers.
+    // The request starts on the album. A detached player will receive
+    // the track detail without ever replacing this page.
+    assert!(s.busy && s.play_on_open.is_none());
+    assert_eq!(
+        s.detail.as_ref().unwrap().summary.target.item,
+        id(1).to_string()
+    );
+    assert!(shows_words(&state, "Harbour"));
     assert!(shows_words(&state, "Beacon"));
 }
 

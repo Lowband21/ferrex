@@ -25,6 +25,7 @@ pub(crate) use filters::{
 };
 pub(super) use filters::{change as edit_filters, received as terms};
 mod jump;
+mod music;
 mod windows;
 pub(super) use jump::{choose as seek, scrolled};
 
@@ -122,7 +123,8 @@ fn geometry(
     s: &Surface,
     mode: ViewMode,
 ) -> (SurfaceGeometry, f32) {
-    let layout = poster::layout(state, s.music());
+    let layout = s.card_layout(state);
+    let mode = if s.music() { ViewMode::Posters } else { mode };
     let inset = library_surface::view::content_inset(
         state.window_size.width,
         layout.scale,
@@ -219,6 +221,12 @@ pub(super) fn content(state: &State) -> Option<Element<'_, UiMessage>> {
                     "Nothing in this selection",
                     "Choose a different order or go back to the library.",
                 )
+            } else if s.music() && s.shelf == "albums" {
+                (
+                    Icon::Disc3,
+                    "No albums yet",
+                    "Try Songs or Videos for recordings without an album.",
+                )
             } else if s.shelf != "library" {
                 (
                     Icon::List,
@@ -242,7 +250,7 @@ pub(super) fn content(state: &State) -> Option<Element<'_, UiMessage>> {
         };
         return Some(content.push(message).into());
     }
-    if s.songs() && s.mode == ViewMode::Posters {
+    if s.songs() {
         content = content.push(
             container(cards::headings(state, s, geo)).center_x(Length::Fill),
         );
@@ -261,7 +269,9 @@ pub(crate) fn change_mode(
     if library_surface::current_surface(state) != Some(id) {
         return None;
     }
-    current(state)?;
+    if current(state)?.music() {
+        return Some(Task::none());
+    }
     let s = state.catalog.surface.as_mut()?;
     s.mode = mode;
     Some(demand(state))
@@ -276,6 +286,7 @@ pub(super) fn intercept(
     };
     let s = current(state)?;
     match command {
+        Action::Layout(_) if s.music() => Some(none()),
         Action::Layout(mode) => {
             let id = library_surface::current_surface(state)?;
             Some(update_library_ui(
@@ -341,6 +352,7 @@ pub(super) fn open_shelf(
     }
     match key {
         "listening" | "watching" => {
+            s.shelf = if key == "listening" { "songs" } else { "library" };
             s.browser.activity = Some("resume");
             s.browser.sort = Sort {
                 key: "last_play",
@@ -360,6 +372,7 @@ pub(super) fn open_shelf(
             };
         }
         "music_matches" | "anime_matches" => {
+            s.shelf = "library";
             s.search = query?;
             s.submitted = s.search.clone();
             s.browser.find = true;

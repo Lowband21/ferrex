@@ -1,6 +1,8 @@
 //! A running order contains display hints only. The selected row always
 //! passes through the ordinary detail, open, lease and position workflow.
 mod desktop;
+pub(super) mod panels;
+use crate::domains::ui::views::library_surface::ListeningPanel;
 mod spectrum;
 use super::*;
 use crate::domains::player::{messages::PlayerMessage, update::update_player};
@@ -25,7 +27,9 @@ pub enum Transport {
     Repeat,
     Panel,
     Timer,
-    Skin,
+    Settings,
+    Leveling,
+    Listening(ListeningPanel),
     Minimize,
     Explore(CatalogTarget),
     Expand,
@@ -57,9 +61,10 @@ pub(super) struct Program {
     pub(super) themes: ferrex_client_core::catalog::ThemeSkips,
     pub(super) expanded: bool,
     timer: bool,
-    skin: bool,
+    pub(super) settings: bool,
     alternatives: bool,
     pub(super) spectrum: bool,
+    pub(super) visualizing: bool,
     pub(super) show_lyrics: bool,
     pub(super) gain: ferrex_player_playback::contract::MusicGain,
 }
@@ -299,10 +304,9 @@ pub(super) fn started(
         launch,
     } = Arc::unwrap_or_clone(response);
     let count = order.window(0, 0).total as usize;
-    let Some(task) = loaded(s, Some(Arc::new(order))) else {
+    let Some(task) = selection(s, Some(Arc::new(order)), launch) else {
         return Task::none();
     };
-    s.play_on_open = Some(launch);
     s.sequence.following =
         more.map(|cursor| following::Following::cursor(cursor, count));
     task
@@ -415,9 +419,26 @@ pub(super) fn load_order(
     ))
 }
 
+pub(super) fn selection(
+    s: &mut Surface,
+    rows: Option<Arc<CatalogLineup>>,
+    launch: OpenPlayback,
+) -> Option<Task<DomainMessage>> {
+    open_order(s, rows, Some(launch))
+}
+
+// Resume and Move must take the checked claim path in CatalogData::Opened.
 pub(super) fn loaded(
     s: &mut Surface,
     rows: Option<Arc<CatalogLineup>>,
+) -> Option<Task<DomainMessage>> {
+    open_order(s, rows, None)
+}
+
+fn open_order(
+    s: &mut Surface,
+    rows: Option<Arc<CatalogLineup>>,
+    launch: Option<OpenPlayback>,
 ) -> Option<Task<DomainMessage>> {
     let Some(order) = rows else {
         s.notice = Some("This order could not be loaded. Check availability or choose a smaller selection.".into());
@@ -432,13 +453,22 @@ pub(super) fn loaded(
         gain: s.sequence.gain,
         ..Default::default()
     };
+    if s.browser.enabled
+        && let Some(launch) = launch
+        && s.sequence
+            .lineup
+            .current()
+            .is_some_and(|slot| slot.title.kind == "music.recording")
+    {
+        return dock::listen(s, target, launch);
+    }
     let from_page = s.detail.is_some() && !s.lists.visible;
     let task = s.visit(CatalogRoute::Detail {
         library: target.library,
         item: target.item,
     })?;
     s.browser.play_from_parent = from_page;
-    s.play_on_open = Some(OpenPlayback::Play);
+    s.play_on_open = Some(launch.unwrap_or(OpenPlayback::Play));
     Some(task)
 }
 
@@ -512,6 +542,8 @@ pub(super) fn transport(
         control,
         Transport::OpenQueue
             | Transport::Panel
+            | Transport::Listening(_)
+            | Transport::Settings
             | Transport::Expand
             | Transport::QueuePage(_)
             | Transport::Remove(_)
@@ -609,7 +641,7 @@ fn apply_transport(
         Transport::OpenQueue => {
             program.expanded = true;
             program.alternatives = false;
-            program.skin = false;
+            program.settings = false;
             list.browse_queue(None);
             let mut result = dock::expand(state);
             result.task = Task::batch([result.task, desktop::reveal(state)]);
@@ -630,6 +662,7 @@ fn apply_transport(
             return none();
         }
         Transport::Alternatives => {
+            program.settings = false;
             program.alternatives = source.is_some() && !program.alternatives;
             program.expanded = false;
             return none();
@@ -638,10 +671,34 @@ fn apply_transport(
             program.timer = !program.timer;
             return none();
         }
-        Transport::Skin => {
-            program.skin = !program.skin;
+        Transport::Settings => {
+            program.settings = !program.settings;
+            if program.settings {
+                return dock::expand(state);
+            }
             return none();
         }
+        Transport::Leveling => {
+            let next = program.gain.next_mode();
+            if desktop_music
+                && notes.is_some_and(|n| !n.video)
+                && let Some(session) =
+                    state.domains.player.state.video_opt.as_mut()
+                && session.snapshot().target.is_audio_only()
+            {
+                match session.set_music_gain(next) {
+                    Ok(()) => {
+                        program.gain = next;
+                        if let Some(source) = state.catalog.surface.as_mut() {
+                            source.sequence.gain = next;
+                        }
+                    }
+                    Err(error) => s.notice = Some(error.message),
+                }
+            }
+            return none();
+        }
+        Transport::Listening(panel) => return panels::choose(state, panel),
         Transport::Panel => {
             program.alternatives = false;
             program.expanded = !program.expanded;
@@ -849,6 +906,7 @@ pub(super) fn display(state: &State) -> Option<Display> {
     let p = &s.sequence;
     let detail = s.detail.as_ref()?;
     if p.alternatives
+        || p.settings
         || p.expanded
         || detail.summary.kind != "music.recording"
         || !s.current(state)

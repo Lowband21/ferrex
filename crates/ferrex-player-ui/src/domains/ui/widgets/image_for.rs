@@ -195,8 +195,16 @@ impl ImageFor {
             0.,
         );
         let play = self.on_play.is_some();
+        // Square Music tiles use their initials as the cover. Yield the
+        // centre to the play affordance only while it is actually visible.
+        let monogram = desktop
+            && self.placeholder_text.is_some()
+            && (width - height).abs() < 1.;
         let stack = Stack::new().push(front);
-        if !show || width.min(height) < 24. {
+        if !show
+            || width.min(height) < 24.
+            || (monogram && play && self.is_hovered)
+        {
             return stack.into();
         }
         let size = (width.min(height) * 0.22).clamp(14., 44.);
@@ -214,7 +222,7 @@ impl ImageFor {
         }
         .color(mix(word::soft(), word::text(), 0.6).scale_alpha(0.82));
         // Leave the middle of interactive posters free for the Play target.
-        let mark = container(mark).center_x(width).center_y(if play {
+        let mark = container(mark).center_x(width).center_y(if play && !monogram {
             height * 0.58
         } else {
             height

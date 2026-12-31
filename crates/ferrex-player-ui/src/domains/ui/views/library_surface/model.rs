@@ -71,6 +71,19 @@ impl SurfaceState {
         self.viewport_height = viewport.bounds().height;
     }
 }
+/// The last explicit listening view on this device. Keep this separate
+/// from a recording's lyric language and offset, which follow its edition.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub enum ListeningPanel {
+    Artwork,
+    #[default]
+    UpNext,
+    Lyrics,
+    Visualizer,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewPreferences {
@@ -78,6 +91,7 @@ pub struct ViewPreferences {
     pub libraries: HashMap<LibraryId, ViewMode>,
     pub collections: ViewMode,
     pub channels: ViewMode,
+    pub listening: HashMap<String, ListeningPanel>,
 }
 impl Default for ViewPreferences {
     fn default() -> Self {
@@ -86,6 +100,7 @@ impl Default for ViewPreferences {
             libraries: HashMap::new(),
             collections: ViewMode::Posters,
             channels: ViewMode::Wide,
+            listening: HashMap::new(),
         }
     }
 }

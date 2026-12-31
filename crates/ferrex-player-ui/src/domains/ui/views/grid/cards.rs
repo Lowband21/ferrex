@@ -849,7 +849,12 @@ pub(in crate::domains::ui) fn poster_card<'a>(
         title,
         metadata,
         grid.scale,
-        if instance.owner == PosterOwner::Browse {
+        if instance.owner == PosterOwner::Catalog
+            && grid.corner_radius
+                >= grid.poster_width.min(grid.poster_height) * 0.5
+        {
+            card_text::Treatment::PersonRole
+        } else if instance.owner == PosterOwner::Browse {
             card_text::Treatment::Facts
         } else {
             card_text::Treatment::Label

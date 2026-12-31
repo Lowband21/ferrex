@@ -431,7 +431,7 @@ fn directory<'a>(
     let add = playlists::group::summary(s);
     let mut body = column![].spacing(k.px(12.));
     let mut actions = row![].spacing(k.px(6.)).align_y(Alignment::Center);
-    let can_play = playback::supported(state)
+    let can_play = playback::source_ready(state, !s.local_video())
         && (playback::can_start(state)
             || minimized(state)
                 && p.selected
@@ -588,7 +588,7 @@ fn directory<'a>(
     if !can_play && !s.busy && p.selected.is_some() && p.moving.is_none() {
         body = body.push(prose(
             k,
-            if playback::supported(state) {
+            if playback::source_ready(state, !s.local_video()) {
                 "Finish current playback to start this playlist."
             } else {
                 "Playback is unavailable on this device."

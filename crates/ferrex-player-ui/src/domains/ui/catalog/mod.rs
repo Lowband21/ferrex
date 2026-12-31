@@ -961,6 +961,13 @@ impl Surface {
                     .titles
                     .iter()
                     .find(|t| t.target.item == item)?;
+                if self.browser.enabled
+                    && let Some(launch) = launch
+                    && title.kind == "music.recording"
+                {
+                    let target = title.target.clone();
+                    return dock::listen(self, target, launch);
+                }
                 let seed = view::detail::Seed::of(self, title);
                 let task =
                     self.visit(CatalogRoute::Detail { library, item })?;
@@ -1252,7 +1259,8 @@ pub enum Message {
     Inline(view::detail::Ticket, view::detail::Event),
     Viewing(Visit, Box<viewing::Answer>),
     Ready(Visit, Option<Arc<playback::Prepared>>),
-    Continue(Visit, Option<Arc<dock::Continuation>>),
+    Listen(Visit, bool, Option<Arc<dock::Continuation>>),
+    Continue(Visit, Option<Arc<dock::Continuation>>, Option<u64>),
     Preloaded(Uuid, u64, Option<Arc<dock::Continuation>>),
     Guard(Uuid, bool),
     TextFiles(Uuid, Arc<playback::SubtitleFiles>),
@@ -1488,6 +1496,7 @@ pub(crate) fn choose(
     let (_, folder) = libraries(state).find(|(key, _)| *key == id)?;
     let library = folder.id.clone();
     let remember = !folder.is_private;
+    let music = folder.family == "music";
     if (plays(state) && !minimized(state))
         || state.catalog.surface.as_ref()?.registering
     {
@@ -1508,10 +1517,17 @@ pub(crate) fn choose(
     let s = state.catalog.surface.as_mut()?;
     s.reset();
     s.browser.enabled = !state.interface_mode.is_tenfoot() && remember;
-    s.mode = ui
-        .library_surfaces
-        .preferences
-        .mode(super::views::library_surface::SurfaceId::Library(id));
+    if music && s.browser.enabled {
+        // Music owns the shelf choice. Keep the shared grid in card mode
+        // without reading or writing the account's video preference.
+        s.mode = ViewMode::Posters;
+        s.shelf = "albums";
+    } else {
+        s.mode = ui
+            .library_surfaces
+            .preferences
+            .mode(super::views::library_surface::SurfaceId::Library(id));
+    }
     Some(
         s.visit(CatalogRoute::Titles { library })
             .unwrap_or_default(),
@@ -2058,8 +2074,8 @@ pub(crate) fn update(
         dock::preloaded(state, id, slot, next);
         return none();
     }
-    if let Message::Continue(visit, next) = message {
-        return dock::continue_with(state, visit, next);
+    if let Message::Continue(visit, next, confirmed) = message {
+        return dock::continue_with(state, visit, next, confirmed);
     }
     if let Message::Transport(visit, control) = message {
         return if state
@@ -2129,7 +2145,10 @@ pub(crate) fn update(
         }
         Message::Ordered(visit, rows) if visit == token && !playing => {
             s.busy = false;
-            done(sequence::loaded(s, rows).unwrap_or_default())
+            done(
+                sequence::selection(s, rows, OpenPlayback::Play)
+                    .unwrap_or_default(),
+            )
         }
         Message::Window(visit, id, offset, result)
             if visit == token && !playing =>
@@ -2179,7 +2198,7 @@ pub(crate) fn update(
                 && let Some(station) = playlist_station(state, visit)
             {
                 use crate::remote::party;
-                if !playback::supported(state) {
+                if !playback::source_ready(state, !s.local_video()) {
                     return none();
                 }
                 let together = matches!(next, ListInput::Play(None));
@@ -2345,14 +2364,14 @@ pub(crate) fn update(
                 );
             }
             if matches!(command, Action::ShuffleOrder(_) | Action::ResumeAlbum)
-                && (!playback::can_start(state) || !playback::supported(state))
+                && (!playback::can_start(state) || !playback::ready(state, s))
             {
                 return none();
             }
             if let Action::Play(replay) = command {
                 if s.busy
                     || !playback::can_start(state)
-                    || !playback::supported(state)
+                    || !playback::ready(state, s)
                     || (!s.local_video()
                         && !viewing::ready(state)
                         && s.detail.as_ref().is_some_and(|d| {
@@ -2720,6 +2739,11 @@ pub(crate) fn update(
         Message::Viewing(visit, answer) if visit == token && s.busy => {
             viewing::finish(state, *answer)
         }
+        Message::Listen(visit, replay, input)
+            if visit == token && s.busy && !playing =>
+        {
+            dock::admit(state, replay, input)
+        }
         Message::Ready(visit, prepared) if visit == token && s.busy => {
             if state.catalog.listening.is_some() {
                 let s = state.catalog.surface.as_mut().unwrap();
@@ -2727,6 +2751,19 @@ pub(crate) fn update(
                 s.notice =
                     Some("Stop listening before starting another item.".into());
                 return none();
+            }
+            if !state.interface_mode.is_tenfoot()
+                && let Some(prepared) = &prepared
+                && !prepared.playback.video
+                && let Some(detail) = s.detail.as_ref()
+                && detail.summary.kind == "music.recording"
+            {
+                let input = dock::Continuation {
+                    detail: detail.clone(),
+                    prepared: prepared.clone(),
+                };
+                let replay = s.replay;
+                return dock::admit(state, replay, Some(Arc::new(input)));
             }
             playback::start(state, prepared)
         }

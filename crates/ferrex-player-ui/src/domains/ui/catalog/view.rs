@@ -212,7 +212,7 @@ fn card<'a>(
             ) || ((s.local_video()
                 || (s.video_profile() && viewing::ready(state)))
                 && matches!(title.kind.as_str(), "film.movie" | "tv.episode")))
-            && playback::supported(state)
+            && playback::title_ready(state, title)
             && playback::can_start(state)
         {
             actions = actions.push(library_surface::view::wide_action(
@@ -467,7 +467,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     Action::Lists(ListInput::Play(None)),
                 )
                 .primary(
-                    playback::supported(state)
+                    playback::source_ready(state, !s.local_video())
                         && (playback::can_start(state)
                             || list.supports_group() && minimized(state)),
                 ),
@@ -601,7 +601,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                 Action::Dialogue,
             ));
         }
-        let playable = playback::supported(state)
+        let playable = playback::ready(state, s)
             && playback::can_start(state)
             && detail.choices.iter().any(|c| c.playable);
         if s.video_profile()
@@ -757,7 +757,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
             }
             if let Some((key, label)) = sequence::displayed(s, detail) {
                 let enabled =
-                    playback::supported(state) && playback::can_start(state);
+                    playback::ready(state, s) && playback::can_start(state);
                 buttons.push(
                     Control::new("order-play", label, Action::PlayOrder(key))
                         .primary(enabled),
@@ -1392,10 +1392,8 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             facts = facts.push(caption("This source is unavailable."));
         } else if !detail.orderings.is_empty() && detail.choices.is_empty() {
             // A group has its own navigation and no playable rendition.
-        } else if !playback::supported(state) {
-            facts = facts.push(caption(
-                "Playback requires the embedded player and a compatible display.",
-            ));
+        } else if playback::can_start(state) && !playback::ready(state, s) {
+            facts = facts.push(caption(playback::unavailable(s, detail)));
         } else if dock::accepts(state, s) {
             facts = facts.push(caption(
                 "Choose where to add this to the playing queue.",
@@ -1481,7 +1479,7 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
                 .spacing(12. * scale)
                 .align_y(iced::Alignment::Center);
                 if title.available
-                    && playback::supported(state)
+                    && playback::title_ready(state, title)
                     && playback::can_start(state)
                 {
                     line = line.push(button("Listen").on_press(

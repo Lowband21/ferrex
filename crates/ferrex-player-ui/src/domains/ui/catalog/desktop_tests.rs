@@ -344,6 +344,42 @@ async fn only_music_or_anime_starts_on_its_own_shelf_without_the_empty_movie_pro
 }
 
 #[tokio::test]
+async fn music_uses_the_selected_library_and_keeps_the_default_home_geometry() {
+    let mut state = fixture(true).await;
+    let before = geometry::sections(&state, &runtime::specs(&state));
+    drop(feed::sync(&mut state));
+    assert!(!state.catalog.feed.fetching);
+    assert!(home_rows(&state).is_empty());
+    assert_eq!(geometry::sections(&state, &runtime::specs(&state)), before);
+    browse(&mut state, true);
+    assert_eq!(state.catalog.surface.as_ref().unwrap().shelf, "albums");
+    let toolbar = desktop::toolbar(&state).unwrap();
+    assert!(toolbar.music);
+    assert_eq!(toolbar.section, Some("Explore"));
+    assert_eq!(
+        toolbar
+            .music_tabs
+            .iter()
+            .map(|(id, _, _, checked, _)| (*id, *checked))
+            .collect::<Vec<_>>(),
+        vec![
+            ("albums", true),
+            ("artists", false),
+            ("songs", false),
+            ("videos", false)
+        ]
+    );
+    let surface = state.catalog.surface.as_ref().unwrap();
+    let layout = surface.card_layout(&state);
+    assert_eq!(layout.poster_width, layout.poster_height);
+    state.catalog.surface.as_mut().unwrap().shelf = "videos";
+    let layout = state.catalog.surface.as_ref().unwrap().card_layout(&state);
+    assert!(
+        (layout.poster_width / layout.poster_height - 16. / 9.).abs() < 0.001
+    );
+}
+
+#[tokio::test]
 async fn delayed_shelves_leave_the_original_home_and_its_scroll_positions_intact()
  {
     for music in [true, false] {
@@ -378,7 +414,7 @@ async fn delayed_shelves_leave_the_original_home_and_its_scroll_positions_intact
         assert!(home_rows(&state).is_empty());
         state.domains.ui.state.scope = Scope::Home;
         drop(feed::sync(&mut state));
-        assert_eq!(home_rows(&state).len(), 1);
+        assert_eq!(home_rows(&state).len(), usize::from(!music));
         drop(update(
             &mut state,
             Message::Feed(id, feed::Event::Open(0, 3)),
@@ -647,11 +683,13 @@ async fn capture_catalog_desktop() {
                     handles.insert(frame.path, artwork_sample(n + 1, 512, 288));
                 }
             }
-            feed::install_for_test(
-                &mut alone,
-                vec![continuing, primary],
-                handles,
-            );
+            if !music {
+                feed::install_for_test(
+                    &mut alone,
+                    vec![continuing, primary],
+                    handles,
+                );
+            }
             runtime::initialize(&mut alone);
             draw(
                 &mut renderer,
@@ -662,7 +700,9 @@ async fn capture_catalog_desktop() {
         let mut state = fixture(music).await;
         let shelf = shelf(music);
         let handles = pictures(&shelf.titles);
-        feed::install_for_test(&mut state, vec![shelf], handles);
+        if !music {
+            feed::install_for_test(&mut state, vec![shelf], handles);
+        }
         runtime::initialize(&mut state);
         draw(
             &mut renderer,
@@ -730,12 +770,55 @@ async fn capture_catalog_desktop() {
         );
         state.domains.ui.state.library_surfaces.browse_controls.menu = None;
         desktop::begin_filters(&mut state, false);
-        state.catalog.surface.as_mut().unwrap().mode = ViewMode::Wide;
-        draw(
-            &mut renderer,
-            &mut state,
-            &dir.join(format!("{family}-wide.jpg")),
-        );
+        if music {
+            for (shelf, kind) in
+                [("artists", "music.artist"), ("videos", "music.recording")]
+            {
+                let surface = state.catalog.surface.as_mut().unwrap();
+                surface.shelf = shelf;
+                let page = surface.page.as_mut().unwrap();
+                let cards = &mut page.grid.as_mut().unwrap().cards;
+                for (index, title) in page.titles.iter_mut().enumerate() {
+                    title.kind = kind.into();
+                    let card = &mut cards[index];
+                    card.video = shelf == "videos";
+                    if card.video {
+                        card.still = Some(ferrex_core::api::types::catalog::ArtworkInfo {
+                            revision: 1,
+                            width: 512,
+                            height: 288,
+                            slot: ferrex_core::api::types::catalog::ArtSlot::Thumbnail,
+                        });
+                        let still =
+                            CatalogImage::video_still(title, card).unwrap();
+                        surface.covers.insert(
+                            still.path,
+                            artwork_sample(index + 3, 512, 288),
+                        );
+                    } else {
+                        card.artist = None;
+                        card.year = None;
+                    }
+                    let (album, artist) = MUSIC[index % MUSIC.len()];
+                    title.title =
+                        if shelf == "artists" { artist } else { album }.into();
+                    title.byline =
+                        (shelf != "artists").then(|| artist.to_owned());
+                }
+                draw(
+                    &mut renderer,
+                    &mut state,
+                    &dir.join(format!("music-{shelf}.jpg")),
+                );
+            }
+        } else {
+            state.catalog.surface.as_mut().unwrap().mode = ViewMode::Wide;
+            draw(
+                &mut renderer,
+                &mut state,
+                &dir.join(format!("{family}-wide.jpg")),
+            );
+        }
         let s = state.catalog.surface.as_mut().unwrap();
         s.mode = ViewMode::Posters;
         if music {
@@ -744,6 +827,9 @@ async fn capture_catalog_desktop() {
             for (i, t) in page.titles.iter_mut().enumerate() {
                 t.kind = "music.recording".into();
                 let card = &mut page.grid.as_mut().unwrap().cards[i];
+                card.video = false;
+                card.still = None;
+                card.artist = Some(MUSIC[i % MUSIC.len()].1.into());
                 card.album = Some(MUSIC[(i + 3) % 10].0.into());
                 card.duration_ms = Some(198_000 + 12_730 * i as u64);
             }
@@ -1140,6 +1226,13 @@ async fn refresh_keeps_the_selected_title_and_retires_replaced_cards() {
         runtime::initialize(&mut state);
         feed::invalidate(&mut state.catalog);
         drop(feed::sync(&mut state));
+        if music {
+            // The search refresh above is still supported. A legacy
+            // unsolicited Music row must disappear from ordinary Home.
+            assert!(feed::current(&state).is_none());
+            assert!(home_rows(&state).is_empty());
+            continue;
+        }
         let (id, current) = feed::current(&state).unwrap();
         let mut rows = current.to_vec();
         rows[0].titles[0].revision += 1;
@@ -1188,12 +1281,22 @@ async fn resume_controls_keep_the_bookmark_and_normal_song_picks_restart() {
         } else {
             Action::PlayTitle(item)
         };
+        use futures::StreamExt;
         let go = Message::Click(s.token(), input);
-        drop(update(&mut state, go));
-        assert_eq!(
-            state.catalog.surface.as_ref().unwrap().play_on_open,
-            Some(launch)
-        );
+        let request = update(&mut state, go);
+        let s = state.catalog.surface.as_ref().unwrap();
+        assert!(s.busy && s.play_on_open.is_none());
+        assert!(matches!(s.nav.visit().route, CatalogRoute::Titles { .. }));
+        let mut events = iced_runtime::task::into_stream(request.task)
+            .expect("listen request");
+        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Catalog(Message::Listen(visit, replay, _)),
+        ))) = events.next().await
+        else {
+            panic!("expected detached listening request")
+        };
+        assert!(visit == s.token());
+        assert_eq!(replay, launch == OpenPlayback::Play);
     }
 }
 
@@ -1208,6 +1311,18 @@ async fn late_home_refresh_cannot_overwrite_a_confirmed_edit() {
         );
         runtime::initialize(&mut state);
         let (id, original) = feed::current(&state).unwrap();
+        if music {
+            let delayed = original.to_vec();
+            feed::invalidate(&mut state.catalog);
+            drop(feed::sync(&mut state));
+            drop(update(
+                &mut state,
+                Message::Feed(id, feed::Event::Rows(Ok(delayed))),
+            ));
+            assert!(!state.catalog.feed.fetching);
+            assert!(home_rows(&state).is_empty());
+            continue;
+        }
         let mut after = original.to_vec();
         after[0].titles[0].revision += 1;
         feed::invalidate(&mut state.catalog);
@@ -1263,8 +1378,8 @@ async fn native_home_card_goes_back_to_the_calling_shelf() {
         );
         assert_eq!(state.tab_manager.active_tab_id(), caller);
         assert!(!visible(&state));
-        assert_eq!(home_rows(&state).len(), 1);
-        assert_ne!(feed::current(&state).unwrap().0, id);
+        assert_eq!(home_rows(&state).len(), usize::from(!music));
+        assert_ne!(feed::current(&state).map(|(id, _)| id), Some(id));
     }
 }
 
@@ -1546,8 +1661,8 @@ fn playlist(state: &mut State) {
 #[tokio::test]
 async fn a_search_does_not_evict_the_calling_home_or_revive_its_old_buttons() {
     use super::super::search_sessions::Route;
-    let mut state = fixture(true).await;
-    let row = shelf(true);
+    let mut state = fixture(false).await;
+    let row = shelf(false);
     let handles = pictures(&row.titles[..1]);
     feed::install_for_test(&mut state, vec![row], handles);
     runtime::initialize(&mut state);

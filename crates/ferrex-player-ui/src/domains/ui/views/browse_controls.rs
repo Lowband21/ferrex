@@ -623,7 +623,35 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
                 ));
             }
         }
-        group = group.push(row(layout));
+        if let Some(bar) = library.as_ref().filter(|bar| bar.music) {
+            for (key, symbol, label, chosen, event) in &bar.music_tabs {
+                let glyph = crate::common::ui_utils::icon_text_with_size(*symbol, 19. * scale);
+                let cell: Element<'_, UiMessage> = if compact {
+                    glyph.into()
+                } else {
+                    text(*label).size(14. * scale).into()
+                };
+                let control = keyboard_action_with_id(
+                    button(container(cell).center_x(Length::Fill).center_y(Length::Fill))
+                        .width(if compact { 42. * scale } else { 80. * scale })
+                        .height(64. * scale)
+                        .padding(0)
+                        .on_press(event.clone())
+                        .style(header::layout_style(*chosen)),
+                    event.clone(),
+                    scale,
+                    format!("catalog-music-{key}"),
+                );
+                group = group.push(primitives::hint_tooltip(
+                    header::cell_frame(control, *chosen, false),
+                    *label,
+                    tooltip::Position::Bottom,
+                    scale,
+                ));
+            }
+        } else {
+            group = group.push(row(layout));
+        }
         if let Some((label, message)) = catalog::profile_toggle(state) {
             group = group.push(action(
                 text(label).size(14.0 * scale).into(),

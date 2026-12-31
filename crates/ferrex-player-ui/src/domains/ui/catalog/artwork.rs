@@ -113,7 +113,7 @@ impl Picture {
         title: &CatalogTitle,
         card: Option<&CatalogCard>,
     ) -> Option<Self> {
-        let shot = CatalogImage::episode_still(title, card?)?;
+        let shot = CatalogImage::video_still(title, card?)?;
         Some(Self {
             path: shot.path.clone(),
             title: title.clone(),
@@ -317,7 +317,7 @@ impl Surface {
         title: &CatalogTitle,
         card: Option<&CatalogCard>,
     ) -> Option<&image::Handle> {
-        let shot = CatalogImage::episode_still(title, card?)?;
+        let shot = CatalogImage::video_still(title, card?)?;
         self.covers.get(&shot.path)
     }
 
@@ -351,7 +351,7 @@ impl Surface {
         for i in self.browse_range() {
             if let Some((title, card)) = self.at(i) {
                 pictures.extend(Picture::cover(title));
-                if self.mode == ViewMode::Wide {
+                if self.mode == ViewMode::Wide || self.music_videos() {
                     pictures.extend(Picture::still(title, card));
                 }
             }

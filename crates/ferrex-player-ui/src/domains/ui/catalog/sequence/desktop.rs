@@ -14,6 +14,7 @@ use iced::{
 };
 
 mod queue;
+mod settings;
 pub(super) use queue::reveal;
 
 type View<'a> = Element<'a, DomainMessage>;
@@ -225,6 +226,15 @@ pub(in super::super) fn strip<'a>(
             )
             .push(player.volume(width >= 960.));
     }
+    if width >= 660. {
+        line = line.push(
+            action(k, "Playback settings")
+                .only_icon(Icon::SlidersHorizontal)
+                .quiet()
+                .id("music-dock-settings")
+                .on_press(player.send(Transport::Settings)),
+        );
+    }
     if s.playlist_output {
         line = line.push(
             action(k, "Group controls")
@@ -256,7 +266,7 @@ pub(super) fn overlay<'a>(
     base: View<'a>,
 ) -> View<'a> {
     let player = &state.domains.player.state;
-    if player.menu_is_open() {
+    if n.video && player.menu_is_open() {
         return base;
     }
     let desktop = Player::new(state, s);
@@ -331,7 +341,7 @@ impl<'a> Player<'a> {
             .map(|t| n.cue_for(t, p.adjustment, p.lyrics.sheet))
             .unwrap_or_default();
         let tabs = self.tabs(n, &cursor, compact);
-        if n.video || p.skin {
+        if n.video {
             return self.native(size, n, &cue, tabs);
         }
         let header = self.header(compact);
@@ -354,11 +364,12 @@ impl<'a> Player<'a> {
         ]
         .spacing(k.px(4.))
         .width(Length::Fill);
-        let pane = p.expanded
+        let pane = p.settings
+            || p.expanded
             || p.alternatives
             || !n.cue_tracks.is_empty()
             || (p.show_lyrics && n.lyrics.is_some())
-            || (p.spectrum && !p.show_lyrics)
+            || (p.visualizing && !p.show_lyrics)
             || cue.skip.is_some();
         let side = if compact || height < 460. {
             k.px(76.)
@@ -444,7 +455,7 @@ impl<'a> Player<'a> {
         if n.video && !player.controls && !visible {
             return Space::new().into();
         }
-        let content = if n.video {
+        let content = {
             let mut content = column![].push(
                 (player.controls || p.expanded || p.alternatives)
                     .then_some(tabs),
@@ -478,12 +489,6 @@ impl<'a> Player<'a> {
             } else {
                 content.push(visible.then(|| self.pane(n, cue, size)))
             }
-        } else {
-            column![
-                action(k, "Now playing")
-                    .icon(Icon::Music)
-                    .on_press(self.send(Transport::Skin))
-            ]
         };
         let sheet = scroll(k, content.spacing(k.px(8.))).height(Length::Shrink);
         let overlay = container(opaque(
@@ -509,10 +514,12 @@ impl<'a> Player<'a> {
                 .disabled(!self.s.playlist_output && party::active(self.state))
                 .on_press(self.send(Transport::Minimize)),
             label(k, "Now playing").strong().size(Type::Heading).fill(),
-            action(k, "Player controls")
+            action(k, "Playback settings")
                 .quiet()
+                .on(self.s.sequence.settings)
+                .id("music-settings")
                 .only_icon(Icon::SlidersHorizontal)
-                .on_press(self.send(Transport::Skin)),
+                .on_press(self.send(Transport::Settings)),
             action(k, "Fullscreen")
                 .quiet()
                 .only_icon(if player.is_fullscreen {
@@ -598,6 +605,24 @@ impl<'a> Player<'a> {
         let k = &self.k;
         let p = &self.s.sequence;
         let mut tabs = Row::new().spacing(k.px(6.)).align_y(Alignment::Center);
+        if !n.video {
+            let artwork = action(k, "Artwork")
+                .quiet()
+                .on(!p.visualizing
+                    && !p.expanded
+                    && !p.show_lyrics
+                    && !p.settings
+                    && !p.alternatives)
+                .id("music-artwork")
+                .on_press(
+                    self.send(Transport::Listening(ListeningPanel::Artwork)),
+                );
+            tabs = tabs.push(if compact {
+                artwork.only_icon(Icon::Disc3)
+            } else {
+                artwork.icon(Icon::Disc3)
+            });
+        }
         if self.s.playlist_output && n.video {
             let (previous, next) =
                 party::playlist_buttons(self.state).unwrap_or_default();
@@ -643,12 +668,21 @@ impl<'a> Player<'a> {
             tabs = tabs.push(
                 action(
                     k,
-                    format!("Queue · {} / {}", cursor.index + 1, cursor.total),
+                    format!(
+                        "Up Next · {} / {}",
+                        cursor.index + 1,
+                        cursor.total
+                    ),
                 )
                 .icon(Icon::ListMusic)
-                .on(p.expanded)
+                .quiet()
+                .on(p.expanded && !p.settings && !p.alternatives)
                 .id("music-queue")
-                .on_press(self.send(Transport::Panel)),
+                .on_press(self.send(if n.video {
+                    Transport::Panel
+                } else {
+                    Transport::Listening(ListeningPanel::UpNext)
+                })),
             );
             if !party::active(self.state) && self.s.controls.resume_queue {
                 let devices =
@@ -663,21 +697,44 @@ impl<'a> Player<'a> {
                 });
             }
         }
-        if p.spectrum && !n.video || n.lyrics.is_some() {
-            let (title, icon) = if (n.video || !p.spectrum) && p.show_lyrics {
-                ("Hide lyrics", Icon::Mic)
-            } else if !n.video && p.show_lyrics {
-                ("Spectrum", Icon::AudioLines)
-            } else if n.lyrics.is_some() {
-                ("Lyrics", Icon::Mic)
-            } else {
-                ("Hide spectrum", Icon::AudioLines)
-            };
+        if n.lyrics.is_some() {
             tabs = tabs.push(
-                action(k, title)
-                    .icon(icon)
+                action(
+                    k,
+                    if n.video && p.show_lyrics {
+                        "Hide lyrics"
+                    } else {
+                        "Lyrics"
+                    },
+                )
+                .icon(Icon::Mic)
+                .quiet()
+                .id("music-lyrics")
+                .on(p.show_lyrics
+                    && !p.expanded
+                    && !p.settings
+                    && !p.alternatives)
+                .on_press(self.send(if n.video {
+                    Transport::ShowLyrics
+                } else {
+                    Transport::Listening(ListeningPanel::Lyrics)
+                })),
+            );
+        }
+        if !n.video && p.spectrum {
+            tabs = tabs.push(
+                action(k, "Visualizer")
+                    .icon(Icon::AudioLines)
                     .quiet()
-                    .on_press(self.send(Transport::ShowLyrics)),
+                    .id("music-visualizer")
+                    .on(p.visualizing
+                        && !p.expanded
+                        && !p.show_lyrics
+                        && !p.settings
+                        && !p.alternatives)
+                    .on_press(self.send(Transport::Listening(
+                        ListeningPanel::Visualizer,
+                    ))),
             );
         }
         if !n.related.is_empty() && !party::active(self.state) {
@@ -702,6 +759,9 @@ impl<'a> Player<'a> {
     ) -> View<'a> {
         let k = &self.k;
         let p = &self.s.sequence;
+        if p.settings && !n.video {
+            return self.settings(n, size);
+        }
         let mut content = column![].spacing(k.px(12.));
         if p.expanded
             && !self.s.playlist_output
@@ -745,7 +805,7 @@ impl<'a> Player<'a> {
                     .on_press(self.send(Transport::Skip)),
             );
         }
-        if !n.video && p.spectrum && !p.show_lyrics {
+        if !n.video && p.visualizing && !p.show_lyrics {
             match self
                 .state
                 .domains

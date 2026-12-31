@@ -134,10 +134,6 @@ fn squared(plan: &DetailLayoutPlan) -> DetailLayoutPlan {
     plan
 }
 
-fn may_play(state: &State) -> bool {
-    playback::supported(state) && playback::can_start(state)
-}
-
 pub(super) fn plays_here(title: &CatalogTitle) -> bool {
     title.available && plays_like_a_line(title)
 }
@@ -203,7 +199,7 @@ impl Rail<'_> {
     fn view(self, state: &State, s: &Surface, plan: &DetailLayoutPlan) -> Part {
         let sizes = &state.domains.ui.state.size_provider;
         let may_play = self.plays
-            && may_play(state)
+            && playback::can_start(state)
             && (!s.video_profile() || viewing::ready(state));
         let music = self.titles.iter().all(|t| t.kind.starts_with("music."));
         let items = self.titles.iter().enumerate().map(|(at, title)| {
@@ -225,7 +221,7 @@ impl Rail<'_> {
                 )
             };
             DetailRailItem {
-                on_play: (may_play && plays_here(title)).then(|| {
+                on_play: (may_play && plays_here(title) && playback::title_ready(state, title)).then(|| {
                     let input = Input::Play(at, item.clone());
                     (format!("Play {}", title.title), send(s, input))
                 }),
@@ -281,7 +277,8 @@ fn line(
     } else {
         Line::default()
     };
-    let ready = may_play(state)
+    let ready = playback::can_start(state)
+        && playback::title_ready(state, title)
         && plays_here(title)
         && (!s.video_profile() || viewing::ready(state));
     let play = action(kit, format!("Play {}", title.title))

@@ -188,7 +188,18 @@ pub(crate) fn caption<'a, Message: 'a>(
     treatment: Treatment,
 ) -> Element<'a, Message> {
     column![
-        bounded_text(cache, title, 15. * scale, 2, word::text()),
+        if treatment == Treatment::PersonRole {
+            styled(
+                cache,
+                title,
+                15. * scale,
+                2,
+                word::text(),
+                Treatment::PersonName,
+            )
+        } else {
+            bounded_text(cache, title, 15. * scale, 2, word::text())
+        },
         styled(cache, metadata, 13. * scale, 1, word::soft(), treatment),
     ]
     .spacing(2. * scale)

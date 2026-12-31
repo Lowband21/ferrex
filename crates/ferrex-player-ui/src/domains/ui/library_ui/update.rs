@@ -123,7 +123,6 @@ pub fn update_library_ui(
             DomainUpdateResult::task(Task::none())
         }
         LibraryUiMessage::SetViewMode(id, mode) => {
-            let folder = state.domains.settings.folder.clone();
             let scroll =
                 crate::domains::ui::views::library_surface::change_browse_mode(
                     state, id, mode,
@@ -132,12 +131,8 @@ pub fn update_library_ui(
                 crate::domains::ui::views::library_surface::retained_mut(state);
             surfaces.preferences.set(id, mode);
             surfaces.surface_mut(id);
-            surfaces.preference_load = crate::domains::ui::views::library_surface::PreferenceLoadState::Ready;
-            surfaces.preference_generation += 1;
-            let generation = surfaces.preference_generation;
-            let preferences = surfaces.preferences.clone();
-            let sequence=crate::domains::ui::views::library_surface::preferences::next_write();
-            DomainUpdateResult::task(Task::batch([scroll,Task::perform(crate::domains::ui::views::library_surface::preferences::save(folder,preferences,sequence), move|result|crate::common::messages::DomainMessage::Ui(LibraryUiMessage::ViewPreferencesSaved(generation,result).into()))]))
+            let save = crate::domains::ui::views::library_surface::save_preferences(state);
+            DomainUpdateResult::task(Task::batch([scroll, save]))
         }
         LibraryUiMessage::Cursor(message) => DomainUpdateResult::task(
             crate::domains::ui::views::library_surface::cursor::update(state, message),

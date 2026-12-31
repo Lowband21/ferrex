@@ -115,7 +115,7 @@ pub(crate) fn start_guest(
     let adopting = guest.prepared.plan.playlist_group()
         && crate::remote::party::adopting_queue(state);
     if !authority.is_current(state)
-        || !supported(state)
+        || !source_ready(state, !guest.prepared.playback.video)
         || !crate::remote::party::opening(state)
         || !crate::remote::party::watching(state)
         || !adopting
@@ -287,7 +287,7 @@ pub(crate) fn start_programme(
     let guest = &programme.video;
     let player = &state.domains.player.state;
     if !programme.authority.is_current(state)
-        || !supported(state)
+        || !source_ready(state, !guest.prepared.playback.video)
         || crate::remote::party::active(state)
         || state.catalog.listening.is_some()
         || state.catalog.downloads.reader.is_some()

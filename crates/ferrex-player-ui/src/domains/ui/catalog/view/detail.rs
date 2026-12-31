@@ -158,12 +158,12 @@ fn position(detail: &CatalogDetail) -> Option<u64> {
 fn reason(state: &State, s: &Surface, detail: &CatalogDetail) -> &'static str {
     if !detail.summary.available {
         "This source is unavailable."
-    } else if !playback::supported(state) {
-        "Playback requires the embedded player and a compatible display."
     } else if dock::accepts(state, s) {
         "Something else is playing. Add this to its queue instead."
     } else if !playback::can_start(state) {
         "Finish the current session or pending save before playing."
+    } else if !playback::ready(state, s) {
+        playback::unavailable(s, detail)
     } else {
         "No supported playback for this title."
     }
@@ -393,6 +393,55 @@ fn button_of(
     }
 }
 
+/// A playing track owns the album action only when the server identifies
+/// this exact release as its parent. Never compare display titles.
+fn now_playing(
+    state: &State,
+    detail: &CatalogDetail,
+    id: &'static str,
+) -> Option<DetailAction> {
+    if !minimized(state) {
+        return None;
+    }
+    let output = state.catalog.listening.as_ref()?;
+    let current = output.detail.as_ref()?;
+    if current.summary.kind != "music.recording"
+        || !output.current(state)
+        || !crate::remote::party::transport(state).can_play()
+    {
+        return None;
+    }
+    let target = &detail.summary.target;
+    let same = current.summary.target == *target;
+    let album = detail.summary.kind == "music.release"
+        && current.overview.as_ref().is_some_and(|overview| {
+            overview.parents.iter().any(|parent| {
+                parent.kind == "music.release"
+                    && CatalogTarget::from(parent.target) == *target
+            })
+        });
+    if !same && !album {
+        return None;
+    }
+    let playing = state.domains.player.state.playback_snapshot()?.is_playing();
+    let (name, icon) = if playing {
+        ("Pause", Icon::Pause)
+    } else {
+        ("Resume", Icon::Play)
+    };
+    let button = DetailAction::primary(
+        id,
+        name,
+        UiMessage::Catalog(Message::Transport(output.token(), Transport::Pause)),
+    )
+    .with_icon(icon);
+    Some(if album {
+        button.with_subtitle(current.summary.title.clone())
+    } else {
+        button
+    })
+}
+
 fn actions(
     state: &State,
     s: &Surface,
@@ -439,7 +488,10 @@ fn actions(
         };
         play.action = Action::ResumeAlbum;
     }
-    let lead = lead.map(|control| button_of(state, s, control, detail, true));
+    let lead = lead.map(|control| {
+        now_playing(state, detail, control.id)
+            .unwrap_or_else(|| button_of(state, s, control, detail, true))
+    });
     let side = std::mem::take(&mut placed.side);
     let side = side
         .into_iter()

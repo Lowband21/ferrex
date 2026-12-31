@@ -176,7 +176,7 @@ pub(super) fn playable(state: &State, title: &CatalogTitle) -> bool {
         return false;
     }
     title.available
-        && playback::supported(state)
+        && playback::title_ready(state, title)
         && playback::can_start(state)
         && matches!(
             title.kind.as_str(),
@@ -202,6 +202,16 @@ pub(super) fn metadata(title: &CatalogTitle) -> String {
 }
 
 fn caption(title: &CatalogTitle, entry: Option<&CatalogCard>) -> String {
+    if title.kind == "music.artist" && title.available {
+        let byline = title.byline.as_deref().map(str::trim).filter(|line| {
+            !line.is_empty() && *line != title.title && *line != "Artist"
+        });
+        return match (entry.is_some_and(|v| v.favorite), byline) {
+            (true, Some(line)) => format!("♥  {line}"),
+            (true, None) => "♥".into(),
+            (false, line) => line.unwrap_or_default().into(),
+        };
+    }
     let Some(entry) = entry.filter(|_| title.available) else {
         return metadata(title);
     };
@@ -294,6 +304,9 @@ pub(super) fn card<'a>(
     ]);
     let hover =
         state.domains.ui.state.hovered_media_id.as_ref() == Some(&instance);
+    if title.kind == "music.artist" {
+        grid.corner_radius = grid.poster_width.min(grid.poster_height) / 2.;
+    }
     let mut art = ImageFor::for_instance(instance)
         .display_size(grid.poster_width, grid.poster_height)
         .scoped_image(handle, pictures.pending(title))
@@ -314,6 +327,7 @@ pub(super) fn card<'a>(
         art = art.on_play(play);
     }
     if let Some(entry) = info
+        && title.kind != "music.artist"
         && (!entry.finished || !title.kind.starts_with("music."))
         && let Some((ms, duration)) = entry.position_ms.zip(entry.duration_ms)
         && ms > 0
@@ -362,7 +376,8 @@ pub(crate) fn poster_message(
     };
     if visible(state) {
         let s = active(state)?;
-        if s.mode != ViewMode::Posters
+        if (s.mode != ViewMode::Posters
+            && !s.selected().is_some_and(|f| f.family == "music"))
             || s.lists.visible
             || s.refining
             || s.transfer.visible

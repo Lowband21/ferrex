@@ -133,6 +133,7 @@ pub(super) fn synchronize(state: &mut State) -> Option<Task<DomainMessage>> {
 }
 
 fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
+    let panel = sequence::panels::preferred(state);
     let old = state.catalog.pending.as_mut()?;
     let attempt = old.attempt;
     let arm = old.armed.take()?;
@@ -179,6 +180,9 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
         .as_ref()
         .and_then(|n| n.viewer.as_ref())
         .map_or(0, |v| v.lyric_offset_ms);
+    if let Some(panel) = panel {
+        sequence::panels::present(s, panel);
+    }
     let mut now = Session::for_source(s, arm.song.prepared.clone(), attempt);
     let player = &mut state.domains.player.state;
     player.last_valid_duration =

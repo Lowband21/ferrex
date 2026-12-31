@@ -92,7 +92,7 @@ pub(super) fn render<'a>(
         .as_ref()
         .and_then(|path| s.covers.get(path));
     let scale = state.domains.ui.state.size_provider.scale;
-    if s.mode == ViewMode::Posters {
+    if s.music() || s.mode == ViewMode::Posters {
         return if s.songs() {
             song(state, s, title, info, index, geo)
         } else {
@@ -100,9 +100,9 @@ pub(super) fn render<'a>(
                 state,
                 poster::Source::Browse(s.token(), index),
                 title,
-                art,
+                if s.music_videos() { s.still(title, info).or(art) } else { art },
                 &s.pictures,
-                poster::layout(state, s.music()),
+                s.card_layout(state),
                 None,
             )
         };
@@ -170,8 +170,8 @@ pub(super) fn waiting<'a>(
     s: &Surface,
     geo: SurfaceGeometry,
 ) -> Element<'a, UiMessage> {
-    let layout = poster::layout(state, s.music());
-    let (width, height) = if s.mode == ViewMode::Posters && !s.songs() {
+    let layout = s.card_layout(state);
+    let (width, height) = if (s.music() || s.mode == ViewMode::Posters) && !s.songs() {
         (layout.poster_width, layout.poster_height)
     } else {
         (geo.card_width, geo.card_height)
@@ -294,7 +294,7 @@ pub(super) fn headings(
     let scale = state.domains.ui.state.size_provider.scale;
     let start = if dock::destination(state, s).is_some() {
         156.
-    } else if playback::supported(state) && playback::can_start(state) {
+    } else if playback::ready(state, s) && playback::can_start(state) {
         120.
     } else {
         68.
@@ -321,7 +321,7 @@ fn song<'a>(
     let mut line = row![].spacing(8. * scale).align_y(Alignment::Center);
     if let Some(add) = dock::row_actions(state, s, title, index) {
         line = line.push(container(add).center_x(80. * scale));
-    } else if playback::supported(state) && playback::can_start(state) {
+    } else if playback::ready(state, s) && playback::can_start(state) {
         let play = poster::playable(state, title)
             .then(|| s.click(Action::PlayTitle(title.target.item.clone())));
         let label =

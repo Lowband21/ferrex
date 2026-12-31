@@ -35,28 +35,31 @@ fn recording(state: &State) -> bool {
         })
 }
 
-fn detach(source: &mut Surface) -> Option<Surface> {
+/// Give the player an independent cursor. Browsing, scrolling or opening a
+/// credit must never replace the queue's cursor or its delivery authority.
+fn fork(
+    source: &mut Surface,
+    detail: CatalogDetail,
+    playing: bool,
+) -> Option<Surface> {
     let mut output = Surface::new(
         source.authority.clone(),
         source.connection.clone(),
         source.grant.clone(),
     );
-    let CatalogRoute::Playing { library, item } = source.nav.visit().route
-    else {
-        return None;
-    };
+    let CatalogTarget { library, item } = detail.summary.target.clone();
     output.session = Some(source.session()?.clone());
-    output.folders = vec![source.selected()?.clone()];
+    output.folders =
+        vec![source.folders.iter().find(|f| f.id == library)?.clone()];
     output.audio_kbps = source.audio_kbps;
-    // Queue checkpoints and Devices follow the output while browsing.
     output.controls.resume_queue = source.controls.resume_queue;
     output.playlist_output = source.playlist_output;
-    output.detail = Some(source.detail.clone()?);
-    if let Some(path) = source.detail.as_ref()?.summary.cover_path.as_ref()
+    if let Some(path) = detail.summary.cover_path.as_ref()
         && let Some(handle) = source.covers.get(path)
     {
         output.covers.insert(path.clone(), handle.clone());
     }
+    output.detail = Some(detail);
     for route in [
         CatalogRoute::Titles {
             library: library.clone(),
@@ -65,11 +68,16 @@ fn detach(source: &mut Surface) -> Option<Surface> {
             library: library.clone(),
             item: item.clone(),
         },
-        CatalogRoute::Playing { library, item },
     ] {
         output.nav.push(output.nav.visit().serial, route)?;
     }
-    source.nav.back(source.nav.visit().serial)?;
+    if playing {
+        output.nav.push(
+            output.nav.visit().serial,
+            CatalogRoute::Playing { library, item },
+        )?;
+        source.nav.back(source.nav.visit().serial)?;
+    }
     output.sequence = std::mem::take(&mut source.sequence);
     source.sequence.gain = output.sequence.gain;
     source.sequence.spectrum = output.sequence.spectrum;
@@ -105,6 +113,92 @@ pub(crate) fn restore_video(state: &mut State) {
     if plays(state) {
         state.catalog.docked = false;
     }
+}
+
+fn detach(source: &mut Surface) -> Option<Surface> {
+    if !matches!(source.nav.visit().route, CatalogRoute::Playing { .. }) {
+        return None;
+    }
+    let detail = source.detail.clone()?;
+    fork(source, detail, true)
+}
+
+/// Open an occurrence without visiting its details. Start from the same
+/// server-authorized detail and part probe as an automatic transition.
+pub(super) fn listen(
+    s: &mut Surface,
+    target: CatalogTarget,
+    launch: OpenPlayback,
+) -> Option<Task<DomainMessage>> {
+    let session = s.session()?.clone();
+    s.busy = true;
+    s.reviewing = false;
+    s.notice = None;
+    s.nav.refresh();
+    let visit = s.token();
+    Some(Task::perform(
+        prepare_next(
+            session,
+            s.connection.clone(),
+            target,
+            s.sequence.spectrum,
+            s.sequence.lineup.publication(),
+            s.audio_kbps,
+            false,
+        ),
+        move |answer| {
+            msg(Message::Listen(visit, launch == OpenPlayback::Play, answer))
+        },
+    ))
+}
+
+pub(super) fn admit(
+    state: &mut State,
+    replay: bool,
+    input: Option<Arc<Continuation>>,
+) -> DomainUpdateResult {
+    let free = playback::can_start(state);
+    let Some(source) = state.catalog.surface.as_mut() else {
+        return none();
+    };
+    source.busy = false;
+    let Some(input) = input else {
+        source.notice = Some(
+            "Could not open this track. Check access and file availability."
+                .into(),
+        );
+        return none();
+    };
+    let target = &input.detail.summary.target;
+    if !free
+        || source
+            .sequence
+            .lineup
+            .current()
+            .is_some_and(|slot| slot.title.target != *target)
+    {
+        source.notice =
+            Some("Playback changed. Select the track again.".into());
+        return none();
+    }
+    let Some(mut output) = fork(source, input.detail.clone(), false) else {
+        return none();
+    };
+    let video = input.prepared.playback.video;
+    output.replay = replay && !video;
+    state.catalog.listening = Some(output);
+    state.catalog.docked = !video;
+    let result = playback::start(state, Some(input.prepared.clone()));
+    if state.catalog.pending.is_none() {
+        state.catalog.docked = false;
+        if let Some(output) = state.catalog.listening.take()
+            && let Some(source) = state.catalog.surface.as_mut()
+        {
+            source.notice = output.notice;
+            source.sequence = output.sequence;
+        }
+    }
+    result
 }
 
 pub(super) fn minimize(state: &mut State) -> DomainUpdateResult {
@@ -329,7 +423,7 @@ pub(super) fn advance(state: &mut State) -> Task<DomainMessage> {
     surface.nav.refresh();
     let visit = surface.token();
     if let Some(next) = surface.sequence.take_prepared(&target) {
-        return Task::done(msg(Message::Continue(visit, Some(next))));
+        return Task::done(msg(Message::Continue(visit, Some(next), None)));
     }
     Task::perform(
         prepare_next(
@@ -341,7 +435,7 @@ pub(super) fn advance(state: &mut State) -> Task<DomainMessage> {
             surface.audio_kbps,
             false,
         ),
-        move |result| msg(Message::Continue(visit, result)),
+        move |result| msg(Message::Continue(visit, result, None)),
     )
 }
 
@@ -349,6 +443,7 @@ pub(super) fn continue_with(
     state: &mut State,
     visit: Visit,
     answer: Option<Arc<Continuation>>,
+    confirmed: Option<u64>,
 ) -> DomainUpdateResult {
     if !state
         .catalog
@@ -375,6 +470,38 @@ pub(super) fn continue_with(
     let Some(s) = state.catalog.listening.as_mut() else {
         return none();
     };
+    // A preloaded track has only a range probe. Consume a pending
+    // presentation or device handoff once it becomes the chosen item,
+    // after the previous position writer has drained. The server's clock
+    // and continued history identity must precede the first decoder sample.
+    if let Some(ms) = confirmed {
+        s.sequence.seek = Some(ms);
+    } else {
+        match s.sequence.lineup.claim_move(&s.grant, &next.prepared.plan) {
+            Ok(Some(claim)) => {
+                let connection = s.connection.clone();
+                s.nav.refresh();
+                let visit = s.token();
+                return done(Task::perform(
+                    async move {
+                        playback::confirm_destination(&connection, &claim).await
+                    },
+                    move |position| {
+                        msg(Message::Continue(
+                            visit,
+                            position.map(|_| next.clone()),
+                            position,
+                        ))
+                    },
+                ));
+            }
+            Ok(None) => {}
+            Err(_) => {
+                finish(state, true);
+                return none();
+            }
+        }
+    }
     let target = &next.detail.summary.target;
     if s.nav.back(visit.1).is_none()
         || s.nav
@@ -618,11 +745,37 @@ pub(super) fn row_actions(
     slot: usize,
 ) -> Option<Element<'static, UiMessage>> {
     use ferrex_player_kit::{Icon, action};
-    let output = destination(state, s)?;
     if title.kind != "music.recording" {
         return None;
     }
     let k = &state.domains.ui.state.size_provider.kit();
+    if minimized(state)
+        && let Some(active) = &state.catalog.listening
+        && active.current(state)
+        && active
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.summary.target == title.target)
+    {
+        let playing =
+            state.domains.player.state.playback_snapshot()?.is_playing();
+        let (name, icon) = if playing {
+            ("Pause", Icon::Pause)
+        } else {
+            ("Resume", Icon::Play)
+        };
+        let toggle = action(k, name)
+            .only_icon(icon)
+            .on(true)
+            .id(format!("catalog-toggle-{slot}"))
+            .disabled(!crate::remote::party::transport(state).can_play())
+            .on_press(UiMessage::Catalog(Message::Transport(
+                active.token(),
+                Transport::Pause,
+            )));
+        return Some(container(toggle).center_x(k.px(80.)).into());
+    }
+    let output = destination(state, s)?;
     let control = |name, icon, next| {
         let action = action(k, name).quiet().only_icon(icon);
         let label = if next { "next" } else { "append" };

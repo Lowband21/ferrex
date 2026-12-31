@@ -74,6 +74,32 @@ pub(crate) fn load_preferences(
     })
 }
 
+/// Save all local layout choices in the same generation. A late preference
+/// read or an older write cannot undo a more recent tab or view change.
+pub(crate) fn save_preferences(
+    state: &mut State,
+) -> iced::Task<crate::common::messages::DomainMessage> {
+    use crate::{
+        common::messages::DomainMessage,
+        domains::ui::library_ui::LibraryUiMessage,
+    };
+    let folder = state.domains.settings.folder.clone();
+    let surfaces = retained_mut(state);
+    surfaces.preference_load = PreferenceLoadState::Ready;
+    surfaces.preference_generation += 1;
+    let generation = surfaces.preference_generation;
+    let choices = surfaces.preferences.clone();
+    let sequence = preferences::next_write();
+    iced::Task::perform(
+        preferences::save(folder, choices, sequence),
+        move |result| {
+            DomainMessage::Ui(
+                LibraryUiMessage::ViewPreferencesSaved(generation, result).into(),
+            )
+        },
+    )
+}
+
 pub fn restore_scroll(
     state: &State,
 ) -> iced::Task<crate::common::messages::DomainMessage> {

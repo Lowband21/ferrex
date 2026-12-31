@@ -10,6 +10,7 @@ pub(crate) struct Toolbar {
     pub playlists: Option<UiMessage>,
     pub draft: Option<UiMessage>,
     pub music: bool,
+    pub music_tabs: Vec<(&'static str, Icon, &'static str, bool, UiMessage)>,
     pub find: Option<UiMessage>,
 }
 
@@ -226,9 +227,18 @@ pub(crate) fn toolbar(state: &State) -> Option<Toolbar> {
             + usize::from(s.browser.activity.is_some()),
         icon,
         mode,
-        section: (titles && s.is_collection()).then(|| s.section()),
+        section: (titles && s.is_collection()).then(|| {
+            if s.music()
+                && matches!(s.shelf, "albums" | "artists" | "songs" | "videos")
+            {
+                "Explore"
+            } else {
+                s.section()
+            }
+        }),
         back: (!titles || s.origin.is_some()).then(|| s.click(Action::Back)),
         music: s.music(),
+        music_tabs: s.music_tabs(),
         playlists: s
             .is_collection()
             .then(|| s.click(Action::Lists(ListInput::Index))),

@@ -119,7 +119,7 @@ pub(super) fn start(
 ) -> DomainUpdateResult {
     if !input.valid()
         || !playback::can_start(state)
-        || !playback::supported(state)
+        || !playback::source_ready(state, !input.item.playback.video)
         || !state
             .catalog
             .downloads
