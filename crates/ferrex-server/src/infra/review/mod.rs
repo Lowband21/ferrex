@@ -37,7 +37,7 @@ use ferrex_core::{
                 provider::{
                     choice::{Catalog, How},
                     decision::{Candidate, Decision},
-                    evidence::{Fit, Said, Subject},
+                    evidence::{Fit, Household, Said, Subject},
                 },
             },
             orchestration::problem::{ProblemCode, folder_of_links},
@@ -718,6 +718,19 @@ pub async fn search(
         search::titles(catalog, subject, text, &said, &household).await?;
     let titles = titles.iter().map(|one| candidate(one, &said));
     Ok(Some(titles.collect()))
+}
+
+/// The same for something that is not on this server.
+pub async fn titles(
+    state: &AppState,
+    subject: Subject,
+    text: &str,
+    said: &Said,
+) -> Result<Vec<wire::Candidate>, ProviderError> {
+    let catalog = &**state.metadata_provider();
+    let nothing = Household::default();
+    let found = search::titles(catalog, subject, text, said, &nothing).await?;
+    Ok(found.iter().map(|one| candidate(one, said)).collect())
 }
 
 /// What it would change to choose a title.

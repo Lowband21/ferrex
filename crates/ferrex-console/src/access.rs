@@ -252,6 +252,7 @@ const TABLE: &[Row] = &[
             origins::ORIGINS,
             origins::SECTIONS,
             origins::OFFERS,
+            origins::TITLES,
             origins::RULES,
         ],
         &[],

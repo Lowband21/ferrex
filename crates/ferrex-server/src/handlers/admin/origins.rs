@@ -3,10 +3,12 @@
 //! Nothing here changes what viewers see. A login goes in and never comes out
 //! again.
 
+use super::review::Search;
 use crate::infra::{
     app_state::AppState,
     errors::{AppError, AppResult},
     origins::{self as sources, refresh::Running, vault::Words},
+    review,
 };
 use axum::{
     Extension, Json,
@@ -18,14 +20,18 @@ use ferrex_console::origins::{
     Account, Asked, Audience, Decision, Kind, Offer, Only, Origin, Preview,
     Refresh, Rule, Section, Switch, Titles, Trouble, WantedOrigin,
 };
+use ferrex_console::review::Candidate;
 use ferrex_core::{
     api::types::ApiResponse,
     database::repositories::origins::{
         self, Wanted, offers,
         refreshes::{self, Counts, Ended},
-        rules, viewers,
+        rules, taken, viewers,
     },
-    domain::server_changes::{Author, Change, Target},
+    domain::{
+        scan::actors::provider::evidence::{Said, Subject},
+        server_changes::{Author, Change, Target},
+    },
     error::MediaError,
     types::LibraryId,
 };
@@ -545,15 +551,42 @@ pub async fn page(
 pub async fn decide(
     State(state): State<AppState>,
     Path((id, offer)): Path<(Uuid, Uuid)>,
-    Json(Decision { take }): Json<Decision>,
+    Json(Decision { take, tmdb }): Json<Decision>,
 ) -> Answer<()> {
     let pool = state.postgres().pool().clone();
-    let mut connection = pool.acquire().await?;
-    if !rules::decide(&mut connection, id, offer, take).await? {
+    let mut both = pool.begin().await?;
+    let mut is_there = rules::decide(&mut both, id, offer, take).await?;
+    if let Some(tmdb) = tmdb {
+        is_there &= taken::choose(&mut both, id, offer, tmdb).await?;
+    }
+    if !is_there {
         return Err(gone());
     }
+    both.commit().await?;
     state.origins().changed();
     answer(())
+}
+
+/// Titles that somebody could have in mind for one.
+pub async fn titles(
+    State(state): State<AppState>,
+    Path((id, offer)): Path<(Uuid, Uuid)>,
+    Query(Search { text }): Query<Search>,
+) -> Answer<Vec<Candidate>> {
+    let pool = state.postgres().pool().clone();
+    let offered = taken::offered(&pool, &[offer]).await?.pop();
+    let is_of_it =
+        |one: &taken::Offered| one.origin == id && one.place.is_none();
+    let offered = offered.filter(is_of_it).ok_or_else(gone)?;
+    let subject = match offered.is_series {
+        true => Subject::Series,
+        false => Subject::Film,
+    };
+    let said = Said::of_names(&offered.names());
+    let found = review::titles(&state, subject, &text, &said).await;
+    answer(found.map_err(|error| {
+        AppError::internal_logged("TMDB does not answer", error)
+    })?)
 }
 
 /// What is taken from an origin by itself.

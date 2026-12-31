@@ -6,6 +6,7 @@ use axum::http::Method;
 use ferrex_console::{
     libraries::{How, Kind, LIBRARIES, LIBRARY, Libraries, Library},
     origins::{self, Offer, Origin},
+    review::Candidate,
 };
 use ferrex_core::{
     api::{
@@ -46,6 +47,7 @@ const DUNE: i64 = 841;
 const ROCKY: i64 = 1366;
 const BLADE_RUNNER: i64 = 78;
 const NINETEEN: i64 = 530915;
+const LANTERN_STREET: i64 = 91975;
 /// These three have the same director.
 const DUNE_AGAIN: i64 = 438631;
 const ARRIVAL: i64 = 329865;
@@ -647,6 +649,234 @@ async fn a_copy_of_ones_own_brings_a_title_home(pool: PgPool) -> Result<()> {
     .fetch_all(&pool)
     .await?;
     assert_eq!(positions, [("2".into(), 600.0), ("Dune".into(), 600.0)]);
+    assert_eq!(house.take(origin).await?, Taken::default(), "all is done");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn somebody_can_say_who_a_title_is(pool: PgPool) -> Result<()> {
+    let house = Scanned::open(
+        &pool,
+        &[
+            (Kind::Films, &["1917 (2019)/1917 (2019).mkv"]),
+            (
+                Kind::Series,
+                &["Lantern Street (1998)/Season 01/Lantern Street S01E01.mkv"],
+            ),
+        ],
+    )
+    .await?;
+    house.rest().await?;
+    let provider = Provider::start().await;
+    let unknown = (1, "Nothing Like This (1999)", 1, None);
+    let wrong = (2, "Dune (1984)", 1, Some(DUNE as u64));
+    provider.films(&[unknown, wrong]);
+    provider.series(&[(9, "Harbour Lights (1974)")]);
+    provider.episodes(9, &[(91, 1, 1), (92, 1, 2)]);
+    let origin = house.connect(&provider).await?;
+    let rules = json!([
+        { "series": false, "library": house.libraries[0] },
+        { "series": true, "library": house.libraries[1] },
+    ]);
+    let path = origins::RULES.replace("{id}", &origin.to_string());
+    let _: Value = house.send(Method::PUT, &path, rules).await?;
+    let taken = house.take(origin).await?;
+    assert_eq!(
+        taken,
+        Taken {
+            added: 3,
+            doubtful: 1,
+            ..Taken::default()
+        }
+    );
+    assert_eq!(house.films().await?, [(DUNE, false), (NINETEEN, true)]);
+
+    let offers = origins::OFFERS.replace("{id}", &origin.to_string());
+    let decide = async |name: &str, series: bool, tmdb: i64| -> Result<()> {
+        let path = format!("{offers}?series={series}&words={name}");
+        let found: Vec<Offer> =
+            house.send(Method::GET, &path, json!(null)).await?;
+        let offer = found.first().context("no such offer")?.id;
+        let one = |path: &str| {
+            let path = path.replace("{id}", &origin.to_string());
+            path.replace("{offer}", &offer.to_string())
+        };
+        // Whoever decides looks for the title first.
+        let path = format!("{}?for={tmdb}", one(origins::TITLES));
+        let titles: Vec<Candidate> =
+            house.send(Method::GET, &path, json!(null)).await?;
+        ensure!(
+            titles.iter().any(|one| one.tmdb == tmdb as u64),
+            "{titles:?}"
+        );
+        let wanted = json!({ "tmdb": tmdb });
+        house.send(Method::PUT, &one(origins::OFFER), wanted).await
+    };
+    decide("Nothing", false, ROCKY).await?;
+    house.take(origin).await?;
+    let mut films = [(DUNE, false), (ROCKY, false), (NINETEEN, true)];
+    assert_eq!(house.films().await?, films);
+
+    // Ann is in the middle of it when somebody notices what it really is.
+    let film = house.id_of(DUNE).await?;
+    sqlx::query(
+        "INSERT INTO ferrex.user_watch_progress
+             (user_id, media_uuid, media_type, position, duration,
+              last_watched, updated_at)
+         SELECT id, $1, 0, 600, 8220, 1, 1 FROM ferrex.users LIMIT 1",
+    )
+    .bind(film)
+    .execute(&pool)
+    .await?;
+    decide("Dune", false, DUNE_AGAIN).await?;
+    house.take(origin).await?;
+    films[0].0 = DUNE_AGAIN;
+    films.sort_unstable();
+    assert_eq!(house.films().await?, films);
+    let position: f32 = sqlx::query_scalar(
+        "SELECT position FROM ferrex.user_watch_progress WHERE media_uuid = $1",
+    )
+    .bind(house.id_of(DUNE_AGAIN).await?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(position, 600.0);
+
+    // Every episode goes over to the other series, and joins what is there.
+    // Whoever is in the middle of one goes along with it.
+    sqlx::query(
+        "INSERT INTO ferrex.user_watch_progress
+             (user_id, media_uuid, media_type, position, duration,
+              last_watched, updated_at)
+         SELECT ferrex.users.id, episode.id, 3, 300, 2520, 1, 1
+         FROM ferrex.users, ferrex.episode_references episode
+         WHERE episode.episode_number = 2",
+    )
+    .execute(&pool)
+    .await?;
+    decide("Harbour", true, LANTERN_STREET).await?;
+    house.take(origin).await?;
+    let episodes = async || -> Result<Vec<(String, i16, bool)>> {
+        Ok(sqlx::query_as(
+            "SELECT show.title, episode.episode_number, file.origin_id IS NULL
+             FROM ferrex.episode_references episode
+             JOIN ferrex.series show ON show.id = episode.series_id
+             JOIN ferrex.media_files file ON file.media_id = episode.id
+             WHERE file.is_available
+             ORDER BY show.title, episode.episode_number, file.origin_id IS NULL",
+        )
+        .fetch_all(&pool)
+        .await?)
+    };
+    let lantern = |number, own| ("Lantern Street".to_owned(), number, own);
+    let expected = [lantern(1, false), lantern(1, true), lantern(2, false)];
+    assert_eq!(episodes().await?, expected);
+    let place: (String, f32) = sqlx::query_as(
+        "SELECT show.title, watched.position
+         FROM ferrex.user_watch_progress watched
+         JOIN ferrex.episode_references episode
+           ON episode.id = watched.media_uuid
+         JOIN ferrex.series show ON show.id = episode.series_id
+         WHERE episode.episode_number = 2",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(place, ("Lantern Street".into(), 300.0));
+    assert_eq!(house.take(origin).await?, Taken::default(), "all is done");
+
+    // Under another name it may be another film, so nobody finds it under the
+    // old one for long.
+    provider.films(&[unknown, (2, "Nobody Knows This (2001)", 1, None)]);
+    let taken = house.take(origin).await?;
+    assert_eq!(
+        taken,
+        Taken {
+            left: 1,
+            doubtful: 1,
+            ..Taken::default()
+        }
+    );
+    assert_eq!(house.films().await?, [(ROCKY, false), (NINETEEN, true)]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_correction_leaves_history_where_it_was(pool: PgPool) -> Result<()> {
+    let own = "1917 (2019)/1917 (2019).mkv";
+    let house = Scanned::open(&pool, &[(Kind::Films, &[own])]).await?;
+    house.rest().await?;
+    let provider = Provider::start().await;
+    provider.films(&[(1, "1917 (2019)", 1, Some(NINETEEN as u64))]);
+    let origin = house.connect(&provider).await?;
+    let rules = json!([{ "series": false, "library": house.libraries[0] }]);
+    let path = origins::RULES.replace("{id}", &origin.to_string());
+    let _: Value = house.send(Method::PUT, &path, rules).await?;
+    assert_eq!(house.take(origin).await?.added, 1);
+    let film = house.id_of(NINETEEN).await?;
+    begin(&pool, film).await?;
+    // The disk with the film of this house is away when somebody notices that
+    // the provider's is another one.
+    sqlx::query(
+        "UPDATE ferrex.media_files
+         SET is_available = false, tombstoned_at = now()
+         WHERE origin_id IS NULL",
+    )
+    .execute(&pool)
+    .await?;
+    let offer: Uuid = sqlx::query_scalar("SELECT id FROM ferrex.origin_offers")
+        .fetch_one(&pool)
+        .await?;
+    let path = origins::OFFER.replace("{id}", &origin.to_string());
+    let path = path.replace("{offer}", &offer.to_string());
+    let wanted = json!({ "tmdb": ROCKY });
+    house.send::<()>(Method::PUT, &path, wanted).await?;
+    house.take(origin).await?;
+    assert_eq!(house.films().await?, [(ROCKY, false)]);
+    // Nobody can say which of the two somebody has seen.
+    assert_eq!(places_in(&pool).await?, [(film, 600.0)]);
+    sqlx::query(
+        "UPDATE ferrex.media_files
+         SET is_available = true, tombstoned_at = NULL",
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(house.films().await?, [(ROCKY, false), (NINETEEN, true)]);
+    assert_eq!(house.id_of(NINETEEN).await?, film);
+    // A provider that changes its mind about the number changes nothing. Who
+    // a person says that it is counts as long as it has the same name.
+    provider.films(&[(1, "1917 (2019)", 1, Some(BLADE_RUNNER as u64))]);
+    assert_eq!(house.take(origin).await?, Taken::default());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn entries_of_one_name_are_decided_one_by_one(
+    pool: PgPool,
+) -> Result<()> {
+    let own = "1917 (2019)/1917 (2019).mkv";
+    let house = Scanned::open(&pool, &[(Kind::Films, &[own])]).await?;
+    house.rest().await?;
+    let provider = Provider::start().await;
+    let alike = |key| (key, "Dune (1984)", 1, Some(DUNE as u64));
+    provider.films(&[alike(1), alike(2)]);
+    let origin = house.connect(&provider).await?;
+    let rules = json!([{ "series": false, "library": house.libraries[0] }]);
+    let path = origins::RULES.replace("{id}", &origin.to_string());
+    let _: Value = house.send(Method::PUT, &path, rules).await?;
+    assert_eq!(house.take(origin).await?.added, 2);
+    assert_eq!(house.films().await?, [(DUNE, false), (NINETEEN, true)]);
+
+    let offer: Uuid = sqlx::query_scalar(
+        "SELECT id FROM ferrex.origin_offers WHERE key = '2'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let path = origins::OFFER.replace("{id}", &origin.to_string());
+    let path = path.replace("{offer}", &offer.to_string());
+    let wanted = json!({ "tmdb": DUNE_AGAIN });
+    house.send::<()>(Method::PUT, &path, wanted).await?;
+    house.take(origin).await?;
+    let films = [(DUNE, false), (DUNE_AGAIN, false), (NINETEEN, true)];
+    assert_eq!(house.films().await?, films);
     assert_eq!(house.take(origin).await?, Taken::default(), "all is done");
     Ok(())
 }

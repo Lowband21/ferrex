@@ -25,6 +25,8 @@ pub const SECTIONS: &str = "/api/v1/admin/origins/{id}/sections";
 pub const OFFERS: &str = "/api/v1/admin/origins/{id}/offers";
 /// PUT with a [`Decision`] about one title.
 pub const OFFER: &str = "/api/v1/admin/origins/{id}/offers/{offer}";
+/// What `?for=` some words it could be, as [`crate::review::Candidate`]s.
+pub const TITLES: &str = "/api/v1/admin/origins/{id}/offers/{offer}/titles";
 /// Every [`Rule`]. PUT replaces all of them.
 pub const RULES: &str = "/api/v1/admin/origins/{id}/rules";
 /// A POST with every [`Rule`] says what they would do, and saves nothing. The
@@ -250,14 +252,18 @@ pub struct Offer {
     pub is_taken: bool,
 }
 
-/// What an administrator decides about one title. Absent leaves it to the
-/// rules again.
+/// What an administrator decides about one title.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct Decision {
+    /// Whether it belongs in the library. Absent leaves that to the rules
+    /// again.
     #[serde(default)]
     pub take: Option<bool>,
+    /// Which title it is, by its number at TMDB. Absent leaves that as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb: Option<u64>,
 }
 
 /// Takes a part of a catalogue by itself.

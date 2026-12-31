@@ -1017,6 +1017,7 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(origins::SECTIONS, get(admin_origins::sections))
         .route(origins::OFFERS, get(admin_origins::page))
         .route(origins::OFFER, put(admin_origins::decide))
+        .route(origins::TITLES, get(admin_origins::titles))
         .route(
             origins::RULES,
             get(admin_origins::read_rules).put(admin_origins::put_rules),
