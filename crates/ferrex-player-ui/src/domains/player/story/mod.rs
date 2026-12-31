@@ -369,10 +369,9 @@ impl Visit {
             let point = active.into_point();
             if !point.restore(player) {
                 player.stop_native_playback();
-                state.domains.ui.state.view = ViewState::VideoError {
-                    message: "Could not return to the video. Retry playback."
-                        .into(),
-                };
+                state.domains.ui.state.view = ViewState::failed(
+                    "Could not return to the video. Retry playback.",
+                );
             }
             self.generation = player.playback_generation;
             if self.room.is_some() {
@@ -1175,9 +1174,9 @@ impl Visit {
                             self.forget_pause(&mut p.story);
                             self.active = Some(active);
                         } else if p.video_opt.is_none() {
-                            state.domains.ui.state.view = ViewState::VideoError {
-                                message: "Could not restore playback. Retry the video.".into(),
-                            };
+                            state.domains.ui.state.view = ViewState::failed(
+                                "Could not restore playback. Retry the video.",
+                            );
                         } else {
                             self.generation = p.playback_generation;
                             p.story.status = Some(UNAVAILABLE);

@@ -903,7 +903,7 @@ async fn authoritative_owner_read_stops_only_the_captured_old_native_attempt() {
             assert!(!state.domains.player.state.channel_suspended);
         } else {
             assert!(
-                matches!(&state.domains.ui.state.view, ViewState::VideoError { message } if message.contains("Living room"))
+                matches!(&state.domains.ui.state.view, ViewState::VideoError { message, .. } if message.contains("Living room"))
             );
             assert!(state.domains.player.state.channel_suspended);
             assert!(state.domains.player.state.test_snapshot.is_none());

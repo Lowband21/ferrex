@@ -20,7 +20,6 @@ pub mod toast_overlay;
 pub mod tv;
 
 pub use auth::view_auth;
-pub use error::*;
 pub use loading::*;
 
 pub mod collection_continuation;

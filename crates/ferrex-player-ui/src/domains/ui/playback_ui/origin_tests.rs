@@ -800,7 +800,8 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
         } else {
             title_answered(&mut state, asked).await
         });
-        let ViewState::VideoError { message } = &state.domains.ui.state.view
+        let ViewState::VideoError { message, .. } =
+            &state.domains.ui.state.view
         else {
             panic!(
                 "unavailable title must expose an error rather than silently do nothing"

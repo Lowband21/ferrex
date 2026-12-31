@@ -622,7 +622,6 @@ struct TenFootPlayerInputSnapshot {
     can_seek: bool,
     can_previous: bool,
     can_next: bool,
-    offer: bool,
     has_qualities: bool,
     has_details: bool,
     has_story: bool,
@@ -649,7 +648,6 @@ impl TenFootPlayerInputSnapshot {
             can_previous: broadcast::switching(state)
                 || transport.can_previous(player),
             can_next: broadcast::switching(state) || transport.can_next(player),
-            offer: player.offer().is_some(),
             has_qualities: player.film_choice().is_some(),
             has_details: player.has_film_details(),
             has_story: player.story.available,
@@ -965,9 +963,6 @@ impl TenFootPlayerInputSnapshot {
                 SpatialAction::Back => {
                     player_message(PlayerMessage::NavigateBack)
                 }
-                SpatialAction::Activate if self.offer => {
-                    player_message(PlayerMessage::PlayOffer)
-                }
                 SpatialAction::Search => {
                     DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into())
                 }
@@ -1047,7 +1042,32 @@ impl TenFootPlayerInputSnapshot {
 
 /// The shell's admitted controller input and the native keyboard use the same
 /// current player projection. Window/repeat admission remains with the shell.
-pub fn input(state: &State, action: SpatialAction) -> DomainUpdateResult {
+pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
+    // Where nothing plays, the remote goes between what does and Back.
+    let offers = state.domains.player.state.offer().is_some();
+    if let ViewState::VideoError { leaves, .. } =
+        &mut state.domains.ui.state.view
+    {
+        match action {
+            SpatialAction::Move(way) => {
+                *leaves = matches!(
+                    way,
+                    SpatialDirection::Right | SpatialDirection::Down
+                );
+            }
+            SpatialAction::Activate => {
+                let chosen = if offers && !*leaves {
+                    PlayerMessage::PlayOffer
+                } else {
+                    PlayerMessage::NavigateBack
+                };
+                return DomainUpdateResult::task(iced::Task::done(
+                    player_message(chosen),
+                ));
+            }
+            _ => {}
+        }
+    }
     let snapshot = TenFootPlayerInputSnapshot::from_state(state);
     let mut message = snapshot.handle_action(action);
     // Back closes the notice above the player before it leaves the player.
@@ -3121,7 +3141,6 @@ mod tests {
             can_seek: true,
             can_previous: true,
             can_next: true,
-            offer: false,
             has_qualities: true,
             has_details: true,
             has_story: true,
@@ -3430,23 +3449,6 @@ mod tests {
         assert!(matches!(
             panel.handle_action(SpatialAction::Back),
             DomainMessage::Player(PlayerMessage::ToggleQualityScale)
-        ));
-    }
-
-    #[test]
-    fn ok_takes_an_offer_where_no_film_plays() {
-        let mut nothing = completion_snapshot(None, Vec::new());
-        nothing.has_internal_video = false;
-        let ok = SpatialAction::Activate;
-        assert!(matches!(nothing.handle_action(ok), DomainMessage::NoOp));
-        nothing.offer = true;
-        assert!(matches!(
-            nothing.handle_action(ok),
-            DomainMessage::Player(PlayerMessage::PlayOffer)
-        ));
-        assert!(matches!(
-            nothing.handle_action(SpatialAction::Back),
-            DomainMessage::Player(PlayerMessage::NavigateBack)
         ));
     }
 

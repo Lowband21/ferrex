@@ -34,7 +34,7 @@ impl PlaybackUiShell for UIDomainState {
 
     fn set_video_error(&mut self, message: String) {
         self.error_message = Some(message.clone());
-        self.view = ViewState::VideoError { message };
+        self.view = ViewState::failed(message);
     }
 
     fn clear_error(&mut self) {

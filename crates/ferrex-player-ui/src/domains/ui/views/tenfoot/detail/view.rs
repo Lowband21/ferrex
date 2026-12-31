@@ -89,17 +89,12 @@ pub(super) struct Metrics {
 
 impl Metrics {
     pub(super) fn new(state: &State) -> Self {
-        let size = state.window_size;
-        // A smaller screen is usually nearer, so it does not shrink all the way.
-        let fit = (size.width / 1920.0)
-            .min(size.height / 1080.0)
-            .clamp(0.72, 1.5);
-        let unit = 2.0 * state.domains.ui.state.size_provider.scale * fit;
+        let unit = super::super::unit(state);
         let content = content_width(state);
         Self {
             unit,
             width: (content - 2.0 * inset(unit, content)).max(1.0),
-            height: size.height,
+            height: state.window_size.height,
         }
     }
 

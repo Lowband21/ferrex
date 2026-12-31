@@ -1239,7 +1239,7 @@ impl SmokeHarness {
                     >= Duration::from_secs(1) =>
             {
                 if matches!(&state.domains.ui.state.view,
-                    ViewState::VideoError { message } if message.contains("embedded mpv playback"))
+                    ViewState::VideoError { message, .. } if message.contains("embedded mpv playback"))
                 {
                     self.machine.phase = Phase::Complete;
                     #[cfg(target_os = "macos")]

@@ -27,7 +27,7 @@ use crate::domains::ui::views::tenfoot::{
 use crate::domains::ui::views::tv::{
     view_episode_detail, view_season_detail, view_series_detail,
 };
-use crate::domains::ui::views::{view_loading_video, view_video_error};
+use crate::domains::ui::views::view_loading_video;
 use crate::domains::ui::widgets::BackgroundEffect;
 use crate::domains::{player, ui};
 use crate::infra::shader_widgets::background::{
@@ -282,15 +282,15 @@ fn view_signed_in_or_away<'a>(
                 };
                 crate::domains::player::cut::overlay(state, None, loading)
             }
-            ViewState::VideoError { message } => {
-                let offer = state.domains.player.state.offer();
+            ViewState::VideoError { message, leaves } => {
+                use crate::domains::ui::views::error;
                 if state.interface_mode.is_tenfoot() {
-                    view_video_error(message, offer)
+                    error::couch_video_error(state, message, *leaves)
                 } else {
-                    crate::domains::ui::views::error::desktop_video_error(
+                    error::desktop_video_error(
                         &state.domains.ui.state.size_provider,
                         message,
-                        offer,
+                        state.domains.player.state.offer(),
                     )
                 }
             }

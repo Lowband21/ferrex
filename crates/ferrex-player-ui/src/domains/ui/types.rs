@@ -18,6 +18,8 @@ pub enum ViewState {
     },
     VideoError {
         message: String,
+        /// The remote control went on from what plays the title to Back.
+        leaves: bool,
     },
     MovieDetail {
         movie_id: MovieID, // Store full reference for efficient access
@@ -49,6 +51,14 @@ pub enum ViewState {
     profiling::all_functions
 )]
 impl ViewState {
+    /// Nothing plays, and this says why.
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self::VideoError {
+            message: message.into(),
+            leaves: false,
+        }
+    }
+
     /// Returns true if this view should show the main header
     pub fn has_header(&self) -> bool {
         matches!(

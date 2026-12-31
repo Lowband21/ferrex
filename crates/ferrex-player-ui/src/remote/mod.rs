@@ -2579,7 +2579,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             state.remote.publish();
         }
     }
-    if let crate::domains::ui::types::ViewState::VideoError { message } =
+    if let crate::domains::ui::types::ViewState::VideoError { message, .. } =
         &state.domains.ui.state.view
         && state.remote.pending.as_ref().is_some_and(|p| p.prepared)
     {

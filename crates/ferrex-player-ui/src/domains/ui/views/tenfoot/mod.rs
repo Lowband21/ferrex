@@ -78,6 +78,17 @@ pub fn route(state: &State) -> Option<Route> {
     })
 }
 
+/// The pixels in one unit of a title's page and of the page of one that did
+/// not play. A 1080p screen has 960 by 540 units.
+pub(crate) fn unit(state: &State) -> f32 {
+    let size = state.window_size;
+    // A smaller screen is usually nearer, so it does not shrink all the way.
+    let fit = (size.width / 1920.0)
+        .min(size.height / 1080.0)
+        .clamp(0.72, 1.5);
+    2.0 * state.domains.ui.state.size_provider.scale * fit
+}
+
 pub fn is_home(state: &State) -> bool {
     route(state) == Some(Route::Home)
 }

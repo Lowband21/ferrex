@@ -103,9 +103,9 @@ pub struct Fetched {
 
 fn unavailable(state: &mut State) -> DomainUpdateResult {
     // Rust-owned copy (D5), shared with the play-intent controller's view.
-    state.domains.ui.state.view = super::super::types::ViewState::VideoError {
-        message: play_intent::not_playable_copy().en,
-    };
+    state.domains.ui.state.view = super::super::types::ViewState::failed(
+        play_intent::not_playable_copy().en,
+    );
     DomainUpdateResult::task(Task::none())
 }
 

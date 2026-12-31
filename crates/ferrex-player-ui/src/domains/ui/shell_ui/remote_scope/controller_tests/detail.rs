@@ -334,7 +334,17 @@ async fn a_film_that_does_not_play_can_come_from_somebody_else() {
     assert_eq!(frame.go(D::Up).await, (CouchRow::Bar, 0));
     frame.controller(SpatialAction::Activate).await;
     assert!(frame.says(MISSING) && frame.says("Play from Aunt Olive"));
+    // The remote begins there and reaches Back as well.
+    let leaves = |frame: &Frame| match frame.state.domains.ui.state.view {
+        ViewState::VideoError { leaves, .. } => leaves,
+        ref view => panic!("{view:?}"),
+    };
+    assert!(!leaves(&frame));
     frame.picture("television-offer");
+    frame.controller(SpatialAction::Move(D::Right)).await;
+    assert!(leaves(&frame));
+    frame.picture("television-offer-back");
+    frame.controller(SpatialAction::Move(D::Left)).await;
     frame.controller(SpatialAction::Activate).await;
 
     // The same on the desktop.
@@ -357,11 +367,16 @@ async fn a_film_that_does_not_play_can_come_from_somebody_else() {
         "{asked:?}"
     );
 
+    // With nothing left to offer, OK leaves as Back does.
     frame.state.interface_mode = InterfaceMode::TenFoot;
     frame.layout_tick().await;
-    frame.controller(SpatialAction::Back).await;
+    assert!(frame.says(nothing) && frame.says("Back"));
+    frame.picture("television-no-offer");
+    frame.controller(SpatialAction::Activate).await;
     let view = &frame.state.domains.ui.state.view;
     assert!(matches!(view, ViewState::MovieDetail { .. }), "{view:?}");
+    frame.layout_tick().await;
+    frame.picture("television-title");
 }
 
 /// Everybody in a watch party sees the same cut. The server knows that from

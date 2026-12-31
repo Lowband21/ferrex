@@ -1383,7 +1383,6 @@ pub(super) fn reconcile_owner(
         .unwrap_or_else(|| "another device".into());
     state.domains.player.state.stop_native_playback();
     state.domains.player.state.channel_suspended = true;
-    state.domains.ui.state.view = ViewState::VideoError {
-        message: format!("This channel is now playing on {device}."),
-    };
+    state.domains.ui.state.view =
+        ViewState::failed(format!("This channel is now playing on {device}."));
 }
