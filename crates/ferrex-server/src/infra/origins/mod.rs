@@ -5,6 +5,7 @@
 //! for each account, and one count of its streams, whoever uses them.
 
 pub mod refresh;
+pub mod stream;
 pub mod take;
 pub mod vault;
 
@@ -26,6 +27,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vault::{Vault, Words};
 
@@ -71,6 +73,8 @@ pub struct Connection {
     provider: Arc<dyn Provider>,
     panel: Option<Panel>,
     slots: Arc<Slots<Holder>>,
+    /// Is cancelled once nobody may use it any more.
+    stop: CancellationToken,
 }
 
 impl Connection {
@@ -87,6 +91,12 @@ impl Connection {
     /// Take one before you open a stream, and keep it as long as that runs.
     pub fn slots(&self) -> &Arc<Slots<Holder>> {
         &self.slots
+    }
+
+    /// Returns once nobody may use this any more, for example because an
+    /// administrator has switched the origin off. What runs has to end then.
+    pub async fn ends(&self) {
+        self.stop.cancelled().await;
     }
 }
 
@@ -174,6 +184,8 @@ impl Origins {
             }
             Kind::Peer => return Err(GetError::Unknown),
         };
+        let stop = known.as_ref().map(|known| known.stop.clone());
+        let stop = stop.unwrap_or_default();
         // What runs over the old connection still counts.
         let slots = known.map(|known| known.slots.clone());
         let slots = slots.unwrap_or_else(|| Slots::new(origin.streams()));
@@ -185,6 +197,7 @@ impl Origins {
             provider: Arc::new(Xtream::new(panel.clone())),
             panel: Some(panel),
             slots,
+            stop,
         });
         let mut open = lock(&self.0.open);
         // Two can come here at once. There must be only one count of streams.
@@ -197,6 +210,7 @@ impl Origins {
                 provider: new.provider.clone(),
                 panel: new.panel.clone(),
                 slots: now.slots.clone(),
+                stop: now.stop.clone(),
             });
         }
         let now = now.clone();
@@ -206,9 +220,12 @@ impl Origins {
         Ok(now)
     }
 
-    /// Forgets the connection to an origin that is gone.
+    /// Forgets the connection to an origin, and ends all that comes over it.
+    /// Whoever may still watch asks again, and gets a new one.
     pub fn forget(&self, id: Uuid) {
-        lock(&self.0.open).remove(&id);
+        if let Some(gone) = lock(&self.0.open).remove(&id) {
+            gone.stop.cancel();
+        }
     }
 
     /// Streams of an origin that run now.

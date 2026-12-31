@@ -137,6 +137,7 @@ fn item(key: &str) -> Item {
         key: key.into(),
         kind: ItemKind::Film,
         container,
+        viewer: None,
     }
 }
 

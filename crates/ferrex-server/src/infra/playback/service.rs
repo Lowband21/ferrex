@@ -28,7 +28,8 @@ use ferrex_model::playback::{
     defaults::PlaybackDefaults,
     device::SubtitleFormat,
     plan::{
-        Method, Playback, PlaybackRequest, Quality, Reason, SubtitleChoice,
+        Detail, Method, Playback, PlaybackRequest, Quality, Reason,
+        SubtitleChoice,
     },
 };
 use ferrex_transcode::{
@@ -183,6 +184,8 @@ pub struct Viewing {
     pub device: Option<Uuid>,
     pub media: Uuid,
     pub path: PathBuf,
+    /// The origin that has the file, if it is not on this server.
+    pub from: Option<String>,
     /// What they usually hear and read.
     pub defaults: PlaybackDefaults,
 }
@@ -266,6 +269,9 @@ impl Playbacks {
         }
         if self.is_stopped(&viewing.viewer()) {
             return Err(OpenError::Stopped);
+        }
+        if let Some(from) = &viewing.from {
+            return self.open_remote(id, &viewing, &request, from).await;
         }
         let looked = self.inspector.facts(viewing.media, &viewing.path).await;
         let known = match looked {
@@ -355,6 +361,34 @@ impl Playbacks {
             player = %plan.player, method = ?plan.method,
             reasons = ?plan.reasons, "playback opened");
         Ok(answer(id, &situation, &plan, &now, &Relative(id)))
+    }
+
+    /// Has a player try the file of an origin as it is. Whoever wants to know
+    /// where it comes from finds that beside the picture and the sound.
+    async fn open_remote(
+        &self,
+        id: Uuid,
+        viewing: &Viewing,
+        request: &PlaybackRequest,
+        from: &str,
+    ) -> Result<Playback, OpenError> {
+        let mut players = request.device.players.iter();
+        let untried = players.find(|player| {
+            let mut failed = request.failed.iter();
+            !failed.any(|one| one.player == player.name)
+        });
+        let untried = untried.ok_or(OpenError::Unplayable(vec![]))?;
+        let mut original = original(id, untried.name.clone());
+        original.details.push(Detail {
+            label: "Source".into(),
+            value: from.into(),
+        });
+        self.rest_what_was_left(viewing, request.replaces);
+        self.add(id, viewing, request, None, None).await?;
+        self.replace(viewing, request).await;
+        tracing::info!(playback = %id, media = %viewing.media,
+            player = untried.name, "playback of a source's file opened");
+        Ok(original)
     }
 
     fn start(&self, id: Uuid, viewing: &Viewing, session: Session) -> Saved {

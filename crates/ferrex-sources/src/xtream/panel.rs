@@ -6,11 +6,11 @@ use crate::{
     error::SourceError,
     fence::Fence,
     offer::Account,
-    provider::{Opened, Part},
+    provider::{Opened, Part, opened},
 };
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use futures_util::{Stream, TryStreamExt, stream};
 use reqwest::{
-    Client, Response, StatusCode,
+    Client, RequestBuilder, Response, StatusCode,
     header::{self, HeaderMap},
 };
 use serde::de::DeserializeOwned;
@@ -187,17 +187,13 @@ impl Panel {
     ) -> Result<Opened, SourceError> {
         let url = self.login.media(folder, key, container);
         let url = url.ok_or(SourceError::Unexpected)?;
-        let range = match part.to {
-            Some(to) => format!("bytes={}-{to}", part.from),
-            None => format!("bytes={}-", part.from),
-        };
         let request = self
             .http
             .get(url)
-            .header(header::RANGE, range)
+            .header(header::RANGE, part.range())
             // Counting bytes only works on the file as it is.
             .header(header::ACCEPT_ENCODING, "identity");
-        let response = timeout(OPEN, request.send()).await;
+        let response = timeout(OPEN, send(request)).await;
         let response = response.map_err(|_| SourceError::Unreachable)??;
         opened(response, part)
     }
@@ -207,7 +203,7 @@ impl Panel {
         url: Url,
         patience: Duration,
     ) -> Result<Response, SourceError> {
-        let answer = timeout(patience, self.http.get(url).send()).await;
+        let answer = timeout(patience, send(self.http.get(url))).await;
         let answer = answer.map_err(|_| SourceError::Unreachable)??;
         match answer.status() {
             status if status.is_success() => Ok(answer),
@@ -221,6 +217,19 @@ impl Panel {
             status if status.is_server_error() => Err(SourceError::Unreachable),
             _ => Err(SourceError::Unexpected),
         }
+    }
+}
+
+/// Sends a request that changes nothing. A connection that was kept for the
+/// next one can be gone by then, which says nothing about the panel.
+async fn send(request: RequestBuilder) -> Result<Response, reqwest::Error> {
+    let again = request.try_clone();
+    let broke = |error: &reqwest::Error| {
+        error.is_request() && !error.is_connect() && !error.is_timeout()
+    };
+    match (request.send().await, again) {
+        (Err(error), Some(again)) if broke(&error) => again.send().await,
+        (answer, _) => answer,
     }
 }
 
@@ -287,74 +296,6 @@ async fn read<Answer: DeserializeOwned>(
     let mark = b"\xEF\xBB\xBF";
     let answer = answer.strip_prefix(mark).unwrap_or(&answer);
     serde_json::from_slice(answer).map_err(|_| SourceError::Unexpected)
-}
-
-fn opened(response: Response, part: Part) -> Result<Opened, SourceError> {
-    let headers = response.headers();
-    let word = |name| headers.get(name).and_then(|value| value.to_str().ok());
-    let status = response.status();
-    let length = response.content_length();
-    let (from, total) = match status {
-        StatusCode::PARTIAL_CONTENT => {
-            let range = word(header::CONTENT_RANGE).and_then(content_range);
-            range.ok_or(SourceError::Unexpected)?
-        }
-        StatusCode::OK if part.from > 0 => {
-            return Err(SourceError::CannotSeek);
-        }
-        StatusCode::OK => (0, length),
-        StatusCode::RANGE_NOT_SATISFIABLE => {
-            return Err(SourceError::Unexpected);
-        }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            return Err(SourceError::SignIn);
-        }
-        StatusCode::NOT_FOUND | StatusCode::GONE => {
-            return Err(SourceError::Gone);
-        }
-        // The last two are words of panels of their own.
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-            return Err(SourceError::Busy);
-        }
-        status if matches!(status.as_u16(), 458 | 509) => {
-            return Err(SourceError::Busy);
-        }
-        status if status.is_server_error() => {
-            return Err(SourceError::Unreachable);
-        }
-        _ => return Err(SourceError::Unexpected),
-    };
-    if from != part.from {
-        return Err(SourceError::Unexpected);
-    }
-    // An excuse in place of a film.
-    let kind = word(header::CONTENT_TYPE).unwrap_or_default();
-    if ["text/", "application/json"]
-        .iter()
-        .any(|one| kind.starts_with(one))
-    {
-        return Err(SourceError::Unexpected);
-    }
-    // A weak one can stay the same while the bytes change.
-    let tag = word(header::ETAG).filter(|tag| tag.starts_with('"'));
-    let tag = tag.map(str::to_owned);
-    let body = response.bytes_stream().map_err(SourceError::from).boxed();
-    let seekable = status == StatusCode::PARTIAL_CONTENT;
-    Ok(Opened {
-        from,
-        length,
-        total,
-        seekable,
-        tag,
-        body,
-    })
-}
-
-/// The first byte and the size of the file in `bytes 0-99/1000`.
-fn content_range(text: &str) -> Option<(u64, Option<u64>)> {
-    let (range, total) = text.strip_prefix("bytes ")?.split_once('/')?;
-    let (from, _) = range.split_once('-')?;
-    Some((from.trim().parse().ok()?, total.trim().parse().ok()))
 }
 
 fn pause(headers: &HeaderMap) -> Option<Duration> {

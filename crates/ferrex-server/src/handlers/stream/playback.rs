@@ -172,11 +172,21 @@ pub async fn open(
     ensure_access(&state, &corpus, media).await?;
     let source = load_playback_source(&state, media).await?;
     ensure_playback_source_available(&state, &source).await?;
+    let mut from = None;
+    if super::remote::is_remote(&source.path) {
+        let file = super::remote::find(&state, &source).await?;
+        if let Err(error) = super::remote::ready(&state, &file).await {
+            tracing::info!(%media, %error, "a source cannot play a title");
+            return Ok(super::remote::trouble(&file.origin_name, &error));
+        }
+        from = Some(file.origin_name);
+    }
     let viewing = Viewing {
         user: user.id,
         device,
         media,
         path: source.path,
+        from,
         defaults: playback_defaults(&user, &state.settings()),
     };
     match state.playbacks().open(viewing, request).await {

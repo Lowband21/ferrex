@@ -9,7 +9,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::stream::BoxStream;
+use futures_util::{StreamExt, TryStreamExt, stream::BoxStream};
+use reqwest::{Response, StatusCode, header};
 use std::fmt;
 
 /// A system with films and series that somebody else runs.
@@ -72,6 +73,9 @@ pub struct Item {
     pub kind: ItemKind,
     /// Extension of the file, as the origin gave it.
     pub container: Option<String>,
+    /// A made-up name for whoever watches, for an origin that counts viewers.
+    /// It never says who they are.
+    pub viewer: Option<String>,
 }
 
 /// What an [`Item`] is.
@@ -90,6 +94,16 @@ pub struct Part {
     pub from: u64,
     /// The last one. Without it, everything to the end.
     pub to: Option<u64>,
+}
+
+impl Part {
+    /// The same in the words of HTTP.
+    pub(crate) fn range(self) -> String {
+        match self.to {
+            Some(to) => format!("bytes={}-{to}", self.from),
+            None => format!("bytes={}-", self.from),
+        }
+    }
 }
 
 /// A part of a title on its way.
@@ -117,4 +131,79 @@ impl fmt::Debug for Opened {
             .field("seekable", &self.seekable)
             .finish_non_exhaustive()
     }
+}
+
+/// Larger than any film, by far. Whoever says so is wrong or means harm.
+const LARGEST: u64 = 1 << 44;
+
+/// Reads the head of an answer with media, whoever sent it.
+pub(crate) fn opened(
+    response: Response,
+    part: Part,
+) -> Result<Opened, SourceError> {
+    let headers = response.headers();
+    let word = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let status = response.status();
+    let length = response.content_length();
+    let (from, total) = match status {
+        StatusCode::PARTIAL_CONTENT => {
+            let range = word(header::CONTENT_RANGE).and_then(content_range);
+            range.ok_or(SourceError::Unexpected)?
+        }
+        StatusCode::OK if part.from > 0 => {
+            return Err(SourceError::CannotSeek);
+        }
+        StatusCode::OK => (0, length),
+        StatusCode::RANGE_NOT_SATISFIABLE => {
+            return Err(SourceError::Unexpected);
+        }
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            return Err(SourceError::SignIn);
+        }
+        StatusCode::NOT_FOUND | StatusCode::GONE => {
+            return Err(SourceError::Gone);
+        }
+        // The last two are words of panels of their own.
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+            return Err(SourceError::Busy);
+        }
+        status if matches!(status.as_u16(), 458 | 509) => {
+            return Err(SourceError::Busy);
+        }
+        status if status.is_server_error() => {
+            return Err(SourceError::Unreachable);
+        }
+        _ => return Err(SourceError::Unexpected),
+    };
+    if from != part.from || total.is_some_and(|total| total > LARGEST) {
+        return Err(SourceError::Unexpected);
+    }
+    // An excuse in place of a film.
+    let kind = word(header::CONTENT_TYPE).unwrap_or_default();
+    if ["text/", "application/json"]
+        .iter()
+        .any(|one| kind.starts_with(one))
+    {
+        return Err(SourceError::Unexpected);
+    }
+    // A weak one can stay the same while the bytes change.
+    let tag = word(header::ETAG).filter(|tag| tag.starts_with('"'));
+    let tag = tag.map(str::to_owned);
+    let body = response.bytes_stream().map_err(SourceError::from).boxed();
+    let seekable = status == StatusCode::PARTIAL_CONTENT;
+    Ok(Opened {
+        from,
+        length,
+        total,
+        seekable,
+        tag,
+        body,
+    })
+}
+
+/// The first byte and the size of the file in `bytes 0-99/1000`.
+fn content_range(text: &str) -> Option<(u64, Option<u64>)> {
+    let (range, total) = text.strip_prefix("bytes ")?.split_once('/')?;
+    let (from, _) = range.split_once('-')?;
+    Some((from.trim().parse().ok()?, total.trim().parse().ok()))
 }

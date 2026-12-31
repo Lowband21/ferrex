@@ -1,6 +1,7 @@
 //! What can go wrong with an origin.
 
-use std::time::Duration;
+use std::{error::Error, time::Duration};
+use tracing::debug;
 
 /// Why an origin did not do what was asked.
 ///
@@ -64,11 +65,24 @@ impl SourceError {
 /// the whole address.
 impl From<reqwest::Error> for SourceError {
     fn from(error: reqwest::Error) -> Self {
+        let error = error.without_url();
+        if !error.is_redirect() {
+            // Whatever is behind it knows no address: `connection refused`.
+            let mut why = error.to_string();
+            let mut cause = error.source();
+            while let Some(error) = cause {
+                why = format!("{why}: {error}");
+                cause = error.source();
+            }
+            debug!(why, "a request to a source failed");
+        }
         if error.is_redirect() {
             Self::Forbidden
-        } else if error.is_decode() || error.is_builder() {
+        } else if error.is_builder() {
             Self::Unexpected
         } else {
+            // Also one that calls itself an error of decoding. That is what a
+            // connection comes to that breaks in the middle of an answer.
             Self::Unreachable
         }
     }

@@ -10,10 +10,14 @@ use aes_gcm::{
     aead::{Aead, Payload},
 };
 use anyhow::{Context, anyhow};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use ferrex_sources::Secret;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -113,6 +117,23 @@ impl Vault {
         }))
     }
 
+    /// What an origin calls somebody who watches. It is the same each time and
+    /// different for every origin, and nobody can tell from it who they are.
+    pub fn alias(&self, origin: Uuid, user: Uuid) -> anyhow::Result<String> {
+        let key = match self.key()? {
+            Some(key) => key,
+            None => self.make()?,
+        };
+        let mut hash = Sha256::new();
+        hash.update(b"ferrex/viewer/v1/");
+        hash.update(*key);
+        hash.update(origin.as_bytes());
+        hash.update(user.as_bytes());
+        // Once more, so that nobody can go on from the result.
+        let hash = Sha256::digest(hash.finalize());
+        Ok(URL_SAFE_NO_PAD.encode(&hash[..12]))
+    }
+
     fn key(&self) -> anyhow::Result<Option<Key>> {
         let shown = self.file.display();
         let text = match fs::read_to_string(&self.file) {
@@ -196,6 +217,18 @@ mod tests {
         assert_eq!(other.open(origin, &sealed).unwrap(), None);
         other.seal(origin, &words()).unwrap();
         assert_eq!(other.open(origin, &sealed).unwrap(), None);
+    }
+
+    #[test]
+    fn a_viewer_has_another_name_everywhere() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = Vault::at(home.path());
+        let [one, two] = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        let ann = vault.alias(one, two).unwrap();
+        assert_eq!(vault.alias(one, two).unwrap(), ann);
+        assert_ne!(vault.alias(two, two).unwrap(), ann);
+        assert_ne!(vault.alias(one, one).unwrap(), ann);
+        assert_eq!(ann.len(), 16);
     }
 
     #[cfg(unix)]

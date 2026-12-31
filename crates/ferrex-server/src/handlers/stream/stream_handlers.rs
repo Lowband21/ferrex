@@ -132,7 +132,7 @@ impl PlaybackHttpError {
         )
     }
 
-    const fn media_unavailable() -> Self {
+    pub(super) const fn media_unavailable() -> Self {
         Self::typed(
             StatusCode::GONE,
             "media-unavailable",
@@ -275,6 +275,10 @@ pub(super) async fn ensure_playback_source_available(
         return Err(PlaybackHttpError::media_unavailable());
     }
 
+    if super::remote::is_remote(&source.path) {
+        return Ok(());
+    }
+
     // tokio::fs runs the stat on the blocking pool: a hung network mount
     // (the offline case this reports) must not stall a runtime worker.
     let probe = tokio::fs::try_exists(&source.path).await;
@@ -302,7 +306,7 @@ pub(super) async fn ensure_playback_source_available(
 ///
 /// The scanner indexes extensions case-insensitively (`Movie.MKV`), so the
 /// lookup lowercases too; otherwise those files go out as octet-stream.
-fn stream_content_type(path: &std::path::Path) -> &'static str {
+pub(super) fn stream_content_type(path: &std::path::Path) -> &'static str {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -443,16 +447,12 @@ pub async fn stream_with_progress_handler(
     let content_type = stream_content_type(&media_file.path);
     debug!("Content-Type: {}", content_type);
 
-    let file = tokio::fs::File::open(&media_file.path).await.map_err(|e| {
-        warn!("Failed to open file {:?}: {}", media_file.path, e);
-        PlaybackHttpError::from_open_error(&e)
-    })?;
-
-    let loading = state.playbacks().loads(Viewer {
+    let viewer = Viewer {
         user_id: validated.user_id,
         device_session_id: validated.device_session_id,
         media_file_id: media_id,
-    });
+    };
+    let loading = state.playbacks().loads(viewer);
     let loading = loading.ok_or(PlaybackHttpError::typed(
         StatusCode::FORBIDDEN,
         "stopped",
@@ -468,6 +468,20 @@ pub async fn stream_with_progress_handler(
         });
         axum::body::Body::from_stream(body)
     };
+    if super::remote::is_remote(&media_file.path) {
+        return super::remote::deliver(
+            &state,
+            &media_file,
+            viewer,
+            &headers,
+            counted,
+        )
+        .await;
+    }
+    let file = tokio::fs::File::open(&media_file.path).await.map_err(|e| {
+        warn!("Failed to open file {:?}: {}", media_file.path, e);
+        PlaybackHttpError::from_open_error(&e)
+    })?;
     FileDelivery {
         media_id,
         file,
@@ -784,14 +798,14 @@ pub async fn report_progress_handler(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ByteRange {
-    start: u64,
-    end: u64,
+pub(super) struct ByteRange {
+    pub(super) start: u64,
+    pub(super) end: u64,
 }
 
 /// How a `Range` header applies to a file of a known size.
 #[derive(Debug, PartialEq, Eq)]
-enum RangeRequest {
+pub(super) enum RangeRequest {
     /// Serve these bytes with 206.
     Satisfiable(ByteRange),
     /// A valid single range that selects no byte of the file: answer 416.
@@ -800,7 +814,10 @@ enum RangeRequest {
     Ignored,
 }
 
-fn parse_range_header(range_str: &str, file_size: u64) -> RangeRequest {
+pub(super) fn parse_range_header(
+    range_str: &str,
+    file_size: u64,
+) -> RangeRequest {
     if !range_str.starts_with("bytes=") {
         return RangeRequest::Ignored;
     }

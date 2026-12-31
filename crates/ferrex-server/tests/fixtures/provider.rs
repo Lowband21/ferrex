@@ -4,15 +4,18 @@
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
-    http::StatusCode,
+    body::{Body, Bytes},
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
+use futures_util::stream;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 pub const USER: &str = "ann-at-home";
@@ -28,6 +31,15 @@ struct Inside {
     asked: Vec<String>,
     /// It answers nobody.
     down: bool,
+    /// Files by the key of their title.
+    media: HashMap<String, Vec<u8>>,
+    /// Ranges that somebody asked for, with the key.
+    opened: Vec<(String, String)>,
+    /// Streams that run now, and the most there ever were.
+    running: usize,
+    most: usize,
+    /// So many streams break after so many bytes.
+    breaks: (usize, usize),
 }
 
 /// The provider. It ends with the test.
@@ -42,6 +54,7 @@ impl Provider {
         let inside = Arc::<Mutex<Inside>>::default();
         let router = Router::new()
             .route("/player_api.php", get(answer))
+            .route("/{folder}/{user}/{password}/{file}", get(play))
             .with_state(inside.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0");
         let listener = listener.await.unwrap();
@@ -82,6 +95,30 @@ impl Provider {
         inside
             .episodes
             .insert(series.to_string(), episodes.to_vec());
+    }
+
+    /// Has this file for a title.
+    pub fn media(&self, key: u32, bytes: Vec<u8>) {
+        self.inside
+            .lock()
+            .unwrap()
+            .media
+            .insert(key.to_string(), bytes);
+    }
+
+    /// The next `streams` break after `bytes`.
+    pub fn break_next(&self, streams: usize, bytes: usize) {
+        self.inside.lock().unwrap().breaks = (streams, bytes);
+    }
+
+    pub fn opened(&self) -> Vec<(String, String)> {
+        self.inside.lock().unwrap().opened.clone()
+    }
+
+    /// Streams that run now, and the most there ever were.
+    pub fn running(&self) -> (usize, usize) {
+        let inside = self.inside.lock().unwrap();
+        (inside.running, inside.most)
     }
 
     pub fn go_down(&self, down: bool) {
@@ -147,4 +184,88 @@ async fn answer(
         _ => json!([]),
     })
     .into_response()
+}
+
+/// Counts a stream for as long as its connection takes it.
+struct Running(Arc<Mutex<Inside>>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().running -= 1;
+    }
+}
+
+async fn play(
+    State(state): State<Arc<Mutex<Inside>>>,
+    Path((_, user, password, file)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    // It takes a moment to notice that somebody has hung up.
+    for _ in 0..20 {
+        if state.lock().unwrap().running == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut inside = state.lock().unwrap();
+    if inside.down {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    if (&*user, &*password) != (USER, PASSWORD) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let key = file.split('.').next().unwrap_or_default().to_owned();
+    let Some(media) = inside.media.get(&key).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let range = headers.get(header::RANGE).and_then(|it| it.to_str().ok());
+    let range = range.unwrap_or("bytes=0-").to_owned();
+    let (from, to) = range["bytes=".len()..].split_once('-').unwrap();
+    let from: usize = from.parse().unwrap();
+    let last = media.len() - 1;
+    let to = to.parse().unwrap_or(last).min(last);
+    if from > last {
+        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    }
+    inside.opened.push((key, range));
+    inside.running += 1;
+    inside.most = inside.most.max(inside.running);
+    let mut stop = usize::MAX;
+    // A look at the size alone never breaks.
+    if inside.breaks.0 > 0 && to > from {
+        inside.breaks.0 -= 1;
+        stop = inside.breaks.1;
+    }
+    drop(inside);
+    let running = Running(state);
+    let head = [
+        (
+            header::CONTENT_RANGE,
+            format!("bytes {from}-{to}/{}", media.len()),
+        ),
+        (header::CONTENT_LENGTH, (to - from + 1).to_string()),
+        (header::CONTENT_TYPE, "video/x-matroska".to_owned()),
+    ];
+    let parts = stream::unfold((from, running), move |(at, running)| {
+        let sent = at - from;
+        let next = if sent >= stop {
+            Some(Err(std::io::Error::other("the cable")))
+        } else if at <= to {
+            let end = (at + 16_384).min(to + 1).min(from.saturating_add(stop));
+            Some(Ok(Bytes::copy_from_slice(&media[at..end])))
+        } else {
+            None
+        };
+        async move {
+            let next = next?;
+            if next.is_err() {
+                // What was sent before it breaks has to arrive.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let at = next.as_ref().map_or(usize::MAX, |part| at + part.len());
+            Some((next, (at, running)))
+        }
+    });
+    (StatusCode::PARTIAL_CONTENT, head, Body::from_stream(parts))
+        .into_response()
 }
