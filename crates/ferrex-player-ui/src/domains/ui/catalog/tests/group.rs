@@ -244,7 +244,7 @@ async fn playlist_group_desktop() {
         return;
     }
     list(&mut state, ListInput::Index).await;
-    list(&mut state, ListInput::Open(0)).await;
+    click(&mut state, "playlist-open-0").await;
     let page = surface(&state)
         .lists
         .page
@@ -256,7 +256,7 @@ async fn playlist_group_desktop() {
     let second = Uuid::parse_str(&page.entries[1].id).unwrap();
     assert_ne!(first, second);
     if !host {
-        list(&mut state, ListInput::Play(Some(1))).await;
+        click(&mut state, "playlist-track-2").await;
         assert_eq!(surface(&state).lists.picked, Some(1));
         assert!(!party::active(&state) && state.catalog.pending.is_none());
     }
@@ -380,6 +380,11 @@ async fn playlist_group_desktop() {
             playback::device_order(s).is_some()
         })
         .await;
+        output(&mut state, Transport::Minimize).await;
+        assert!(minimized(&state));
+        assert!(playback::device_order(&state).is_some());
+        click(&mut state, "music-open-queue").await;
+        assert!(!minimized(&state));
         output(&mut state, Transport::Pause).await;
         wire.until(&mut state, "paused personal queue", |s| {
             playback::device_order(s)

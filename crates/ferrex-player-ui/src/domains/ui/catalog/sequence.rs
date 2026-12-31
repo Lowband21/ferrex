@@ -1,8 +1,10 @@
 //! A running order contains display hints only. The selected row always
 //! passes through the ordinary detail, open, lease and position workflow.
+mod desktop;
 mod spectrum;
 use super::*;
 use crate::domains::player::{messages::PlayerMessage, update::update_player};
+pub(super) use desktop::strip;
 use iced::{
     Element, Length,
     widget::{Space, Stack, button, column, container, row, scrollable, text},
@@ -22,8 +24,11 @@ pub enum Transport {
     Shuffle,
     Repeat,
     Panel,
+    Timer,
+    Skin,
     Minimize,
     Expand,
+    OpenQueue,
     Group,
     Devices,
     Pause,
@@ -49,6 +54,8 @@ pub(super) struct Program {
     pub(super) lyrics: lyrics::Reader,
     pub(super) themes: ferrex_client_core::catalog::ThemeSkips,
     expanded: bool,
+    timer: bool,
+    skin: bool,
     alternatives: bool,
     pub(super) spectrum: bool,
     pub(super) show_lyrics: bool,
@@ -347,6 +354,8 @@ pub(super) fn transport(
         return none();
     };
     let notes = detail.media.as_ref();
+    let desktop_music = !state.interface_mode.is_tenfoot()
+        && detail.summary.kind == "music.recording";
     let program = &mut s.sequence;
     let list = &mut program.lineup;
     let seek = |state: &mut State, ms: Option<u64>| {
@@ -360,6 +369,15 @@ pub(super) fn transport(
     let target = match control {
         Transport::Minimize => return dock::minimize(state),
         Transport::Expand => return dock::expand(state),
+        Transport::OpenQueue => {
+            program.expanded = true;
+            program.alternatives = false;
+            program.skin = false;
+            list.browse_queue(None);
+            let mut result = dock::expand(state);
+            result.task = Task::batch([result.task, desktop::reveal(state)]);
+            return result;
+        }
         Transport::Devices => return done(party::queue_devices(state)),
         Transport::Group => return none(),
         Transport::Pause => {
@@ -379,9 +397,21 @@ pub(super) fn transport(
             program.expanded = false;
             return none();
         }
+        Transport::Timer => {
+            program.timer = !program.timer;
+            return none();
+        }
+        Transport::Skin => {
+            program.skin = !program.skin;
+            return none();
+        }
         Transport::Panel => {
             program.alternatives = false;
             program.expanded = !program.expanded;
+            if desktop_music && program.expanded {
+                list.browse_queue(None);
+                return done(desktop::reveal(state));
+            }
             return none();
         }
         Transport::Lyrics(sheet, action) => {
@@ -420,6 +450,9 @@ pub(super) fn transport(
         }
         Transport::QueuePage(offset) => {
             list.browse_queue(offset);
+            if desktop_music && offset.is_none() {
+                return done(desktop::reveal(state));
+            }
             return none();
         }
         Transport::PlayNext(slot) => {
@@ -437,6 +470,7 @@ pub(super) fn transport(
             return none();
         }
         Transport::Sleep(minutes) => {
+            program.timer = false;
             if list.set_sleep(minutes) && minutes == Some(0) {
                 program.prepared = None;
                 program.probing = None;
@@ -629,6 +663,12 @@ pub(crate) fn overlay<'a>(
         return base;
     };
     let Some(detail) = &s.detail else { return base };
+    if !state.interface_mode.is_tenfoot()
+        && detail.summary.kind == "music.recording"
+        && let Some(notes) = detail.media.as_ref()
+    {
+        return desktop::overlay(state, s, detail, notes, base);
+    }
     let program = &s.sequence;
     let at = cue_clock(state);
     let now = detail

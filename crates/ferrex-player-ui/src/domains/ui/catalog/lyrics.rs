@@ -78,6 +78,128 @@ impl Reader {
         None
     }
 
+    /// The player scrolls the page. Keep line seeking and word highlights
+    /// on the same source clock as the other readers.
+    pub(super) fn desktop<'a>(
+        &self,
+        k: &ferrex_player_kit::Kit,
+        notes: &'a CatalogNotes,
+        cue: &CatalogCue,
+        send: impl Fn(LyricAction) -> DomainMessage,
+    ) -> Option<Element<'a, DomainMessage>> {
+        use ferrex_player_kit::{
+            Icon, Ink, Type, action, label, paint::Paint, press, prose, tone,
+        };
+        let lines = &notes.lyric_sheet(self.sheet)?.lines;
+        let timed = lines.first()?.at_ms.is_some();
+        let focus = cue.line.unwrap_or_default() as usize;
+        let mut header =
+            row![].spacing(k.px(6.)).align_y(iced::Alignment::Center);
+        if !notes.lyric_tracks.is_empty() {
+            header = header.push(
+                action(k, notes.lyric_label(self.sheet))
+                    .icon(Icon::Languages)
+                    .quiet()
+                    .on_press(send(LyricAction::Language)),
+            );
+        }
+        let page = self.page.or((!timed).then_some(0));
+        let (first, count) = if let Some(i) = page {
+            let pages = lines.len().div_ceil(PAGE);
+            if timed {
+                header = header.push(
+                    action(k, "Follow along")
+                        .bare()
+                        .on_press(send(LyricAction::Follow)),
+                );
+            }
+            if pages > 1 {
+                header = header
+                    .push(
+                        action(k, "Earlier lines")
+                            .only_icon(Icon::ChevronLeft)
+                            .on_press_maybe(
+                                i.checked_sub(1)
+                                    .map(|i| send(LyricAction::Browse(i))),
+                            ),
+                    )
+                    .push(
+                        label(k, format!("{} / {pages}", i + 1)).ink(Ink::Soft),
+                    )
+                    .push(
+                        action(k, "Later lines")
+                            .only_icon(Icon::ChevronRight)
+                            .on_press_maybe(
+                                (i + 1 < pages)
+                                    .then(|| send(LyricAction::Browse(i + 1))),
+                            ),
+                    );
+            }
+            (i * PAGE, PAGE)
+        } else {
+            if lines.len() > 5 {
+                header = header.push(
+                    action(k, "Browse lyrics")
+                        .bare()
+                        .icon(Icon::Mic)
+                        .on_press(send(LyricAction::Browse(focus / PAGE))),
+                );
+            }
+            (
+                focus.saturating_sub(2).min(lines.len().saturating_sub(5)),
+                5,
+            )
+        };
+        let mut body = column![header.wrap()].spacing(k.px(4.));
+        for (index, line) in lines.iter().enumerate().skip(first).take(count) {
+            if !timed {
+                body = body.push(prose(
+                    k,
+                    line.text.as_str(),
+                    Type::Heading,
+                    Ink::Soft,
+                ));
+                continue;
+            }
+            let active = cue.line == Some(index as u32);
+            let content: Element<'a, DomainMessage> = if active
+                && !cue.word.is_empty()
+            {
+                let spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> = vec![
+                    iced::widget::span(cue.prior.clone()),
+                    iced::widget::span(cue.word.clone()).color(k.mark()),
+                    iced::widget::span(cue.rest.clone()),
+                ];
+                iced::widget::rich_text(spans)
+                    .size(k.px(22.))
+                    .color(k.ink(Ink::Text))
+                    .into()
+            } else {
+                prose(
+                    k,
+                    line.text.as_str(),
+                    if active { Type::Title } else { Type::Heading },
+                    if active { Ink::Live } else { Ink::Soft },
+                )
+                .into()
+            };
+            body = body.push(
+                press(k, content, |status| {
+                    if status.hovered {
+                        Paint::fill(tone::hover())
+                    } else {
+                        Paint::none()
+                    }
+                })
+                .padding(k.pad(5., 8.))
+                .width(iced::Length::Fill)
+                .named(format!("Seek to line {}", index + 1))
+                .on_press(send(LyricAction::Seek(index as u32))),
+            );
+        }
+        Some(body.into())
+    }
+
     pub(super) fn view<'a>(
         &self,
         notes: &'a CatalogNotes,

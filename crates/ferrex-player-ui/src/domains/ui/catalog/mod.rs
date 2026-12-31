@@ -1428,6 +1428,30 @@ pub(crate) fn reset_grid_scroll(state: &mut State) {
     }
 }
 
+/// Only bounded desktop pages can reveal every target on keyboard traversal.
+/// Grids keep their own virtualized scroll position.
+pub(crate) fn whole_page(state: &State) -> bool {
+    if state.interface_mode.is_tenfoot() {
+        return false;
+    }
+    if matches!(state.domains.ui.state.view, ViewState::Player) {
+        return plays(state)
+            && state.catalog.output().is_some_and(|s| {
+                s.detail.as_ref().is_some_and(|d| {
+                    d.summary.kind == "music.recording"
+                })
+            });
+    }
+    visible(state)
+        && active(state).is_some_and(|s| {
+            s.is_collection()
+                && (s.detail.is_some()
+                    || s.lists.visible
+                    || s.transfer.visible
+                    || s.refining)
+        })
+}
+
 pub(crate) fn handles_back(state: &State) -> bool {
     if state.domains.search.state.presentation.is_open()
         || state.domains.ui.state.tenfoot_shell.browse_library_picker
@@ -1446,7 +1470,9 @@ pub(crate) fn handles_back(state: &State) -> bool {
         CatalogRoute::Detail { .. } | CatalogRoute::Children { .. } => {
             visible(state)
         }
-        CatalogRoute::Titles { .. } => s.video_profile() && visible(state),
+        CatalogRoute::Titles { .. } => {
+            (s.video_profile() || whole_page(state)) && visible(state)
+        }
         CatalogRoute::Sharing { .. } => on_page(state),
         CatalogRoute::Create => on_page(state) && !s.registering,
         _ => false,
@@ -1961,6 +1987,9 @@ pub(crate) fn update(
                     return none();
                 }
                 return feed::open_title(state, link.song.target.clone());
+            }
+            if let Action::Lists(ListInput::SaveDocked(output)) = command {
+                return done(playlists::save_docked(state, output));
             }
             if let Action::Enqueue(next) = command {
                 return done(

@@ -48,6 +48,9 @@ fn detach(source: &mut Surface) -> Option<Surface> {
     output.session = Some(source.session()?.clone());
     output.folders = vec![source.selected()?.clone()];
     output.audio_kbps = source.audio_kbps;
+    // Queue checkpoints and Devices follow the output while browsing.
+    output.controls.resume_queue = source.controls.resume_queue;
+    output.playlist_output = source.playlist_output;
     output.detail = Some(source.detail.clone()?);
     if let Some(path) = source.detail.as_ref()?.summary.cover_path.as_ref()
         && let Some(handle) = source.covers.get(path)
@@ -122,6 +125,12 @@ pub(crate) fn bar<'a>(
     let Some(d) = s.detail.as_ref() else {
         return base;
     };
+    if !state.interface_mode.is_tenfoot() {
+        let strip = sequence::strip(state, s, d);
+        return column![container(base).height(Length::Fill), strip]
+            .height(Length::Fill)
+            .into();
+    }
     let send = |control| msg(Message::Transport(s.token(), control));
     let playing = state
         .domains

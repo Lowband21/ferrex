@@ -54,7 +54,7 @@ impl Surface {
         UiMessage::Catalog(Message::Click(self.token(), action))
     }
 
-    fn art_view(
+    pub(super) fn art_view(
         &self,
         title: &CatalogTitle,
         size: Size,
@@ -928,6 +928,8 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
     buttons
 }
 
+mod listening;
+
 pub(crate) fn browse_targets(state: &State) -> Vec<nav::Target> {
     let Some(s) = active(state) else {
         return vec![];
@@ -1015,6 +1017,12 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let (geo, inset) = geometry(state, s.mode);
     let horizontal = iced::Padding::ZERO.left(inset).right(inset);
+    if !state.interface_mode.is_tenfoot()
+        && s.selected().is_some_and(|f| f.family == "music")
+        && (s.lists.visible || s.room_controls || s.transfer.visible)
+    {
+        return listening::view(state, s, horizontal);
+    }
     let bar = row(controls(state, s)
         .into_iter()
         .map(|control| control.view(state, s)))
@@ -1058,7 +1066,8 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
         return body.height(Length::Fill).into();
     }
     if s.transfer.visible {
-        return body.push(exchange::view(s)).height(Length::Fill).into();
+        let kit = state.domains.ui.state.size_provider.kit();
+        return body.push(exchange::view(&kit, s)).height(Length::Fill).into();
     }
     if s.lists.visible {
         return body

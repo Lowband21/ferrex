@@ -112,7 +112,10 @@ pub(crate) fn is_whole(state: &State) -> bool {
         ViewState::UserSettings
         | ViewState::LoadingVideo { .. }
         | ViewState::VideoError { .. } => true,
-        ViewState::Library => ui.scope == Scope::Collections,
+        ViewState::Library if ui.scope == Scope::Collections => true,
+        ViewState::Library | ViewState::Player => {
+            crate::domains::ui::catalog::whole_page(state)
+        }
         // The editor for artwork takes the place of the titles.
         ViewState::CollectionDetail { .. } | ViewState::Channels => {
             ui.artwork.editor.is_some()

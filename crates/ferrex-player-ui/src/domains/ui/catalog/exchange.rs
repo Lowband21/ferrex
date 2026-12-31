@@ -6,8 +6,8 @@ use ferrex_core::api::types::catalog::{
     ListeningArchive, ListeningResult,
 };
 use iced::{
-    Element, Length,
-    widget::{button, column, container, row, scrollable, text},
+    Element,
+    widget::{column, container, row},
 };
 use std::io::{Read, Write};
 
@@ -333,90 +333,115 @@ fn changes(report: &ImportSummary) -> bool {
     report.added_plays > 0 || report.preferences > 0 || report.created_lists > 0
 }
 
-pub(super) fn view(s: &Surface) -> Element<'_, UiMessage> {
+pub(super) fn view<'a>(
+    k: &ferrex_player_kit::Kit,
+    s: &'a Surface,
+) -> Element<'a, UiMessage> {
+    use ferrex_player_kit::{
+        Icon, Ink, Type, action, label, prose, rule, scroll, tone,
+    };
+    let note = |value| prose(k, value, Type::Body, Ink::Soft);
+    let heading = |name| label(k, name).strong().size(Type::Title);
+    let summary = |value: String| prose(k, value, Type::Body, Ink::Text);
     let send = |input| s.click(Action::Transfer(input));
     let mut body = column![
-        text("Listening data").size(24),
-        text(format!("Only your account in {}", s.selected().map(|f| f.name.as_str()).unwrap_or_default())),
-        text("An archive contains track and release information, favorites, ratings, play counts and your complete manual audio playlists. It does not include audio or playback positions."),
-    ].spacing(14);
+        heading("Listening archive"),
+        summary(format!("Only your account in {}", s.selected().map(|f| f.name.as_str()).unwrap_or_default())),
+        note("An archive contains track and release information, favorites, ratings, play counts and your complete manual audio playlists. It does not include audio or playback positions."),
+    ].spacing(k.px(16.));
     let p = &s.transfer;
     if s.busy {
-        body = body.push(text("Working…"));
+        body = body.push(ferrex_player_kit::notice::working(k));
     } else if let Some((_, r)) = &p.preview {
-        body = body.push(text(format!("{} · {} recordings", r.source, r.total)))
-            .push(text(format!("{} matched · {} missing · {} ambiguous · {} duplicates",
+        body = body.push(summary(format!("{} · {} recordings", r.source, r.total)))
+            .push(summary(format!("{} matched · {} missing · {} ambiguous · {} duplicates",
                 r.matched, r.missing, r.ambiguous, r.duplicates)))
-            .push(text(format!("{} ratings or favorites to update · {} existing edits kept · {} plays to add",
+            .push(summary(format!("{} ratings or favorites to update · {} existing edits kept · {} plays to add",
                 r.preferences, r.preserved_edits, r.added_plays)))
-            .push(text(format!("{} playlists to create · {} incomplete playlists skipped", r.created_lists, r.skipped_lists)));
+            .push(summary(format!("{} playlists to create · {} incomplete playlists skipped", r.created_lists, r.skipped_lists)));
         if !r.exceptions.is_empty() {
-            body =
-                body.push(text(format!("Check input rows {:?}", r.exceptions)));
+            body = body
+                .push(summary(format!("Check input rows {:?}", r.exceptions)));
         }
-        body = body.push(text("The larger play count wins. Existing edits are kept. Importing replaces the previous undo option."))
-            .push(row![button("Cancel").on_press(send(Input::Cancel)),
-                button("Import matched data").on_press_maybe(changes(r).then(|| send(Input::Apply)))].spacing(12));
+        body = body.push(note("The larger play count wins. Existing edits are kept. Importing replaces the previous undo option."))
+            .push(row![action(k,"Cancel").on_press(send(Input::Cancel)),
+                action(k,"Import matched data").lead().on_press_maybe(changes(r).then(|| send(Input::Apply)))].spacing(k.px(10.)).wrap());
     } else if p.confirm_undo {
-        body = body.push(text("Remove the last import? Ferrex keeps later listens, your newer ratings and any playlists you’ve edited."))
-            .push(row![button("Cancel").on_press(send(Input::Cancel)),
-                button("Undo import").on_press(send(Input::Undo))].spacing(12));
+        body = body.push(note("Remove the last import? Ferrex keeps later listens, your newer ratings and any playlists you’ve edited."))
+            .push(row![action(k,"Cancel").on_press(send(Input::Cancel)),
+                action(k,"Undo import").danger().on_press(send(Input::Undo))].spacing(k.px(10.)).wrap());
     } else {
         body = body.push(
             row![
-                button("Export JSON").on_press(send(Input::Save)),
-                button("Preview import").on_press(send(Input::Pick))
+                action(k, "Export JSON")
+                    .icon(Icon::Download)
+                    .on_press(send(Input::Save)),
+                action(k, "Preview import")
+                    .icon(Icon::Upload)
+                    .on_press(send(Input::Pick))
             ]
-            .spacing(12),
+            .spacing(k.px(10.))
+            .wrap(),
         );
         if let Some(info) = &p.message {
-            body = body.push(text(info.as_str()));
+            body = body.push(prose(k, info.as_str(), Type::Body, Ink::Live));
         }
         if let Some(r) = &p.latest {
             body = body
-                .push(text(format!(
+                .push(summary(format!(
                     "Last import from {} · {} matches",
                     r.source, r.matched
                 )))
                 .push(
-                    button("Undo last import…")
+                    action(k, "Undo last import…")
+                        .bare()
+                        .icon(Icon::Undo2)
                         .on_press(send(Input::ConfirmUndo)),
                 );
         }
-        body = body.push(text("ListenBrainz").size(20));
+        body = body.push(rule(tone::seam())).push(heading("ListenBrainz"));
         if let Some(service) = &p.listening {
             if service.enabled {
-                body = body.push(text(format!(
+                body = body.push(summary(format!(
                     "Sharing future plays with {}",
                     service.user.as_deref().unwrap_or_default()
                 )));
             } else if let Some(name) = &service.user {
-                body = body.push(text(format!("Connect to {name} on ListenBrainz for this library only?")))
-                    .push(text("This can make your listening public. Ferrex sends artist, track, album, MusicBrainz IDs and play time for new eligible listens, including downloads after reconnecting. Past plays and imported totals stay local."))
-                    .push(button("Share new plays with ListenBrainz").on_press(send(Input::Enable)));
+                body = body.push(summary(format!("Connect to {name} on ListenBrainz for this library only?")))
+                    .push(note("This can make your listening public. Ferrex sends artist, track, album, MusicBrainz IDs and play time for new eligible listens, including downloads after reconnecting. Past plays and imported totals stay local."))
+                    .push(action(k,"Share new plays with ListenBrainz").on_press(send(Input::Enable)));
             } else {
-                body = body.push(text("The server has no ListenBrainz account configured for you."));
+                body = body.push(note("The server has no ListenBrainz account configured for you."));
             }
             if service.linked {
-                body = body.push(text(format!("{} sent · {} queued · {} missing tags · {} rejected · {} unconfirmed",
+                body = body.push(summary(format!("{} sent · {} queued · {} missing tags · {} rejected · {} unconfirmed",
                     service.sent, service.waiting, service.incomplete, service.rejected, service.uncertain)))
-                    .push(text("Unconfirmed deliveries are never sent again automatically. Disconnecting drops unsent listens. An active request may finish. Earlier submissions remain on ListenBrainz."))
-                    .push(button("Disconnect and clear pending listens").on_press(send(Input::Disable)));
+                    .push(note("Unconfirmed deliveries are never sent again automatically. Disconnecting drops unsent listens. An active request may finish. Earlier submissions remain on ListenBrainz."))
+                    .push(action(k,"Disconnect and clear pending listens").danger().on_press(send(Input::Disable)));
                 if service.enabled && service.waiting > 0 {
                     body = body.push(
-                        button("Send pending listens")
+                        action(k, "Send pending listens")
                             .on_press(send(Input::Flush)),
                     );
                 }
             }
-            body = body
-                .push(button("Refresh status").on_press(send(Input::Status)));
+            body = body.push(
+                action(k, "Refresh status")
+                    .bare()
+                    .icon(Icon::RefreshCw)
+                    .on_press(send(Input::Status)),
+            );
         } else {
-            body = body
-                .push(button("Check connection").on_press(send(Input::Status)));
+            body = body.push(
+                action(k, "Check connection").on_press(send(Input::Status)),
+            );
         }
     }
-    scrollable(container(body).padding(24).max_width(780))
-        .height(Length::Fill)
-        .into()
+    scroll(
+        k,
+        container(body)
+            .padding(k.pad(12., 10.))
+            .max_width(k.px(780.)),
+    )
+    .into()
 }
