@@ -18,6 +18,7 @@ use ferrex_core::{
 use ferrex_player_api::home_layout::{
     HomeLayoutReadRequest, HomeLayoutReadResponse,
 };
+use ferrex_player_foundation::repository::RepositoryError;
 use iced::Task;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -102,7 +103,7 @@ pub struct StateData {
     visit: Uuid,
     generation: u64,
     refresh_required: bool,
-    renegotiate: bool,
+    last_read_failed: bool,
     scene: Option<(Option<iced::window::Id>, crate::state::InterfaceMode)>,
     desktop_visibility: Option<DesktopVisibility>,
 }
@@ -202,6 +203,11 @@ pub(crate) fn desktop_slot_id(key: &OccurrenceKey) -> iced::widget::Id {
         "desktop-home-slot:{}",
         key.presentation_id()
     ))
+}
+#[derive(Debug, Clone, Copy)]
+pub enum ReadFailure {
+    RetryGateway,
+    Unavailable,
 }
 #[derive(Debug, Clone)]
 pub struct Read {
@@ -446,8 +452,7 @@ pub fn invalidate(state: &mut State) {
     }
     restart(state);
 }
-/// [`invalidate`] that also drops a read in flight, for one that must not be
-/// waited for, such as a read issued during an outage.
+/// Invalidate and retire any in-flight read, even if its reply is queued.
 pub fn restart(state: &mut State) {
     if is_preview(state) {
         return;
@@ -459,8 +464,8 @@ pub fn restart(state: &mut State) {
     layout.refresh_required = true;
     layout.desktop_visibility = None;
 }
-/// The transport captures the current service before awaiting. An error remains
-/// explicit until Retry; no timer or implicit retry can keep issuing requests.
+/// Only the current scene and connection can start a read. A displayed error
+/// waits for Retry or a fresh invalidation.
 pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
     let Some(scene) = home_scene(state) else {
         let layout = &mut state.domains.ui.state.home_rows.layout;
@@ -473,6 +478,11 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         }
         return None;
     };
+    // Cached access can keep the last snapshot on screen during an outage.
+    // Wait for the connection lifecycle to restore reads before starting one.
+    if !state.connection.network_actions() {
+        return None;
+    }
     let authority = ContentTaskAuthority::capture(state)
         .filter(|authority| authority.is_current(state))?;
     let grant = authority.snapshot.clone()?;
@@ -545,7 +555,9 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         .as_ref()
         .and_then(|s| s.response.as_ref())
         .filter(|response| {
-            response.wire.schema_version == 2 && !layout.renegotiate && !renew
+            response.wire.schema_version == 2
+                && !layout.last_read_failed
+                && !renew
         })
         .and_then(|response| {
             HomeLayoutReadRequest::new(grant.clone())
@@ -576,8 +588,23 @@ pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
     // The service method captures this client's lineage synchronously before
     // the future enters Iced's queue; no replacement login can be discovered.
     let future = state.api_service.read_home_layout(request);
+    let layout = &state.domains.ui.state.home_rows.layout;
+    // A temporary gateway failure can leave an otherwise working session
+    // without Home. Give the first load one chance to recover on its own.
+    let first_load = layout.snapshot.is_none() && !layout.last_read_failed;
     Task::perform(
-        async move { future.await.map_err(|_| "Home read failed".to_owned()) },
+        async move {
+            match future.await {
+                Ok(response) => Ok(response),
+                Err(RepositoryError::HttpStatus {
+                    status: 502 | 504, ..
+                }) if first_load => {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    Err(ReadFailure::RetryGateway)
+                }
+                Err(_) => Err(ReadFailure::Unavailable),
+            }
+        },
         move |result| {
             super::message(super::Message::LayoutLoaded(read.clone(), result))
         },
@@ -586,7 +613,7 @@ pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
 pub fn install(
     state: &mut State,
     read: Read,
-    result: Result<HomeLayoutReadResponse, String>,
+    result: Result<HomeLayoutReadResponse, ReadFailure>,
 ) {
     let layout = &state.domains.ui.state.home_rows.layout;
     if read.authority.server_url != state.server_url
@@ -604,9 +631,9 @@ pub fn install(
         let grant = state
             .content_access
             .as_ref()
-            .ok_or("Home access is unavailable")?;
+            .ok_or(ReadFailure::Unavailable)?;
         if !response.is_current(grant) {
-            return Err("Home access changed. Reload to continue.".into());
+            return Err(ReadFailure::Unavailable);
         }
         let key = SnapshotKey {
             account_id: grant.account_id,
@@ -628,12 +655,15 @@ pub fn install(
     });
     let layout = &mut state.domains.ui.state.home_rows.layout;
     layout.pending = None;
-    layout.renegotiate = result.is_err();
+    layout.last_read_failed = result.is_err();
     match result {
         Ok(snapshot) => {
             layout.snapshot = Some(snapshot);
             layout.error = None;
         }
+        // The delayed result passed the same visit and authority checks as
+        // a success. Coalesce with any refresh requested in the meantime.
+        Err(ReadFailure::RetryGateway) => layout.refresh_required = true,
         // A read superseded while in flight is followed by another, so its
         // failure is not shown.
         Err(_) if layout.refresh_required => {}

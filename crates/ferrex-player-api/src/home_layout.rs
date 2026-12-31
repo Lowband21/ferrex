@@ -287,6 +287,14 @@ fn invalid() -> RepositoryError {
         "Personalized Home response could not be verified".into(),
     )
 }
+fn read_error(error: crate::channels::PersonalChannelError) -> RepositoryError {
+    error
+        .status
+        .map_or_else(invalid, |status| RepositoryError::HttpStatus {
+            status,
+            detail: "Personalized Home read was rejected".into(),
+        })
+}
 impl ApiClient {
     /// Capture before polling. Use the verified login's optional first Home
     /// advertisement once. Otherwise the capabilities and Home GETs share one
@@ -332,7 +340,7 @@ impl ApiClient {
                         tokio::time::timeout_at(deadline, negotiate)
                             .await
                             .map_err(|_| invalid())?
-                            .map_err(|_| invalid())?;
+                            .map_err(read_error)?;
                     if capabilities.schema_version != 1
                         || capabilities.server_id != request.authority.server_id
                     {
@@ -385,14 +393,7 @@ impl ApiClient {
             )
             .await
             .map_err(|_| invalid())?
-            .map_err(|e| {
-                e.status.map_or_else(invalid, |status| {
-                    RepositoryError::HttpStatus {
-                        status,
-                        detail: "Personalized Home read was rejected".into(),
-                    }
-                })
-            })?;
+            .map_err(read_error)?;
             client
                 .check_native_lineage(&lineage, Delivery::ReadOnly)
                 .map_err(|_| invalid())?;

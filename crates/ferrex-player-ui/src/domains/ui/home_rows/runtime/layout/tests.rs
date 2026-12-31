@@ -231,6 +231,53 @@ async fn signed_in(
     before: impl FnOnce(&mut State),
     serve: impl FnOnce(&std::net::TcpListener) + Send + 'static,
 ) -> (Box<State>, std::thread::JoinHandle<()>) {
+    let (mut state, server) =
+        before_first_read(configure, before, move |http| {
+            http.success();
+            serve(&http.listener);
+        })
+        .await;
+    let reply = layout_reply(reconcile(&mut state)).await;
+    drop(runtime::update(&mut state, reply));
+    (state, server)
+}
+
+struct HomeServer {
+    listener: std::net::TcpListener,
+    capability: Vec<u8>,
+    target: &'static [u8],
+    body: Vec<u8>,
+}
+
+impl HomeServer {
+    fn capabilities(&self) {
+        let (mut stream, request) = bounded_request(&self.listener);
+        assert!(
+            request
+                .starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n")
+        );
+        respond(&mut stream, &self.capability);
+    }
+
+    fn success(&self) {
+        self.capabilities();
+        let (mut stream, request) = bounded_request(&self.listener);
+        assert!(request.starts_with(self.target));
+        respond(&mut stream, &self.body);
+    }
+
+    fn fail(&self, target: &[u8], status: &str) {
+        let (mut stream, request) = bounded_request(&self.listener);
+        assert!(request.starts_with(target));
+        reply(&mut stream, status, "text/plain", b"").unwrap();
+    }
+}
+
+async fn before_first_read(
+    configure: impl FnOnce(&mut HomeResponse),
+    before: impl FnOnce(&mut State),
+    serve: impl FnOnce(&HomeServer) + Send + 'static,
+) -> (Box<State>, std::thread::JoinHandle<()>) {
     let identity = TestApiService::new("http://127.0.0.1:9");
     let user = identity.fetch_current_user().await.unwrap();
     let permissions = identity.fetch_my_permissions().await.unwrap();
@@ -329,23 +376,17 @@ async fn signed_in(
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
-        let (mut cap_stream, cap_request) = bounded_request(&listener);
-        assert!(
-            cap_request
-                .starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n")
-        );
-        respond(&mut cap_stream, &capability);
-        drop(cap_stream);
-        let (mut stream, request) = bounded_request(&listener);
         let target: &[u8] = if v2 {
             b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1 HTTP/1.1\r\n"
         } else {
             b"GET /api/v1/home?include_hidden=true&limit=20 HTTP/1.1\r\n"
         };
-        assert!(request.starts_with(target));
-        respond(&mut stream, &body);
-        drop(stream);
-        serve(&listener);
+        serve(&HomeServer {
+            listener,
+            capability,
+            target,
+            body,
+        });
     });
     let client = Arc::new(ApiClient::new(url.clone()));
     client
@@ -381,19 +422,6 @@ async fn signed_in(
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
     before(&mut state);
-    let task = reconcile(&mut state);
-    if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-        while let Some(iced_runtime::Action::Output(DomainMessage::Ui(
-            crate::domains::ui::messages::UiMessage::Library(
-                crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(
-                    message,
-                ),
-            ),
-        ))) = stream.next().await
-        {
-            drop(runtime::update(&mut state, message));
-        }
-    }
     (state, server)
 }
 
@@ -518,10 +546,20 @@ async fn completion_home_http_projection_preserves_occurrences_supplied_art_and_
     );
 }
 
+fn desktop(state: &mut State) {
+    use crate::domains::ui::{tabs::TabId, windows::WindowKind};
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    state.window_size = iced::Size::new(1440., 1080.);
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    state.tab_manager.get_or_create_tab(TabId::Home);
+    state.tab_manager.set_active_tab(TabId::Home);
+}
+
 async fn desktop_home_pair(
     routes: Vec<ResponseRoute>,
 ) -> (Box<State>, std::thread::JoinHandle<()>) {
-    use crate::domains::ui::{tabs::TabId, windows::WindowKind};
     fixture_before_home_read(
         |wire| {
             disclose_movie_play(wire);
@@ -536,15 +574,7 @@ async fn desktop_home_pair(
             first.collection_id = None;
         },
         routes,
-        |state| {
-            state
-                .windows
-                .set(WindowKind::Main, iced::window::Id::unique());
-            state.window_size = iced::Size::new(1440., 1080.);
-            state.interface_mode = crate::state::InterfaceMode::Desktop;
-            state.tab_manager.get_or_create_tab(TabId::Home);
-            state.tab_manager.set_active_tab(TabId::Home);
-        },
+        desktop,
     )
     .await
 }
@@ -1960,11 +1990,7 @@ async fn home_refresh_reuses_v2_then_explicit_retry_negotiates_after_downgrade()
     invalidate(&mut state);
     let (read, request) = begin(&mut state).unwrap();
     assert!(state.api_service.read_home_layout(request).await.is_err());
-    install(
-        &mut state,
-        read,
-        Err("server no longer supports this version".into()),
-    );
+    install(&mut state, read, Err(ReadFailure::Unavailable));
     assert_eq!(snapshot(&state).unwrap().wire().schema_version, 2);
     assert!(begin(&mut state).is_none(), "no automatic retry loop");
     invalidate(&mut state);
@@ -1999,7 +2025,7 @@ async fn nearly_expired_home_is_replaced_only_under_a_newer_valid_grant() {
         begin(&mut state).expect("obtain a replacement before expiry");
     assert!(snapshot(&state).is_some());
     assert!(begin(&mut state).is_none());
-    install(&mut state, read, Err("offline".into()));
+    install(&mut state, read, Err(ReadFailure::Unavailable));
     assert!(snapshot(&state).is_some());
     assert!(begin(&mut state).is_none(), "no retry loop");
 }
@@ -2062,6 +2088,202 @@ async fn login_progress_does_not_repeat_home_in_either_completion_order() {
     }
 }
 
+async fn layout_reply(task: Task<DomainMessage>) -> runtime::Message {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage, messages::UiMessage,
+    };
+    let mut stream =
+        iced_runtime::task::into_stream(task).expect("Home request");
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Library(LibraryUiMessage::HomeRows(
+                message @ runtime::Message::LayoutLoaded(..),
+            )),
+        )) = action
+        {
+            return message;
+        }
+    }
+    panic!("missing Home reply")
+}
+
+async fn queued_desktop_home() -> (Box<State>, DomainMessage) {
+    let (mut state, server) =
+        before_first_read(|_| {}, desktop, HomeServer::success).await;
+    let reply = layout_reply(reconcile(&mut state)).await;
+    server.join().unwrap();
+    (state, runtime::message(reply))
+}
+
+#[tokio::test]
+async fn desktop_home_first_reply_survives_a_successful_connection_recheck() {
+    use crate::connection::{self, Stream, testing};
+    use ferrex_player_api::api_client::StreamEnd;
+
+    let (mut state, reply) = queued_desktop_home().await;
+    let authority = state.connection.authority().unwrap().clone();
+    let access = state.content_access.as_deref().unwrap().clone();
+    // An unrelated event stream closes during startup. Its probe and
+    // verification can finish before the first Home GET reaches the UI.
+    let ended = connection::update(
+        &mut state,
+        connection::Message::StreamEnded {
+            stream: Stream::MediaEvents,
+            end: StreamEnd::Unreachable,
+        },
+    );
+    drop(connection::settle(&mut state, ended));
+    assert_eq!(testing::requested(&state), Some("probe"));
+    drop(testing::answer_pending(
+        &mut state,
+        &authority.server,
+        &authority.account,
+        Ok(access.clone()),
+    ));
+    assert_eq!(state.connection.authority(), Some(&authority));
+    // More checks of the same session must not start Home from scratch.
+    drop(testing::reverify(&mut state, Ok(access)));
+    assert!(
+        begin(&mut state).is_none(),
+        "the first read still owns the slot"
+    );
+    assert!(snapshot(&state).is_none());
+    drop(crate::update::update(&mut state, reply));
+    assert!(
+        snapshot(&state).is_some(),
+        "show the first authorized response"
+    );
+    assert_eq!(runtime::specs(&state)[0].total, 3);
+    assert!(loading(&state), "one follow-up covers the rechecks");
+    assert_eq!(home_controls(&state, &mut headless_renderer()), 3);
+}
+
+#[tokio::test]
+async fn desktop_home_first_reply_cannot_cross_an_outage_or_library_change() {
+    use crate::connection::testing;
+    use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+
+    for outage in [false, true] {
+        let (mut state, reply) = queued_desktop_home().await;
+        let mut access = state.content_access.as_deref().unwrap().clone();
+        if outage {
+            drop(testing::reverify(
+                &mut state,
+                Err(ConnectionFailure::Network),
+            ));
+            assert!(!state.connection.network_actions());
+            assert!(!loading(&state), "retire an interrupted request");
+            assert!(begin(&mut state).is_none());
+        } else {
+            access.corpus_revision += 1;
+        }
+        drop(testing::reverify(&mut state, Ok(access)));
+        assert!(state.connection.network_actions());
+        let (replacement, _) = begin(&mut state).expect("read Home again now");
+        drop(crate::update::update(&mut state, reply));
+        assert!(snapshot(&state).is_none());
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .home_rows
+                .layout
+                .pending
+                .as_ref()
+                .unwrap()
+                .request_id,
+            replacement.request_id,
+        );
+    }
+}
+
+#[tokio::test]
+async fn desktop_home_recovers_once_from_a_gateway_failure_at_either_get() {
+    for capabilities in [false, true] {
+        let (mut state, server) = before_first_read(
+            |_| {},
+            desktop,
+            move |http| {
+                if capabilities {
+                    http.fail(
+                        b"GET /api/v1/native-capabilities ",
+                        "504 Gateway Timeout",
+                    );
+                } else {
+                    http.capabilities();
+                    http.fail(http.target, "502 Bad Gateway");
+                }
+                http.success();
+            },
+        )
+        .await;
+        let reply = layout_reply(reconcile(&mut state)).await;
+        drop(runtime::update(&mut state, reply));
+        assert!(snapshot(&state).is_none());
+        assert!(
+            state.domains.ui.state.home_rows.layout.error.is_none(),
+            "recover without clicking Retry"
+        );
+        let next = layout_reply(reconcile(&mut state)).await;
+        drop(runtime::update(&mut state, next));
+        server.join().unwrap();
+        assert_eq!(runtime::specs(&state)[0].total, 3);
+        assert!(begin(&mut state).is_none());
+    }
+}
+
+#[tokio::test]
+async fn desktop_home_stops_after_a_second_gateway_failure_or_a_refusal() {
+    for (status, attempts) in [("502 Bad Gateway", 2), ("403 Forbidden", 1)] {
+        let (mut state, server) = before_first_read(
+            |_| {},
+            desktop,
+            move |http| {
+                for _ in 0..attempts {
+                    http.capabilities();
+                    http.fail(http.target, status);
+                }
+            },
+        )
+        .await;
+        for _ in 0..attempts {
+            let reply = layout_reply(reconcile(&mut state)).await;
+            drop(runtime::update(&mut state, reply));
+        }
+        server.join().unwrap();
+        assert!(snapshot(&state).is_none());
+        assert!(state.domains.ui.state.home_rows.layout.error.is_some());
+        assert!(begin(&mut state).is_none(), "wait for an explicit retry");
+    }
+}
+
+#[tokio::test]
+async fn desktop_home_gateway_retry_belongs_only_to_the_failed_visit() {
+    let (mut state, server) = before_first_read(
+        |_| {},
+        desktop,
+        |http| {
+            http.capabilities();
+            http.fail(http.target, "502 Bad Gateway");
+            http.success();
+        },
+    )
+    .await;
+    let old = layout_reply(reconcile(&mut state)).await;
+    runtime::start_visit(&mut state);
+    let current = layout_reply(reconcile(&mut state)).await;
+    server.join().unwrap();
+    drop(runtime::update(&mut state, old));
+    assert!(loading(&state));
+    drop(runtime::update(&mut state, current));
+    assert!(snapshot(&state).is_some());
+    assert!(
+        begin(&mut state).is_none(),
+        "no extra refresh for the old visit"
+    );
+}
+
 #[tokio::test]
 async fn home_invalidations_during_a_read_coalesce_into_one_follow_up() {
     let mut state = fixture().await;
@@ -2070,11 +2292,11 @@ async fn home_invalidations_during_a_read_coalesce_into_one_follow_up() {
     invalidate(&mut state);
     invalidate(&mut state);
     assert!(begin(&mut state).is_none(), "the read in flight is kept");
-    install(&mut state, first, Err("superseded".into()));
+    install(&mut state, first, Err(ReadFailure::Unavailable));
     let (trailing, _) =
         begin(&mut state).expect("one follow-up for the whole burst");
     assert!(begin(&mut state).is_none());
-    install(&mut state, trailing, Err("failed".into()));
+    install(&mut state, trailing, Err(ReadFailure::Unavailable));
     assert!(
         state.domains.ui.state.home_rows.layout.error.is_some(),
         "a failure nothing superseded is shown"

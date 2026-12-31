@@ -37,7 +37,10 @@ pub enum Message {
     Channels(channels::Message),
     LayoutLoaded(
         layout::Read,
-        Result<ferrex_player_api::home_layout::HomeLayoutReadResponse, String>,
+        Result<
+            ferrex_player_api::home_layout::HomeLayoutReadResponse,
+            layout::ReadFailure,
+        >,
     ),
     RetryLayout,
     RetryImages {

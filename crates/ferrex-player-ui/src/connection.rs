@@ -746,6 +746,9 @@ fn step_at(
     // Removing a subscription drops its socket without a Disconnected
     // message. Retire the old stream before a pending launch can complete.
     let mut result = DomainUpdateResult::task(if interrupted && streaming {
+        // Retire Home when the connection actually stops. A successful
+        // recheck can also emit AuthorityRestored without any interruption.
+        crate::domains::ui::home_rows::runtime::layout::restart(state);
         crate::remote::stream_interrupted(state)
     } else {
         Task::none()
@@ -979,10 +982,10 @@ fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
     // outage's.
     publish_access(state);
     let bind = crate::domains::ui::shell_ui::navigation::bind(state);
+    // This invalidates Home too. Let a same-authority read finish and
+    // coalesce further refreshes while it is in flight.
     crate::domains::ui::library_ui::all_libraries::invalidate(state);
     crate::domains::ui::home_rows::runtime::images_restored(state);
-    // A Home read issued during the outage is not waited for.
-    crate::domains::ui::home_rows::runtime::layout::restart(state);
     DomainUpdateResult::task(Task::batch([
         resumed(),
         bind,

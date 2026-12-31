@@ -40,13 +40,12 @@ async fn read_source_home(state: &mut crate::state::State) {
     super::super::layout::restart(state);
     let (read, request) =
         super::super::layout::begin(state).expect("fresh Home request");
-    let result = state
+    let response = state
         .api_service
         .read_home_layout(request)
         .await
-        .map_err(|e| e.to_string());
-    assert!(result.is_ok(), "actual Home sources response: {result:?}");
-    super::super::layout::install(state, read, result);
+        .expect("actual Home sources response");
+    super::super::layout::install(state, read, Ok(response));
     drop(reconcile(state));
 }
 fn visible_receipt(

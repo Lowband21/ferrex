@@ -2891,6 +2891,10 @@ async fn d6_home_details_read_retains_secondary_during_native_redraw() {
     for _ in 0..2 {
         frame.layout_tick().await;
     }
+    // The library error dialog owns input until the user dismisses it.
+    // Check the caller again after returning control to Home.
+    frame.press("library-dismiss-error").await;
+    assert!(frame.state.domains.ui.state.error_message.is_none());
     assert!(matches!(
         frame.state.domains.ui.state.view,
         ViewState::Library
