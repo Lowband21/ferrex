@@ -263,7 +263,6 @@ internal object PhonePlaybackRecoveryPresenter {
         title = failure.tvPanelTitle(),
         supportingText = buildString {
             append(failure.message)
-            failure.httpStatusCode?.let { append("\nHTTP $it") }
             if (failure.isAuthFailure) {
                 append("\nChange server and Sign out remain available if session recovery cannot refresh credentials.")
             }
@@ -748,10 +747,7 @@ private fun PlaybackErrorPanel(
     if (chrome == PlayerChrome.Tv) {
         TvPlaybackActionPanel(
             title = failure.tvPanelTitle(),
-            supportingText = buildString {
-                append(failure.message)
-                failure.httpStatusCode?.let { append("\nHTTP $it") }
-            },
+            supportingText = failure.message,
             tone = FerrexStatusTone.Error,
             actions = buildList {
                 if (offer != null) {
@@ -1220,20 +1216,15 @@ private fun PlayerContent(
                 storyCard?.let { StoryPauseCard(it, tv = false, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(8.dp)) }
             }
             when (filmPanel) {
-                FilmPanel.Quality -> Column(Modifier.align(Alignment.BottomCenter).then(overBar)
-                    .windowInsetsPadding(safe.only(WindowInsetsSides.Top)).padding(horizontal = 24.dp)) {
-                    film?.sources?.ifEmpty { null }?.let { sources ->
-                        FilmSources(sources, { file ->
-                            filmPanel = null
-                            if (attachment?.let(session::attached) == true) session.pickSource(file)
-                        }, Modifier.weight(1f, fill = false).align(Alignment.End))
-                    }
-                    film?.scale?.let { scale ->
-                        QualityScale(scale, { quality ->
-                            filmPanel = null
-                            if (attachment?.let(session::attached) == true) session.chooseQuality(quality)
-                        })
-                    }
+                FilmPanel.Quality -> film?.let { shown ->
+                    FilmChoices(shown, { file ->
+                        filmPanel = null
+                        if (attachment?.let(session::attached) == true) session.pickSource(file)
+                    }, { quality ->
+                        filmPanel = null
+                        if (attachment?.let(session::attached) == true) session.chooseQuality(quality)
+                    }, Modifier.align(Alignment.BottomCenter).then(overBar)
+                        .windowInsetsPadding(safe.only(WindowInsetsSides.Top)).padding(horizontal = 24.dp))
                 }
                 FilmPanel.Details -> FilmDetails(film?.details.orEmpty(), Modifier.align(Alignment.BottomEnd).then(overBar).padding(horizontal = 16.dp)) {
                     Box(Modifier.size(48.dp).clickable(role = Role.Button) { filmPanel = null }.semantics { contentDescription = "Close" },

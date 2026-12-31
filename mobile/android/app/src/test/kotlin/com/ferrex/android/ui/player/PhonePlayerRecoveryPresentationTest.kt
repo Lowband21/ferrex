@@ -61,7 +61,7 @@ class PhonePlayerRecoveryPresentationTest {
         )
 
         assertEquals(PhonePlaybackPanelTreatment.InlineFlat, presentation.treatment)
-        assertTrue(presentation.supportingText.contains("HTTP 401"))
+        assertFalse("Numbers are for the log", presentation.supportingText.contains("401"))
         assertTrue(presentation.supportingText.contains("Change server and Sign out remain available"))
         assertTrue(presentation.actions.any { it.label == "Retry playback" })
         assertTrue(presentation.actions.any { it.label == "Change server" })
@@ -76,7 +76,7 @@ class PhonePlayerRecoveryPresentationTest {
         fun shown(name: String?) = PhonePlaybackRecoveryPresenter.error(failure, PlaybackRecoveryActions.forFailure(failure),
             diagnosticsAvailable = false, offer = name?.let { FilmSource(file = "b3", name = it, about = "720p") })
 
-        assertEquals("Media unavailable. $sentence\nHTTP 422. Recovery actions: Play from Uncle Bob, Back", shown("Uncle Bob").contentDescription)
+        assertEquals("Media unavailable. $sentence. Recovery actions: Play from Uncle Bob, Back", shown("Uncle Bob").contentDescription)
         assertEquals(listOf("Play from this server", "Back"), shown("This server").actions.map { it.label })
         assertEquals(listOf("Back"), shown(null).actions.map { it.label })
     }

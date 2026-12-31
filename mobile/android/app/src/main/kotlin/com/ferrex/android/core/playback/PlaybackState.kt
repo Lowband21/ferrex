@@ -217,7 +217,7 @@ object PlaybackFailureMapper {
         )
         else -> PlaybackFailure(
             kind = PlaybackFailureKind.Unknown,
-            message = message?.takeIf { it.isNotBlank() } ?: "Playback failed with HTTP $statusCode.",
+            message = message?.takeIf { it.isNotBlank() } ?: "Playback failed unexpectedly.",
             httpStatusCode = statusCode,
             autoRetryable = false,
         )

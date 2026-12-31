@@ -136,7 +136,7 @@ internal class PhoneSourcesTest {
             }
         }
 
-    /** Nobody loses an entry to larger letters, on the smallest screen there is. */
+    /** Nobody loses an entry to larger letters, on the smallest screen there is, and everybody sees that there are more. */
     @Test(timeout = 180_000) @Config(qualifiers = "w640dp-h320dp-land-xhdpi")
     fun largeLettersLeaveEverySourceInReach() =
         TitleWithSources(200, played("original", TitleFile.Here)).use { title ->
@@ -145,14 +145,30 @@ internal class PhoneSourcesTest {
                 screen.settle()
                 screen.picture("phone-sources-large-letters")
                 val list = screen.nodes().single { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
-                assertTrue("${list.boundsInRoot}", list.boundsInRoot.top >= 0f && list.boundsInRoot.height >= 96f)
-                val auto = screen.nodes().single { it.label() == "Automatic quality" }
-                assertTrue("The line stays below it", auto.boundsInRoot.top >= list.boundsInRoot.bottom)
+                assertTrue("${list.boundsInRoot}", list.boundsInRoot.top >= 0f && list.boundsInRoot.height >= 300f)
+                assertTrue(screen.visible("3 sources") && !screen.visible("Source"))
+                assertTrue("The next one begins there as well", screen.sources()[1].boundsInRoot.height > 0f)
+                val original = screen.nodes().single { it.label().startsWith("Original") }
+                assertTrue("The line ends beside it", original.boundsInRoot.right <= list.boundsInRoot.left)
                 val scroll = list.config[androidx.compose.ui.semantics.SemanticsActions.ScrollBy].action!!
                 scroll(0f, 2_000f)
                 repeat(3) { screen.settle() }
                 val last = screen.sources().last()
                 assertTrue("${last.boundsInRoot} in ${list.boundsInRoot}", last.boundsInRoot.bottom <= list.boundsInRoot.bottom + 1f && last.boundsInRoot.height > 0f)
+            }
+        }
+
+    /** What plays is in sight from the beginning. */
+    @Test(timeout = 180_000) @Config(qualifiers = "w640dp-h320dp-land-xhdpi")
+    fun aLongerListBeginsAtTheOneThatPlays() =
+        TitleWithSources(200, played("original", TitleFile.Bob)).use { title ->
+            player(title, 1280, 640, letters = 2f).use { screen ->
+                screen.control("Quality and source")!!.performClick()
+                screen.settle()
+                screen.picture("phone-sources-last-plays")
+                val list = screen.nodes().single { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+                val bob = screen.sources().last()
+                assertTrue("${bob.boundsInRoot} in ${list.boundsInRoot}", bob.boundsInRoot.height >= bob.size.height - 1f)
             }
         }
 

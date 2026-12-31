@@ -109,7 +109,7 @@ internal class TvSourcesTest {
         val sentence = "Nothing comes from Aunt Olive right now. Uncle Bob has it in 720p."
         TitleWithSources(422, refused(sentence, TitleFile.Bob)).use { title ->
             player(title).use { screen ->
-                assertTrue(screen.visible("$sentence\nHTTP 422") && screen.visible("Media unavailable"))
+                assertTrue(screen.visible(sentence) && screen.visible("Media unavailable"))
                 assertTrue(requireNotNull(screen.focused()).startsWith("Play from Uncle Bob"))
                 screen.picture("tv-source-offer")
                 title.answer = 200 to played("original", TitleFile.Bob)
